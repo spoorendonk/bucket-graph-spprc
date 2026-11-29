@@ -45,6 +45,10 @@ if [[ ${#PATHS[@]} -eq 0 ]]; then
   usage
 fi
 
+# shellcheck source=timeout_cmd.sh
+source "$SCRIPTDIR/timeout_cmd.sh"
+resolve_timeout_cmd
+
 # ── Collect instance files ──
 collect_files() {
   for p in "$@"; do
@@ -93,7 +97,7 @@ for file in "${FILES[@]}"; do
 
   # Mono run
   mono_out="" mono_status="OK"
-  if mono_out=$(timeout "${TIMEOUT}s" "$SOLVE" --mono "${NG_FLAG[@]}" "$file" 2>&1); then :
+  if mono_out=$("$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE" --mono ${NG_FLAG[@]+"${NG_FLAG[@]}"} "$file" 2>&1); then :
   else
     rc=$?
     if [[ $rc -eq 124 ]]; then mono_status="TIMEOUT"; else mono_status="ERR($rc)"; fi
@@ -102,7 +106,7 @@ for file in "${FILES[@]}"; do
 
   # Bidir run
   bidir_out="" bidir_status="OK"
-  if bidir_out=$(timeout "${TIMEOUT}s" "$SOLVE" "${NG_FLAG[@]}" "$file" 2>&1); then :
+  if bidir_out=$("$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE" ${NG_FLAG[@]+"${NG_FLAG[@]}"} "$file" 2>&1); then :
   else
     rc=$?
     if [[ $rc -eq 124 ]]; then bidir_status="TIMEOUT"; else bidir_status="ERR($rc)"; fi

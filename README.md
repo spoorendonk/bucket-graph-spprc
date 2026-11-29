@@ -50,6 +50,10 @@ cmake --build build
 libc++ has no `<experimental/simd>`, so with Apple clang the engine's SIMD loops take their scalar
 paths; a Homebrew GCC (libstdc++) builds them.
 
+The benchmark scripts run each solve under `timeout`. A recent macOS has one in `/usr/bin`; on an
+older one, `brew install coreutils` adds GNU's as `gtimeout`, which the scripts fall back on. With
+neither, they stop before the first solve and say so.
+
 Sample output:
 
 ```

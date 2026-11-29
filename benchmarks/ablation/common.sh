@@ -12,6 +12,9 @@ SOLVE="${SOLVE:-$REPODIR/build/bgspprc-solve}"
 INSTDIR="${INSTDIR:-$REPODIR/benchmarks/instances}"
 # shellcheck disable=SC2034
 DEFAULT_TIMEOUT=120
+# shellcheck source=../timeout_cmd.sh
+source "$REPODIR/benchmarks/timeout_cmd.sh"
+resolve_timeout_cmd
 
 # ── Collect instance files from paths ──
 # Usage: collect_files PATH...
@@ -58,7 +61,7 @@ run_solver() {
 
   OUT=""
   STATUS="OK"
-  if OUT=$(timeout "${timeout_s}s" "$SOLVE" "${args[@]}" "$file" 2>&1); then
+  if OUT=$("$TIMEOUT_CMD" "${timeout_s}s" "$SOLVE" "${args[@]}" "$file" 2>&1); then
     :
   else
     local rc=$?

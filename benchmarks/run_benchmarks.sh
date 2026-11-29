@@ -114,6 +114,10 @@ if [[ ! -x "$SOLVE_BIN" ]]; then
   exit 1
 fi
 
+# shellcheck source=timeout_cmd.sh
+source "$SCRIPTDIR/timeout_cmd.sh"
+resolve_timeout_cmd
+
 # Default paths
 if [[ ${#PATHS[@]} -eq 0 ]]; then
   PATHS=("$SCRIPTDIR/instances/spprclib" "$SCRIPTDIR/instances/roberti")
@@ -216,7 +220,7 @@ for file in "${FILES[@]}"; do
   # under `set -u`, which failed every solve.
   output=""
   status="OK"
-  if output=$(${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} timeout "${TIMEOUT}s" "$SOLVE_BIN" \
+  if output=$(${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} "$file" 2>&1); then
     :

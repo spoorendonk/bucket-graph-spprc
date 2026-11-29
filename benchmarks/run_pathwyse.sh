@@ -122,6 +122,10 @@ fi
 
 read -r -a RUN_PREFIX_ARR <<<"${RUN_PREFIX:-}"
 
+# shellcheck source=timeout_cmd.sh
+source "$SCRIPTDIR/timeout_cmd.sh"
+resolve_timeout_cmd
+
 # Default paths. 1.1.0 compares on .sppcc/.vrp only: its ng sets come from
 # `bgspprc-solve --write-ng`, which takes no .graph.
 if [[ ${#PATHS[@]} -eq 0 ]]; then
@@ -417,7 +421,7 @@ for file in "${FILES[@]}"; do
 
   pw_cost="" pw_time_s="" pw_status="OK"
   pw_raw=""
-  if pw_raw=$(cd "$RUN_DIR" && ${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} timeout "${TIMEOUT}s" "$PATHWYSE_BIN" "$pw_file" 2>&1); then
+  if pw_raw=$(cd "$RUN_DIR" && ${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$PATHWYSE_BIN" "$pw_file" 2>&1); then
     :
   else
     rc=$?
