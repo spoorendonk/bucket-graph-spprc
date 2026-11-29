@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --timeout)     TIMEOUT="$2"; shift 2 ;;
     --experiments) EXPERIMENTS="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,/^$/s/^# \?//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)     sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)             PATHS+=("$1"); shift ;;
   esac
 done

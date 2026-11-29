@@ -61,7 +61,7 @@ set -euo pipefail
 
 # ── Usage ──
 usage() {
-  sed -n '2,/^$/s/^# \?//p' "${BASH_SOURCE[0]}"
+  sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 
