@@ -33,8 +33,9 @@ passes the compiler check and fails this one.
 On macOS the Xcode Command Line Tools' Apple clang does (Apple clang 21 and
 its libc++ are tested; configure holds Apple's own version number to the same
 >= 18), with `brew install cmake ninja uv` for the rest. macOS has no `nproc`,
-so the fences fall back on `OMP_NUM_THREADS`, the cap pre-push and `wcp build`
-set as GNU `nproc` reads it, and else on `getconf _NPROCESSORS_ONLN`. libc++
+so the fences fall back on the first number of `OMP_NUM_THREADS` when it is a
+positive integer (pre-push and `wcp build` put their jobs cap there for GNU
+`nproc` to read), and else on `getconf _NPROCESSORS_ONLN`. libc++
 has no `<experimental/simd>`, so Apple clang builds only the scalar paths (see
 Testing).
 
@@ -43,11 +44,11 @@ rm -rf build
 ```
 
 ```build
-cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-$(getconf _NPROCESSORS_ONLN)}")"
+cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 | grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)"
 ```
 
 ```test
-ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-$(getconf _NPROCESSORS_ONLN)}")"
+ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 | grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)"
 ```
 
 The three fenced blocks above are not just documentation — `.githooks/pre-push`

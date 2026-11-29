@@ -194,7 +194,8 @@ build_pathwyse() {
   cmake -B "$PATHWYSE_DIR/build" -S "$PATHWYSE_DIR" \
     -DCMAKE_BUILD_TYPE=Release 2>&1 | tail -3
   cmake --build "$PATHWYSE_DIR/build" \
-    -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-$(getconf _NPROCESSORS_ONLN)}")" 2>&1 | tail -5
+    -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 |
+      grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)" 2>&1 | tail -5
 
   if [[ ! -x "$PATHWYSE_BIN" ]]; then
     echo "Error: Pathwyse binary not found at $PATHWYSE_BIN after build" >&2

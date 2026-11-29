@@ -38,7 +38,8 @@ configure wants Apple's own version number at 18 or more), so drop the `-DCMAKE_
 
 ```bash
 xcode-select --install          # once, for Apple clang and libc++
-brew install cmake ninja uv     # uv for the lint and Python tools (Running Tests)
+brew install cmake ninja uv
+uv venv && uv pip install -r requirements-dev.txt   # the lint and Python tools ctest runs
 cmake -B build -G Ninja
 cmake --build build
 ```
