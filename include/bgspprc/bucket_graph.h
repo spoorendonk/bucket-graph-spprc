@@ -65,7 +65,8 @@ struct NgResourceIndex<ResourcePack<Rs...>> {
     static constexpr std::size_t find() {
         std::size_t idx = 0;
         bool found = false;
-        ((found || (HasCompressState<Rs> ? (found = true, true) : (++idx, false))), ...);
+        (static_cast<void>(found || (HasCompressState<Rs> ? (found = true, true) : (++idx, false))),
+         ...);
         return found ? idx : sizeof...(Rs);
     }
     static constexpr std::size_t value = find();
@@ -86,7 +87,8 @@ struct R1CResourceIndex<ResourcePack<Rs...>> {
     static constexpr std::size_t find() {
         std::size_t idx = 0;
         bool found = false;
-        ((found || (IsR1CResource<Rs> ? (found = true, true) : (++idx, false))), ...);
+        (static_cast<void>(found || (IsR1CResource<Rs> ? (found = true, true) : (++idx, false))),
+         ...);
         return found ? idx : sizeof...(Rs);
     }
     static constexpr std::size_t value = find();

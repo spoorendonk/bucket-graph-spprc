@@ -191,10 +191,8 @@ TEST_CASE("Arc elimination with tight theta removes arcs") {
     bg.eliminate_arcs(5.0);
 
     int arcs_after = 0;
-    int jumps = 0;
     for (int i = 0; i < bg.n_buckets(); ++i) {
         arcs_after += static_cast<int>(bg.bucket(i).bucket_arcs.size());
-        jumps += static_cast<int>(bg.bucket(i).jump_arcs.size());
     }
 
     // Should have fewer bucket arcs (some eliminated)

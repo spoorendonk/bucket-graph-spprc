@@ -30,16 +30,22 @@ and examples also need `<print>` (libstdc++ >= 14, libc++ >= 17), which
 configure checks for when it builds any of them: Clang 18 on a libstdc++ 13
 passes the compiler check and fails this one.
 
+On macOS the Xcode Command Line Tools' Apple clang does (Apple clang 21 and
+its libc++ are tested; configure holds Apple's own version number to the same
+>= 18), with `brew install cmake ninja uv` for the rest. macOS has no `nproc`,
+so the fences fall back on `sysctl -n hw.ncpu`; libc++ has no
+`<experimental/simd>`, so only the scalar paths build there (see Testing).
+
 ```clean
 rm -rf build
 ```
 
 ```build
-cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc)"
+cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 ```
 
 ```test
-ctest --test-dir build --output-on-failure -j"$(nproc)"
+ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 ```
 
 The three fenced blocks above are not just documentation — `.githooks/pre-push`
@@ -185,7 +191,9 @@ On a host with wcp, pre-push takes its CPUs and jobs from the host's build
 budget (`wcp build`), and `wcp doctor` shows that budget. Without wcp, or to
 narrow it for one clone, `git config hooks.localCiCpus 0-3` makes the fences'
 `-j"$(nproc)"` see four CPUs; inside a wcp admission that narrows the CPUs wcp
-placed the run on, so set it per clone only to differ from the host.
+placed the run on, so set it per clone only to differ from the host. It pins
+through `taskset`, which macOS lacks: there pre-push says so and runs on every
+CPU.
 
 Disabling a check is a decision, not a way out of a finding. `.clang-tidy`
 records a reason per disabled check, and there are only two acceptable ones:

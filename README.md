@@ -19,7 +19,7 @@ Header-only C++23 template library implementing the bucket graph labeling algori
 
 ## Quick Start
 
-Requires GCC 14+ and CMake 3.25+.
+Requires a C++23 compiler (GCC 14+ or Clang 18+) and CMake 3.25+.
 
 ```bash
 cmake -B build -DCMAKE_CXX_COMPILER=g++-14
@@ -31,6 +31,18 @@ benchmarks/fetch_instances.sh
 # Solve an SPPRC instance
 ./build/bgspprc-solve --stats --timing benchmarks/instances/spprclib/A-n54-k7-149.sppcc
 ```
+
+On macOS, the Xcode Command Line Tools' Apple clang builds it as is (tested with Apple clang 21;
+configure wants Apple's own version number at 18 or more), so drop the `-DCMAKE_CXX_COMPILER`:
+
+```bash
+xcode-select --install          # once, for Apple clang and libc++
+brew install cmake ninja uv     # uv for the lint and Python tools (Running Tests)
+cmake -B build -G Ninja
+cmake --build build
+```
+
+libc++ has no `<experimental/simd>`, so on macOS the dominance checks take their scalar paths.
 
 Sample output:
 
@@ -345,6 +357,10 @@ Options:
 ## Running Tests
 
 ```bash
+# Once, before configuring: the pinned lint and Python tools ctest also runs
+# (without them configure warns and drops those tests)
+uv venv && uv pip install -r requirements-dev.txt
+
 # Run all tests (~195 unit tests)
 ctest --test-dir build
 
