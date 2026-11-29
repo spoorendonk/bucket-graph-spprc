@@ -14,7 +14,7 @@
 #                  benchmarks/instances/roberti.
 #   --ng K         Pass --ng K to solver (ng-neighborhood size).
 #   --mode M       Solver mode (default: para_bidir_vec). Two orthogonal axes:
-#                    bidir axis: mono | bidir | para_bidir_vec
+#                    bidir axis: mono | bidir | para_bidir
 #                    SIMD axis:  _base (SIMD off) | _vec (SIMD on)
 #                  Data-parallelism is always on.
 #
@@ -23,7 +23,7 @@
 #                    bidir_base       → bgspprc-solve-nosimd --no-parallel-bidir
 #                    bidir_vec        → bgspprc-solve        --no-parallel-bidir
 #                    para_bidir_base  → bgspprc-solve-nosimd (defaults)
-#                    para_bidir_vec       → bgspprc-solve        (defaults)
+#                    para_bidir_vec   → bgspprc-solve        (defaults)
 #   --max-paths N  Pass --max-paths N to solver.
 #   --timeout S    Per-instance timeout in seconds (default: 120).
 #
@@ -56,7 +56,7 @@
 #
 # Prerequisites:
 #   bgspprc-solve must be built:
-#     cmake -B build -DCMAKE_CXX_COMPILER=g++-14 && cmake --build build
+#     cmake -B build && cmake --build build
 set -euo pipefail
 
 # ── Usage ──
@@ -100,7 +100,7 @@ case "$MODE" in
   bidir_base)      SOLVE_BIN="$SOLVE_NOSIMD"; MODE_FLAGS=(--no-parallel-bidir) ;;
   bidir_vec)       SOLVE_BIN="$SOLVE";        MODE_FLAGS=(--no-parallel-bidir) ;;
   para_bidir_base) SOLVE_BIN="$SOLVE_NOSIMD"; MODE_FLAGS=() ;;
-  para_bidir_vec)      SOLVE_BIN="$SOLVE";        MODE_FLAGS=() ;;
+  para_bidir_vec)  SOLVE_BIN="$SOLVE";        MODE_FLAGS=() ;;
   *)
     echo "Invalid --mode: $MODE" >&2
     echo "Expected: mono_base | mono_vec | bidir_base | bidir_vec | para_bidir_base | para_bidir_vec" >&2

@@ -171,7 +171,7 @@ instance_set() {
 check_solver() {
   if [[ ! -x "$SOLVE" ]]; then
     echo "Error: solver not found at $SOLVE" >&2
-    echo "Build first: cmake -B build -DCMAKE_CXX_COMPILER=g++-14 && cmake --build build" >&2
+    echo "Build first: cmake -B build && cmake --build build" >&2
     exit 1
   fi
   resolve_timeout_cmd

@@ -25,7 +25,7 @@ Requires a C++23 compiler (GCC 14+ or Clang 18+) and CMake 3.25+; the CLI, tests
 also need `<print>` (libstdc++ 14+ or libc++ 17+).
 
 ```bash
-cmake -B build -DCMAKE_CXX_COMPILER=g++-14
+cmake -B build    # picks g++-15/g++-14 if the default compiler is too old; CXX overrides
 cmake --build build
 
 # One-time: fetch benchmark instances

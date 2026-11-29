@@ -49,7 +49,7 @@ benchmarks/
 ./benchmarks/fetch_instances.sh
 
 # 2. Build
-cmake -B build -DCMAKE_CXX_COMPILER=g++-14
+cmake -B build
 cmake --build build
 
 # 3. Run all benchmarks across the 6-mode cross-product (bidir × SIMD)
@@ -91,9 +91,9 @@ for mode in mono_base mono_vec bidir_base bidir_vec para_bidir_base para_bidir_v
 done
 ```
 
-Solver modes cross a bidir axis (`mono` / `bidir` / `para_bidir_vec`) with a SIMD
-axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled; `para_bidir_vec` with no
-suffix is the SIMD-on default):
+Solver modes cross a bidir axis (`mono` / `bidir` / `para_bidir`) with a SIMD
+axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled); the default mode is
+`para_bidir_vec`:
 
 | `--mode`            | binary                  | bgspprc-solve flags                        |
 |---------------------|-------------------------|--------------------------------------------|
@@ -102,7 +102,7 @@ suffix is the SIMD-on default):
 | `bidir_base`        | `bgspprc-solve-nosimd`  | `--no-parallel-bidir` (sequential fw/bw)   |
 | `bidir_vec`         | `bgspprc-solve`         | `--no-parallel-bidir`                      |
 | `para_bidir_base`   | `bgspprc-solve-nosimd`  | default (bidir + parallel + parallel_bidir)|
-| `para_bidir_vec`        | `bgspprc-solve`         | default                                    |
+| `para_bidir_vec`    | `bgspprc-solve`         | default                                    |
 
 ### Verification
 

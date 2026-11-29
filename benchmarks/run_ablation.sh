@@ -30,7 +30,7 @@
 #   benchmarks/ablation/results/NN_name.csv per experiment.
 #
 # Prerequisites:
-#   cmake -B build -DCMAKE_CXX_COMPILER=g++-14 && cmake --build build
+#   cmake -B build && cmake --build build
 #   benchmarks/fetch_instances.sh  (for default instances)
 set -euo pipefail
 
