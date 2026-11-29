@@ -33,19 +33,21 @@ passes the compiler check and fails this one.
 On macOS the Xcode Command Line Tools' Apple clang does (Apple clang 21 and
 its libc++ are tested; configure holds Apple's own version number to the same
 >= 18), with `brew install cmake ninja uv` for the rest. macOS has no `nproc`,
-so the fences fall back on `sysctl -n hw.ncpu`; libc++ has no
-`<experimental/simd>`, so only the scalar paths build there (see Testing).
+so the fences fall back on `OMP_NUM_THREADS`, the cap pre-push and `wcp build`
+set as GNU `nproc` reads it, and else on `getconf _NPROCESSORS_ONLN`. libc++
+has no `<experimental/simd>`, so Apple clang builds only the scalar paths (see
+Testing).
 
 ```clean
 rm -rf build
 ```
 
 ```build
-cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build build -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-$(getconf _NPROCESSORS_ONLN)}")"
 ```
 
 ```test
-ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-$(getconf _NPROCESSORS_ONLN)}")"
 ```
 
 The three fenced blocks above are not just documentation — `.githooks/pre-push`
@@ -190,10 +192,10 @@ ruff, mypy and shellcheck are now lint tests that fail the push instead.
 On a host with wcp, pre-push takes its CPUs and jobs from the host's build
 budget (`wcp build`), and `wcp doctor` shows that budget. Without wcp, or to
 narrow it for one clone, `git config hooks.localCiCpus 0-3` makes the fences'
-`-j"$(nproc)"` see four CPUs; inside a wcp admission that narrows the CPUs wcp
+`nproc` see four CPUs; inside a wcp admission that narrows the CPUs wcp
 placed the run on, so set it per clone only to differ from the host. It pins
-through `taskset`, which macOS lacks: there pre-push says so and runs on every
-CPU.
+through `taskset`, which macOS lacks: there pre-push says so and runs on the
+CPUs it inherited, and the fences' fallback follows only the jobs cap.
 
 Disabling a check is a decision, not a way out of a finding. `.clang-tidy`
 records a reason per disabled check, and there are only two acceptable ones:

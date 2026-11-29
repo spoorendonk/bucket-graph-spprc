@@ -19,7 +19,8 @@ Header-only C++23 template library implementing the bucket graph labeling algori
 
 ## Quick Start
 
-Requires a C++23 compiler (GCC 14+ or Clang 18+) and CMake 3.25+.
+Requires a C++23 compiler (GCC 14+ or Clang 18+) and CMake 3.25+; the CLI, tests and examples
+also need `<print>` (libstdc++ 14+ or libc++ 17+).
 
 ```bash
 cmake -B build -DCMAKE_CXX_COMPILER=g++-14
@@ -42,7 +43,8 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
-libc++ has no `<experimental/simd>`, so on macOS the dominance checks take their scalar paths.
+libc++ has no `<experimental/simd>`, so with Apple clang the engine's SIMD loops take their scalar
+paths; a Homebrew GCC (libstdc++) builds them.
 
 Sample output:
 
