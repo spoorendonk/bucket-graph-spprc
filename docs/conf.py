@@ -76,6 +76,7 @@ CPP_HEADERS = [
 # `detail` is the engine's, not the user's. Private members are hidden by
 # EXTRACT_PRIVATE's default, NO. The comments write "fw@i", a label at vertex
 # i, which Doxygen reads as its command @i: the aliases give back the text.
+# A Doxygen warning fails the build, as Sphinx's do under -W.
 DOXYGEN_CONFIG = rf"""
 PROJECT_NAME     = bgspprc
 INPUT            = {" ".join(f'"{ROOT / h}"' for h in CPP_HEADERS)}
@@ -91,6 +92,7 @@ GENERATE_HTML    = NO
 GENERATE_LATEX   = NO
 QUIET            = YES
 WARN_IF_UNDOCUMENTED = NO
+WARN_AS_ERROR    = FAIL_ON_WARNINGS
 """
 
 if not DOXYGEN:

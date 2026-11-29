@@ -31,7 +31,11 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 `-W` turns warnings into errors; the build is warning-free. The Sphinx packages
 are the `docs` dependency group of `pyproject.toml`, which holds nothing else:
 `uv run --only-group docs` installs them into `.venv`, beside the tools from
-`requirements-dev.txt`. Don't `uv sync`, which removes those.
+`requirements-dev.txt`. Don't `uv sync`, which removes those. In a linked
+worktree, run it from the main checkout, or install the group there with
+`uv pip install --group docs`: `uv run` would make the worktree a `.venv` of
+its own with the docs group alone, and configure, which takes the worktree's
+`.venv` before the main checkout's, would then find no pytest there.
 
 The gate keeps the build warning-free: the ctest test `docs_build` (label
 `docs`) runs it, into the build directory's `docs/html`, when configure finds

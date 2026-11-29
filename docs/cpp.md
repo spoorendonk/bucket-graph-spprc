@@ -4,7 +4,9 @@ The user-facing part of the library, in namespace `bgspprc`. Describe the
 problem in a `ProblemView` over arrays the caller owns, bundle the resources
 past the grid's main ones in a `ResourcePack`, and solve with a `Solver`; see
 [Use as a Library](index.md#use-as-a-library) for a worked example. The headers
-are under `include/bgspprc/`, and `bgspprc.h` includes them all. The labeling
+are under `include/bgspprc/`, and `bgspprc.h` includes all but three, which
+are included on their own: `executor_thread.h` (`StdThreadExecutor`),
+`resources/cumulative_cost.h` and `resources/pickup_delivery.h`. The labeling
 engine behind `Solver` (`BucketGraph`, `bucket_graph.h`) is not listed here.
 
 ## Solver
