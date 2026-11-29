@@ -74,6 +74,15 @@ run_solver() {
   fi
 }
 
+# ── Result line of a solve ──
+# Usage: result_line "$OUT"
+# Prints the solver's result line (the first carrying cost=), or nothing.
+# OUT holds stderr too, so the version banner comes before it: pick the line
+# by what it carries, not by position.
+result_line() {
+  grep -m1 -e ' cost=' <<< "$1" || true
+}
+
 # ── Parse solver output ──
 # Usage: parse_cost_time "$OUT" "$STATUS"
 # Sets: COST, TIME_MS
@@ -83,7 +92,7 @@ parse_cost_time() {
   COST="" TIME_MS=""
   if [[ "$status" == "OK" && -n "$output" ]]; then
     local line
-    line="$(echo "$output" | head -1)"
+    line="$(result_line "$output")"
     if [[ "$line" =~ cost=([0-9.eE+-]+) ]]; then COST="${BASH_REMATCH[1]}"; fi
     if [[ "$line" =~ ([0-9.]+)ms ]]; then TIME_MS="${BASH_REMATCH[1]}"; fi
   fi
@@ -98,7 +107,7 @@ parse_paths() {
   PATHS_COUNT=""
   if [[ -n "$output" ]]; then
     local line
-    line="$(echo "$output" | head -1)"
+    line="$(result_line "$output")"
     if [[ "$line" =~ paths=([0-9]+) ]]; then PATHS_COUNT="${BASH_REMATCH[1]}"; fi
   fi
 }

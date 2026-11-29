@@ -77,8 +77,10 @@ parse_result() {
   local output="$1" status="$2"
   local cost="-" time_ms="-"
   if [[ "$status" == "OK" && -n "$output" ]]; then
+    # The output holds stderr too, so the version banner comes first: take
+    # the result line by its cost= field, not by position.
     local line
-    line="$(echo "$output" | head -1)"
+    line="$(grep -m1 -e ' cost=' <<< "$output" || true)"
     if [[ "$line" =~ cost=([0-9.eE+-]+) ]]; then cost="${BASH_REMATCH[1]}"; fi
     if [[ "$line" =~ ([0-9.]+)ms ]]; then time_ms="${BASH_REMATCH[1]}"; fi
   elif [[ "$status" != "OK" ]]; then
