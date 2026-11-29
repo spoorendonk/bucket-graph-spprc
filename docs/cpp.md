@@ -14,6 +14,15 @@ engine behind `Solver` (`BucketGraph`, `bucket_graph.h`) is not listed here.
 ```{doxygenclass} bgspprc::Solver
 ```
 
+`Solver::Path` and `Solver::WalkCost` are the engine's types, defined in
+`bucket_graph.h`:
+
+- `Path`, a path a solve returns: `std::vector<int> vertices` and
+  `std::vector<int> arcs` in order from source to sink, and `double
+  reduced_cost` and `double original_cost`.
+- `WalkCost`, what `cost_of` returns for a feasible walk: `double
+  reduced_cost` and `double original_cost`.
+
 ```{doxygenenum} bgspprc::Stage
 ```
 
