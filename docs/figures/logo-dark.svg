@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="86" viewBox="0 0 128 86" role="img">
+<title>bucket-graph-spprc</title>
+<g fill="#a78bfa" fill-opacity="0.16">
+<rect x="8" y="10" width="22" height="18" rx="3"/>
+<rect x="8" y="34" width="22" height="18" rx="3"/>
+<rect x="38" y="10" width="22" height="18" rx="3"/>
+<rect x="38" y="34" width="22" height="18" rx="3"/>
+<rect x="68" y="10" width="22" height="18" rx="3"/>
+<rect x="68" y="58" width="22" height="18" rx="3"/>
+<rect x="98" y="34" width="22" height="18" rx="3"/>
+<rect x="98" y="58" width="22" height="18" rx="3"/>
+</g>
+<g fill="#a78bfa" fill-opacity="0.4">
+<rect x="8" y="58" width="22" height="18" rx="3"/>
+<rect x="38" y="58" width="22" height="18" rx="3"/>
+<rect x="68" y="34" width="22" height="18" rx="3"/>
+<rect x="98" y="10" width="22" height="18" rx="3"/>
+</g>
+<polyline points="19,67 49,67 79,43 109,19" fill="none" stroke="#a78bfa" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<g fill="#a78bfa">
+<circle cx="19" cy="67" r="5"/>
+<circle cx="49" cy="67" r="5"/>
+<circle cx="79" cy="43" r="5"/>
+<circle cx="109" cy="19" r="5"/>
+</g>
+</svg>

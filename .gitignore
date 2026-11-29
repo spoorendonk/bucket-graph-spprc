@@ -21,3 +21,5 @@ __pycache__/
 # Agent tooling: local-only, deliberately not part of the published artifact.
 # Note this means /review and the statusline are absent from a fresh clone.
 .claude/
+# uv writes one per clone for pyproject.toml's docs group; its pins are >= bounds.
+uv.lock

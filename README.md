@@ -1,11 +1,13 @@
 # bucket-graph-spprc
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/LICENSE)
+![C++](https://img.shields.io/badge/C%2B%2B-blue.svg)
 [![arXiv](https://img.shields.io/badge/arXiv-2606.30847-b31b1b.svg)](https://arxiv.org/abs/2606.30847)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20819208.svg)](https://doi.org/10.5281/zenodo.20819208)
 
-Header-only C++23 template library implementing the bucket graph labeling algorithm for the Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on [Sadykov, Uchoa & Pessoa (2021)](https://doi.org/10.1287/trsc.2020.0985) with extensions from [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2).
+Header-only C++ template library implementing the bucket graph labeling algorithm for the Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on [Sadykov, Uchoa & Pessoa (2021)](https://doi.org/10.1287/trsc.2020.0985) with extensions from [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2).
+
+The documentation, with the C++ reference, is at <https://spoorendonk.dk/bucket-graph-spprc/>.
 
 ## Key Features
 
@@ -81,7 +83,7 @@ benchmarks/run_benchmarks.sh
 
 Headline numbers from the committed CSVs, 120 s timeout per instance. Full
 tables, methodology, and reproducer one-liners in
-[`benchmarks/README.md`](benchmarks/README.md#results).
+[`benchmarks/README.md`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md#results).
 
 `sgm (s)` = shifted geometric mean with **shift = 1 s**;
 `mean (s)` = arithmetic mean; `solved` = #instances finished within the
@@ -111,7 +113,7 @@ shift = 1 s, TL → 120 s on both sides). Both solvers reach the same
 optimal reduced cost on `.sppcc`/`.vrp` modulo cost-scale rounding
 (verified per-row via `compute_means.py pathwyse --rows`). Pathwyse needs
 patches against upstream `d53c01b` — see
-[`benchmarks/patches/`](benchmarks/patches/) (auto-applied by
+[`benchmarks/patches/`](https://github.com/spoorendonk/bucket-graph-spprc/tree/main/benchmarks/patches) (auto-applied by
 `run_pathwyse.sh`).
 
 **Paper comparison (rcspp)** — bgspprc `para_bidir_vec` vs Petersen & Spoorendonk
@@ -134,7 +136,7 @@ proportional to search-tree size.
 
 ## Use as a Library
 
-Add via CMake FetchContent:
+Requires a C++23 compiler and CMake ≥ 3.25. Add via CMake FetchContent:
 
 ```cmake
 include(FetchContent)
@@ -315,11 +317,11 @@ using MyPack = ResourcePack<StandardResource, MyResource>;
 Solver<MyPack> solver(pv, MyPack{std_res, my_res}, opts);
 ```
 
-See [`examples/custom_resource.cpp`](examples/custom_resource.cpp) for a complete working example, [`include/bgspprc/resource.h`](include/bgspprc/resource.h) for the full concept definition, and [`include/bgspprc/resources/`](include/bgspprc/resources/) for built-in implementations.
+See [`examples/custom_resource.cpp`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/examples/custom_resource.cpp) for a complete working example, [`include/bgspprc/resource.h`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/include/bgspprc/resource.h) for the full concept definition, and [`include/bgspprc/resources/`](https://github.com/spoorendonk/bucket-graph-spprc/tree/main/include/bgspprc/resources) for built-in implementations.
 
 ## Examples
 
-The [`examples/`](examples/) directory contains standalone programs, built by default at top level:
+The [`examples/`](https://github.com/spoorendonk/bucket-graph-spprc/tree/main/examples) directory contains standalone programs, built by default at top level:
 
 - **`basic_spprc.cpp`** — Solve a 5-vertex SPPRC with time windows
 - **`custom_resource.cpp`** — Implement a custom capacity resource using the `Resource` concept
@@ -377,7 +379,7 @@ ctest --test-dir build
 ## Citing
 
 Cite the paper for the result and the archived release for the code.
-[`CITATION.cff`](CITATION.cff) carries both in machine-readable form — GitHub's
+[`CITATION.cff`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CITATION.cff) carries both in machine-readable form — GitHub's
 "Cite this repository" button reads it.
 
 The paper is **arXiv:2606.30847**, <https://arxiv.org/abs/2606.30847>.
@@ -403,7 +405,7 @@ reproducibility matters — it pins one tree and one set of benchmark results:
 
 ```bibtex
 @software{spoorendonk2026bgspprcsoftware,
-  title     = {bucket-graph-spprc: a header-only C++23 bucket graph labeling
+  title     = {bucket-graph-spprc: a header-only C++ bucket graph labeling
                library for the SPPRC},
   author    = {Spoorendonk, Simon},
   year      = {2026},
@@ -438,4 +440,4 @@ Cite a tag or a DOI, never `main`: the benchmark tables move with the code.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/LICENSE)

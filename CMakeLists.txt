@@ -286,6 +286,36 @@ if(BGSPPRC_BUILD_TESTS)
                         "registered, so the gate skips the benchmark tooling's "
                         "tests. Install with: uv venv && uv pip install -r requirements-dev.txt")
     endif()
+
+    # The documentation site builds warning-free (docs_build, label `docs`):
+    # the `docs` workflow's build, `-W` included; `-E` re-reads every page, so
+    # a warning in one that did not change is not lost to Sphinx's cache.
+    # Registered when doxygen and that interpreter with pyproject.toml's `docs`
+    # group are found, and skipped with a warning otherwise: the gate installs
+    # nothing. Top level only, as the site is ours.
+    if(PROJECT_IS_TOP_LEVEL)
+        find_program(BGSPPRC_DOXYGEN doxygen NO_CACHE)
+        set(BGSPPRC_HAS_DOCS 1)
+        if(BGSPPRC_DOXYGEN AND BGSPPRC_PYTHON)
+            execute_process(COMMAND ${BGSPPRC_PYTHON} -c
+                "import breathe, furo, myst_parser, sphinx, sphinx_llms_txt, sphinxext.opengraph"
+                RESULT_VARIABLE BGSPPRC_HAS_DOCS OUTPUT_QUIET ERROR_QUIET)
+        endif()
+        if(BGSPPRC_HAS_DOCS EQUAL 0)
+            add_test(NAME docs_build
+                COMMAND ${BGSPPRC_PYTHON} -m sphinx -W -E -q -b html
+                    ${CMAKE_CURRENT_SOURCE_DIR}/docs
+                    ${CMAKE_CURRENT_BINARY_DIR}/docs/html)
+            set_tests_properties(docs_build PROPERTIES
+                LABELS docs
+                ENVIRONMENT "BGSPPRC_DOXYGEN=${BGSPPRC_DOXYGEN};BGSPPRC_DOXYGEN_OUT=${CMAKE_CURRENT_BINARY_DIR}/docs/doxygen")
+        else()
+            message(WARNING "No doxygen, or no Python with the docs group, found: "
+                            "docs_build is not registered, so the gate skips the "
+                            "Sphinx build of docs/. Install doxygen, and the group "
+                            "with: uv pip install --group docs")
+        endif()
+    endif()
 endif()
 
 if(BGSPPRC_BUILD_EXAMPLES)

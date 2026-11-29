@@ -1,0 +1,200 @@
+"""Sphinx configuration for the bucket-graph-spprc documentation site.
+
+Build it from the repository root (see docs/development.md):
+
+    uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+
+The C++ reference needs `doxygen` on PATH; this file runs it on the
+user-facing headers before Sphinx reads the pages. The ctest test docs_build
+names the binary in BGSPPRC_DOXYGEN and its output directory, in the build
+directory, in BGSPPRC_DOXYGEN_OUT.
+"""
+
+import html
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _describe() -> str:
+    """The version the site is built from, for the sidebar and llms.txt.
+
+    A tag deploy names its tag (v0.3.0); a build from main names the tag it
+    follows and its commit: main (after v0.2.0, abc1234). The docs workflow
+    checks out the full history, without which git knows no tags. With no git,
+    CMakeLists.txt's project(VERSION).
+    """
+    try:
+        described = subprocess.run(
+            ["git", "describe", "--tags", "--match", "v[0-9]*", "--always"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        described = ""
+    if after := re.fullmatch(r"(.+)-\d+-g([0-9a-f]+)", described):
+        return f"main (after {after[1]}, {after[2]})"
+    if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
+        return f"main ({described})"
+    if described:
+        return described
+    cmake = (ROOT / "CMakeLists.txt").read_text()
+    project = re.search(r"project\(bgspprc VERSION ([0-9.]+)", cmake)
+    return f"v{project[1]}" if project else "unknown version"
+
+
+# The one configure found, unless it has gone since: then PATH's.
+DOXYGEN = os.environ.get("BGSPPRC_DOXYGEN", "")
+if not os.path.isfile(DOXYGEN):
+    DOXYGEN = shutil.which("doxygen") or ""
+DOXYGEN_OUT = Path(os.environ.get("BGSPPRC_DOXYGEN_OUT") or ROOT / "build" / "docs" / "doxygen")
+
+# The headers a user includes; the engine's internals (bucket_graph.h, label.h,
+# bucket.h, scc.h, ...) are left out.
+CPP_HEADERS = [
+    "include/bgspprc/solver.h",
+    "include/bgspprc/problem_view.h",
+    "include/bgspprc/types.h",
+    "include/bgspprc/resource.h",
+    "include/bgspprc/resources/standard.h",
+    "include/bgspprc/resources/side.h",
+    "include/bgspprc/resources/ng_path.h",
+    "include/bgspprc/resources/cumulative_cost.h",
+    "include/bgspprc/resources/pickup_delivery.h",
+    "include/bgspprc/r1c.h",
+    "include/bgspprc/executor.h",
+    "include/bgspprc/executor_thread.h",
+]
+
+# `detail` is the engine's, not the user's. Private members are hidden by
+# EXTRACT_PRIVATE's default, NO. The comments write "fw@i", a label at vertex
+# i, which Doxygen reads as its command @i: the aliases give back the text.
+DOXYGEN_CONFIG = rf"""
+PROJECT_NAME     = bgspprc
+INPUT            = {" ".join(f'"{ROOT / h}"' for h in CPP_HEADERS)}
+STRIP_FROM_PATH  = "{ROOT / "include"}"
+STRIP_FROM_INC_PATH = "{ROOT / "include"}"
+OUTPUT_DIRECTORY = "{DOXYGEN_OUT}"
+EXTRACT_ALL      = YES
+EXTRACT_PRIVATE  = NO
+EXCLUDE_SYMBOLS  = detail bgspprc::detail
+ALIASES          = "i=\@i" "j=\@j"
+GENERATE_XML     = YES
+GENERATE_HTML    = NO
+GENERATE_LATEX   = NO
+QUIET            = YES
+WARN_IF_UNDOCUMENTED = NO
+"""
+
+if not DOXYGEN:
+    raise RuntimeError("the docs build needs doxygen on PATH for the C++ reference")
+DOXYGEN_OUT.mkdir(parents=True, exist_ok=True)
+subprocess.run([DOXYGEN, "-"], input=DOXYGEN_CONFIG, text=True, check=True, cwd=ROOT)
+
+project = "bucket-graph-spprc"
+author = "Simon Spoorendonk"
+copyright = "2026, Simon Spoorendonk"
+release = _describe()
+# The short form: the release's number, or that of the tag main follows.
+_number = re.search(r"\d+\.\d+\.\d+", release)
+version = _number[0] if _number else release
+
+extensions = [
+    "myst_parser",
+    "breathe",
+    "sphinx_llms_txt",
+    "sphinxext.opengraph",
+]
+
+html_theme = "furo"
+# Furo shows it in the sidebar, under the logo.
+html_title = f"bucket-graph-spprc {release}"
+html_baseurl = "https://spoorendonk.dk/bucket-graph-spprc/"
+
+# The site's identity: an accent colour, and a sidebar logo and favicon in it
+# (docs/figures/, drawn by hand). The logos are in these colours and the
+# favicon in #8b5cf6, a violet between them; change them there too.
+ACCENT_LIGHT = "#6d28d9"
+ACCENT_DARK = "#a78bfa"
+html_theme_options = {
+    "light_css_variables": {
+        "color-brand-primary": ACCENT_LIGHT,
+        "color-brand-content": ACCENT_LIGHT,
+    },
+    "dark_css_variables": {
+        "color-brand-primary": ACCENT_DARK,
+        "color-brand-content": ACCENT_DARK,
+    },
+    "light_logo": "logo-light.svg",
+    "dark_logo": "logo-dark.svg",
+}
+# The logos are named one by one, so that _static gets nothing else of figures/.
+html_static_path = [
+    "figures/logo-light.svg",
+    "figures/logo-dark.svg",
+]
+html_favicon = "figures/favicon.svg"
+
+# The site in a sentence: the landing page's description in link previews and
+# search results, and llms.txt's summary. The page's own first paragraph,
+# which they would take otherwise, is the README's badge row.
+SUMMARY = (
+    "bucket-graph-spprc is a header-only C++ template library implementing the "
+    "bucket graph labeling algorithm for the shortest path problem with resource "
+    "constraints (SPPRC) and vehicle routing variants, with a command-line solver."
+)
+
+# Open Graph tags, so that a link to the site shows a title and description in
+# a preview card. No image yet: it comes with the landing page's figure.
+ogp_site_url = html_baseurl
+ogp_site_name = "bucket-graph-spprc"
+# Its social cards need matplotlib, which the docs group does not install.
+ogp_social_cards = {"enable": False}
+
+
+# The Sphinx application is typed Any, so that mypy (the script lint) checks
+# this file without the docs group installed.
+def _describe_landing_page(
+    app: Any, pagename: str, templatename: str, context: dict[str, Any], doctree: Any
+) -> None:
+    """Give the root page SUMMARY as its description, and the site's URL.
+
+    Runs before sphinxext-opengraph's handler, which reads the page's metadata
+    for og: overrides and adds no description meta tag where one exists. The
+    canonical link (`pageurl`) names the root too, as og:url does.
+    """
+    if pagename != app.config.root_doc:
+        return
+    context["pageurl"] = html_baseurl
+    context["meta"] = {
+        **(context.get("meta") or {}),
+        "og:description": SUMMARY,
+        "og:url": html_baseurl,
+    }
+    context["metatags"] += f'<meta name="description" content="{html.escape(SUMMARY)}" />\n'
+
+
+def setup(app: Any) -> None:
+    app.connect("html-page-context", _describe_landing_page, priority=400)
+
+
+myst_heading_anchors = 3
+
+breathe_projects = {"bgspprc": str(DOXYGEN_OUT / "xml")}
+breathe_default_project = "bgspprc"
+# Most members have no doc comment; list them anyway.
+breathe_default_members = ("members", "undoc-members")
+
+llms_txt_summary = f"{SUMMARY} This is the documentation of bucket-graph-spprc {release}."
+# llms-full.txt concatenates the page sources, where the README's MyST
+# include and the Breathe directives stay unexpanded: append what they render.
+llms_txt_code_files = [f"+:../{f}" for f in ["README.md", *CPP_HEADERS]]
+# For the same reason llms.txt links the rendered pages, not their sources.
+llms_txt_uri_template = "{base_url}{docname}.html"

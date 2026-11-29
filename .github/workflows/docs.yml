@@ -1,0 +1,51 @@
+# Builds the Sphinx site (docs/) and deploys it to GitHub Pages, served at
+# https://spoorendonk.dk/bucket-graph-spprc/. It runs by hand or on a release
+# tag, never on a push to a branch or a pull request, and only builds and
+# deploys the site, running no tests: the local gate is the CI (#122, shared
+# rule 18's Pages exception). The `github-pages` environment admits `main`
+# and the release tags.
+name: docs
+
+on:
+  workflow_dispatch:
+  push:
+    # Release tags only, the ones docs/conf.py names the version from.
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # The full history, tags included: docs/conf.py names the version from
+      # `git describe` over those release tags.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Doxygen
+        run: sudo apt-get update && sudo apt-get install -y doxygen
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Build the site
+        run: uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/docs/html
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

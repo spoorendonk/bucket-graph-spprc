@@ -1,7 +1,7 @@
 {
   "upload_type": "software",
-  "title": "bucket-graph-spprc: a header-only C++23 bucket graph labeling library for the SPPRC",
-  "description": "Header-only C++23 template library implementing the bucket graph labeling algorithm for the Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on Sadykov, Uchoa & Pessoa (2021) with extensions from the bucket graph meta-solver (Sadykov et al. 2026).",
+  "title": "bucket-graph-spprc: a header-only C++ bucket graph labeling library for the SPPRC",
+  "description": "Header-only C++ template library implementing the bucket graph labeling algorithm for the Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on Sadykov, Uchoa & Pessoa (2021) with extensions from the bucket graph meta-solver (Sadykov et al. 2026).",
   "license": "mit",
   "creators": [
     {
@@ -17,7 +17,7 @@
     "labeling algorithm",
     "bucket graph",
     "column generation",
-    "C++23"
+    "C++"
   ],
   "related_identifiers": [
     {

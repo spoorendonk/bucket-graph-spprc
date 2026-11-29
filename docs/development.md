@@ -1,0 +1,51 @@
+# Development
+
+How to build, test and change bucket-graph-spprc. The README covers using the
+library, the CLI, the benchmarks and running the tests; this page is for
+working on it.
+
+## Build and gate
+
+The local gate is the three blocks under `## Build & Test` in
+[CLAUDE.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CLAUDE.md):
+clean, build (Ninja when installed) and the full ctest suite. The `pre-push`
+hook in `.githooks/` runs them in a fresh worktree of the pushed commit, after
+checking for a review receipt; configuring the build once points
+`core.hooksPath` at `.githooks`. CLAUDE.md also covers the compilers, the lint
+tests (label `lint`), the Python tools in `.venv`
+(`uv venv && uv pip install -r requirements-dev.txt`) and the review receipt.
+
+## Documentation site
+
+The site at <https://spoorendonk.dk/bucket-graph-spprc/> is built with Sphinx
+from `docs/`: `docs/index.md` includes the README, and beside it are this page
+and a C++ reference (Doxygen XML of the user-facing headers, rendered by
+Breathe; `CPP_HEADERS` in `docs/conf.py` lists them). It also writes
+`llms.txt` and `llms-full.txt`, the latter with the README and those headers
+appended. Build it with `doxygen` on PATH:
+
+```bash
+uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+```
+
+`-W` turns warnings into errors; the build is warning-free. The Sphinx packages
+are the `docs` dependency group of `pyproject.toml`, which holds nothing else:
+`uv run --only-group docs` installs them into `.venv`, beside the tools from
+`requirements-dev.txt`. Don't `uv sync`, which removes those.
+
+The gate keeps the build warning-free: the ctest test `docs_build` (label
+`docs`) runs it, into the build directory's `docs/html`, when configure finds
+`doxygen` and the `.venv` Python has the `docs` group. Without either,
+configure warns and the test is not registered. A push that changes only the
+README or files under `docs/` still runs the gate (the `ci-code` block in
+CLAUDE.md).
+
+The `docs` workflow (`.github/workflows/docs.yml`) builds the site and deploys
+it to GitHub Pages. It runs on a release tag (`v` and a digit) or by hand
+(`gh workflow run docs.yml`), never on a push to a branch or a pull request:
+the local gate is the CI. The sidebar and `llms.txt` name the version the site
+was built from, read from `git describe` over the release tags: the tag for a
+tag deploy, or `main (after v0.2.0, abc1234)` for a build from main.
+
+The accent colour is set in `docs/conf.py`; the sidebar logos and the favicon
+in `docs/figures/` are drawn by hand in the same colours.

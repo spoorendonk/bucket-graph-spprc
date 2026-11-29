@@ -1,0 +1,18 @@
+# Only the documentation site's packages: there is no Python package here, and
+# the benchmark tooling's tools stay in requirements-dev.txt. Build the site
+# (docs/development.md) with
+#
+#   uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+#
+# which installs this group into .venv beside what requirements-dev.txt put
+# there; `uv sync` would remove those, so use `uv run` or
+# `uv pip install --group docs` instead.
+[dependency-groups]
+docs = [
+    "breathe>=5.1.0",
+    "furo>=2025.12.19",
+    "myst-parser>=4.0.1",
+    "sphinx>=8.1.3",
+    "sphinx-llms-txt>=0.7.1",
+    "sphinxext-opengraph>=0.13.0",
+]
