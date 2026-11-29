@@ -323,8 +323,7 @@ Reproduce: `python3 benchmarks/compute_means.py rcspp`
 ### bgspprc mode/SIMD ablation (rcspp)
 
 bgspprc-only across `(ng, mode)` on the rcspp `.graph` set: mono vs
-bidir vs para_bidir_vec, with SIMD on (`_vec`/`para_bidir_vec`) or off
-(`_base`). The default CLI build maps to `para_bidir_vec` (used in the
+bidir vs para_bidir, with SIMD on (`_vec`) or off (`_base`). The default CLI build maps to `para_bidir_vec` (used in the
 paper comparison above).
 
 | set   | ng | mode             | sgm (s) | mean (s) | solved |
