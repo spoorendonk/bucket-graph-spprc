@@ -66,7 +66,9 @@ for file in "${FILES[@]}"; do
       mode_flag=()
       [[ "$mode" == "mono" ]] && mode_flag=(--mono)
 
-      run_solver "$TIMEOUT" "${mode_flag[@]}" --steps "${step},${step}" --stage exact -- "$file"
+      # ${A[@]+"${A[@]}"}: bash 3.2 (macOS) takes an empty "${A[@]}" as
+      # unbound under set -u.
+      run_solver "$TIMEOUT" ${mode_flag[@]+"${mode_flag[@]}"} --steps "${step},${step}" --stage exact -- "$file"
       parse_cost_time "$OUT" "$STATUS"
       parse_paths "$OUT"
       parse_timing "$OUT"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# timeout_cmd.sh — Find GNU timeout for the benchmark scripts.
+# timeout_cmd.sh — Find a timeout(1) for the benchmark scripts.
 # Source this file; do not execute directly.
 #
 # Each solve runs under `timeout DURATIONs`, whose exit status 124 the scripts

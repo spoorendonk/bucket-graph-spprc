@@ -12,9 +12,10 @@ SOLVE="${SOLVE:-$REPODIR/build/bgspprc-solve}"
 INSTDIR="${INSTDIR:-$REPODIR/benchmarks/instances}"
 # shellcheck disable=SC2034
 DEFAULT_TIMEOUT=120
+# resolve_timeout_cmd, called by check_solver (09_simd.sh, which checks its
+# own binaries, calls it itself), so --help works without a timeout.
 # shellcheck source=../timeout_cmd.sh
 source "$REPODIR/benchmarks/timeout_cmd.sh"
-resolve_timeout_cmd
 
 # ── Collect instance files from paths ──
 # Usage: collect_files PATH...
@@ -164,4 +165,5 @@ check_solver() {
     echo "Build first: cmake -B build -DCMAKE_CXX_COMPILER=g++-14 && cmake --build build" >&2
     exit 1
   fi
+  resolve_timeout_cmd
 }

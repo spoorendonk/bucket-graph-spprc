@@ -30,6 +30,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Before the builds, so a missing timeout stops the run before them.
+resolve_timeout_cmd
+
 BUILD_SIMD="$REPODIR/build-simd"
 BUILD_NOSIMD="$REPODIR/build-nosimd"
 SOLVE_SIMD="$BUILD_SIMD/bgspprc-solve"

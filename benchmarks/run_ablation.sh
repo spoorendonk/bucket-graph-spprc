@@ -51,6 +51,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Once, before any experiment truncates its CSV: each would otherwise stop
+# on a missing timeout only after its earlier results were emptied.
+# shellcheck source=timeout_cmd.sh
+source "$SCRIPTDIR/timeout_cmd.sh"
+resolve_timeout_cmd
+
 mkdir -p "$RESDIR"
 
 # Build experiment list
@@ -108,7 +114,9 @@ for exp in "${RUN_EXPERIMENTS[@]}"; do
 
   # Build extra args: pass --timeout and any instance paths
   extra_args=(--timeout "$TIMEOUT")
-  extra_args+=("${PATHS[@]}")
+  # ${A[@]+"${A[@]}"}: bash 3.2 (macOS) takes an empty "${A[@]}" as unbound
+  # under set -u, and no PATH is the default.
+  extra_args+=(${PATHS[@]+"${PATHS[@]}"})
 
   if bash "$ABLDIR/$script" "${extra_args[@]}" > "$outfile"; then
     rows=$(( $(wc -l < "$outfile") - 1 ))
