@@ -36,7 +36,8 @@ benchmarks/fetch_instances.sh
 ```
 
 On macOS, the Xcode Command Line Tools' Apple clang builds it as is (tested with Apple clang 21;
-configure wants Apple's own version number at 18 or more), so drop the `-DCMAKE_CXX_COMPILER`:
+Apple's version numbers are its own, and configure wants Apple clang 17 or more, i.e. Xcode 16.3+,
+the first based on an LLVM past 18), so drop the `-DCMAKE_CXX_COMPILER`:
 
 ```bash
 xcode-select --install          # once, for Apple clang and libc++

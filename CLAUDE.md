@@ -31,8 +31,10 @@ configure checks for when it builds any of them: Clang 18 on a libstdc++ 13
 passes the compiler check and fails this one.
 
 On macOS the Xcode Command Line Tools' Apple clang does (Apple clang 21 and
-its libc++ are tested; configure holds Apple's own version number to the same
->= 18), with `brew install cmake ninja uv` for the rest. macOS has no `nproc`,
+its libc++ are tested). Apple numbers its clang on its own scale, so configure
+checks `AppleClang` apart: Apple clang 16 is LLVM 17 and refused, 17 (Xcode
+16.3 on) is LLVM 19 and the minimum; its libc++ is left to the `<print>`
+check. The rest comes from `brew install cmake ninja uv`. macOS has no `nproc`,
 so the fences fall back on the first number of `OMP_NUM_THREADS` when it is a
 positive integer (pre-push and `wcp build` put their jobs cap there for GNU
 `nproc` to read), and else on `getconf _NPROCESSORS_ONLN`. libc++

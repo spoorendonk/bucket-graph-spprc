@@ -42,7 +42,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
     message(FATAL_ERROR
         "GCC ${CMAKE_CXX_COMPILER_VERSION} is too old; bgspprc needs GCC >= 14. "
         "Select a newer compiler, e.g. cmake -B build -DCMAKE_CXX_COMPILER=g++-14")
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+    # Apple numbers its clang on its own scale, not LLVM's. Apple clang 16
+    # (Xcode 16.0-16.2) is based on LLVM 17; Apple clang 17 (Xcode 16.3 on,
+    # and Xcode 26's) on LLVM 19, so 17 is the first that meets LLVM 18. Its
+    # libc++ is left to the <print> check below.
+    message(FATAL_ERROR
+        "Apple clang ${CMAKE_CXX_COMPILER_VERSION} is too old; bgspprc needs Apple "
+        "clang >= 17 (Xcode 16.3 or later, based on LLVM 19). Update the Xcode "
+        "Command Line Tools (softwareupdate --list), or use Homebrew's LLVM: "
+        "cmake -B build -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
     message(FATAL_ERROR
         "Clang ${CMAKE_CXX_COMPILER_VERSION} is too old; bgspprc needs Clang >= 18. "
         "Select a newer compiler, e.g. cmake -B build -DCMAKE_CXX_COMPILER=clang++-18")
