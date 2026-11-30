@@ -78,8 +78,8 @@ TIMEOUT = 120.0
 # Row statuses that are results: a solve, or a timeout (scored as unsolved at
 # the time limit). ERROR(rc) and UNPARSED rows are failed runs, not timeouts:
 # scoring one as a timeout would inflate that solver's times, so the tables
-# leave its row out, loudly (`drop_failed`). So they do a CAPPED row: the
-# label cap cut that solve, so it is neither exact nor out of time.
+# leave its row out, loudly (`drop_failed`). They leave out a CAPPED row
+# too: the label cap cut that solve, so it is neither exact nor out of time.
 RESULT_STATUSES = {"OK", "TIMEOUT"}
 
 
@@ -460,7 +460,7 @@ def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float =
     style: one row per (set, ng, solver). Timeouts substitute as `tl` seconds
     (never dropped). Cost equality is checked per row; the bg_leq/bg_gt/bg_zero
     tally is printed to stderr (inspect `--rows` for the per-row costs).
-    Failed bgspprc runs are left out (`drop_failed`)."""
+    Failed and capped bgspprc runs are left out (`drop_failed`)."""
     rows = drop_failed(
         join_pathwyse(bg_path, pw_path),
         ("bgspprc",),

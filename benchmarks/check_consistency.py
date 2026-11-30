@@ -7,7 +7,8 @@ produced a cost agrees within tolerance across all six modes (bidir axis
 infeasible or wrong optimum — a correctness bug, not a performance issue.
 Only an exact solve counts: a row whose status is not OK (a timeout, a
 failed run, or CAPPED, a solve the label cap cut) is unsolved. A CSV from
-before the status column counts each row with a cost.
+before the status column counts each row with a cost. An OK row from before
+CAPPED (#177) may be a capped solve, which nothing in the CSV tells apart.
 
 Usage:
   ./benchmarks/check_consistency.py [--csv FILE] [--eps EPS]

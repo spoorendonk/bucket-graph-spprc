@@ -111,7 +111,7 @@ axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled); the default mode is
 ```bash
 ./benchmarks/check_optimal.sh
 # PASS = cost ≤ optimal + 0.001
-# FAIL = cost too high or no result (timeout)
+# FAIL = cost too high or no result (timeout, failed run, capped solve)
 # SKIP = no reference optimal available
 
 ./benchmarks/check_consistency.py
@@ -391,7 +391,7 @@ table including spprclib + roberti).
 | `paths` | Number of optimal paths found |
 | `time_s` | Wall-clock time in seconds |
 | `timestamp` | UTC timestamp of the run |
-| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then |
+| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then. An `OK` row from before `CAPPED` (#177) may be a capped solve |
 
 ### `pathwyse.csv`
 
@@ -419,7 +419,7 @@ plus:
 | Column | Description |
 |--------|-------------|
 | `algo` | `PWDefault` or `PWBucket` |
-| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (PathWyse exited with rc) or `UNPARSED`; `cost`/`time_s` are empty unless `OK`. `compute_means.py pathwyse11` scores `TIMEOUT` as unsolved at 120 s and leaves out, on stderr, any instance a PathWyse or bgspprc run failed on |
+| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (PathWyse exited with rc) or `UNPARSED`; `cost`/`time_s` are empty unless `OK`. `compute_means.py pathwyse11` scores `TIMEOUT` as unsolved at 120 s and leaves out, on stderr, any instance a PathWyse or bgspprc run failed on or a bgspprc solve was capped on |
 | `parallel` | `algo/default/parallel`: 0 sequential, 1 forward and backward searches concurrent |
 | `time_s` | PathWyse's own `<algo> Time`: its search loop (labeling and join), not reading the instance or `initAlgorithm` |
 | `cost_scale` | Per-instance integer scaling (`--wide-costs`: 1 on `.sppcc`, 10⁶ on `.vrp`) |

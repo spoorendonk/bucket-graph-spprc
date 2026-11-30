@@ -17,8 +17,8 @@
 #
 # Output:
 #   Table with columns: Instance, Mono Cost, Mono ms, Bidir Cost, Bidir ms.
-#   A run without an exact result shows TIMEOUT, ERR(rc) or CAPPED (the label
-#   cap cut the solve) for its cost.
+#   In place of a cost: TIMEOUT, ERR(rc), CAPPED (the label cap cut the solve)
+#   or - (a clean exit without a result line).
 set -euo pipefail
 
 usage() {
