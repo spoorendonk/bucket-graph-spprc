@@ -433,6 +433,8 @@ Options:
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold θ (default: -1e-6 for CG)
+  --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
+                  not exact, and a warning on stderr says so
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv)
@@ -468,8 +470,10 @@ path starts at the depot and ends at its copy, the last vertex (54 in the sample
 the wall clock of building and solving; `--timing`'s `sum` adds the phases, so with parallel
 labeling it counts the concurrent forward and backward times twice.
 
-A solve that stops an SCC at the label cap (`Options::max_scc_labels`) is not exact, and the CLI
-does not say so; see "What an empty result proves" above.
+A solve that stops an SCC at the label cap (`--max-scc-labels`, `Options::max_scc_labels` in the
+library) is not exact, and the CLI then prints a warning naming the instance file on stderr; stdout
+and the exit status are those of an uncapped solve. Its cost can be too high, or no path found where
+one exists; see "What an empty result proves" above.
 
 **Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a
 file that cannot be opened or solved, an output directory that does not exist, or a malformed

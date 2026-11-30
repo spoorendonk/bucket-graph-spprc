@@ -1,0 +1,22 @@
+c tiny.sppg plus arcs back among 1, 2 and 3, so that one bucket per vertex
+c puts several labels in one SCC and --max-scc-labels 1 cuts the solve
+p sppg 1 5 11 1 1
+t 0 4
+k d
+domain general
+w 0 0 20
+w 1 0 20
+w 2 0 20
+w 3 0 20
+w 4 0 20
+a 0 1 10 2
+a 0 2 3 4
+a 1 3 5 3
+a 2 3 4 2
+a 1 4 8 5
+a 3 4 2 1
+a 2 4 7 3
+a 1 2 1 2
+a 2 1 1 2
+a 3 1 1 2
+a 3 2 1 2

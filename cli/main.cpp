@@ -24,6 +24,8 @@
 ///   --no-jump-arcs  Disable jump arcs (for ablation studies)
 ///   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
 ///   --theta T       Pricing threshold θ (default: -1e-6 for CG)
+///   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
+///                   not exact, and a warning on stderr says so
 ///   --stats         Print solve statistics after each instance
 ///   --csv           Machine-readable CSV output (all fields)
 ///   --timing        Print phase timing breakdown (ignored with --csv)
@@ -80,6 +82,7 @@ struct Options {
     bool no_jump_arcs = false;    // disable jump arcs (for ablation studies)
     double theta = NAN;           // NAN = use Solver default (-1e-6)
     int max_paths = 1;            // 0 = all, 1 = best only, N = top N
+    int max_scc_labels = 0;       // > 0: label cap per SCC, else the Solver default
     bool stats = false;           // print solve statistics
     bool csv = false;             // machine-readable CSV output
     bool timing = false;          // print phase timing breakdown
@@ -100,6 +103,7 @@ struct Result {
     int n_paths = 0;
     double ms = 0;
     std::vector<int> best_path;
+    bool label_cap_hit = false;  // a label cap cut the solve: the result is not exact
 
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
@@ -131,6 +135,9 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     };
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
+    }
+    if (opts.max_scc_labels > 0) {
+        so.max_scc_labels = opts.max_scc_labels;
     }
     if (opts.xi > 0) {
         so.bucket_steps = {0.0, 0.0};
@@ -195,6 +202,7 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -222,6 +230,7 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -268,6 +277,7 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -295,6 +305,7 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -340,6 +351,7 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -381,6 +393,7 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         auto t1 = std::chrono::high_resolution_clock::now();
 
         r.timings = solver.solve_timings();
+        r.label_cap_hit = solver.label_cap_hit();
         r.n_paths = static_cast<int>(paths.size());
         r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (!paths.empty()) {
@@ -413,6 +426,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, bool auto_st
     auto t1 = std::chrono::high_resolution_clock::now();
 
     r.timings = solver.solve_timings();
+    r.label_cap_hit = solver.label_cap_hit();
     r.n_paths = static_cast<int>(paths.size());
     r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (!paths.empty()) {
@@ -727,6 +741,15 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
         return false;
     }
     print_result(r, opts);
+    if (r.label_cap_hit) {
+        // On stderr, so the stdout formats stay as they are, and without
+        // "cost=": the benchmark scripts read both streams merged and take the
+        // first line holding it as the result.
+        std::println(stderr,
+                     "{}: warning: the label cap cut the solve, so the result is not exact "
+                     "(--max-scc-labels raises the cap)",
+                     path);
+    }
     return true;
 }
 
@@ -843,6 +866,12 @@ static int run_main(int argc, char** argv) {
                 std::println(stderr, "Invalid max-paths: {} (expected an integer)", argv[i]);
                 return 1;
             }
+        } else if (std::strcmp(argv[i], "--max-scc-labels") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.max_scc_labels) || opts.max_scc_labels <= 0) {
+                std::println(stderr, "Invalid max-scc-labels: {} (expected a positive integer)",
+                             argv[i]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             opts.stats = true;
         } else if (std::strcmp(argv[i], "--csv") == 0) {
@@ -892,6 +921,8 @@ static int run_main(int argc, char** argv) {
                      "  --no-jump-arcs  Disable jump arcs (for ablation studies)\n"
                      "  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)\n"
                      "  --theta T       Pricing threshold θ (default: -1e-6)\n"
+                     "  --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts\n"
+                     "                  is not exact, and a warning on stderr says so\n"
                      "  --stats         Print solve statistics after each instance\n"
                      "  --csv           Machine-readable CSV output (all fields)\n"
                      "  --timing        Print phase timing breakdown (ignored with --csv)\n"

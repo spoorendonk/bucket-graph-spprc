@@ -181,6 +181,64 @@ run_test "unknown extension → exit 1" \
 run_test "--ng-metric distance on sppg → exit 1, not an abort" \
   expect_exit_and_output 1 "needs coordinates" "$SOLVER" --ng 2 --ng-metric distance "$FIXTURES/tiny.sppg"
 
+# ── Label cap (#174) ──
+
+# A solve cut by the label cap: exit 0, one warning on stderr naming the file
+# and without the "cost=" the benchmark scripts look for, none of it on stdout.
+expect_cap_warning() {
+  local file="$1" warnings
+  shift
+  "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 "$@" "$file" >"$TMP/out" 2>"$TMP/err" || return 1
+  warnings=$(grep -c "warning: the label cap" "$TMP/err") || return 1
+  [ "$warnings" -eq 1 ] &&
+    grep -qF "$file: warning: the label cap" "$TMP/err" &&
+    grep -q "not exact" "$TMP/err" &&
+    ! grep -q "cost=" "$TMP/err" &&
+    ! grep -q "warning" "$TMP/out"
+}
+
+expect_no_cap_warning() {
+  "$SOLVER" "$@" >"$TMP/out" 2>"$TMP/err" || return 1
+  ! grep -q "label cap" "$TMP/out" "$TMP/err"
+}
+
+# Each format, with and without ng-path, has its own solve in the CLI. One
+# bucket per vertex puts the customers of these in one SCC, so a cap of 1 cuts.
+for file in tiny.sppcc tiny.vrp cap/cyclic.graph cap/cyclic.sppg; do
+  for ng in 0 2; do
+    for mode in --mono --no-parallel-bidir --parallel; do
+      run_test "capped $file --ng $ng $mode → warning, exit 0" \
+        expect_cap_warning "$FIXTURES/$file" --ng "$ng" "$mode"
+      run_test "uncapped $file --ng $ng $mode → no warning" \
+        expect_no_cap_warning --steps 1000,1000 --theta 1e9 --ng "$ng" "$mode" "$FIXTURES/$file"
+    done
+  done
+done
+
+run_test "capped cyclic_side.sppg → warning, exit 0" \
+  expect_cap_warning "$FIXTURES/cap/cyclic_side.sppg"
+
+run_test "capped cyclic_side.sppg --ng 2 → warning, exit 0" \
+  expect_cap_warning "$FIXTURES/cap/cyclic_side.sppg" --ng 2
+
+run_test "capped heuristic stage → warning, exit 0" \
+  expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --stage heuristic1
+
+# A capped CSV is the header and one row of as many fields, as uncapped.
+check_capped_csv() {
+  expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --csv || return 1
+  awk -F, 'NR == 1 { n = NF } NF != n { exit 1 } END { if (NR != 2 || n != 19) exit 1 }' "$TMP/out"
+}
+run_test "capped --csv → warning on stderr, same columns" check_capped_csv
+
+run_test "--max-scc-labels large enough → no warning" \
+  expect_no_cap_warning --max-scc-labels 1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg"
+
+for bad in 0 -1 x 1.5 99999999999; do
+  run_test "--max-scc-labels $bad → exit 1" \
+    expect_exit_and_output 1 "Invalid max-scc-labels" "$SOLVER" --max-scc-labels "$bad" "$FIXTURES/tiny.sppg"
+done
+
 # ── Summary ──
 
 echo ""

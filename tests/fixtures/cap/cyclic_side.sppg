@@ -1,0 +1,19 @@
+c cyclic.sppg plus a non-main budget resource 1
+p sppg 1 5 11 2 1
+t 0 4
+w 0 0 20 0 8
+w 1 0 20 0 8
+w 2 0 20 0 8
+w 3 0 20 0 8
+w 4 0 20 0 8
+a 0 1 10 2 1
+a 0 2 3 4 1
+a 1 3 5 3 1
+a 2 3 4 2 1
+a 1 4 8 5 1
+a 3 4 2 1 1
+a 2 4 7 3 1
+a 1 2 1 2 1
+a 2 1 1 2 1
+a 3 1 1 2 1
+a 3 2 1 2 1
