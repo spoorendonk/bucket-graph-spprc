@@ -1,6 +1,15 @@
+% The README, without its badge to this site, around the figure.
+
 ```{include} ../README.md
 :relative-docs: docs/
 :relative-images:
+:end-before: <!-- docs/index.md leaves out the docs badge. -->
+```
+
+```{include} ../README.md
+:relative-docs: docs/
+:relative-images:
+:start-after: <!-- docs/index.md goes on here. -->
 :end-before: <!-- docs/index.md puts the docs site's bucket graph figure here. -->
 ```
 

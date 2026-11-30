@@ -1,13 +1,11 @@
 # bucket-graph-spprc
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/LICENSE)
-![C++](https://img.shields.io/badge/C%2B%2B-blue.svg)
 [![arXiv](https://img.shields.io/badge/arXiv-2606.30847-b31b1b.svg)](https://arxiv.org/abs/2606.30847)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20819208.svg)](https://doi.org/10.5281/zenodo.20819208)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20819208.svg)](https://doi.org/10.5281/zenodo.20819208) <!-- docs/index.md leaves out the docs badge. -->
+[![Docs](https://img.shields.io/badge/docs-spoorendonk.dk-6d28d9.svg)](https://spoorendonk.dk/bucket-graph-spprc/) <!-- docs/index.md goes on here. -->
 
 Header-only C++ template library implementing the bucket graph labeling algorithm for the Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on [Sadykov, Uchoa & Pessoa (2021)](https://doi.org/10.1287/trsc.2020.0985) with extensions from [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2).
-
-The documentation, with the C++ reference, is at <https://spoorendonk.dk/bucket-graph-spprc/>.
 
 <!-- docs/index.md puts the docs site's bucket graph figure here. -->
 
@@ -439,11 +437,6 @@ Cite a tag or a DOI, never `main`: the benchmark tables move with the code.
 6. **Seman, Munari, Bulhões, Camponogara (2024)** — *BALDES: A Branch-Cut-and-Price Bucket Graph Labeling Algorithm for Vehicle Routing*. GitHub: <https://github.com/lseman/baldes>
 
 7. **Spoorendonk (2026)** — *bucket-graph-spprc: an extensible C++ library for the shortest path problem with resource constraints*. arXiv:2606.30847. <https://arxiv.org/abs/2606.30847>
-
-## Related Projects
-
-- [**BALDES**](https://github.com/lseman/baldes) — Branch-Cut-and-Price bucket graph labeling for CVRP/VRPTW in C++ (Seman et al. 2024, ref [6]); BG2021 with R1C cuts and HGS-VRPTW heuristics
-- [**PathWyse**](https://github.com/pathwyse/pathwyse) — Standard labeling + DSSR for RCSPP (Salani, Basso, Giuffrida 2024, ref [5])
 
 ## License
 
