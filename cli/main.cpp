@@ -3,8 +3,9 @@
 /// Usage: bgspprc-solve [OPTIONS] <path>...
 ///
 /// Arguments:
-///   <path>    Instance file or directory (recurse, detect type by extension:
-///             .sppcc, .vrp, .graph, .sppg)
+///   <path>    Instance file, or a directory whose own instance files are solved
+///             (subdirectories are not entered; type by extension: .sppcc, .vrp,
+///             .graph, .sppg)
 ///
 /// Options:
 ///   --version       Print version and build git hash, then exit
@@ -14,8 +15,10 @@
 ///                   from file or 8 for graph; 0 disables)
 ///   --ng-metric M   distance|cost — metric for ng neighborhoods
 ///                   (default: cost everywhere — parity with Pathwyse buildNG)
-///   --steps S1,S2   Bucket step sizes (default: per-type)
+///   --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp, per-vertex
+///                   steps for graph, the ξ rule for sppg)
 ///   --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3)
+///   --auto-steps    Use per-vertex auto-computed steps
 ///   --no-jump-arcs  Disable jump arcs (for ablation studies)
 ///   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
 ///   --theta T       Pricing threshold θ (default: -1e-6 for CG)
@@ -875,8 +878,10 @@ static int run_main(int argc, char** argv) {
                      "                  from file or 8 for graph; 0 disables)\n"
                      "  --ng-metric M   distance|cost — ng neighbor metric\n"
                      "                  (default: cost — parity with Pathwyse buildNG)\n"
-                     "  --steps S1,S2   Bucket step sizes\n"
+                     "  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp,\n"
+                     "                  per-vertex steps for graph, the xi rule for sppg)\n"
                      "  --xi X          Derive steps from xi = X buckets per vertex (BG2021)\n"
+                     "  --auto-steps    Use per-vertex auto-computed steps\n"
                      "  --no-jump-arcs  Disable jump arcs (for ablation studies)\n"
                      "  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)\n"
                      "  --theta T       Pricing threshold θ (default: -1e-6)\n"

@@ -14,7 +14,7 @@ Header-only C++ template library implementing the bucket graph labeling algorith
 - **Generic Resource concept** — 7-function compile-time interface
 - **6 built-in resources** — Standard (time/capacity), Side (a view's non-main resources), NgPath, R1C (rank-1 cuts), CumulativeCost, PickupDelivery
 - **Mono and bidirectional labeling** with across-arc concatenation
-- **Multi-stage heuristics** — Heuristic1 → Heuristic2 → Exact → Enumerate
+- **Multi-stage pricing** — Heuristic1 → Heuristic2 → Exact, one stage per `solve()`; enumeration of all paths within a gap on request
 - **Bucket fixing and arc elimination** with completion-bound pruning
 - **SoA label storage** with SIMD-accelerated dominance checks
 - **2D bucketing** for problems with two main resources
@@ -67,12 +67,10 @@ A-n54-k7-149                    sppcc  n=55    arcs=2862    theta=-1e-06  cost=-
   timing:  fw=5.570ms  bw=17.709ms  completion=1.009ms  concat=2.562ms  paths=1.167ms  sum=28.018ms
 ```
 
-Supported instance formats: `.sppcc` (SPPCC), `.vrp` (Roberti VRPTW), `.graph` (Solomon RCSPP),
-`.sppg` (spp-graph's general format, shared by the flowty pricers). An `.sppg` file carries no
-ng sets (`--ng K` builds them from the K cheapest outgoing arcs), its main windows must be finite,
-and resources past the first two main ones are enforced as ordinary resources (up to 8).
-`--write-sppg DIR` converts any supported file to `.sppg` instead of solving it.
-Full flag reference in [CLI Reference](#cli-reference) below.
+Supported instance formats: `.sppcc` (capacity SPPCC), `.vrp` (Roberti CVRP pricing), `.graph`
+(Solomon RCSPP) and `.sppg` (spp-graph's general format, shared by the flowty pricers). Their
+layouts, the meaning of the output above and every flag are in [CLI Reference](#cli-reference)
+below.
 
 ## Benchmarks
 
@@ -80,7 +78,8 @@ Full flag reference in [CLI Reference](#cli-reference) below.
 # Fetch benchmark instances (once)
 benchmarks/fetch_instances.sh
 
-# Run benchmarks
+# Run benchmarks: rewrites rows of benchmarks/bgspprc.csv, the tracked results
+# behind the tables below; BGSPPRC_CSV=other.csv writes elsewhere
 benchmarks/run_benchmarks.sh
 ```
 
@@ -148,11 +147,31 @@ include(FetchContent)
 FetchContent_Declare(
     bgspprc
     GIT_REPOSITORY https://github.com/spoorendonk/bucket-graph-spprc.git
-    GIT_TAG main)
+    GIT_TAG v0.2.0)
 FetchContent_MakeAvailable(bgspprc)
 
 target_link_libraries(your_target PRIVATE bgspprc)
 ```
+
+This page describes `main`, which is ahead of v0.2.0: the rank-1 cut API below (denominators past
+2, vertex memory, the per-vertex layout, `fit`) is not in that release, whose own README is at its
+[tag](https://github.com/spoorendonk/bucket-graph-spprc/tree/v0.2.0). To use what is not released
+yet, set `GIT_TAG` to a commit hash, not to `main`, so a build can be repeated.
+
+CMake options, with their default when bgspprc is the top-level project and when it is embedded
+through FetchContent or `add_subdirectory`:
+
+| Option | Top level | Embedded | Effect |
+|---|---|---|---|
+| `BGSPPRC_BUILD_CLI` | ON | OFF | build `bgspprc-solve` and `bgspprc-solve-nosimd` |
+| `BGSPPRC_BUILD_TESTS` | ON | OFF | build the tests; configure downloads doctest |
+| `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
+| `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
+| `BGSPPRC_INSTALL_GIT_HOOKS` | ON | (ignored) | set this clone's `core.hooksPath` to `.githooks` |
+
+The library passes your target no optimization or `-march` flags. This repository's own CLI and
+tests build with `-O2`, and with `-march=native` where the compiler has it; add the same to your
+own target for comparable speed.
 
 Minimal usage:
 
@@ -161,7 +180,8 @@ Minimal usage:
 
 using namespace bgspprc;
 
-// Set up problem data (caller owns all arrays)
+// Set up problem data. The caller owns the arrays, and the solver keeps a
+// reference to pv itself: both must outlive it, so never pass a temporary.
 ProblemView pv;
 pv.n_vertices = N;
 pv.source = 0;
@@ -186,6 +206,29 @@ auto paths = solver.solve();
 for (auto& p : paths)
     printf("cost=%.2f  vertices=%zu\n", p.reduced_cost, p.vertices.size());
 ```
+
+**What an empty result proves.** A solve returns only paths of reduced cost
+below `theta` (`Options::theta`, default -1e-6), so no path may mean that none
+is cheap enough, not that the optimum is 0: to learn the cheapest path
+whatever its cost, raise `theta`. And it is proof only of an exact solve:
+
+- One `solve()` runs one stage, the current one, and may advance it for the
+  next call. A new solver starts at `Heuristic1`; it moves to `Heuristic2`
+  once a solve finds no path, or after 4 of them, and from there to `Exact`
+  once one finds none, or after 11. It never enters `Enumerate`, which only
+  `set_stage(Stage::Enumerate)` or `enumerate(gap)` asks for. The heuristic
+  stages' dominance ignores every resource but the main ones, and
+  `Heuristic1` keeps one label per bucket, so an empty result of theirs proves
+  nothing: call `set_stage(Stage::Exact)` first, as above.
+- `exact_complete()` says whether the last solve was exact and hit no label
+  cap (`Options::max_scc_labels`). If it is false, a path below `theta` may
+  have been missed. `label_cap_hit()` reports the cap alone.
+
+**Cost changes.** The solver copies arc costs into its bucket arcs, so after
+changing costs, even in place in the array it already has, call
+`solver.update_arc_costs(reduced_costs)` before the next `solve()`. It stores
+the pointer, so that array must stay alive too. Also call it after changing a
+resource the solver borrows, such as an `R1CData`'s cuts or duals.
 
 The bucket grid takes its one or two main resources (`n_main_resources`, at
 most 2) from the view and never reads the rest. Resources past them are the
@@ -246,6 +289,12 @@ r1c.set_cuts(cuts, pv.n_vertices, pv.n_arcs);  // again whenever cuts or duals c
 using Pack = ResourcePack<NgPathView, R1CView>;
 Solver<Pack, ThreadPoolExecutor> solver(
     pv, adj.view(), Pack(NgPathView(ng), R1CView(r1c)), {}, ThreadPoolExecutor(pool));
+solver.set_stage(Stage::Exact);  // else an empty result proves nothing (see above)
+solver.build();
+
+// Every CG iteration, after changing costs in place or r1c's cuts or duals:
+solver.update_arc_costs(reduced_costs);
+auto paths = solver.solve();
 ```
 
 - **Pool.** `ThreadPoolExecutor` is a handle to a caller-owned `ThreadPool`
@@ -262,8 +311,9 @@ Solver<Pack, ThreadPoolExecutor> solver(
   `NgPathView` and `R1CView` are the resources that borrow them, and neither
   binds to a temporary. `NgPathResource` and `R1CResource` are the owning
   forms, for a solver that needs no sharing. Update `R1CData` (`set_cuts`)
-  between solves, never while a solver borrowing it is solving; a view with no
-  cuts borrows an `R1CData` that has none.
+  between solves, never while a solver borrowing it is solving, and then call
+  `update_arc_costs()` on each of those solvers, which do not see the change;
+  a view with no cuts borrows an `R1CData` that has none.
 - **Rank-1 cut denominators.** An `R1Cut`'s multipliers are k/d in (0, 1)
   over one denominator d ∈ [2, 8], so the subset-row family from SR12 to
   SR98 fits, not only the 3/2 cut. Each cut takes ⌈log2 d⌉ state bits (1 for
@@ -342,8 +392,9 @@ The [`examples/`](https://github.com/spoorendonk/bucket-graph-spprc/tree/main/ex
 Usage: bgspprc-solve [OPTIONS] <path>...
 
 Arguments:
-  <path>    Instance file or directory (recurse, detect type by extension:
-            .sppcc, .vrp, .graph, .sppg)
+  <path>    Instance file, or a directory whose own instance files are solved
+            (subdirectories are not entered; type by extension: .sppcc, .vrp,
+            .graph, .sppg)
 
 Options:
   --version       Print version and build git hash, then exit
@@ -351,18 +402,79 @@ Options:
   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
   --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
                   from file or 8 for graph; 0 disables)
-  --steps S1,S2   Bucket step sizes (default: per-type)
-  --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3)
+  --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
+                  distance needs coordinates or a distance matrix: sppcc, vrp)
+  --steps S1,S2   Bucket step sizes (default: per-type, see below)
+  --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3);
+                  not with --steps or --auto-steps
+  --auto-steps    Use per-vertex auto-computed steps
+  --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold θ (default: -1e-6 for CG)
-  --auto-steps    Use per-vertex auto-computed steps
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
-  --timing        Print phase timing breakdown
+  --timing        Print phase timing breakdown (ignored with --csv)
+  --parallel      Use the parallel executor (the default)
   --no-parallel   Use sequential executor (default: parallel)
   --no-parallel-bidir  Sequential fw/bw labeling
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
+  --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
+                    DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving
 ```
+
+There is no `--help`; run it without a path to print the usage (exit 1).
+
+**Steps.** Without `--steps` and `--xi`: 10,1 for `.sppcc` and `.vrp`, per-vertex steps computed
+from the arcs for `.graph`, and the ξ rule (25 buckets per vertex) for `.sppg`. A step given as 0
+or less takes the type's default (20,50 for `.graph`).
+
+**ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, never the depot or the sink.
+With K = 1 it still holds one neighbor, as K = 2. At most 31 entries are kept, v included: a
+larger K is cut to 31 silently, which is a weaker relaxation than the one asked for. For `.graph`
+the file's own sets are used unless `--ng K` asks for another size.
+
+**Output.** Results go to stdout; the banner, warnings and errors go to stderr. `cost` is the
+reduced cost of the best path found and `paths` the number returned, at most `--max-paths`. Only
+paths of reduced cost below θ are found, so with none the line reads `cost=0.000 paths=0`, which
+does not mean the optimum is 0, and the exit status is still 0. The line under it lists the best
+path's vertices as the solver numbers them: for `.sppcc` and `.vrp` the depot is split, so the
+path starts at the depot and ends at its copy, the last vertex (54 in the sample above). `ms` is
+the wall clock of building and solving; `--timing`'s `sum` adds the phases, so with parallel
+labeling it counts the concurrent forward and backward times twice.
+
+A solve that stops an SCC at the label cap (`Options::max_scc_labels`) is not exact, and the CLI
+does not say so; see "What an empty result proves" above.
+
+**Exit status.** 1 on any failure: an unknown or malformed option, no path given, a file that
+cannot be opened, read or solved, or an output directory that does not exist. The other files are
+still solved, except after a malformed instance, which ends the run. Otherwise 0, also when a
+directory holds no instance files. An unknown `--stage` only warns and uses `exact`; a malformed
+`--steps` only warns and uses the defaults.
+
+### Instance formats
+
+Every format but `.sppg` has one resource-0 capacity window of [0, Q] per vertex.
+
+- **`.sppcc`**: TSPLIB-like. `NAME`, `DIMENSION`, `CAPACITY`, then `EDGE_WEIGHT_SECTION` (a full
+  matrix), `NODE_WEIGHT_SECTION` (one weight per node) and `DEMAND_SECTION` (`id demand`, ids
+  from 1). Node 0 is the depot: the source, with a copy as vertex n for the sink. Arc (i, j)
+  costs d(i, j) + w(j), an arc into the sink d(i, 0), and an arc out of the depot w(0) besides.
+- **`.vrp`**: capacity-only CVRP pricing with Roberti's data: `NAME`, `DIMENSION`, `CAPACITY`,
+  `NODE_COORD_SECTION` (`id x y`, Euclidean distance, not rounded), `DEMAND_SECTION` (`id d`),
+  `DEPOT_SECTION` (`id`) and `PROFIT_SECTION` (`id p`), ids from 1. Arc (i, j) costs
+  d(i, j) - p(j), and into the sink, a copy of the depot, d(i, depot) - p(depot). Edge weights and
+  time windows are not read.
+- **`.graph`**: DIMACS-like, with `c` comment lines. `p name n m k` (k the ng size); `v id a b d Q`
+  a vertex's time window, demand and capacity; `e id from to cost time` an arc, whose demand is
+  `d` of its head (so `v` lines come first); `n v w ...` v's ng set. Ids from 0; vertex 0 is the
+  source and n-1 the sink. Resources: capacity and time.
+- **`.sppg`**: the spp-graph format (its `docs/instance-format.md`); the grammar is in
+  [`cli/sppg_io.h`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/cli/sppg_io.h).
+  Main windows must be finite, resources past the first two main ones are enforced as ordinary
+  resources (up to 8), and it carries no ng sets: `--ng K` builds them from the K cheapest
+  outgoing arcs.
+
+`--write-sppg DIR` converts any of these to `.sppg` instead of solving.
 
 ## Running Tests
 
@@ -371,7 +483,7 @@ Options:
 # (without them configure warns and drops those tests)
 uv venv && uv pip install -r requirements-dev.txt
 
-# Run all tests (~195 unit tests)
+# Run all tests
 ctest --test-dir build
 
 # Run a specific test by name

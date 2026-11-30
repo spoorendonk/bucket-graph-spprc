@@ -16,8 +16,10 @@
 // `ProblemView` is a *non-owning view*: every array stays owned by the core.
 // That is what makes pass-by-reference work, and it matters more than it looks
 // -- arc costs are reduced costs and change every CG iteration, so the core
-// rewrites its own cost array in place and the pricers see it with no copy and
-// no rebuild.
+// rewrites its own cost array in place, and nothing in the view is copied or
+// rebuilt. bgspprc caches each arc's cost in its bucket and jump arcs, so it
+// must be told with `update_arc_costs()` after every in-place change; the next
+// solve then reads the costs again.
 //
 // The owning adjacency is CSR (four flat vectors: offsets and arcs per
 // direction) rather than `vector<vector<int>>`: four allocations instead of
@@ -42,39 +44,41 @@ namespace bgspprc {
 
 /// Non-owning view of the problem data. All arrays are caller-owned.
 struct ProblemView {
-    int n_vertices = 0;  // includes source(0) and sink(n_vertices-1)
-    int source = 0;
-    int sink = 0;
+    int n_vertices = 0;  ///< number of vertices, source and sink included
+    int source = 0;      ///< where every path starts
+    int sink = 0;        ///< where every path ends
 
-    int n_arcs = 0;
+    int n_arcs = 0;  ///< number of arcs
 
-    // Arc topology: parallel arrays of size n_arcs.
-    // Arc ids are the caller's insertion order, so caller-side arc data stays
-    // index-aligned without a permutation table.
+    /// Arc tails, n_arcs of them. Arc ids are the caller's insertion order, so
+    /// caller-side arc data stays index-aligned without a permutation table.
     const int* arc_from = nullptr;
-    const int* arc_to = nullptr;
-    const double* arc_base_cost = nullptr;
+    const int* arc_to = nullptr;            ///< arc heads, n_arcs of them
+    const double* arc_base_cost = nullptr;  ///< original arc costs, n_arcs of them
 
-    // Per-arc resource consumptions: n_resources pointers, each to n_arcs
-    int n_resources = 0;
-    const double* const* arc_resource = nullptr;  // [resource][arc]
+    int n_resources = 0;  ///< number of resources
+    /// Per-arc resource consumptions, [resource][arc]: n_resources pointers,
+    /// each to n_arcs.
+    const double* const* arc_resource = nullptr;
 
-    // Per-vertex resource bounds: n_resources pointers, each to n_vertices
-    const double* const* vertex_lb = nullptr;  // [resource][vertex]
-    const double* const* vertex_ub = nullptr;  // [resource][vertex]
+    /// Per-vertex lower resource bounds, [resource][vertex]: n_resources
+    /// pointers, each to n_vertices.
+    const double* const* vertex_lb = nullptr;
+    /// Per-vertex upper resource bounds, laid out as vertex_lb.
+    const double* const* vertex_ub = nullptr;
 
-    // Resources [0, n_main_resources) define the bucket grid, which takes at
-    // most two: a larger count is read as 2. BucketGraph never reads the
-    // resources past its grid ones; to enforce them, put them in the pack
-    // (SideResources, resources/side.h, enforces them from this view).
-    // BucketGraph throws std::invalid_argument for a view without a main
-    // resource, with n_resources below the grid's count, or with a null
-    // arc_resource/vertex_lb/vertex_ub.
+    /// Resources [0, n_main_resources) define the bucket grid, which takes at
+    /// most two: a larger count is read as 2. BucketGraph never reads the
+    /// resources past its grid ones; to enforce them, put them in the pack
+    /// (SideResources, resources/side.h, enforces them from this view).
+    /// BucketGraph throws std::invalid_argument for a view without a main
+    /// resource, with n_resources below the grid's count, or with a null
+    /// arc_resource/vertex_lb/vertex_ub.
     int n_main_resources = 1;
 
-    // Per-resource non-disposability: array of n_resources bools.
-    // true = non-disposable (equality required in dominance).
-    // nullptr means all resources are disposable (default).
+    /// Per-resource non-disposability: array of n_resources bools.
+    /// true = non-disposable (equality required in dominance).
+    /// nullptr means all resources are disposable (default).
     const bool* resource_nondisposable = nullptr;
 
     // A prebuilt adjacency is not part of the view: pass an AdjacencyView to

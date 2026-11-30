@@ -57,9 +57,9 @@ inline constexpr int kR1CMaxDenominator = 8;
 
 /// Why `set_cuts` refused its cuts.
 enum class R1CErrc : uint8_t {
-    InvalidCut,       // a malformed cut: bad sizes, multiplier, numerator,
-                      // denominator, vertex or arc, or a NaN value
-    TooManyCounters,  // the fields need more bits than the state words hold
+    InvalidCut,       ///< a malformed cut: bad sizes, multiplier, numerator,
+                      ///< denominator, vertex or arc, or a NaN value
+    TooManyCounters,  ///< the fields need more bits than the state words hold
 };
 
 /// What `set_cuts` throws. Derives from `std::invalid_argument`, so callers

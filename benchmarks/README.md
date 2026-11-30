@@ -1,6 +1,6 @@
 # Benchmarks
 
-Benchmark suite for bgspprc: runs solver on standard SPPRC/VRPTW instance sets,
+Benchmark suite for bgspprc: runs solver on standard SPPRC/CVRP/RCSPP instance sets,
 verifies optimal costs, and compares runtimes against published results.
 
 ## Directory structure
@@ -12,7 +12,7 @@ benchmarks/
 │   │   ├── optimal.csv            reference costs (no ng)
 │   │   ├── optimal-ng{8,16,24}.csv  reference costs with ng neighborhoods
 │   │   └── *.sppcc               instance files
-│   ├── roberti/           31 VRPTW instances (.vrp), from cptp repo
+│   ├── roberti/           31 CVRP pricing instances (.vrp), from cptp repo
 │   │   ├── optimal.csv
 │   │   ├── optimal-ng{8,16,24}.csv
 │   │   └── *.vrp
@@ -22,7 +22,8 @@ benchmarks/
 │       └── ng24/
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 1.0 results (run_pathwyse.sh --pathwyse 1.0)
-├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv
+├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
+│                          rerun below, not committed)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
@@ -39,7 +40,7 @@ benchmarks/
 | Set | Format | Source |
 |-----|--------|--------|
 | spprclib | `.sppcc` | [cptp](https://github.com/spoorendonk/cptp) — SPPRC instances |
-| roberti | `.vrp` | [cptp](https://github.com/spoorendonk/cptp) — Roberti VRPTW pricing instances |
+| roberti | `.vrp` | [cptp](https://github.com/spoorendonk/cptp) — Roberti CVRP pricing instances (capacity only) |
 | rcspp | `.graph` | [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset) — Solomon RCSPP instances |
 
 ## Quick start

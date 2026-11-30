@@ -47,7 +47,8 @@ field and may pack differently from its `R1VertexCut` twin.
 The README's benchmark tables come solely from `benchmarks/compute_means.py`,
 which reads the source CSVs (`bgspprc.csv`, `pathwyse.csv`,
 `pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
-`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`) and joins them in memory; there are no
+`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, which a rerun writes and the
+repository does not hold) and joins them in memory; there are no
 committed `comparison_*.csv` files. It uses shift = 1 s and TL → 120 s for
 every table; `--rows` dumps the per-row joins (the former comparison CSVs) for
 spot-checking. Don't reintroduce a materialized join CSV: it goes stale against

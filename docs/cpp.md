@@ -26,9 +26,6 @@ engine behind `Solver` (`BucketGraph`, `bucket_graph.h`) is not listed here.
 ```{doxygenenum} bgspprc::Stage
 ```
 
-```{doxygenenum} bgspprc::Status
-```
-
 ```{doxygenenum} bgspprc::Direction
 ```
 

@@ -23,20 +23,33 @@ public:
     using WalkCost = BucketGraph<Pack, Exec>::WalkCost;
 
     struct Options {
-        // A step <= 0 is derived from xi (BG2021 §6.3); see BucketGraph::Options.
+        /// Bucket widths of the one or two main resources; a step <= 0 is
+        /// derived from xi (BG2021 §6.3).
         std::array<double, 2> bucket_steps = {0.0, 0.0};
-        double xi = 25.0;  // BG2021 §6.3: initial maximum number of buckets per vertex
+        /// BG2021 §6.3: initial maximum number of buckets per vertex.
+        double xi = 25.0;
+        /// Label forward and backward and join, rather than forward only.
         bool bidirectional = true;
+        /// Use the forward labels as the backward ones; needs source == sink.
         bool symmetric = false;
-        bool no_jump_arcs = false;   // disable jump arcs (for ablation studies)
-        bool parallel_bidir = true;  // concurrent fw/bw labeling (requires parallel executor)
-        int max_paths = 0;           // 0 = unlimited
+        /// Disable jump arcs (for ablation studies).
+        bool no_jump_arcs = false;
+        /// Concurrent forward and backward labeling (requires a parallel executor).
+        bool parallel_bidir = true;
+        /// Most paths a solve returns; 0 = unlimited.
+        int max_paths = 0;
+        /// Only paths of reduced cost below theta are returned.
         double theta = -1e-6;
+        /// Cap on the total labels of an enumeration (enumeration_complete()).
         int max_enum_labels = 5000000;
-        int max_scc_labels = 500000;  // see BucketGraph::Options
+        /// Labels one SCC may hold outside enumeration. A solve that reaches it
+        /// stops extending there and is no longer exact (exact_complete()).
+        int max_scc_labels = 500000;
     };
 
-    /// Standalone: the bucket graph builds and owns the CSR adjacency.
+    /// Standalone: the bucket graph builds and owns the CSR adjacency. The
+    /// solver keeps a reference to `problem`, which must outlive it like the
+    /// arrays it views: never pass a temporary.
     Solver(const ProblemView& problem, Pack resources, Options opts = {}, Exec executor = {})
         : pv_(problem),
           pack_(std::move(resources)),
@@ -44,7 +57,8 @@ public:
           bg_(pv_, pack_, graph_options(opts_), std::move(executor)) {}
 
     /// Borrows `adjacency`, the CSR adjacency of `problem`'s arcs, and builds
-    /// none (#133): it must outlive the solver, unchanged. Throws
+    /// none (#133): it must outlive the solver, unchanged, and so must
+    /// `problem` itself, to which the solver keeps a reference. Throws
     /// std::invalid_argument when its vertex or arc count differs from the view's.
     Solver(const ProblemView& problem, AdjacencyView adjacency, Pack resources, Options opts = {},
            Exec executor = {})
@@ -75,9 +89,13 @@ public:
         invalidate_proof();
     }
 
-    /// Solve SPPRC — returns paths with negative reduced cost.
-    /// Uses multi-stage progression: Heuristic1 → Heuristic2 → Exact.
-    /// In Exact stage, accumulates dominance stats for BG2021 §6.3 A+
+    /// Solve SPPRC — returns paths of reduced cost below Options::theta.
+    /// Runs one stage, current_stage(), and may advance it for the next call:
+    /// a new solver starts at Heuristic1, moves to Heuristic2 after a solve
+    /// without paths or the 4th one, and then to Exact after a solve without
+    /// paths or the 11th one. It never moves to Enumerate by itself. An empty
+    /// result of a heuristic stage proves nothing: set_stage(Stage::Exact),
+    /// and see exact_complete(). In Exact stage, accumulates dominance stats for BG2021 §6.3 A+
     /// ξ-doubling: on CG convergence (empty exact pricing), checks if finer
     /// buckets would help and retries if so. A finer grid past INT_MAX
     /// buckets is refused (BucketGraph::build(), #161): then there is no
