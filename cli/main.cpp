@@ -742,12 +742,13 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
     }
     print_result(r, opts);
     if (r.label_cap_hit) {
-        // On stderr, so the stdout formats stay as they are, and without
-        // "cost=": the benchmark scripts read both streams merged and take the
-        // first line holding it as the result.
+        // On stderr, so the stdout formats stay as they are. The flush puts it
+        // after its result where the streams are merged, never inside a line:
+        // the benchmark scripts take the first line with "cost=" as the result.
+        std::fflush(stdout);
         std::println(stderr,
-                     "{}: warning: the label cap cut the solve, so the result is not exact "
-                     "(--max-scc-labels raises the cap)",
+                     "{}: warning: the label cap cut the solve: the result is not exact "
+                     "(--max-scc-labels sets the cap)",
                      path);
     }
     return true;

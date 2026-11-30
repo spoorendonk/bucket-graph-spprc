@@ -471,8 +471,8 @@ the wall clock of building and solving; `--timing`'s `sum` adds the phases, so w
 labeling it counts the concurrent forward and backward times twice.
 
 A solve that stops an SCC at the label cap (`--max-scc-labels`, `Options::max_scc_labels` in the
-library) is not exact, and the CLI then prints a warning naming the instance file on stderr; stdout
-and the exit status are those of an uncapped solve. Its cost can be too high, or no path found where
+library) is not exact, and the CLI then prints a warning naming the instance file on stderr; the
+stdout format and the exit status stay the same. Its cost can be too high, or no path found where
 one exists; see "What an empty result proves" above.
 
 **Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a

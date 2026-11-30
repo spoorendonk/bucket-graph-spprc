@@ -206,7 +206,7 @@ expect_no_cap_warning() {
 # bucket per vertex puts the customers of these in one SCC, so a cap of 1 cuts.
 for file in tiny.sppcc tiny.vrp cap/cyclic.graph cap/cyclic.sppg; do
   for ng in 0 2; do
-    for mode in --mono --no-parallel-bidir --parallel; do
+    for mode in --mono --no-parallel-bidir --parallel --no-parallel; do
       run_test "capped $file --ng $ng $mode → warning, exit 0" \
         expect_cap_warning "$FIXTURES/$file" --ng "$ng" "$mode"
       run_test "uncapped $file --ng $ng $mode → no warning" \
@@ -231,8 +231,19 @@ check_capped_csv() {
 }
 run_test "capped --csv → warning on stderr, same columns" check_capped_csv
 
+# Merged, each warning follows its own result and cuts no row.
+check_merged_order() {
+  local f="$FIXTURES/cap/cyclic.sppg"
+  "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 --csv "$f" "$f" >"$TMP/out" 2>&1 || return 1
+  awk -F, '/warning: the label cap/ { if (!row) exit 1; row = 0; n++; next }
+    /^cyclic,sppg,/ { if (row || NF != 19) exit 1; row = 1 }
+    END { if (n != 2 || row) exit 1 }' "$TMP/out"
+}
+run_test "capped, streams merged → each warning after its row" check_merged_order
+
+# The grid on which a cap of 1 cuts (above), so this depends on the cap's value.
 run_test "--max-scc-labels large enough → no warning" \
-  expect_no_cap_warning --max-scc-labels 1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg"
+  expect_no_cap_warning --max-scc-labels 1000 --steps 1000,1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg"
 
 for bad in 0 -1 x 1.5 99999999999; do
   run_test "--max-scc-labels $bad → exit 1" \
