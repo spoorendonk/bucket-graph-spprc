@@ -423,13 +423,13 @@ Options:
   --mono          Use mono solver (default: bidir)
   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
   --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
-                  from file for graph, see below; 0 disables)
+                  from file for graph, or 8 without one, see below; 0 disables)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes (default: per-type, see below)
   --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3);
                   not with --steps or --auto-steps
-  --auto-steps    Use per-vertex auto-computed steps (no effect on graph)
+  --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold θ (default: -1e-6 for CG)
@@ -450,16 +450,17 @@ There is no `--help`; run it without a path to print the usage (exit 1).
 
 **Steps.** Without `--steps`, `--xi` and `--auto-steps`: 10,1 for `.sppcc` and `.vrp`, per-vertex
 steps computed from the arcs for `.graph`, and the ξ rule (25 buckets per vertex) for `.sppg`. A
-step given as 0 or less takes the type's default. `--auto-steps` overrides `--steps`, except for
-`.graph`, where it does nothing: there the per-vertex steps are the default, `--steps 0,0` is the
-same as giving none, and any other `--steps` turns them off (a step of 0 or less is then 20 or 50).
+step given as 0 or less takes the type's default: on `.graph` a `--steps` with both at 0 or less
+gives the per-vertex steps, and with one of them above 0 the other is 20 (first) or 50 (second).
+`--auto-steps` overrides `--steps`.
 
 **ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, the depot and the sink excepted.
-With K = 1 it still holds one neighbor, as K = 2. A solve keeps at most 31 entries, v included: a
-larger K is cut to 31 silently, which is a weaker relaxation than the one asked for (`--write-ng`
-still writes all K). For `.graph` the sets are the file's `n` lines, or, without any, those of the
-k cheapest outgoing arcs with the file's k, or none if k is 0; `--ng K` with K other than k builds
-them anew. `--ng-metric` applies only to sets built by `--ng`, not to a file's own.
+With K = 1 it still holds one neighbor, as K = 2. A set has at most 31 entries, v included: a
+larger K is cut to 31 silently, which is a weaker relaxation than the one asked for, and
+`--write-ng` writes the sets so cut, under the K asked for. For `.graph` the sets are the file's
+`n` lines, or, without any, those of the k cheapest outgoing arcs with the file's k, or 8 if k is 0;
+`--ng K` with K other than k builds them anew. `--ng-metric` applies only to sets built by `--ng`,
+not to a file's own.
 
 **Output.** Results go to stdout; the banner, warnings and errors go to stderr. `cost` is the
 reduced cost of the best path found and `paths` the number returned, at most `--max-paths`. Only
@@ -477,21 +478,19 @@ one exists; see "What an empty result proves" above.
 
 **Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a
 file that cannot be opened or solved, an output directory that does not exist, or a malformed
-instance. Detected are a bad `DIMENSION` or `CAPACITY` line of an `.sppcc` or `.vrp`, a bad `p`,
-`v` or `e` line of a `.graph`, and any error in an `.sppg`. **Other malformed `.sppcc`, `.vrp` and
-`.graph` data is not checked: it may be skipped silently, solved wrongly with status 0, or crash
-the run with another status**
-([#176](https://github.com/spoorendonk/bucket-graph-spprc/issues/176)). After a failure the other
-files are still solved, except that a detected error in an `.sppcc`, `.vrp` or `.graph` file ends
-the run, as does `--ng-metric distance` on a `.graph` whose sets must be built. Otherwise the
-status is 0, also when a directory holds no instance files. An unknown `--stage` only warns and
-uses `exact`; a malformed `--steps` only warns and uses the defaults.
+instance: a field that is missing, extra or not a (finite) number, an id out of range or given
+twice, a section that is missing or incomplete, or records that are not as many as the file says.
+A file's failure is reported on stderr with its path, and the other files are still solved.
+Otherwise the status is 0, also when a directory holds no instance files. An unknown `--stage` only
+warns and uses `exact`; a malformed `--steps` only warns and uses the defaults.
 
 ### Instance formats
 
 Every format but `.sppg` has one resource-0 capacity window of [0, Q] per vertex. For `.sppcc` and
 `.vrp` an arc consumes the demand of its head, and an arc into the sink none; file id i is solver
-vertex i-1, and the depot's copy, the sink, is the last vertex.
+vertex i-1, and the depot's copy, the sink, is the last vertex. Both need every keyword and section
+named below, with one value per node and per id, one capacity and one depot; other keywords, and the
+data under them, are skipped, and so is all after `EOF`.
 
 - **`.sppcc`**: TSPLIB-like. `NAME`, `DIMENSION`, `CAPACITY`, then `EDGE_WEIGHT_SECTION` (a full
   matrix), `NODE_WEIGHT_SECTION` (one weight per node) and `DEMAND_SECTION` (`id demand`, ids
@@ -504,8 +503,9 @@ vertex i-1, and the depot's copy, the sink, is the last vertex.
   time windows are not read.
 - **`.graph`**: DIMACS-like, with `c` comment lines. `p name n m k` (k the ng size); `v id a b d Q`
   a vertex's time window, demand and capacity; `e id from to cost time` an arc, whose demand is
-  `d` of its head (so `v` lines come first); `n v w ...` v's ng set. Ids from 0; vertex 0 is the
-  source and n-1 the sink. Resources: capacity and time.
+  `d` of its head; `n v w ...` v's ng set. The `p` line comes first, with one `v` line per vertex
+  and m `e` lines after it. Ids from 0; vertex 0 is the source and n-1 the sink. Resources: capacity
+  and time.
 - **`.sppg`**: the spp-graph format (its `docs/instance-format.md`); the grammar is in
   [`cli/sppg_io.h`](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/cli/sppg_io.h).
   Main windows must be finite, resources past the first two main ones are enforced as ordinary

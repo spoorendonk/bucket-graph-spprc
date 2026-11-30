@@ -39,6 +39,10 @@ namespace bgspprc {
 /// j's self bit set). Since fw doesn't have j's self bit, j isn't
 /// double-counted.
 
+/// The most entries of an ng set the state has bits for, beside the self bit.
+/// NgPathData ignores the entries after them.
+inline constexpr int kMaxNgNeighbors = 31;
+
 /// Derived ng-path data: local bit maps and per-arc transforms. Owns its
 /// arrays; borrowed by `NgPathView`.
 struct NgPathData {
@@ -87,7 +91,7 @@ struct NgPathData {
         for (int v = 0; v < n_vertices; ++v) {
             int8_t pos = 0;
             for (int w : neighbors_[v]) {
-                if (w >= 0 && w < n_vertices && pos < 31) {
+                if (w >= 0 && w < n_vertices && pos < kMaxNgNeighbors) {
                     bit_map[static_cast<size_t>(v) * n_vertices + w] = pos++;
                 }
             }

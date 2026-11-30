@@ -324,10 +324,12 @@ template <Executor Exec>
 static Result run_graph(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_rcspp_graph(path);
 
-    // Default steps used as fallback; auto-compute overrides when no --steps
+    // Per-vertex steps are the default: with no step given (a step of 0 or less
+    // is none), or asked for over the ones given. One step given alone leaves
+    // the other at 20 or 50.
     double s1 = opts.step1 > 0 ? opts.step1 : 20.0;
     double s2 = opts.step2 > 0 ? opts.step2 : 50.0;
-    bool use_auto = (opts.step1 == 0 && opts.step2 == 0 && opts.xi == 0);
+    bool use_auto = opts.auto_steps || (opts.step1 <= 0 && opts.step2 <= 0 && opts.xi == 0);
 
     Result r;
     r.name = inst.name.empty() ? fs::path(path).stem().string() : inst.name;
@@ -363,16 +365,10 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
             collect_stats(solver, r);
         }
     } else {
-        // Use ng-path resource
-        int ng_k = 8;
-        if (opts.ng > 0) {
-            ng_k = opts.ng;
-        } else if (inst.ng_size > 0) {
-            ng_k = inst.ng_size;
-        }
-        if (inst.ng_neighbors.empty() || (opts.ng > 0 && opts.ng != inst.ng_size)) {
+        // Use ng-path resource: the loader's sets, unless --ng asks for another size
+        if (opts.ng > 0 && opts.ng != inst.ng_size) {
             bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost for graph
-            io::compute_ng_neighbors(inst, ng_k, use_dist);
+            io::compute_ng_neighbors(inst, opts.ng, use_dist);
         }
 
         auto pv = inst.problem_view();
@@ -710,36 +706,34 @@ static void print_result(const Result& r, const Options& opts) {
 /// Solve (or convert) one file. Returns false when it failed.
 template <Executor Exec>
 static bool run_file(const std::string& path, const Options& opts, Exec executor) {
-    // The .sppcc/.vrp/.graph loaders only assert that the file opened.
     if (!std::ifstream(path).is_open()) {
         std::println(stderr, "{}: cannot open", path);
         return false;
     }
-    if (!opts.write_sppg_dir.empty()) {
-        auto error = convert_to_sppg(path, opts.write_sppg_dir);
-        if (!error.empty()) {
-            std::println(stderr, "{}: {}", path, error);
-            return false;
-        }
-        return true;
-    }
-    if (!opts.write_ng_dir.empty()) {
-        auto error = write_ng_sets(path, opts);
-        if (!error.empty()) {
-            std::println(stderr, "{}: {}", path, error);
-            return false;
-        }
-        return true;
-    }
+    const bool convert = !opts.write_sppg_dir.empty() || !opts.write_ng_dir.empty();
     Result r;
+    // What a loader or the solver throws is this file's error, and the other
+    // files are still solved: malformed data, a view the solver refuses (#119),
+    // an instance too large to allocate. Not what stdout throws.
     try {
-        r = run_instance(path, opts, executor);
-    } catch (const std::invalid_argument& e) {  // a view the solver refuses (#119)
+        if (!opts.write_sppg_dir.empty()) {
+            r.error = convert_to_sppg(path, opts.write_sppg_dir);
+        } else if (!opts.write_ng_dir.empty()) {
+            r.error = write_ng_sets(path, opts);
+        } else {
+            r = run_instance(path, opts, executor);
+        }
+    } catch (const std::system_error&) {
+        throw;
+    } catch (const std::exception& e) {
         r.error = e.what();
     }
     if (!r.error.empty()) {
         std::println(stderr, "{}: {}", path, r.error);
         return false;
+    }
+    if (convert) {
+        return true;
     }
     print_result(r, opts);
     if (r.label_cap_hit) {
@@ -915,15 +909,14 @@ static int run_main(int argc, char** argv) {
                      "  --mono          Use mono solver (default: bidir)\n"
                      "  --stage STAGE   heuristic1|heuristic2|exact (default: exact)\n"
                      "  --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;\n"
-                     "                  from file for graph; 0 disables)\n"
+                     "                  from file for graph, or 8 without one; 0 disables)\n"
                      "  --ng-metric M   distance|cost — ng neighbor metric\n"
                      "                  (default: cost — parity with Pathwyse buildNG)\n"
                      "  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp,\n"
                      "                  per-vertex steps for graph, the xi rule for sppg)\n"
                      "  --xi X          Derive steps from xi = X buckets per vertex (BG2021)\n"
                      "                  not with --steps or --auto-steps\n"
-                     "  --auto-steps    Use per-vertex auto-computed steps (overrides --steps;\n"
-                     "                  no effect on graph)\n"
+                     "  --auto-steps    Use per-vertex auto-computed steps (overrides --steps)\n"
                      "  --no-jump-arcs  Disable jump arcs (for ablation studies)\n"
                      "  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)\n"
                      "  --theta T       Pricing threshold θ (default: -1e-6)\n"
