@@ -31,6 +31,7 @@ benchmarks/
 ├── compute_means.py       README tables — joins the source CSVs in-memory (--rows for per-row)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
+├── solver_output.sh       sourced by the scripts that run the solver: spots a capped solve
 ├── check_optimal.sh       verify results against reference optima
 └── check_consistency.py   verify all 6 modes (bidir × SIMD) agree on cost
 ```
@@ -116,7 +117,8 @@ axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled); the default mode is
 ./benchmarks/check_consistency.py
 # Groups rows by (instance, set, ng) and asserts that every mode in the
 # 6-mode cross-product (bidir axis × SIMD axis) that solved the group reports
-# the same cost. A mismatch indicates a correctness bug in one of the modes.
+# the same cost; only rows with status OK count as solved. A mismatch
+# indicates a correctness bug in one of the modes.
 # Exit code 0 = all consistent, 1 = mismatch found.
 ```
 
@@ -256,9 +258,10 @@ followed by a one-liner that reproduces it. Columns:
 - **`mean (s)`** — arithmetic mean of times.
 - **`solved`** — count of instances that finished within the 120 s
   timeout (timeouts substitute as 120 s in both `sgm` and `mean`). A failed
-  run (`status` `ERROR(rc)` or `UNPARSED`) is not a timeout: its instance is
-  left out of the table and named on stderr (in the mode ablation, out of
-  every mode of its set and ng).
+  run (`status` `ERROR(rc)` or `UNPARSED`) is not a timeout, and a solve the
+  label cap cut (`CAPPED`) is not exact: the instance is left out of the table
+  and named on stderr (in the mode ablation, out of every mode of its set and
+  ng).
 
 ### Pathwyse comparison (sppcc + vrp)
 
@@ -388,7 +391,7 @@ table including spprclib + roberti).
 | `paths` | Number of optimal paths found |
 | `time_s` | Wall-clock time in seconds |
 | `timestamp` | UTC timestamp of the run |
-| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find) or `UNPARSED` (a clean exit without a result line). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then |
+| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then |
 
 ### `pathwyse.csv`
 

@@ -16,6 +16,8 @@ DEFAULT_TIMEOUT=120
 # own binaries, calls it itself), so --help works without a timeout.
 # shellcheck source=../timeout_cmd.sh
 source "$REPODIR/benchmarks/timeout_cmd.sh"
+# shellcheck source=../solver_output.sh
+source "$REPODIR/benchmarks/solver_output.sh"
 
 # ── Collect instance files from paths ──
 # Usage: collect_files PATH...
@@ -48,7 +50,8 @@ default_instance_paths() {
 
 # ── Run solver and capture output ──
 # Usage: run_solver TIMEOUT EXTRA_FLAGS... -- FILE
-# Sets: OUT (stdout+stderr), STATUS (OK|TIMEOUT|ERROR(N))
+# Sets: OUT (stdout+stderr), STATUS (OK|TIMEOUT|ERROR(N)|CAPPED); CAPPED is a
+# solve the label cap cut, whose cost and time parse_cost_time leaves empty.
 # Always passes --stats --timing for richer metrics.
 # shellcheck disable=SC2034
 run_solver() {
@@ -63,7 +66,7 @@ run_solver() {
   OUT=""
   STATUS="OK"
   if OUT=$("$TIMEOUT_CMD" "${timeout_s}s" "$SOLVE" "${args[@]}" "$file" 2>&1); then
-    :
+    if label_cap_hit "$OUT"; then STATUS="CAPPED"; fi
   else
     local rc=$?
     if [[ $rc -eq 124 ]]; then

@@ -316,11 +316,9 @@ class TestJoinPathwyse11:
         assert len(out.splitlines()) == 2  # header only: both instances failed
         err = capsys.readouterr().err
         assert (
-            "excluded (failed run): P ng8 seq: bgspprc OK, PWDefault ERROR(134), PWBucket OK" in err
+            "excluded (no result): P ng8 seq: bgspprc OK, PWDefault ERROR(134), PWBucket OK" in err
         )
-        assert (
-            "excluded (failed run): Q ng8 seq: bgspprc OK, PWDefault OK, PWBucket UNPARSED" in err
-        )
+        assert "excluded (no result): Q ng8 seq: bgspprc OK, PWDefault OK, PWBucket UNPARSED" in err
 
     def test_failed_bgspprc_run_is_excluded_not_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -349,7 +347,7 @@ class TestJoinPathwyse11:
         cells = [c.strip() for c in out.splitlines()[2].split("|")]
         assert cells[4] == "bgspprc" and cells[6] == "1/2"  # P solved, R timed out
         err = capsys.readouterr().err
-        assert "excluded (failed run): Q ng8 seq: bgspprc ERROR(134)" in err
+        assert "excluded (no result): Q ng8 seq: bgspprc ERROR(134)" in err
         assert " P ng8" not in err and " R ng8" not in err
 
     def test_bgspprc_row_without_ng_does_not_break_the_join(self, tmp_path: Path) -> None:
@@ -422,8 +420,8 @@ class TestFailedBgspprcRunsExcluded:
         assert _solved(out, "spprclib", "8", "bgspprc") == "1/2"
         assert _solved(out, "spprclib", "8", "pathwyse") == "2/2"
         err = capsys.readouterr().err
-        assert "excluded (failed run): C ng8: bgspprc ERROR(134)" in err
-        assert "excluded (failed run): D ng8: bgspprc UNPARSED" in err
+        assert "excluded (no result): C ng8: bgspprc ERROR(134)" in err
+        assert "excluded (no result): D ng8: bgspprc UNPARSED" in err
         assert "B ng8" not in err
         # --rows keeps the failed rows, with their status
         statuses = {r["instance"]: r["bgspprc_status"] for r in join_pathwyse(bg, pw)}
@@ -435,7 +433,7 @@ class TestFailedBgspprcRunsExcluded:
         out = rcspp_table(bg, paper)
         assert _solved(out, "8", "bgspprc") == "1/2"
         assert _solved(out, "8", "paper") == "2/2"
-        assert "excluded (failed run): C ng8: bgspprc ERROR(6)" in capsys.readouterr().err
+        assert "excluded (no result): C ng8: bgspprc ERROR(6)" in capsys.readouterr().err
         rows = {r["instance"]: r for r in join_rcspp(bg, paper)}
         assert rows["C"]["bgspprc_s"] == "TL" and rows["C"]["bgspprc_status"] == "ERROR(6)"
 
@@ -446,12 +444,10 @@ class TestFailedBgspprcRunsExcluded:
         assert _solved(out, "rcspp", "8", "para_bidir_vec") == "1/2"
         err = capsys.readouterr().err
         assert (
-            "excluded (failed run): C spprclib ng8 para_bidir_vec (all modes): bgspprc ERROR(134)"
+            "excluded (no result): C spprclib ng8 para_bidir_vec (all modes): bgspprc ERROR(134)"
             in err
         )
-        assert (
-            "excluded (failed run): C ng8 ng8 para_bidir_vec (all modes): bgspprc ERROR(6)" in err
-        )
+        assert "excluded (no result): C ng8 ng8 para_bidir_vec (all modes): bgspprc ERROR(6)" in err
 
     def test_modes_table_drops_a_failed_instance_from_every_mode(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -473,7 +469,29 @@ class TestFailedBgspprcRunsExcluded:
         assert _solved(out, "spprclib", "8", "mono_vec") == "1/1"
         assert _solved(out, "spprclib", "16", "mono_vec") == "1/1"
         err = capsys.readouterr().err
-        assert "excluded (failed run): D spprclib ng8 mono_base (all modes)" in err
+        assert "excluded (no result): D spprclib ng8 mono_base (all modes)" in err
+
+    def test_capped_solve_is_excluded_not_exact(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Left out with or without the cost and time run_benchmarks.sh blanks.
+        rows = [
+            "A,spprclib,8,para_bidir_vec,-1,1,0.500,t,OK",
+            "B,spprclib,8,para_bidir_vec,,,,t,CAPPED",
+            "C,spprclib,8,para_bidir_vec,-1,1,0.500,t,CAPPED",
+        ]
+        bg = _write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, rows)
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW_HEADER,
+            [f"{i},spprclib,8,-1,1.000,1000000,t" for i in "ABC"],
+        )
+        assert _solved(modes_table(bg), "spprclib", "8", "para_bidir_vec") == "1/1"
+        assert _solved(pathwyse_table(bg, pw), "spprclib", "8", "bgspprc") == "1/1"
+        err = capsys.readouterr().err
+        for i in "BC":
+            assert f"excluded (no result): {i} ng8: bgspprc CAPPED" in err
 
     def test_legacy_csv_reads_every_blank_row_as_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

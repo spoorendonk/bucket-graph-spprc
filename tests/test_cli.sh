@@ -252,6 +252,19 @@ check_capped_csv() {
 }
 run_test "capped --csv → warning on stderr, same columns" check_capped_csv
 
+# The benchmark scripts tell a capped solve by the warning (#177): their
+# matcher must know the CLI's text, in the merged output they read.
+# shellcheck source=../benchmarks/solver_output.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../benchmarks/solver_output.sh"
+check_benchmark_matcher() {
+  local f="$FIXTURES/cap/cyclic.sppg" out
+  out=$("$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 "$f" 2>&1) || return 1
+  label_cap_hit "$out" || return 1
+  out=$("$SOLVER" --steps 1000,1000 --theta 1e9 "$f" 2>&1) || return 1
+  ! label_cap_hit "$out"
+}
+run_test "benchmark scripts' matcher knows a capped solve" check_benchmark_matcher
+
 # Merged, each warning follows its own result and cuts no row.
 check_merged_order() {
   local f="$FIXTURES/cap/cyclic.sppg"

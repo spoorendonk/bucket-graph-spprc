@@ -5,6 +5,9 @@ For each (instance, set, ng) group, verify that every solver mode that
 produced a cost agrees within tolerance across all six modes (bidir axis
 × SIMD axis). A mismatch means one of the modes is returning an
 infeasible or wrong optimum — a correctness bug, not a performance issue.
+Only an exact solve counts: a row whose status is not OK (a timeout, a
+failed run, or CAPPED, a solve the label cap cut) is unsolved. A CSV from
+before the status column counts each row with a cost.
 
 Usage:
   ./benchmarks/check_consistency.py [--csv FILE] [--eps EPS]
@@ -43,7 +46,8 @@ def main() -> int:
     groups: dict[tuple[str, str, str], dict[str, str]] = defaultdict(dict)
     with args.csv.open() as f:
         for r in csv.DictReader(f):
-            groups[(r["instance"], r["set"], r["ng"])][r["mode"]] = r["cost"]
+            exact = (r.get("status") or "OK") == "OK"
+            groups[(r["instance"], r["set"], r["ng"])][r["mode"]] = r["cost"] if exact else ""
 
     full_ok = full_bad = partial_ok = partial_bad = unsolved = 0
     mismatches: list[tuple[tuple[str, str, str], dict[str, float]]] = []
@@ -69,8 +73,8 @@ def main() -> int:
     total = len(groups)
     print(f"groups: {total}")
     print(f"  all-modes-agree:     {full_ok}")
-    print(f"  partial-agree:       {partial_ok}  (some modes timed out, rest agree)")
-    print(f"  all-modes-timeout:   {unsolved}")
+    print(f"  partial-agree:       {partial_ok}  (some modes unsolved, rest agree)")
+    print(f"  all-modes-unsolved:  {unsolved}")
     print(f"  MISMATCH (full):     {full_bad}")
     print(f"  MISMATCH (partial):  {partial_bad}")
 

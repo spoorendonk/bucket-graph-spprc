@@ -17,6 +17,8 @@
 #
 # Output:
 #   Table with columns: Instance, Mono Cost, Mono ms, Bidir Cost, Bidir ms.
+#   A run without an exact result shows TIMEOUT, ERR(rc) or CAPPED (the label
+#   cap cut the solve) for its cost.
 set -euo pipefail
 
 usage() {
@@ -48,6 +50,8 @@ fi
 # shellcheck source=timeout_cmd.sh
 source "$SCRIPTDIR/timeout_cmd.sh"
 resolve_timeout_cmd
+# shellcheck source=solver_output.sh
+source "$SCRIPTDIR/solver_output.sh"
 
 # ── Collect instance files ──
 collect_files() {
@@ -76,6 +80,7 @@ fi
 parse_result() {
   local output="$1" status="$2"
   local cost="-" time_ms="-"
+  if [[ "$status" == "OK" ]] && label_cap_hit "$output"; then status="CAPPED"; fi
   if [[ "$status" == "OK" && -n "$output" ]]; then
     # The output holds stderr too, so the version banner comes first: take
     # the result line by its cost= field, not by position.

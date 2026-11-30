@@ -39,9 +39,10 @@
 # Output:
 #   benchmarks/bgspprc.csv — CSV with columns:
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status
-#   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc) or UNPARSED
-#   (it exited cleanly without a result line); cost, paths and time_s are
-#   empty unless it is OK. Existing rows for the same (instance, set, ng,
+#   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
+#   (it exited cleanly without a result line) or CAPPED (the label cap cut the
+#   solve, so its result is not exact); cost, paths and time_s are empty
+#   unless it is OK. Existing rows for the same (instance, set, ng,
 #   mode) are replaced; other rows preserved. A CSV from before the status
 #   column gets it on the next run: OK where a row has a cost and a time,
 #   else TIMEOUT.
@@ -117,6 +118,8 @@ fi
 # shellcheck source=timeout_cmd.sh
 source "$SCRIPTDIR/timeout_cmd.sh"
 resolve_timeout_cmd
+# shellcheck source=solver_output.sh
+source "$SCRIPTDIR/solver_output.sh"
 
 # Default paths
 if [[ ${#PATHS[@]} -eq 0 ]]; then
@@ -255,6 +258,12 @@ for file in "${FILES[@]}"; do
   # result, never a timeout.
   if [[ "$status" == "OK" && ( -z "$cost" || -z "$time_ms" ) ]]; then
     status="UNPARSED"
+    cost="" paths="" time_ms=""
+  fi
+  # Nor is a solve the label cap cut a result: its cost can be too high, and
+  # its time is not that of an exact solve.
+  if [[ "$status" == "OK" ]] && label_cap_hit "$output"; then
+    status="CAPPED"
     cost="" paths="" time_ms=""
   fi
 

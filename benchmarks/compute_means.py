@@ -22,9 +22,10 @@ Each row reports `sgm (s)` (shifted geometric mean, `exp(mean(log(t + s))) − s
 with `s` = 1 s), `mean (s)` (arithmetic mean), and `solved` (count of instances
 completed within the 120 s timeout). Timeouts substitute as 120 s in both means
 (never dropped). A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
-PathWyse 1.1.0) is no result: its row is left out of the table and named on
-stderr. Each table is printed as github-flavored markdown so the output
-can be pasted directly into `benchmarks/README.md`.
+PathWyse 1.1.0) and a bgspprc solve its label cap cut (`CAPPED`) are no
+result: the row is left out of the table and named on stderr. Each table is
+printed as github-flavored markdown so the output can be pasted directly into
+`benchmarks/README.md`.
 
 Usage:
     python3 benchmarks/compute_means.py [pathwyse|pathwyse11|rcspp|modes|all] [--rows]
@@ -77,7 +78,8 @@ TIMEOUT = 120.0
 # Row statuses that are results: a solve, or a timeout (scored as unsolved at
 # the time limit). ERROR(rc) and UNPARSED rows are failed runs, not timeouts:
 # scoring one as a timeout would inflate that solver's times, so the tables
-# leave its row out, loudly (`drop_failed`).
+# leave its row out, loudly (`drop_failed`). So they do a CAPPED row: the
+# label cap cut that solve, so it is neither exact nor out of time.
 RESULT_STATUSES = {"OK", "TIMEOUT"}
 
 
@@ -91,9 +93,10 @@ def bg_status(r: Row) -> str:
 def drop_failed(
     rows: list[Row], solvers: tuple[str, ...], where: Callable[[Row], str]
 ) -> list[Row]:
-    """The rows on which no solver's run failed, by its `<solver>_status`
-    ('' is a CSV without the column, read as a result). Each row left out is
-    named on stderr by `where(row)`, with every solver's status."""
+    """The rows on which every solver's run has a result (`RESULT_STATUSES`), by
+    its `<solver>_status` ('' is a CSV without the column, read as a result).
+    Each row left out is named on stderr by `where(row)`, with every solver's
+    status."""
     kept = []
     for r in rows:
         statuses = [(s, r[f"{s}_status"]) for s in solvers]
@@ -101,7 +104,7 @@ def drop_failed(
             kept.append(r)
             continue
         listed = ", ".join(f"{s} {st}" for s, st in statuses)
-        print(f"excluded (failed run): {where(r)}: {listed}", file=sys.stderr)
+        print(f"excluded (no result): {where(r)}: {listed}", file=sys.stderr)
     return kept
 
 
