@@ -18,8 +18,8 @@ enum class Direction : uint8_t { Forward, Backward };
 enum class Symmetry : uint8_t { Asymmetric, Symmetric };
 
 enum class Stage : uint8_t {
-    Heuristic1,  ///< light dominance, fast
-    Heuristic2,  ///< cost + resource dominance, ignore ng/R1C
+    Heuristic1,  ///< one label per bucket, the cheapest
+    Heuristic2,  ///< dominance on cost and main resources only, pack ignored
     Exact,       ///< full exact labeling
     Enumerate    ///< find all paths within gap
 };

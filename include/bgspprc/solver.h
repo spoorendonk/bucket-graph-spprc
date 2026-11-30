@@ -40,7 +40,8 @@ public:
         int max_paths = 0;
         /// Only paths of reduced cost below theta are returned.
         double theta = -1e-6;
-        /// Cap on the total labels of an enumeration (enumeration_complete()).
+        /// Cap on an enumeration's total labels, per direction
+        /// (enumeration_complete()).
         int max_enum_labels = 5000000;
         /// Labels one SCC may hold outside enumeration. A solve that reaches it
         /// stops extending there and is no longer exact (exact_complete()).

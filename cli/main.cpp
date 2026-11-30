@@ -12,19 +12,24 @@
 ///   --mono          Use mono solver (default: bidir)
 ///   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
 ///   --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
-///                   from file or 8 for graph; 0 disables)
+///                   from file for graph; 0 disables)
 ///   --ng-metric M   distance|cost — metric for ng neighborhoods
 ///                   (default: cost everywhere — parity with Pathwyse buildNG)
 ///   --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp, per-vertex
 ///                   steps for graph, the ξ rule for sppg)
 ///   --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3)
-///   --auto-steps    Use per-vertex auto-computed steps
+///                   not with --steps or --auto-steps
+///   --auto-steps    Use per-vertex auto-computed steps (overrides --steps; no
+///                   effect on graph)
 ///   --no-jump-arcs  Disable jump arcs (for ablation studies)
 ///   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
 ///   --theta T       Pricing threshold θ (default: -1e-6 for CG)
 ///   --stats         Print solve statistics after each instance
 ///   --csv           Machine-readable CSV output (all fields)
-///   --timing        Print phase timing breakdown
+///   --timing        Print phase timing breakdown (ignored with --csv)
+///   --parallel      Use parallel executor (default: on)
+///   --no-parallel   Use sequential executor
+///   --no-parallel-bidir  Data-parallel only, sequential fw/bw labeling
 ///   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
 ///   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
 ///                     DIR/<stem>.ng<K>.csv (PathWyse's ng/set_path form)
@@ -875,19 +880,21 @@ static int run_main(int argc, char** argv) {
                      "  --mono          Use mono solver (default: bidir)\n"
                      "  --stage STAGE   heuristic1|heuristic2|exact (default: exact)\n"
                      "  --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;\n"
-                     "                  from file or 8 for graph; 0 disables)\n"
+                     "                  from file for graph; 0 disables)\n"
                      "  --ng-metric M   distance|cost — ng neighbor metric\n"
                      "                  (default: cost — parity with Pathwyse buildNG)\n"
                      "  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp,\n"
                      "                  per-vertex steps for graph, the xi rule for sppg)\n"
                      "  --xi X          Derive steps from xi = X buckets per vertex (BG2021)\n"
-                     "  --auto-steps    Use per-vertex auto-computed steps\n"
+                     "                  not with --steps or --auto-steps\n"
+                     "  --auto-steps    Use per-vertex auto-computed steps (overrides --steps;\n"
+                     "                  no effect on graph)\n"
                      "  --no-jump-arcs  Disable jump arcs (for ablation studies)\n"
                      "  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)\n"
                      "  --theta T       Pricing threshold θ (default: -1e-6)\n"
                      "  --stats         Print solve statistics after each instance\n"
                      "  --csv           Machine-readable CSV output (all fields)\n"
-                     "  --timing        Print phase timing breakdown\n"
+                     "  --timing        Print phase timing breakdown (ignored with --csv)\n"
                      "  --parallel      Use parallel executor (default: on)\n"
                      "  --no-parallel   Use sequential executor\n"
                      "  --no-parallel-bidir  Data-parallel only, sequential fw/bw labeling\n"

@@ -153,10 +153,14 @@ FetchContent_MakeAvailable(bgspprc)
 target_link_libraries(your_target PRIVATE bgspprc)
 ```
 
-This page describes `main`, which is ahead of v0.2.0: the rank-1 cut API below (denominators past
-2, vertex memory, the per-vertex layout, `fit`) is not in that release, whose own README is at its
-[tag](https://github.com/spoorendonk/bucket-graph-spprc/tree/v0.2.0). To use what is not released
-yet, set `GIT_TAG` to a commit hash, not to `main`, so a build can be repeated.
+This page describes `main`, which is ahead of v0.2.0, so not everything here holds for that
+release: read the README at its
+[tag](https://github.com/spoorendonk/bucket-graph-spprc/tree/v0.2.0) when you pin it. Among what it
+lacks: the rank-1 cut API below (denominators past 2, vertex memory, the per-vertex layout, `fit`,
+`R1CError`) and the refusal of grids too large to index. And its `update_arc_costs()` does not drop
+the last solve as proof, so there call `solve()` after it, before eliminating arcs or fixing
+buckets. To use what is not released yet, set `GIT_TAG` to a commit hash, not to `main`, so a build
+can be repeated.
 
 CMake options, with their default when bgspprc is the top-level project and when it is embedded
 through FetchContent or `add_subdirectory`:
@@ -223,12 +227,26 @@ whatever its cost, raise `theta`. And it is proof only of an exact solve:
 - `exact_complete()` says whether the last solve was exact and hit no label
   cap (`Options::max_scc_labels`). If it is false, a path below `theta` may
   have been missed. `label_cap_hit()` reports the cap alone.
+- The proof covers the arcs and buckets not eliminated or fixed. Those stay
+  out after `update_arc_costs()`, though they were ruled out at the costs of
+  their own call; `reset_elimination()` brings them back.
+- After a rebuild of the grid the next solve prices at the base costs, not the
+  reduced ones, until `update_arc_costs()` is called again
+  ([#175](https://github.com/spoorendonk/bucket-graph-spprc/issues/175)), so
+  call it after `build()` and `adapt_bucket_steps()`. An exact solve that finds
+  nothing may also rebuild by itself (the ξ-doubling) and then solve again at
+  the base costs, returning paths that are cheap only there. `xi()` changing
+  over a `solve()` shows that it did: then call `update_arc_costs()` and solve
+  again before using its paths, eliminating arcs or fixing buckets.
 
 **Cost changes.** The solver copies arc costs into its bucket arcs, so after
-changing costs, even in place in the array it already has, call
+changing reduced costs, even in place in the array it already has, call
 `solver.update_arc_costs(reduced_costs)` before the next `solve()`. It stores
 the pointer, so that array must stay alive too. Also call it after changing a
-resource the solver borrows, such as an `R1CData`'s cuts or duals.
+resource's data, such as an `R1CData`'s cuts or duals or a resource reached
+through `resource<R>()`. Keep the reduced costs in an array of their own:
+`arc_base_cost` gives a path's `original_cost` and is read when the grid is
+built, so rewriting it after `build()` leaves `original_cost` wrong.
 
 The bucket grid takes its one or two main resources (`n_main_resources`, at
 most 2) from the view and never reads the rest. Resources past them are the
@@ -270,7 +288,8 @@ A column-generation core that prices several s-t pricing problems over the same
 graph can build the expensive parts once and lend them to every solver (the
 shared pricer contract, flowty/flowty#58). Each piece is a small non-owning
 handle over something the caller owns, so **the caller keeps the owner alive,
-and unchanged, for as long as any solver borrowing it lives**.
+and unchanged except as said below, for as long as any solver borrowing it
+lives**.
 
 ```cpp
 #include <bgspprc/bgspprc.h>
@@ -292,7 +311,7 @@ Solver<Pack, ThreadPoolExecutor> solver(
 solver.set_stage(Stage::Exact);  // else an empty result proves nothing (see above)
 solver.build();
 
-// Every CG iteration, after changing costs in place or r1c's cuts or duals:
+// Every CG iteration, after changing reduced_costs or r1c's cuts or duals:
 solver.update_arc_costs(reduced_costs);
 auto paths = solver.solve();
 ```
@@ -312,8 +331,9 @@ auto paths = solver.solve();
   binds to a temporary. `NgPathResource` and `R1CResource` are the owning
   forms, for a solver that needs no sharing. Update `R1CData` (`set_cuts`)
   between solves, never while a solver borrowing it is solving, and then call
-  `update_arc_costs()` on each of those solvers, which do not see the change;
-  a view with no cuts borrows an `R1CData` that has none.
+  `update_arc_costs()` on each of those solvers: their next solve uses the new
+  cuts anyway, but until then they would take the last one as proof. A view
+  with no cuts borrows an `R1CData` that has none.
 - **Rank-1 cut denominators.** An `R1Cut`'s multipliers are k/d in (0, 1)
   over one denominator d ∈ [2, 8], so the subset-row family from SR12 to
   SR98 fits, not only the 3/2 cut. Each cut takes ⌈log2 d⌉ state bits (1 for
@@ -401,13 +421,13 @@ Options:
   --mono          Use mono solver (default: bidir)
   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
   --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
-                  from file or 8 for graph; 0 disables)
+                  from file for graph, see below; 0 disables)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes (default: per-type, see below)
   --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3);
                   not with --steps or --auto-steps
-  --auto-steps    Use per-vertex auto-computed steps
+  --auto-steps    Use per-vertex auto-computed steps (no effect on graph)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold θ (default: -1e-6 for CG)
@@ -424,14 +444,18 @@ Options:
 
 There is no `--help`; run it without a path to print the usage (exit 1).
 
-**Steps.** Without `--steps` and `--xi`: 10,1 for `.sppcc` and `.vrp`, per-vertex steps computed
-from the arcs for `.graph`, and the ξ rule (25 buckets per vertex) for `.sppg`. A step given as 0
-or less takes the type's default (20,50 for `.graph`).
+**Steps.** Without `--steps`, `--xi` and `--auto-steps`: 10,1 for `.sppcc` and `.vrp`, per-vertex
+steps computed from the arcs for `.graph`, and the ξ rule (25 buckets per vertex) for `.sppg`. A
+step given as 0 or less takes the type's default. `--auto-steps` overrides `--steps`, except for
+`.graph`, where it does nothing: there the per-vertex steps are the default, `--steps 0,0` is the
+same as giving none, and any other `--steps` turns them off (a step of 0 or less is then 20 or 50).
 
 **ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, never the depot or the sink.
-With K = 1 it still holds one neighbor, as K = 2. At most 31 entries are kept, v included: a
-larger K is cut to 31 silently, which is a weaker relaxation than the one asked for. For `.graph`
-the file's own sets are used unless `--ng K` asks for another size.
+With K = 1 it still holds one neighbor, as K = 2. A solve keeps at most 31 entries, v included: a
+larger K is cut to 31 silently, which is a weaker relaxation than the one asked for (`--write-ng`
+still writes all K). For `.graph` the sets are the file's `n` lines, or, without any, those of the
+k cheapest outgoing arcs with the file's k, or none if k is 0; `--ng K` with K other than k builds
+them anew. `--ng-metric` applies only to sets built by `--ng`, not to a file's own.
 
 **Output.** Results go to stdout; the banner, warnings and errors go to stderr. `cost` is the
 reduced cost of the best path found and `paths` the number returned, at most `--max-paths`. Only
@@ -445,15 +469,23 @@ labeling it counts the concurrent forward and backward times twice.
 A solve that stops an SCC at the label cap (`Options::max_scc_labels`) is not exact, and the CLI
 does not say so; see "What an empty result proves" above.
 
-**Exit status.** 1 on any failure: an unknown or malformed option, no path given, a file that
-cannot be opened, read or solved, or an output directory that does not exist. The other files are
-still solved, except after a malformed instance, which ends the run. Otherwise 0, also when a
-directory holds no instance files. An unknown `--stage` only warns and uses `exact`; a malformed
-`--steps` only warns and uses the defaults.
+**Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a
+file that cannot be opened or solved, an output directory that does not exist, or a malformed
+instance. Detected are a bad `DIMENSION` or `CAPACITY` line of an `.sppcc` or `.vrp`, a bad `p`,
+`v` or `e` line of a `.graph`, and any error in an `.sppg`. **Other malformed `.sppcc`, `.vrp` and
+`.graph` data is not checked: it may be skipped silently, solved wrongly with status 0, or crash
+the run with another status**
+([#176](https://github.com/spoorendonk/bucket-graph-spprc/issues/176)). After a failure the other
+files are still solved, except that a detected error in an `.sppcc`, `.vrp` or `.graph` file ends
+the run, as does `--ng-metric distance` on a `.graph` whose sets must be built. Otherwise the
+status is 0, also when a directory holds no instance files. An unknown `--stage` only warns and
+uses `exact`; a malformed `--steps` only warns and uses the defaults.
 
 ### Instance formats
 
-Every format but `.sppg` has one resource-0 capacity window of [0, Q] per vertex.
+Every format but `.sppg` has one resource-0 capacity window of [0, Q] per vertex. For `.sppcc` and
+`.vrp` an arc consumes the demand of its head, and an arc into the sink none; file id i is solver
+vertex i-1, and the depot's copy, the sink, is the last vertex.
 
 - **`.sppcc`**: TSPLIB-like. `NAME`, `DIMENSION`, `CAPACITY`, then `EDGE_WEIGHT_SECTION` (a full
   matrix), `NODE_WEIGHT_SECTION` (one weight per node) and `DEMAND_SECTION` (`id demand`, ids

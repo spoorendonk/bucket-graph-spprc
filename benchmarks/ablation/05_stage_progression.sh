@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 05_stage_progression.sh — Stage progression ablation.
+# 05_stage_progression.sh — Stage ablation.
 #
-# Compares Heuristic1 -> H2 -> Exact progression vs straight-to-Exact.
-# Uses --stage to control the starting stage.
+# Compares one solve in each stage (Heuristic1, Heuristic2, Exact): the CLI
+# makes a single solve(), so nothing progresses. --stage selects the stage.
 #
 # Usage:
 #   ./benchmarks/ablation/05_stage_progression.sh [--timeout S] [PATH...]

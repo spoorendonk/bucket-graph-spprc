@@ -21,9 +21,8 @@ The site at <https://spoorendonk.dk/bucket-graph-spprc/> is built with Sphinx
 from `docs/`: `docs/index.md` includes the README, and beside it are this page,
 the internals (`docs/internals.md`) and a C++ reference (Doxygen XML of the
 user-facing headers, rendered by Breathe; `CPP_HEADERS` in `docs/conf.py`
-lists them). It also writes
-`llms.txt` and `llms-full.txt`, the latter with the README and those headers
-appended. Build it with `doxygen` on PATH:
+lists them). It also writes `llms.txt` and `llms-full.txt`, the latter with
+the README and those headers appended. Build it with `doxygen` on PATH:
 
 ```bash
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html
