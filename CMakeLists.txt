@@ -297,6 +297,21 @@ if(BGSPPRC_BUILD_TESTS)
                         "tests. Install with: uv venv && uv pip install -r requirements-dev.txt")
     endif()
 
+    # The documentation's bucket graph figure: the program that dumps the graph
+    # it draws, and a test that the committed SVGs are what the script draws
+    # from it (docs_figure, label `docs`). Top level only, as the site is.
+    if(PROJECT_IS_TOP_LEVEL)
+        add_executable(docs_bucket_graph docs/figures/bucket_graph.cpp)
+        target_link_libraries(docs_bucket_graph PRIVATE bgspprc)
+        if(BGSPPRC_PYTHON AND BGSPPRC_HAS_PYTEST EQUAL 0)
+            add_test(NAME docs_figure
+                COMMAND ${BGSPPRC_PYTHON}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/docs/figures/make_bucket_graph.py --check
+                        $<TARGET_FILE:docs_bucket_graph>)
+            set_tests_properties(docs_figure PROPERTIES LABELS docs)
+        endif()
+    endif()
+
     # The documentation site builds warning-free (docs_build, label `docs`):
     # the `docs` workflow's build, `-W` included; `-E` re-reads every page, so
     # a warning in one that did not change is not lost to Sphinx's cache.
@@ -338,7 +353,8 @@ endif()
 if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
-    set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_benchmarks.cpp)
+    set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_benchmarks.cpp
+        docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp)
     endif()

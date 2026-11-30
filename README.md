@@ -9,6 +9,8 @@ Header-only C++ template library implementing the bucket graph labeling algorith
 
 The documentation, with the C++ reference, is at <https://spoorendonk.dk/bucket-graph-spprc/>.
 
+<!-- docs/index.md puts the docs site's bucket graph figure here. -->
+
 ## Key Features
 
 - **Generic Resource concept** — 7-function compile-time interface

@@ -51,5 +51,17 @@ the local gate is the CI. The sidebar and `llms.txt` name the version the site
 was built from, read from `git describe` over the release tags: the tag for a
 tag deploy, or `main (after v0.2.0, abc1234)` for a build from main.
 
-The accent colour is set in `docs/conf.py`; the sidebar logos and the favicon
-in `docs/figures/` are drawn by hand in the same colours.
+The accent colour is set in `docs/conf.py`. The landing page's figure, the
+link-preview card, the sidebar logos and the favicon in `docs/figures/` are
+drawn from the library's own bucket graph: `bucket_graph.cpp` solves a small
+SPPRC and dumps its buckets, bucket arcs and optimal path, and
+`make_bucket_graph.py` checks the dump against the problem data and draws it:
+
+```bash
+cmake --build build --target docs_bucket_graph
+python3 docs/figures/make_bucket_graph.py build/docs_bucket_graph
+```
+
+The card, a PNG, is drawn with cairosvg, which the script runs through `uvx`.
+The ctest test `docs_figure` (label `docs`) fails when the committed SVGs are
+not what the script draws, so run it after a change that moves the bucket graph.

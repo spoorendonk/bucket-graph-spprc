@@ -1,26 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="86" viewBox="0 0 128 86" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="99" viewBox="164.0 170.0 268.0 208.0" role="img">
 <title>bucket-graph-spprc</title>
-<g fill="#6d28d9" fill-opacity="0.14">
-<rect x="8" y="10" width="22" height="18" rx="3"/>
-<rect x="8" y="34" width="22" height="18" rx="3"/>
-<rect x="38" y="10" width="22" height="18" rx="3"/>
-<rect x="38" y="34" width="22" height="18" rx="3"/>
-<rect x="68" y="10" width="22" height="18" rx="3"/>
-<rect x="68" y="58" width="22" height="18" rx="3"/>
-<rect x="98" y="34" width="22" height="18" rx="3"/>
-<rect x="98" y="58" width="22" height="18" rx="3"/>
-</g>
-<g fill="#6d28d9" fill-opacity="0.4">
-<rect x="8" y="58" width="22" height="18" rx="3"/>
-<rect x="38" y="58" width="22" height="18" rx="3"/>
-<rect x="68" y="34" width="22" height="18" rx="3"/>
-<rect x="98" y="10" width="22" height="18" rx="3"/>
-</g>
-<polyline points="19,67 49,67 79,43 109,19" fill="none" stroke="#6d28d9" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<g fill="#6d28d9">
-<circle cx="19" cy="67" r="5"/>
-<circle cx="49" cy="67" r="5"/>
-<circle cx="79" cy="43" r="5"/>
-<circle cx="109" cy="19" r="5"/>
-</g>
+<rect x="170.0" y="336.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="170.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<rect x="170.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<rect x="278.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="278.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<rect x="278.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<rect x="386.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<rect x="386.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="386.0" y="176.0" width="40.0" height="36.0" rx="5" fill="#ede9fe"/>
+<path d="M210.0,354.0 C244.0,354.0 244.0,314.0 278.0,314.0 M318.0,314.0 C352.0,314.0 352.0,234.0 386.0,234.0" fill="none" stroke="#6d28d9" stroke-width="9"/>
 </svg>

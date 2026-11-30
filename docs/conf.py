@@ -14,6 +14,7 @@ import html
 import os
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -120,9 +121,10 @@ html_theme = "furo"
 html_title = f"bucket-graph-spprc {release}"
 html_baseurl = "https://spoorendonk.dk/bucket-graph-spprc/"
 
-# The site's identity: an accent colour, and a sidebar logo and favicon in it
-# (docs/figures/, drawn by hand). The logos are in these colours and the
-# favicon in #8b5cf6, a violet between them; change them there too.
+# The site's identity: an accent colour, and a logo and favicon cut from the
+# landing page's figure. figures/make_bucket_graph.py draws the figure and the
+# logos in these colours, and the favicon in FAVICON_ACCENT, a violet between
+# them; change them there too.
 ACCENT_LIGHT = "#6d28d9"
 ACCENT_DARK = "#a78bfa"
 html_theme_options = {
@@ -137,10 +139,12 @@ html_theme_options = {
     "light_logo": "logo-light.svg",
     "dark_logo": "logo-dark.svg",
 }
-# The logos are named one by one, so that _static gets nothing else of figures/.
+# The logos and the link-preview card are named one by one, so that _static
+# gets nothing else of figures/.
 html_static_path = [
     "figures/logo-light.svg",
     "figures/logo-dark.svg",
+    "figures/bucket-graph-card.png",
 ]
 html_favicon = "figures/favicon.svg"
 
@@ -153,10 +157,20 @@ SUMMARY = (
     "constraints (SPPRC) and vehicle routing variants, with a command-line solver."
 )
 
-# Open Graph tags, so that a link to the site shows a title and description in
-# a preview card. No image yet: it comes with the landing page's figure.
+# Open Graph tags, so that a link to the site shows a card on LinkedIn and
+# elsewhere. The image is a PNG, as they render no SVG;
+# figures/make_bucket_graph.py draws it, and its size is read from its header.
+CARD = ROOT / "docs" / "figures" / "bucket-graph-card.png"
+CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "bucket-graph-spprc"
+ogp_image = "_static/bucket-graph-card.png"
+ogp_image_alt = "The bucket graph of a small SPPRC, its optimal path highlighted."
+ogp_custom_meta_tags = (
+    f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
+    f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',
+    '<meta name="twitter:card" content="summary_large_image" />',
+)
 # Its social cards need matplotlib, which the docs group does not install.
 ogp_social_cards = {"enable": False}
 

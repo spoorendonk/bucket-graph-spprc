@@ -178,7 +178,8 @@ only the `docs` group (Sphinx), which `uv pip install --group docs` adds to
   pytest (`.venv/bin` first: `uv venv && uv pip install -r requirements-dev.txt`); without one
   configure warns and the gate skips it. Likewise `docs_build` (label `docs`)
   builds the documentation site with `sphinx-build -W` when configure finds
-  `doxygen` and that Python with the `docs` group (docs/development.md).
+  `doxygen` and that Python with the `docs` group (docs/development.md), and
+  `docs_figure` checks the site's figure against the engine's bucket graph.
   ruff and mypy run as lint tests
   (`ruff_check`, `ruff_format`, `mypy`; see Tooling and Gates), so the gate
   holds them; `ruff format` and `ruff check --fix` fix most of what they find.
