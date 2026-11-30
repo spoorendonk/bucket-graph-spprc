@@ -24,7 +24,7 @@
 /// Memory follows the lines read, not the counts the p line declares (#179).
 /// The windows, which the format does not make a file spell out, are filled
 /// once all lines are read, and only if the file bears their number out:
-/// kMaxUnlistedCells bounds those of vertices no line accounts for.
+/// counts_borne_out bounds those of vertices no line accounts for.
 
 #include "instance_io.h"
 
@@ -49,9 +49,22 @@ namespace bgspprc::io {
 namespace sppg_detail {
 
 /// The most (vertex, resource) windows read_sppg fills for vertices that the
-/// w lines and the arcs' ends cannot account for: 16 MB of them. A vertex of
-/// an instance without resources counts as one.
+/// lines cannot account for: 16 MB of bounds. A vertex of an instance without
+/// resources counts as one.
 inline constexpr std::int64_t kMaxUnlistedCells = std::int64_t{1} << 20;
+
+/// Whether the lines bear the counts out. Every w and a line has a field per
+/// resource, so the windows of the vertices they can account for (two per
+/// arc) take memory in proportion to the file. An l line has none, so it
+/// accounts for one window. The others are bounded. No overflow: the product
+/// is of two ints.
+inline bool counts_borne_out(int n_vertices, int n_res, std::size_t w_lines, std::size_t arcs,
+                             std::size_t l_lines) {
+    const std::int64_t unlisted =
+        n_vertices - static_cast<std::int64_t>(w_lines) - (2 * static_cast<std::int64_t>(arcs));
+    return unlisted <= 0 ||
+           unlisted * std::max(n_res, 1) <= kMaxUnlistedCells + static_cast<std::int64_t>(l_lines);
+}
 
 inline std::string error_at(int line, std::string_view what) {
     return "line " + std::to_string(line) + ": " + std::string(what);
@@ -300,16 +313,10 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
         return std::unexpected(error_at(0, "layers given but not one l line per vertex"));
     }
 
-    // Every w and a line has a field per resource, so the windows of the
-    // vertices they can account for (two per arc) take memory in proportion
-    // to the file. Those of the others are bounded. No overflow: the product
-    // is of two ints.
-    const auto listed = static_cast<std::int64_t>(window_vertex.size()) +
-                        (2 * static_cast<std::int64_t>(inst.arc_from.size()));
-    const std::int64_t unlisted = inst.n_vertices - listed;
-    if (unlisted > 0 && unlisted * std::max(n_res, 1) > sppg_detail::kMaxUnlistedCells) {
+    if (!sppg_detail::counts_borne_out(inst.n_vertices, n_res, window_vertex.size(),
+                                       inst.arc_from.size(), has_layer.size())) {
         return std::unexpected(
-            error_at(p_line, "more vertices or resources than the w and a lines bear out"));
+            error_at(p_line, "more vertices or resources than the w, a and l lines bear out"));
     }
 
     const auto nv = static_cast<std::size_t>(inst.n_vertices);
@@ -336,7 +343,7 @@ inline std::expected<Instance, std::string> load_sppg(const std::string& path) {
 }
 
 /// Write `pv` as sppg v1. Vertices whose windows are [-inf, +inf] in every
-/// resource get no w line.
+/// resource get no w line, unless read_sppg would refuse the file without.
 inline void write_sppg(std::ostream& out, const ProblemView& pv) {
     std::array<char, 32> buf{};
     auto put_real = [&](double x) {
@@ -355,15 +362,22 @@ inline void write_sppg(std::ostream& out, const ProblemView& pv) {
         }
         out << '\n';
     }
-    for (int v = 0; v < pv.n_vertices; ++v) {
-        bool unbounded = true;
+    auto unbounded = [&](int v) {
         for (int r = 0; r < pv.n_resources; ++r) {
             if (pv.vertex_lb[r][v] != -inf || pv.vertex_ub[r][v] != inf) {
-                unbounded = false;
-                break;
+                return false;
             }
         }
-        if (unbounded) {
+        return true;
+    };
+    std::size_t n_bounded = 0;
+    for (int v = 0; v < pv.n_vertices; ++v) {
+        n_bounded += unbounded(v) ? 0 : 1;
+    }
+    const bool omit = sppg_detail::counts_borne_out(pv.n_vertices, pv.n_resources, n_bounded,
+                                                    static_cast<std::size_t>(pv.n_arcs), 0);
+    for (int v = 0; v < pv.n_vertices; ++v) {
+        if (omit && unbounded(v)) {
             continue;
         }
         out << "w " << v;

@@ -512,7 +512,8 @@ keywords, and the data under them, are skipped, and so is all after `EOF`.
   Main windows must be finite, resources past the first two main ones are enforced as ordinary
   resources (up to 8), and it carries no ng sets: `--ng K` builds them from the K cheapest
   outgoing arcs. A file declaring more vertices than its `w` lines and arc ends can account for is
-  refused when the rest have over 2^20 windows (vertices × resources, at least one per vertex).
+  refused when the rest have over 2^20 windows (vertices × resources, at least one per vertex),
+  plus one per `l` line.
 
 `--write-sppg DIR` converts any of these to `.sppg` instead of solving.
 

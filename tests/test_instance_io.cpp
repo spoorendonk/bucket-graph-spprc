@@ -651,7 +651,8 @@ TEST_CASE("read_sppg: errors carry their line") {
 // The counts here are small enough to allocate, should the reader do so: the
 // large ones are in test_cli.sh, under a memory limit (#179).
 TEST_CASE("read_sppg: counts the lines do not bear out are refused") {
-    const std::string p_line = "line 2: more vertices or resources than the w and a lines bear out";
+    const std::string p_line =
+        "line 2: more vertices or resources than the w, a and l lines bear out";
     // {text after a comment line, error}
     const std::pair<const char*, std::string> cases[] = {
         {"p sppg 1 2000000 0 1 1\nt 0 1\n", p_line},
@@ -709,6 +710,39 @@ TEST_CASE("read_sppg: windows past the cap load when the lines bear them out") {
     CHECK(pv.vertex_ub[999][999] == 1.0);
     CHECK(pv.vertex_ub[999][1000] == std::numeric_limits<double>::infinity());
     CHECK(pv.arc_resource[999][999] == 2.0);
+}
+
+TEST_CASE("read_sppg: l lines bear out one window each") {
+    constexpr int kVertices = 1'100'000;
+    std::string body = "layers\nt 0 1\n";
+    for (int v = 0; v < kVertices; ++v) {
+        body += "l " + std::to_string(v) + " 0\n";
+    }
+    const std::string p = "p sppg 1 " + std::to_string(kVertices) + " 0 ";
+    CHECK(read_sppg_text(p + "1 1\n" + body).has_value());
+    CHECK_FALSE(read_sppg_text(p + "20 1\n" + body).has_value());
+}
+
+TEST_CASE("write_sppg writes the w lines read_sppg needs to take the file back") {
+    constexpr std::size_t kVertices = 1'100'000;
+    const double inf = std::numeric_limits<double>::infinity();
+    io::Instance inst;
+    inst.general_resources = true;
+    inst.n_vertices = static_cast<int>(kVertices);
+    inst.sink = 1;
+    inst.n_main_resources = 1;
+    inst.res_arc = {{}};
+    inst.res_lb = {std::vector<double>(kVertices, -inf)};
+    inst.res_ub = {std::vector<double>(kVertices, inf)};
+    inst.res_ub[0][7] = 3.0;
+
+    std::ostringstream out;
+    io::write_sppg(out, inst.problem_view());
+    auto back = read_sppg_text(out.str());
+    REQUIRE(back.has_value());
+    CHECK(back->n_vertices == inst.n_vertices);
+    CHECK(back->res_ub[0] == inst.res_ub[0]);
+    CHECK(back->res_lb[0] == inst.res_lb[0]);
 }
 
 TEST_CASE("write_sppg then read_sppg gives back the same bits") {
