@@ -20,9 +20,15 @@
 /// line is to blame). It does not check the domain's rules (empty windows,
 /// signs, cycles), nor whether bgspprc can solve the instance. The domain tag
 /// and the layers are checked and dropped: bgspprc uses neither.
+///
+/// Memory follows the lines read, not the counts the p line declares (#179).
+/// The windows, which the format does not make a file spell out, are filled
+/// once all lines are read, and only if the file bears their number out:
+/// kMaxUnlistedCells bounds those of vertices no line accounts for.
 
 #include "instance_io.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -31,17 +37,21 @@
 #include <fstream>
 #include <limits>
 #include <memory>
-#include <new>
 #include <ostream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 namespace bgspprc::io {
 
 namespace sppg_detail {
+
+/// The most (vertex, resource) windows read_sppg fills for vertices that the
+/// w lines and the arcs' ends cannot account for: 16 MB of them. A vertex of
+/// an instance without resources counts as one.
+inline constexpr std::int64_t kMaxUnlistedCells = std::int64_t{1} << 20;
 
 inline std::string error_at(int line, std::string_view what) {
     return "line " + std::to_string(line) + ": " + std::string(what);
@@ -96,9 +106,12 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
     bool in_body = false;
     int n_arcs = 0;
     int n_res = 0;
-    int n_layers = 0;
-    std::vector<char> has_window;
-    std::vector<char> has_layer;
+    int p_line = 0;
+    // The w lines, in file order: the vertex, and lb ub per resource.
+    std::vector<int> window_vertex;
+    std::vector<double> window_bounds;
+    std::unordered_set<int> has_window;
+    std::unordered_set<int> has_layer;
 
     std::string line;
     int line_no = 0;
@@ -132,30 +145,7 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
                 return std::unexpected(error_at(line_no, "counts must be non-negative integers"));
             }
             seen_p = true;
-            const auto nv = static_cast<std::size_t>(inst.n_vertices);
-            const auto na = static_cast<std::size_t>(n_arcs);
-            // The header sizes everything: counts a corrupt file inflates are
-            // an error of its p line, not an exception out of the reader.
-            try {
-                inst.arc_from.reserve(na);
-                inst.arc_to.reserve(na);
-                inst.arc_cost.reserve(na);
-                inst.res_arc.assign(static_cast<std::size_t>(n_res), {});
-                for (auto& r : inst.res_arc) {
-                    r.reserve(na);
-                }
-                inst.res_lb.assign(
-                    static_cast<std::size_t>(n_res),
-                    std::vector<double>(nv, -std::numeric_limits<double>::infinity()));
-                inst.res_ub.assign(
-                    static_cast<std::size_t>(n_res),
-                    std::vector<double>(nv, std::numeric_limits<double>::infinity()));
-                has_window.assign(nv, 0);
-            } catch (const std::bad_alloc&) {
-                return std::unexpected(error_at(line_no, "counts too large to allocate"));
-            } catch (const std::length_error&) {
-                return std::unexpected(error_at(line_no, "counts too large to allocate"));
-            }
+            p_line = line_no;
             continue;
         }
 
@@ -216,7 +206,6 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
                     return std::unexpected(error_at(line_no, "layers takes no fields"));
                 }
                 layers = true;
-                has_layer.assign(static_cast<std::size_t>(inst.n_vertices), 0);
             }
             continue;
         }
@@ -238,16 +227,16 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
             if (!vertex_id(f[1], v)) {
                 return std::unexpected(error_at(line_no, "vertex out of range"));
             }
-            if (has_window[static_cast<std::size_t>(v)]) {
+            if (!has_window.insert(v).second) {
                 return std::unexpected(error_at(line_no, "second w line for one vertex"));
             }
-            has_window[static_cast<std::size_t>(v)] = 1;
-            for (int r = 0; r < n_res; ++r) {
-                const auto ri = static_cast<std::size_t>(r);
-                if (!parse_real(f[2 + (2 * ri)], inst.res_lb[ri][static_cast<std::size_t>(v)]) ||
-                    !parse_real(f[3 + (2 * ri)], inst.res_ub[ri][static_cast<std::size_t>(v)])) {
+            window_vertex.push_back(v);
+            for (std::size_t i = 2; i < f.size(); ++i) {
+                double bound = 0;
+                if (!parse_real(f[i], bound)) {
                     return std::unexpected(error_at(line_no, "bad number"));
                 }
+                window_bounds.push_back(bound);
             }
         } else if (tag == "a") {
             if (f.size() != 4 + static_cast<std::size_t>(n_res)) {
@@ -269,6 +258,7 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
             inst.arc_from.push_back(from);
             inst.arc_to.push_back(to);
             inst.arc_cost.push_back(cost);
+            inst.res_arc.resize(static_cast<std::size_t>(n_res));
             for (int r = 0; r < n_res; ++r) {
                 double q = 0;
                 if (!parse_real(f[4 + static_cast<std::size_t>(r)], q)) {
@@ -291,11 +281,9 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
             if (!parse_int(f[2], layer)) {
                 return std::unexpected(error_at(line_no, "bad layer"));
             }
-            if (has_layer[static_cast<std::size_t>(v)]) {
+            if (!has_layer.insert(v).second) {
                 return std::unexpected(error_at(line_no, "second l line for one vertex"));
             }
-            has_layer[static_cast<std::size_t>(v)] = 1;
-            ++n_layers;
         }
     }
 
@@ -308,8 +296,33 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
     if (static_cast<int>(inst.arc_from.size()) != n_arcs) {
         return std::unexpected(error_at(0, "fewer a lines than n_arcs"));
     }
-    if (layers && n_layers != inst.n_vertices) {
+    if (layers && has_layer.size() != static_cast<std::size_t>(inst.n_vertices)) {
         return std::unexpected(error_at(0, "layers given but not one l line per vertex"));
+    }
+
+    // Every w and a line has a field per resource, so the windows of the
+    // vertices they can account for (two per arc) take memory in proportion
+    // to the file. Those of the others are bounded. No overflow: the product
+    // is of two ints.
+    const auto listed = static_cast<std::int64_t>(window_vertex.size()) +
+                        (2 * static_cast<std::int64_t>(inst.arc_from.size()));
+    const std::int64_t unlisted = inst.n_vertices - listed;
+    if (unlisted > 0 && unlisted * std::max(n_res, 1) > sppg_detail::kMaxUnlistedCells) {
+        return std::unexpected(
+            error_at(p_line, "more vertices or resources than the w and a lines bear out"));
+    }
+
+    const auto nv = static_cast<std::size_t>(inst.n_vertices);
+    const auto nr = static_cast<std::size_t>(n_res);
+    inst.res_arc.resize(nr);
+    inst.res_lb.assign(nr, std::vector<double>(nv, -std::numeric_limits<double>::infinity()));
+    inst.res_ub.assign(nr, std::vector<double>(nv, std::numeric_limits<double>::infinity()));
+    for (std::size_t i = 0; i < window_vertex.size(); ++i) {
+        const auto v = static_cast<std::size_t>(window_vertex[i]);
+        for (std::size_t r = 0; r < nr; ++r) {
+            inst.res_lb[r][v] = window_bounds[2 * ((i * nr) + r)];
+            inst.res_ub[r][v] = window_bounds[(2 * ((i * nr) + r)) + 1];
+        }
     }
     return inst;
 }

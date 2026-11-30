@@ -648,6 +648,69 @@ TEST_CASE("read_sppg: errors carry their line") {
     }
 }
 
+// The counts here are small enough to allocate, should the reader do so: the
+// large ones are in test_cli.sh, under a memory limit (#179).
+TEST_CASE("read_sppg: counts the lines do not bear out are refused") {
+    const std::string p_line = "line 2: more vertices or resources than the w and a lines bear out";
+    // {text after a comment line, error}
+    const std::pair<const char*, std::string> cases[] = {
+        {"p sppg 1 2000000 0 1 1\nt 0 1\n", p_line},
+        {"p sppg 1 2000000 0 1 1\nt 0 1\nw 1999999 0 1\n", p_line},
+        {"p sppg 1 2000000 1 1 1\nt 0 1\na 0 1999999 1 1\n", p_line},
+        {"p sppg 1 2000000 0 0 0\nt 0 1\n", p_line},
+        {"p sppg 1 600000 0 2 1\nt 0 1\n", p_line},
+        {"p sppg 1 1 0 1100000 0\nt 0 0\n", p_line},
+        {"p sppg 1 2 2000000 1 1\nt 0 1\na 0 1 1 1\n", "line 0: fewer a lines than n_arcs"},
+        {"p sppg 1 2000000 0 1 1\nlayers\nt 0 1\nl 1999999 0\n",
+         "line 0: layers given but not one l line per vertex"},
+    };
+    for (const auto& [text, error] : cases) {
+        CAPTURE(text);
+        auto inst = read_sppg_text("c\n" + std::string(text));
+        REQUIRE_FALSE(inst.has_value());
+        CHECK(inst.error() == error);
+    }
+}
+
+TEST_CASE("read_sppg: vertices no line names have unbounded windows") {
+    const double inf = std::numeric_limits<double>::infinity();
+    auto inst = read_sppg_text("p sppg 1 100000 1 2 1\nt 0 1\nw 99999 1 2 3 4\na 0 1 1 1 1\n");
+    REQUIRE(inst.has_value());
+    auto pv = inst->problem_view();
+    CHECK(pv.vertex_lb[0][99999] == 1.0);
+    CHECK(pv.vertex_ub[0][99999] == 2.0);
+    CHECK(pv.vertex_lb[1][99999] == 3.0);
+    CHECK(pv.vertex_ub[1][99999] == 4.0);
+    CHECK(pv.vertex_lb[1][99998] == -inf);
+    CHECK(pv.vertex_ub[0][99998] == inf);
+}
+
+TEST_CASE("read_sppg: windows past the cap load when the lines bear them out") {
+    // 3000 vertices with 1000 resources: 1000 in w lines, 2000 arc ends.
+    std::string text = "p sppg 1 3000 1000 1000 1\nt 0 2999\n";
+    for (int v = 0; v < 1000; ++v) {
+        text += "w " + std::to_string(v);
+        for (int r = 0; r < 1000; ++r) {
+            text += " 0 1";
+        }
+        text += '\n';
+    }
+    for (int a = 0; a < 1000; ++a) {
+        text += "a " + std::to_string(1000 + a) + ' ' + std::to_string(2000 + a) + " 1";
+        for (int r = 0; r < 1000; ++r) {
+            text += " 2";
+        }
+        text += '\n';
+    }
+    auto inst = read_sppg_text(text);
+    REQUIRE(inst.has_value());
+    auto pv = inst->problem_view();
+    CHECK(pv.n_resources == 1000);
+    CHECK(pv.vertex_ub[999][999] == 1.0);
+    CHECK(pv.vertex_ub[999][1000] == std::numeric_limits<double>::infinity());
+    CHECK(pv.arc_resource[999][999] == 2.0);
+}
+
 TEST_CASE("write_sppg then read_sppg gives back the same bits") {
     const double inf = std::numeric_limits<double>::infinity();
     io::Instance inst;
