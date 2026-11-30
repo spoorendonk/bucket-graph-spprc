@@ -47,6 +47,7 @@
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -745,7 +746,11 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
         // On stderr, so the stdout formats stay as they are. The flush puts it
         // after its result where the streams are merged, never inside a line:
         // the benchmark scripts take the first line with "cost=" as the result.
-        std::fflush(stdout);
+        // Checked, since a failed flush drops the result, and println would
+        // not report it later.
+        if (std::fflush(stdout) != 0) {
+            throw std::system_error(errno, std::generic_category(), "stdout");
+        }
         std::println(stderr,
                      "{}: warning: the label cap cut the solve: the result is not exact "
                      "(--max-scc-labels sets the cap)",

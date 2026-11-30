@@ -1,5 +1,5 @@
-c tiny.graph plus arcs back among 1, 2 and 3, so that one bucket per vertex
-c puts several labels in one SCC and --max-scc-labels 1 cuts the solve
+c tiny.graph plus arcs back among 1, 2 and 3, and ng sets among them, so that
+c one bucket per vertex puts several labels in one SCC and --max-scc-labels 1 cuts the solve
 p cyclic 5 11 2
 v 0 0 20 0 100
 v 1 0 20 0 100

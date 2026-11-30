@@ -224,6 +224,27 @@ run_test "capped cyclic_side.sppg --ng 2 → warning, exit 0" \
 run_test "capped heuristic stage → warning, exit 0" \
   expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --stage heuristic1
 
+# The case the warning is for: the cap hides the only path below theta.
+check_capped_empty() {
+  local f="$FIXTURES/tiny.sppcc"
+  expect_cap_warning "$f" --mono --theta 15 || return 1
+  grep -q "paths=0" "$TMP/out" || return 1
+  expect_no_cap_warning --mono --steps 1000,1000 --theta 15 "$f" || return 1
+  grep -q "cost=10.000  paths=1" "$TMP/out"
+}
+run_test "capped, no path found where one exists → warning" check_capped_empty
+
+# The flush before the warning must not lose a write error.
+if [ -w /dev/full ]; then
+  check_full_stdout() {
+    local rc=0
+    "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg" \
+      >/dev/full 2>"$TMP/err" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "error: stdout" "$TMP/err"
+  }
+  run_test "capped, stdout full → exit 1" check_full_stdout
+fi
+
 # A capped CSV is the header and one row of as many fields, as uncapped.
 check_capped_csv() {
   expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --csv || return 1
