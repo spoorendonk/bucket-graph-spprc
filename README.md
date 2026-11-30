@@ -229,11 +229,15 @@ whatever its cost, raise `theta`. And it is proof only of an exact solve:
   have been missed. `label_cap_hit()` reports the cap alone.
 - The proof covers the arcs and buckets not eliminated or fixed. Those stay
   out after `update_arc_costs()`, though they were ruled out at the costs of
-  their own call; `reset_elimination()` brings them back.
-- After a rebuild of the grid the next solve prices at the base costs, not the
-  reduced ones, until `update_arc_costs()` is called again
+  their own call; `reset_elimination()` brings them back, as a rebuild of the
+  grid does, but see the next point. Unlike a rebuild, `reset_elimination()`
+  does not clear `exact_complete()`.
+- After a rebuild of the grid, or a `reset_elimination()`, the next solve
+  prices at the base costs, not the reduced ones, until `update_arc_costs()`
+  is called again
   ([#175](https://github.com/spoorendonk/bucket-graph-spprc/issues/175)), so
-  call it after `build()` and `adapt_bucket_steps()`. An exact solve that finds
+  call it after `build()`, `adapt_bucket_steps()` and `reset_elimination()`.
+  An exact solve that finds
   nothing may also rebuild by itself (the ξ-doubling) and then solve again at
   the base costs, returning paths that are cheap only there. `xi()` changing
   over a `solve()` shows that it did: then call `update_arc_costs()` and solve
@@ -450,7 +454,7 @@ step given as 0 or less takes the type's default. `--auto-steps` overrides `--st
 `.graph`, where it does nothing: there the per-vertex steps are the default, `--steps 0,0` is the
 same as giving none, and any other `--steps` turns them off (a step of 0 or less is then 20 or 50).
 
-**ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, never the depot or the sink.
+**ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, the depot and the sink excepted.
 With K = 1 it still holds one neighbor, as K = 2. A solve keeps at most 31 entries, v included: a
 larger K is cut to 31 silently, which is a weaker relaxation than the one asked for (`--write-ng`
 still writes all K). For `.graph` the sets are the file's `n` lines, or, without any, those of the

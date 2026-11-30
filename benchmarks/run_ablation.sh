@@ -19,7 +19,7 @@
 #    2  Bidirectional crossover point (mono vs bidir)
 #    3  Jump arc effectiveness (with/without jump arcs)
 #    4  Label state scaling (ng-path sizes 0/4/8/12/16/24)
-#    5  Stage progression (heuristic1/heuristic2/exact)
+#    5  Stages, one solve each (heuristic1/heuristic2/exact)
 #    6  Dominance tradeoffs (ng-path + mono/bidir cross)
 #    7  Completion bound effectiveness (theta values)
 #    8  Instance structure vs configuration (C/R/RC classes)

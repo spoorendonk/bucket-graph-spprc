@@ -19,9 +19,10 @@
 // rewrites its own cost array in place, and nothing in the view is copied or
 // rebuilt. bgspprc caches each arc's cost in its bucket and jump arcs, so it
 // must be told with `update_arc_costs()` after every in-place change; the next
-// solve then reads the reduced costs again. It reads `arc_base_cost`, which
-// gives a path's original cost, only when the grid is built: keep the reduced
-// costs in an array of their own, and leave that one alone after `build()`.
+// solve then reads the reduced costs again. `arc_base_cost` gives a path's
+// original cost: part of it is copied when the grid is built, the rest is read
+// later, by solves and `cost_of()`. So keep the reduced costs in an array of
+// their own, and leave that one alive and unchanged after `build()`.
 //
 // The owning adjacency is CSR (four flat vectors: offsets and arcs per
 // direction) rather than `vector<vector<int>>`: four allocations instead of

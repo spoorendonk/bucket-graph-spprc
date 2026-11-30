@@ -507,7 +507,7 @@ public:
         return WalkCost{.reduced_cost = cost, .original_cost = real_cost};
     }
 
-    /// Solve: returns paths with negative reduced cost.
+    /// Solve: returns paths of reduced cost below Options::theta.
     std::vector<Path> solve() {
         if (opts_.bidirectional) {
             return solve_bidirectional();

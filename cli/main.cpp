@@ -71,7 +71,7 @@ using NgPack = ResourcePack<NgPathResource>;
 struct Options {
     bool bidir = true;
     Stage stage = Stage::Exact;
-    int ng = -1;                  // -1 = use file default or 8, 0 = disable ng-path
+    int ng = -1;                  // -1 = use file default, 0 = disable ng-path
     int ng_metric = -1;           // -1 = auto: cost everywhere (parity with Pathwyse)
                                   //  0 = cost, 1 = distance
     double step1 = 0, step2 = 0;  // 0 = per-type default
