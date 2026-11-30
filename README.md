@@ -455,10 +455,10 @@ gives the per-vertex steps, and with one of them above 0 the other is 20 (first)
 `--auto-steps` overrides `--steps`.
 
 **ng sets.** `N(v)` holds v itself, then its K-1 best neighbors, the depot and the sink excepted.
-With K = 1 it still holds one neighbor, as K = 2. A set has at most 31 entries, v included: a
-larger K is cut to 31 silently, which is a weaker relaxation than the one asked for, and
-`--write-ng` writes the sets so cut, under the K asked for. For `.graph` the sets are the file's
-`n` lines, or, without any, those of the k cheapest outgoing arcs with the file's k, or 8 if k is 0;
+With K = 1 it still holds one neighbor, as K = 2. A set has at most 31 entries, v included: a larger
+K is cut to 31 silently, which is a weaker relaxation than the one asked for, and `--write-ng`
+writes the sets so cut, under the K asked for. For `.graph` the sets are the file's `n` lines, or,
+without a neighbor in any, those of the k cheapest outgoing arcs with the file's k, or 8 if k is 0;
 `--ng K` with K other than k builds them anew. `--ng-metric` applies only to sets built by `--ng`,
 not to a file's own.
 
@@ -478,12 +478,12 @@ one exists; see "What an empty result proves" above.
 
 **Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a
 file that cannot be opened or solved, an output directory that does not exist, or a malformed
-instance: a field that is missing, extra or not a (finite) number, or one outside double's range
-(1e999, 1e-400), an id out of range or given twice, a section that is missing or incomplete, or
-records that are not as many as the file says. A file's failure is reported on stderr with its path,
-and the other files are still solved. Otherwise the status is 0, also when a directory holds no
-instance files. An unknown `--stage` only warns and uses `exact`; a malformed `--steps` only warns
-and uses the defaults.
+instance: a field that is missing, extra, not a (finite) number or outside double's range (1e999,
+1e-400), arc costs that overflow it, an id out of range or given twice, a section that is missing or
+incomplete, or records that are not as many as the file says. A file's failure is reported on stderr
+with its path, and the other files are still solved. Otherwise the status is 0, also when a
+directory holds no instance files. An unknown `--stage` only warns and uses `exact`; a malformed
+`--steps` only warns and uses the defaults.
 
 ### Instance formats
 

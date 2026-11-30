@@ -114,6 +114,28 @@ inline bool is_keyword(std::string_view line) {
     return !line.empty() && std::isalpha(static_cast<unsigned char>(line.front())) != 0;
 }
 
+/// The keyword of a trimmed line: its first token, up to whitespace or a ':'.
+inline std::string_view keyword_of(std::string_view line) {
+    return line.substr(0, line.find_first_of(" \t\r\v\f:"));
+}
+
+/// Throw unless a section's keyword line holds nothing else (but a ':').
+inline void require_bare(std::string_view kind, std::string_view line, std::string_view keyword) {
+    if (line.substr(keyword.size()).find_first_not_of(" \t\r\v\f:") != std::string_view::npos) {
+        malformed(kind, line);
+    }
+}
+
+/// Throw unless the rest of the current line of file, which a section's last
+/// value is on, is blank.
+inline void require_line_end(std::istream& file, std::string_view kind) {
+    std::string rest;
+    std::getline(file, rest);
+    if (const std::string_view left = trim(rest); !left.empty()) {
+        malformed(kind, left);
+    }
+}
+
 /// The value of a "NAME : value" line.
 inline std::string name_of(std::string_view line) {
     const std::size_t colon = line.find(':');
@@ -153,7 +175,7 @@ T next_number(std::istream& file, std::string_view kind, std::string_view sectio
     }
     T value{};
     std::size_t pos = 0;
-    if (!scan_token(token, pos, value) || pos != token.size()) {
+    if (token.contains(':') || !scan_token(token, pos, value) || pos != token.size()) {
         invalid(kind, std::string(section) + ": bad number " + token);
     }
     return value;
@@ -187,6 +209,13 @@ private:
     std::vector<bool> seen_;
     int count_ = 0;
 };
+
+/// Throw for arc costs that overflowed: the data they come from is finite.
+inline void require_finite_costs(std::string_view kind, const std::vector<double>& costs) {
+    if (!std::ranges::all_of(costs, [](double c) { return std::isfinite(c); })) {
+        invalid(kind, "an arc cost is outside double's range");
+    }
+}
 
 /// Open path for reading, or throw.
 inline std::ifstream open_input(const std::string& path) {
@@ -315,11 +344,13 @@ inline Instance load_sppcc(const std::string& path) {
     // unless it belongs to a section that is not read.
     bool skipping = false;
     const auto start_section = [&](std::string_view line, bool read_before) {
+        const std::string_view keyword = detail::keyword_of(line);
+        detail::require_bare("sppcc", line, keyword);
         if (read_before) {
-            detail::invalid("sppcc", "a second " + std::string(line));
+            detail::invalid("sppcc", "a second " + std::string(keyword));
         }
         if (dimension == 0) {
-            detail::invalid("sppcc", std::string(line) + " before DIMENSION");
+            detail::invalid("sppcc", std::string(keyword) + " before DIMENSION");
         }
     };
 
@@ -333,13 +364,14 @@ inline Instance load_sppcc(const std::string& path) {
             continue;
         }
         skipping = false;
-        if (line.starts_with("NAME")) {
+        const std::string_view keyword = detail::keyword_of(line);
+        if (keyword == "NAME") {
             inst.name = detail::name_of(line);
-        } else if (line.starts_with("DIMENSION")) {
+        } else if (keyword == "DIMENSION") {
             detail::read_dimension("sppcc", line, dimension);
-        } else if (line.starts_with("CAPACITY")) {
+        } else if (keyword == "CAPACITY") {
             detail::read_capacity("sppcc", line, capacity);
-        } else if (line.starts_with("EDGE_WEIGHT_SECTION")) {
+        } else if (keyword == "EDGE_WEIGHT_SECTION") {
             start_section(line, !dist_matrix.empty());
             for (int i = 0; i < dimension; ++i) {
                 auto& row = dist_matrix.emplace_back();
@@ -348,13 +380,15 @@ inline Instance load_sppcc(const std::string& path) {
                         detail::next_number<double>(file, "sppcc", "EDGE_WEIGHT_SECTION"));
                 }
             }
-        } else if (line.starts_with("NODE_WEIGHT_SECTION")) {
+            detail::require_line_end(file, "sppcc");
+        } else if (keyword == "NODE_WEIGHT_SECTION") {
             start_section(line, !node_weights.empty());
             for (int i = 0; i < dimension; ++i) {
                 node_weights.push_back(
                     detail::next_number<double>(file, "sppcc", "NODE_WEIGHT_SECTION"));
             }
-        } else if (line.starts_with("DEMAND_SECTION")) {
+            detail::require_line_end(file, "sppcc");
+        } else if (keyword == "DEMAND_SECTION") {
             start_section(line, !demands.empty());
             demands.resize(dimension);
             for (int i = 0; i < dimension; ++i) {
@@ -366,7 +400,8 @@ inline Instance load_sppcc(const std::string& path) {
                 }
                 demands[id - 1] = d;  // 1-indexed → 0-indexed
             }
-        } else if (line.starts_with("EOF")) {
+            detail::require_line_end(file, "sppcc");
+        } else if (keyword == "EOF") {
             break;
         } else {
             skipping = true;
@@ -446,6 +481,7 @@ inline Instance load_sppcc(const std::string& path) {
             inst.arc_cost[a] += depot_dual;
         }
     }
+    detail::require_finite_costs("sppcc", inst.arc_cost);
 
     return inst;
 }
@@ -481,28 +517,33 @@ inline Instance load_roberti_vrp(const std::string& path) {
         if (line.empty()) {
             continue;
         }
-        if (line.starts_with("NAME")) {
+        const std::string_view keyword = detail::keyword_of(line);
+        if (keyword == "NAME") {
             inst.name = detail::name_of(line);
             section = NONE;
-        } else if (line.starts_with("DIMENSION")) {
+        } else if (keyword == "DIMENSION") {
             detail::read_dimension("vrp", line, dimension);
             section = NONE;
             x.resize(dimension);
             y.resize(dimension);
             demands.resize(dimension);
             profits.resize(dimension);
-        } else if (line.starts_with("CAPACITY")) {
+        } else if (keyword == "CAPACITY") {
             detail::read_capacity("vrp", line, capacity);
             section = NONE;
-        } else if (line.starts_with("NODE_COORD_SECTION")) {
+        } else if (keyword == "NODE_COORD_SECTION") {
+            detail::require_bare("vrp", line, keyword);
             section = COORDS;
-        } else if (line.starts_with("DEMAND_SECTION")) {
+        } else if (keyword == "DEMAND_SECTION") {
+            detail::require_bare("vrp", line, keyword);
             section = DEMANDS;
-        } else if (line.starts_with("DEPOT_SECTION")) {
+        } else if (keyword == "DEPOT_SECTION") {
+            detail::require_bare("vrp", line, keyword);
             section = DEPOT;
-        } else if (line.starts_with("PROFIT_SECTION")) {
+        } else if (keyword == "PROFIT_SECTION") {
+            detail::require_bare("vrp", line, keyword);
             section = PROFIT;
-        } else if (line.starts_with("EOF")) {
+        } else if (keyword == "EOF") {
             break;
         } else if (detail::is_keyword(line)) {
             section = SKIP;
@@ -593,6 +634,8 @@ inline Instance load_roberti_vrp(const std::string& path) {
             inst.arc_demand.push_back(0);
         }
     }
+
+    detail::require_finite_costs("vrp", inst.arc_cost);
 
     // Capacity bounds
     inst.cap_lb.assign(inst.n_vertices, 0.0);
@@ -814,7 +857,7 @@ inline Instance load_rcspp_graph(const std::string& path) {
             // n vertex neighbor1 neighbor2 ...
             NgSet set{};
             std::size_t pos = 1;
-            if (!detail::scan_token(line, pos, set.v) || !is_vertex(set.v)) {
+            if (line.contains(':') || !detail::scan_token(line, pos, set.v) || !is_vertex(set.v)) {
                 detail::malformed("graph", line);
             }
             while (pos < line.size()) {
@@ -892,9 +935,9 @@ inline Instance load_rcspp_graph(const std::string& path) {
     inst.n_main_resources = 2;
     inst.ng_size = ng_size;
 
-    // If no n-lines were parsed, compute ng-neighbors from arc costs: of the
-    // file's size, or of the default size where it gives none.
-    if (ng_lines.empty()) {
+    // If no n line gives a neighbor, compute ng-neighbors from arc costs: of
+    // the file's size, or of the default size where it gives none.
+    if (std::ranges::all_of(inst.ng_neighbors, [](const auto& ng) { return ng.empty(); })) {
         compute_ng_neighbors(inst, ng_size > 0 ? ng_size : kDefaultNgSize);
     }
 

@@ -241,6 +241,18 @@ TEST_CASE("load_sppcc: malformed data throws") {
              .to = " 0 0 0 0\nNODE_WEIGHT_SECTION\n 1 1 1 1\n",
              .error = "second NODE_WEIGHT_SECTION"},
             {.from = "EOF", .to = demands.c_str(), .error = "second DEMAND_SECTION"},
+            {.from = "20  8  6  0", .to = "20  8  6  0 x", .error = "malformed line: x"},
+            {.from = "20  8  6  0", .to = "20  8  6  0 nan\n 7", .error = "malformed line: nan"},
+            {.from = " 0 0 0 0\n", .to = " 0 0 0 0 oops 5\n", .error = "malformed line: oops 5"},
+            {.from = " 4 0\nEOF", .to = " 4 0 x\n 5 6\nEOF", .error = "malformed line: x"},
+            {.from = "10  0  3  8", .to = "10  0  :3  8", .error = "bad number :3"},
+            {.from = "EDGE_WEIGHT_SECTION",
+             .to = "EDGE_WEIGHT_SECTION 99",
+             .error = "malformed line: EDGE_WEIGHT_SECTION 99"},
+            {.from = "EDGE_WEIGHT_SECTION", .to = "EDGE_WEIGHT_SECTION_2", .error = "needs"},
+            {.from = " 20  8  6  0\nNODE_WEIGHT_SECTION\n  0 0 0 0",
+             .to = " 20 1.7e308 6 0\nNODE_WEIGHT_SECTION\n 0 1.7e308 0 0",
+             .error = "outside double's range"},
             {.from = "10  0  3  8", .to = "10  0  +-3  8", .error = "bad number +-3"},
             {.from = "10  0  3  8", .to = "10  0  +  8", .error = "bad number +"},
             {.from = "10  0  3  8", .to = "10  0  1e-400  8", .error = "bad number 1e-400"},
@@ -263,6 +275,10 @@ TEST_CASE("load_sppcc: sections that are not read are skipped") {
     auto inst = io::load_sppcc(write_temp(
         "bgspprc_skip.sppcc", fixture_with("tiny.sppcc", "EOF", "X_SECTION\n 1 2\n 3\nEOF\n 4")));
     CHECK(inst.arc_from.size() == 12);
+    inst = io::load_sppcc(write_temp(
+        "bgspprc_skip.sppcc",
+        fixture_with("tiny.sppcc", "CAPACITY : 100", "CAPACITY_OLD : 7\nCAPACITY : 100")));
+    CHECK(inst.cap_ub[0] == 100);
     inst = io::load_sppcc(write_temp("bgspprc_noname.sppcc",
                                      fixture_with("tiny.sppcc", "NAME : tiny_sppcc", "NAME:")));
     CHECK(inst.name.empty());
@@ -313,6 +329,10 @@ TEST_CASE("load_roberti_vrp: malformed data throws") {
              .to = "CAPACITY : 100\nCAPACITY : 5",
              .error = "second CAPACITY"},
             {.from = "CAPACITY : 100", .to = "CAPACITY : 100\n 50 60", .error = "line: 50 60"},
+            {.from = "DEPOT_SECTION\n",
+             .to = "DEPOT_SECTION 1\n",
+             .error = "malformed line: DEPOT_SECTION 1"},
+            {.from = " 2 3 0\n", .to = " 2 1e200 0\n", .error = "outside double's range"},
             {.from = "NAME : tiny_vrp", .to = "NAME : tiny_vrp\n 1", .error = "malformed line: 1"},
             {.from = "DIMENSION : 4", .to = "DIMENSION : 4\n 1", .error = "malformed line: 1"},
             {.from = " -1\n", .to = " -1\n 2\n", .error = "malformed line: 2"},
@@ -346,6 +366,7 @@ TEST_CASE("load_rcspp_graph: malformed records throw") {
             {.from = "n 3 3 1 2", .to = "n -1 3 1 2", .error = "malformed line: n -1"},
             {.from = "n 3 3 1 2", .to = "n 3 3 5 2", .error = "malformed line: n 3 3 5 2"},
             {.from = "n 3 3 1 2", .to = "n 3 3 x 2", .error = "malformed line: n 3 3 x 2"},
+            {.from = "n 3 3 1 2", .to = "n 3: 3 1 2", .error = "malformed line: n 3:"},
             {.from = "n 3 3 1 2", .to = "n 3 3 1 1", .error = "malformed line: n 3 3 1 1"},
             {.from = "n 3 3 1 2", .to = "n 2 3 1 2", .error = "two n lines for vertex 2"},
             {.from = "n 3 3 1 2", .to = "n", .error = "malformed line: n"},
@@ -405,10 +426,9 @@ TEST_CASE("load_rcspp_graph: ng sets default to the file's size, and then to 8")
     CHECK(inst.ng_neighbors[1].size() == 8);
     inst = io::load_rcspp_graph(write_temp("bgspprc_ng5.graph", complete_graph(12, 5)));
     CHECK(inst.ng_neighbors[1].size() == 5);
-    // An n line, even an empty one, is the file's sets: none are built.
+    // n lines without neighbors are no sets.
     inst = io::load_rcspp_graph(write_temp("bgspprc_ngn.graph", complete_graph(12, 0) + "n 1\n"));
-    CHECK(inst.ng_neighbors[1].empty());
-    CHECK(inst.ng_neighbors[2].empty());
+    CHECK(inst.ng_neighbors[1].size() == 8);
 }
 
 TEST_CASE("compute_ng_neighbors: at most the entries a state holds") {
