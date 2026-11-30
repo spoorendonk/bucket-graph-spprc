@@ -23,7 +23,7 @@
 :alt: Seven vertices as columns over a time axis, each with its time window split into buckets, and thin arcs joining buckets of one column to buckets of the next ones. One path of buckets and arcs from source to sink is highlighted.
 
 The bucket graph of a small SPPRC with one resource, time: a column per vertex
-from the source `s` to the sink `t`, its time window cut into buckets 10 wide,
+from the source `s` to the sink `t`, its time window cut into buckets at most 10 wide,
 and the bucket arcs between them. Highlighted is the optimal path, with the
 time at which it reaches each bucket.
 ```
@@ -35,7 +35,7 @@ time at which it reaches each bucket.
 :alt: Seven vertices as columns over a time axis, each with its time window split into buckets, and thin arcs joining buckets of one column to buckets of the next ones. One path of buckets and arcs from source to sink is highlighted.
 
 The bucket graph of a small SPPRC with one resource, time: a column per vertex
-from the source `s` to the sink `t`, its time window cut into buckets 10 wide,
+from the source `s` to the sink `t`, its time window cut into buckets at most 10 wide,
 and the bucket arcs between them. Highlighted is the optimal path, with the
 time at which it reaches each bucket.
 ```

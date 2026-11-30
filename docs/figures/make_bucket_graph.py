@@ -141,10 +141,10 @@ def check(g: Graph) -> None:
         )
         require(
             all(u == min(b + g.step, ub) for b, u in mine),
-            f"vertex {v}'s buckets are not {g.step:g} wide",
+            f"vertex {v}'s buckets are not {g.step:g} wide up to the window's end",
         )
     # The caption in index.md says so.
-    require(g.step == 10, f"the buckets are {g.step:g} wide, not 10")
+    require(g.step == 10, f"the buckets are at most {g.step:g} wide, not 10")
     for i, b in enumerate(g.buckets):
         want = []
         for a, arc in enumerate(g.arcs):
