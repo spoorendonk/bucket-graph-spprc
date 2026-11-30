@@ -161,9 +161,10 @@ lacks: the rank-1 cut API below (denominators past 2, vertex memory, the per-ver
 the last solve as proof, so there call `solve()` after it, before eliminating arcs or fixing
 buckets. Its solves also price at the base costs once the bucket arcs are rebuilt
 ([#175](https://github.com/spoorendonk/bucket-graph-spprc/issues/175)): there call
-`update_arc_costs()` again after `build()`, `adapt_bucket_steps()` and `reset_elimination()`, and
-after a `solve()` that changed `xi()` (it rebuilt the grid by itself) call it and solve again before
-using that solve's paths, eliminating arcs or fixing buckets. To use what is not released yet, set `GIT_TAG` to a commit hash, not to `main`, so a build
+`update_arc_costs()` again after `build()`, `adapt_bucket_steps()` and `reset_elimination()`. A
+`solve()` that changed `xi()` rebuilt the grid by itself: call `update_arc_costs()` and solve again,
+until a `solve()` leaves `xi()` unchanged, before using its paths or `exact_complete()`, eliminating
+arcs, fixing buckets or enumerating. To use what is not released yet, set `GIT_TAG` to a commit hash, not to `main`, so a build
 can be repeated.
 
 CMake options, with their default when bgspprc is the top-level project and when it is embedded
