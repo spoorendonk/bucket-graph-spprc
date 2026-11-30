@@ -49,7 +49,8 @@ namespace bgspprc::io {
 namespace sppg_detail {
 
 /// The most (vertex, resource) windows read_sppg fills for vertices that the
-/// lines cannot account for: 16 MB of bounds. A vertex of an instance without
+/// lines cannot account for: 16 MB of bounds, and some 150 MB of vectors where
+/// each window is a resource of its own. A vertex of an instance without
 /// resources counts as one.
 inline constexpr std::int64_t kMaxUnlistedCells = std::int64_t{1} << 20;
 

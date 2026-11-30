@@ -241,12 +241,13 @@ run_test "--ng-metric distance on a .graph → exit 1, the other files solved" \
 # Run under a limit of 1 GB of address space, which makes reading the counts
 # into memory an allocation failure with another message: 2e9 vertices take
 # 2 GB at a byte each. Single-threaded, since the stacks of a thread per CPU
-# count against it. Only where the limit holds (macOS has none): a reader that
-# broke could take the machine's memory.
+# count against it. Only where the limit holds (macOS has none) and may be set
+# (not where a lower one is): a reader that broke could take the machine's
+# memory.
 check_sppg_counts() {
   local error="$1" rc=0
   (
-    ulimit -v 1000000 || exit 77
+    ulimit -v 1000000 || exit 2
     "$SOLVER" --no-parallel --no-parallel-bidir \
       "$FIXTURES/tiny.sppg" "$TMP/counts.sppg" "$FIXTURES/tiny.sppg" >"$TMP/out" 2>"$TMP/err"
   ) || rc=$?
@@ -254,7 +255,7 @@ check_sppg_counts() {
     [ "$(grep -c "cost=" "$TMP/out")" -eq 2 ]
 }
 
-if [ "$(uname -s)" = Linux ]; then
+if [ "$(uname -s)" = Linux ] && (ulimit -v 1000000) 2>/dev/null; then
   BEAR_OUT="line 1: more vertices or resources than the w, a and l lines bear out"
   printf 'p sppg 1 2000000000 0 1 1\nt 0 1\n' >"$TMP/counts.sppg"
   run_test ".sppg with 2e9 vertices and no lines → exit 1" check_sppg_counts "$BEAR_OUT"
@@ -271,7 +272,7 @@ if [ "$(uname -s)" = Linux ]; then
   run_test ".sppg with 2e9 layered vertices and one l line → exit 1" \
     check_sppg_counts "line 0: layers given but not one l line per vertex"
 else
-  echo "SKIP: .sppg counts, no address-space limit here"
+  echo "SKIP: .sppg counts, the 1 GB address-space limit cannot be set here"
 fi
 
 # Customers 1 and 2 form a negative cycle; windows allow many laps.

@@ -687,17 +687,18 @@ TEST_CASE("read_sppg: vertices no line names have unbounded windows") {
 }
 
 TEST_CASE("read_sppg: windows past the cap load when the lines bear them out") {
-    // 3000 vertices with 1000 resources: 1000 in w lines, 2000 arc ends.
-    std::string text = "p sppg 1 3000 1000 1000 1\nt 0 2999\n";
-    for (int v = 0; v < 1000; ++v) {
+    // 3300 vertices with 1000 resources: 1100 in w lines, 2200 arc ends. Not
+    // counting the w lines, or one end of each arc, is 1.1M windows over.
+    std::string text = "p sppg 1 3300 1100 1000 1\nt 0 3299\n";
+    for (int v = 0; v < 1100; ++v) {
         text += "w " + std::to_string(v);
         for (int r = 0; r < 1000; ++r) {
             text += " 0 1";
         }
         text += '\n';
     }
-    for (int a = 0; a < 1000; ++a) {
-        text += "a " + std::to_string(1000 + a) + ' ' + std::to_string(2000 + a) + " 1";
+    for (int a = 0; a < 1100; ++a) {
+        text += "a " + std::to_string(1100 + a) + ' ' + std::to_string(2200 + a) + " 1";
         for (int r = 0; r < 1000; ++r) {
             text += " 2";
         }
@@ -707,9 +708,9 @@ TEST_CASE("read_sppg: windows past the cap load when the lines bear them out") {
     REQUIRE(inst.has_value());
     auto pv = inst->problem_view();
     CHECK(pv.n_resources == 1000);
-    CHECK(pv.vertex_ub[999][999] == 1.0);
-    CHECK(pv.vertex_ub[999][1000] == std::numeric_limits<double>::infinity());
-    CHECK(pv.arc_resource[999][999] == 2.0);
+    CHECK(pv.vertex_ub[999][1099] == 1.0);
+    CHECK(pv.vertex_ub[999][1100] == std::numeric_limits<double>::infinity());
+    CHECK(pv.arc_resource[999][1099] == 2.0);
 }
 
 TEST_CASE("read_sppg: l lines bear out one window each") {
