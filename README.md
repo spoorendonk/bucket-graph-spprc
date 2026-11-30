@@ -230,18 +230,11 @@ whatever its cost, raise `theta`. And it is proof only of an exact solve:
 - The proof covers the arcs and buckets not eliminated or fixed. Those stay
   out after `update_arc_costs()`, though they were ruled out at the costs of
   their own call; `reset_elimination()` brings them back, as a rebuild of the
-  grid does, but see the next point. Unlike a rebuild, `reset_elimination()`
-  does not clear `exact_complete()`.
-- After a rebuild of the grid, or a `reset_elimination()`, the next solve
-  prices at the base costs, not the reduced ones, until `update_arc_costs()`
-  is called again
-  ([#175](https://github.com/spoorendonk/bucket-graph-spprc/issues/175)), so
-  call it after `build()`, `adapt_bucket_steps()` and `reset_elimination()`.
-  An exact solve that finds
-  nothing may also rebuild by itself (the ξ-doubling) and then solve again at
-  the base costs, returning paths that are cheap only there. `xi()` changing
-  over a `solve()` shows that it did: then call `update_arc_costs()` and solve
-  again before using its paths, eliminating arcs or fixing buckets.
+  grid does. Unlike a rebuild, `reset_elimination()` does not clear
+  `exact_complete()`.
+- An exact solve that finds nothing may rebuild the grid by itself (the
+  ξ-doubling) and solve again at the same costs; `exact_complete()` then
+  describes the second solve.
 
 **Cost changes.** The solver copies arc costs into its bucket arcs, so after
 changing reduced costs, even in place in the array it already has, call

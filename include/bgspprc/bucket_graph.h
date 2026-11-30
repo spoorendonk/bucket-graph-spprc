@@ -385,8 +385,8 @@ public:
     }
 
     /// Refresh inlined cost fields on all bucket arcs and jump arcs.
-    /// Called automatically at the start of each solve(). Skips if
-    /// costs haven't changed since last refresh.
+    /// Called automatically at the start of each solve(). Skips if neither
+    /// the costs nor the bucket arcs were replaced since the last refresh.
     void refresh_arc_costs() {
         if (!arc_costs_dirty_) {
             return;
@@ -1256,6 +1256,9 @@ private:
 
     void build_bucket_arcs(Direction dir) {
         int nb = static_cast<int>(buckets_.size());
+        // The arcs below start at the base costs: the next solve must refresh
+        // them, or it labels at those instead of the reduced costs (#175).
+        arc_costs_dirty_ = true;
         // This clears dir's jump arcs, so their front flag goes too.
         multi_jump_front_[dir == Direction::Forward ? 0 : 1].store(false,
                                                                    std::memory_order_relaxed);
@@ -4848,7 +4851,8 @@ private:
     std::array<bool, 2> main_nondisposable_ = {false, false};
 
     const double* reduced_costs_ = nullptr;
-    bool arc_costs_dirty_ = true;  // set by update_arc_costs, cleared by refresh_arc_costs
+    // Set by update_arc_costs and build_bucket_arcs, cleared by refresh_arc_costs.
+    bool arc_costs_dirty_ = true;
 
     std::vector<Bucket> buckets_;
     std::vector<std::array<double, 2>> vertex_bucket_steps_;  // per-vertex steps (optional)

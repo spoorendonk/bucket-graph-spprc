@@ -6,6 +6,7 @@
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/solver.h>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <doctest/doctest.h>
 #include <numbers>
@@ -1750,6 +1751,235 @@ TEST_CASE("Resource reconfiguration then update_arc_costs drops the proof (#160)
         solver.eliminate_arcs_label_based(0.0);
         CHECK(solver.fix_buckets(0.0) == 0);
         CHECK(solver.eliminated_bucket_arcs() == 0);
+    }
+}
+
+namespace {
+
+/// 0 → 1 → 2 (sink) and 0 → 2 direct. The base costs favour the direct arc and
+/// are all positive; at the reduced costs only 0 → 1 → 2 is negative, at −10.
+struct RebuildGraph {
+    int from[3] = {0, 1, 0};
+    int to[3] = {1, 2, 2};
+    double cost[3] = {5.0, 5.0, 1.0};
+    double rc[3] = {-5.0, -5.0, 1.0};
+    double td[3] = {1.0, 1.0, 1.0};
+    double lb[3] = {0.0, 0.0, 0.0};
+    double ub[3] = {10.0, 10.0, 10.0};
+    const double* ar[1] = {td};
+    const double* vl[1] = {lb};
+    const double* vu[1] = {ub};
+    ProblemView pv;
+
+    RebuildGraph() {
+        pv.n_vertices = 3;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = 3;
+        pv.arc_from = from;
+        pv.arc_to = to;
+        pv.arc_base_cost = cost;
+        pv.n_resources = 1;
+        pv.arc_resource = ar;
+        pv.vertex_lb = vl;
+        pv.vertex_ub = vu;
+        pv.n_main_resources = 1;
+    }
+};
+
+/// kArcs parallel arcs 0 → 1 of equal cost, then 1 → 2 (sink). One label
+/// dominates all the others at a vertex, so an exact solve makes over 500
+/// dominance checks per label kept and an empty one refines the grid (A+).
+struct RefineGraph {
+    static constexpr int kArcs = 4000;
+    std::vector<int> from = std::vector<int>(kArcs + 1, 0);
+    std::vector<int> to = std::vector<int>(kArcs + 1, 1);
+    std::vector<double> cost;
+    std::vector<double> rc;
+    std::vector<double> td = std::vector<double>(kArcs + 1, 1.0);
+    double lb[3] = {0.0, 0.0, 0.0};
+    double ub[3] = {10.0, 10.0, 10.0};
+    const double* ar[1] = {td.data()};
+    const double* vl[1] = {lb};
+    const double* vu[1] = {ub};
+    ProblemView pv;
+
+    RefineGraph(double base, double reduced) : cost(kArcs + 1, base), rc(kArcs + 1, reduced) {
+        from[kArcs] = 1;
+        to[kArcs] = 2;
+        pv.n_vertices = 3;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = kArcs + 1;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = ar;
+        pv.vertex_lb = vl;
+        pv.vertex_ub = vu;
+        pv.n_main_resources = 1;
+    }
+    // pv points into the members.
+    RefineGraph(const RefineGraph&) = delete;
+    RefineGraph& operator=(const RefineGraph&) = delete;
+};
+
+/// Reduced cost of the best path, INF when there is none.
+double best_cost(const std::vector<BucketGraph<EmptyPack>::Path>& paths) {
+    double best = INF;
+    for (const auto& p : paths) {
+        best = std::min(best, p.reduced_cost);
+    }
+    return best;
+}
+
+enum class Rebuild : std::uint8_t { Build, Adapt, Reset };
+
+void rebuild(Solver<EmptyPack>& solver, Rebuild how) {
+    switch (how) {
+        case Rebuild::Build:
+            solver.build();
+            break;
+        case Rebuild::Adapt:
+            REQUIRE(solver.adapt_bucket_steps(1.0));
+            break;
+        case Rebuild::Reset:
+            solver.reset_elimination();
+            break;
+    }
+}
+
+}  // namespace
+
+TEST_CASE("A rebuild keeps pricing at the reduced costs (#175)") {
+    for (bool bidir : {false, true}) {
+        for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
+            CAPTURE(bidir);
+            CAPTURE(static_cast<int>(how));
+            RebuildGraph g;
+            Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                     {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            solver.update_arc_costs(g.rc);
+            REQUIRE(solver.solve().size() == 1);
+
+            rebuild(solver, how);
+            auto paths = solver.solve();
+            CHECK(best_cost(paths) == doctest::Approx(-10.0));
+            CHECK(solver.exact_complete());
+        }
+
+        // The same on BucketGraph, whose callers rebuild it themselves.
+        for (bool reset : {false, true}) {
+            CAPTURE(bidir);
+            CAPTURE(reset);
+            RebuildGraph g;
+            BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                                      {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+            bg.build();
+            bg.update_arc_costs(g.rc);
+            REQUIRE(bg.solve().size() == 1);
+            if (reset) {
+                bg.reset_elimination();
+            } else {
+                bg.build();
+            }
+            auto paths = bg.solve();
+            CHECK(best_cost(paths) == doctest::Approx(-10.0));
+            CHECK(bg.exact_complete());
+        }
+    }
+}
+
+TEST_CASE("Elimination and fixing after a rebuild use the reduced costs (#175)") {
+    // At the base costs no path costs below 0, so bounds taken from them
+    // would remove the arcs and buckets of the path at −10.
+    enum class Prune : std::uint8_t { Bound, LabelBased, Fix };
+    for (bool bidir : {false, true}) {
+        for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
+            for (Prune prune : {Prune::Bound, Prune::LabelBased, Prune::Fix}) {
+                // After reset_elimination() the solver labels at the gap by
+                // itself, so there it can prune without a solve in between.
+                for (bool solve_between : {true, false}) {
+                    CAPTURE(bidir);
+                    CAPTURE(static_cast<int>(how));
+                    CAPTURE(static_cast<int>(prune));
+                    CAPTURE(solve_between);
+                    RebuildGraph g;
+                    Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                             {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+                    solver.set_stage(Stage::Exact);
+                    solver.build();
+                    solver.update_arc_costs(g.rc);
+                    REQUIRE(solver.solve().size() == 1);
+
+                    rebuild(solver, how);
+                    if (solve_between) {
+                        (void)solver.solve();
+                    }
+                    switch (prune) {
+                        case Prune::Bound:
+                            solver.eliminate_arcs(0.0);
+                            break;
+                        case Prune::LabelBased:
+                            solver.eliminate_arcs_label_based(0.0);
+                            break;
+                        case Prune::Fix:
+                            solver.fix_buckets(0.0);
+                            break;
+                    }
+
+                    // The call that refreshed the costs before #175, so what
+                    // is checked is what pruning removed.
+                    solver.update_arc_costs(g.rc);
+                    CHECK(best_cost(solver.solve()) == doctest::Approx(-10.0));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        const Solver<EmptyPack>::Options opts{.bucket_steps = {10.0, 1.0}, .bidirectional = bidir};
+
+        // Every path is cheap at the base costs only: the second solve must
+        // find none either, and it is the one exact_complete() describes.
+        RefineGraph cheap_base(-5.0, 1.0);
+        Solver<EmptyPack> solver(cheap_base.pv, EmptyPack{}, opts);
+        solver.set_stage(Stage::Exact);
+        solver.build();
+        solver.update_arc_costs(cheap_base.rc);
+        const double xi = solver.xi();
+        CHECK(solver.solve().empty());
+        REQUIRE(solver.xi() == doctest::Approx(2.0 * xi));  // it did refine
+        CHECK(solver.exact_complete());
+
+        // Pruning on that second solve: a path costs 2 at the reduced costs,
+        // within the gap, and 200 at the base costs.
+        for (int prune : {0, 1, 2}) {
+            CAPTURE(prune);
+            RefineGraph dear_base(100.0, 1.0);
+            Solver<EmptyPack> pruned(dear_base.pv, EmptyPack{}, opts);
+            pruned.set_stage(Stage::Exact);
+            pruned.build();
+            pruned.update_arc_costs(dear_base.rc);
+            CHECK(pruned.solve().empty());
+            REQUIRE(pruned.xi() == doctest::Approx(2.0 * xi));
+            if (prune == 0) {
+                pruned.eliminate_arcs(10.0);
+            } else if (prune == 1) {
+                pruned.eliminate_arcs_label_based(10.0);
+            } else {
+                pruned.fix_buckets(10.0);
+            }
+            dear_base.rc.assign(dear_base.rc.size(), -1.0);
+            pruned.update_arc_costs(dear_base.rc);
+            CHECK(best_cost(pruned.solve()) == doctest::Approx(-2.0));
+        }
     }
 }
 
