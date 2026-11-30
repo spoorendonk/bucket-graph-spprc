@@ -69,6 +69,7 @@ class Bucket:
 class Graph:
     source: int
     sink: int
+    step: float
     arcs: list[Arc]
     windows: list[tuple[float, float]]
     buckets: list[Bucket]
@@ -81,6 +82,7 @@ class Graph:
         return Graph(
             d["source"],
             d["sink"],
+            d["step"],
             [Arc(a["from"], a["to"], a["cost"], a["time"]) for a in d["arcs"]],
             [(lb, ub) for lb, ub in d["windows"]],
             [
@@ -100,7 +102,8 @@ class Graph:
 
     def labels(self) -> list[tuple[int, float]]:
         """The optimal path's labels, as (bucket, time)."""
-        out = [(self.bucket_at(self.source, 0.0), self.windows[self.source][0])]
+        start = self.windows[self.source][0]
+        out = [(self.bucket_at(self.source, start), start)]
         for a in self.path:
             arc = self.arcs[a]
             time = max(out[-1][1] + arc.time, self.windows[arc.head][0])
@@ -136,6 +139,12 @@ def check(g: Graph) -> None:
             ends == [lb, *(b for b, _ in mine[1:]), ub],
             f"vertex {v}'s buckets do not split its window",
         )
+        require(
+            all(u == min(b + g.step, ub) for b, u in mine),
+            f"vertex {v}'s buckets are not {g.step:g} wide",
+        )
+    # The caption in index.md says so.
+    require(g.step == 10, f"the buckets are {g.step:g} wide, not 10")
     for i, b in enumerate(g.buckets):
         want = []
         for a, arc in enumerate(g.arcs):
@@ -337,7 +346,7 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="compare the SVGs, write nothing")
     args = parser.parse_args()
 
-    run = subprocess.run([args.dump.resolve()], capture_output=True, text=True, check=True)
+    run = subprocess.run([args.dump.resolve()], stdout=subprocess.PIPE, text=True, check=True)
     g = Graph.load(run.stdout)
     check(g)
     svgs = drawings(g)
@@ -346,14 +355,16 @@ def main() -> None:
         if stale:
             sys.exit(f"not what make_bucket_graph.py draws: {', '.join(stale)}; run it again")
         return
-    for name, s in svgs.items():
-        (HERE / name).write_text(s, encoding="utf-8")
+    # The card first: if cairosvg fails, no new SVG is left beside an old card,
+    # which --check does not see.
     subprocess.run(
         [*CAIROSVG, "-", "-o", str(HERE / "bucket-graph-card.png")],
         input=draw_card(g, LIGHT),
         text=True,
         check=True,
     )
+    for name, s in svgs.items():
+        (HERE / name).write_text(s, encoding="utf-8")
     n_arcs = sum(len(b.arcs) for b in g.buckets)
     print(
         f"{len(g.buckets)} buckets, {n_arcs} bucket arcs; "

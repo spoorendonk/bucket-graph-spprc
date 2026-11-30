@@ -62,6 +62,7 @@ cmake --build build --target docs_bucket_graph
 python3 docs/figures/make_bucket_graph.py build/docs_bucket_graph
 ```
 
-The card, a PNG, is drawn with cairosvg, which the script runs through `uvx`.
+The script needs Python 3.10 or later, and draws the card, a PNG, with cairosvg
+through `uvx`.
 The ctest test `docs_figure` (label `docs`) fails when the committed SVGs are
 not what the script draws, so run it after a change that moves the bucket graph.

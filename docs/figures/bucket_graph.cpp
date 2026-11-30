@@ -58,7 +58,8 @@ int main() try {
         return EXIT_FAILURE;
     }
 
-    std::print("{{\"source\": {}, \"sink\": {},\n \"arcs\": [", pv.source, pv.sink);
+    std::print("{{\"source\": {}, \"sink\": {}, \"step\": {},\n \"arcs\": [", pv.source, pv.sink,
+               kStep);
     std::string_view sep;
     for (int a = 0; a < pv.n_arcs; ++a) {
         std::print("{}\n  {{\"from\": {}, \"to\": {}, \"cost\": {}, \"time\": {}}}", sep,

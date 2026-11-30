@@ -303,12 +303,22 @@ if(BGSPPRC_BUILD_TESTS)
     if(PROJECT_IS_TOP_LEVEL)
         add_executable(docs_bucket_graph docs/figures/bucket_graph.cpp)
         target_link_libraries(docs_bucket_graph PRIVATE bgspprc)
-        if(BGSPPRC_PYTHON AND BGSPPRC_HAS_PYTEST EQUAL 0)
+        set(BGSPPRC_HAS_PY310 1)
+        if(BGSPPRC_PYTHON)
+            execute_process(COMMAND ${BGSPPRC_PYTHON} -c
+                "import sys; sys.exit(sys.version_info < (3, 10))"
+                RESULT_VARIABLE BGSPPRC_HAS_PY310 OUTPUT_QUIET ERROR_QUIET)
+        endif()
+        if(BGSPPRC_HAS_PY310 EQUAL 0)
             add_test(NAME docs_figure
                 COMMAND ${BGSPPRC_PYTHON}
                         ${CMAKE_CURRENT_SOURCE_DIR}/docs/figures/make_bucket_graph.py --check
                         $<TARGET_FILE:docs_bucket_graph>)
             set_tests_properties(docs_figure PROPERTIES LABELS docs)
+        else()
+            message(WARNING "No Python 3.10 or later found: docs_figure is not "
+                            "registered, so the gate does not check the "
+                            "documentation's figure.")
         endif()
     endif()
 

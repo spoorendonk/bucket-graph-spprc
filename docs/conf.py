@@ -167,6 +167,9 @@ html_static_path = [
     "figures/bucket-graph-card.png",
 ]
 html_favicon = "figures/favicon.svg"
+# No link from the figure to its SVG: the dark one is transparent, and hard to
+# read alone on a browser's white page.
+html_scaled_image_link = False
 
 # The site in a sentence: the landing page's description in link previews and
 # search results, and llms.txt's summary. The page's own first paragraph,
