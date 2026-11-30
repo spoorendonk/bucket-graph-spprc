@@ -7,15 +7,16 @@
 
 #include <algorithm>
 #include <bgspprc/problem_view.h>
-#include <cassert>
+#include <bgspprc/resources/ng_path.h>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <fstream>
+#include <istream>
+#include <iterator>
+#include <limits>
 #include <memory>
-#include <print>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,8 +31,11 @@ namespace detail {
 
 /// Read one token of line, from pos, into out: a number by std::from_chars,
 /// which must take the whole token and fit the type, or a std::string as it
-/// is. Whitespace separates tokens; so does ':' (as in "DIMENSION : 101"),
-/// except inside a std::string, so a name such as "R101:a" stays whole.
+/// is. One leading '+', which from_chars does not know, is dropped. A
+/// floating-point one must be finite: nan and inf are numbers to from_chars,
+/// and no data of these formats. Whitespace separates tokens; so
+/// does ':' (as in "DIMENSION : 101"), except inside a std::string, so a name
+/// such as "R101:a" stays whole.
 template <typename T>
 bool scan_token(std::string_view line, std::size_t& pos, T& out, bool colon_sep = true) {
     const auto sep = [colon_sep](char c) {
@@ -47,20 +51,30 @@ bool scan_token(std::string_view line, std::size_t& pos, T& out, bool colon_sep 
     if (pos == begin) {
         return false;
     }
-    const std::string_view tok = line.substr(begin, pos - begin);
+    std::string_view tok = line.substr(begin, pos - begin);
     if constexpr (std::is_same_v<T, std::string>) {
         out = tok;
         return true;
     } else {
+        if (tok.size() > 1 && tok[0] == '+' && tok[1] != '-' && tok[1] != '+') {
+            tok.remove_prefix(1);
+        }
         const auto [end, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), out);
+        if constexpr (std::is_floating_point_v<T>) {
+            if (ec == std::errc{} && !std::isfinite(out)) {
+                return false;
+            }
+        }
         return ec == std::errc{} && end == tok.data() + tok.size();
     }
 }
 
 /// Skip the first `skip` tokens of line (keywords such as "DIMENSION" or the
 /// record tag "v"), then read one token into each of out, in order. True
-/// when all of them were read; tokens after the last are ignored. Unlike
-/// sscanf, a number that is malformed or out of range is reported.
+/// when all of them were read and the line ends there: a token too many is
+/// two lines run together, or a format read as another (MULTICAP's several
+/// capacities). Unlike sscanf, a number that is malformed or out of range is
+/// reported.
 template <typename... Ts>
 bool scan_fields(std::string_view line, int skip, Ts&... out) {
     std::size_t pos = 0;
@@ -70,13 +84,117 @@ bool scan_fields(std::string_view line, int skip, Ts&... out) {
             return false;
         }
     }
-    return (scan_token(line, pos, out, !std::is_same_v<Ts, std::string>) && ...);
+    return (scan_token(line, pos, out, !std::is_same_v<Ts, std::string>) && ...) &&
+           !scan_token(line, pos, ignored, true);
 }
 
 /// Throw for a line whose fields could not be read, so nothing is left
 /// uninitialised.
 [[noreturn]] inline void malformed(std::string_view kind, std::string_view line) {
     throw std::runtime_error(std::string(kind) + ": malformed line: " + std::string(line));
+}
+
+/// Throw for a file whose lines are well formed, but not together.
+[[noreturn]] inline void invalid(std::string_view kind, std::string_view what) {
+    throw std::runtime_error(std::string(kind) + ": " + std::string(what));
+}
+
+inline std::string_view trim(std::string_view s) {
+    constexpr std::string_view kSpace = " \t\r\n\v\f";
+    const std::size_t begin = s.find_first_not_of(kSpace);
+    if (begin == std::string_view::npos) {
+        return {};
+    }
+    return s.substr(begin, s.find_last_not_of(kSpace) - begin + 1);
+}
+
+/// Whether a trimmed line of a TSPLIB-like file is a keyword's, which ends the
+/// section before it, rather than data.
+inline bool is_keyword(std::string_view line) {
+    return !line.empty() && std::isalpha(static_cast<unsigned char>(line.front())) != 0;
+}
+
+/// The value of a "NAME : value" line.
+inline std::string name_of(std::string_view line) {
+    const std::size_t colon = line.find(':');
+    return colon == std::string_view::npos ? std::string{}
+                                           : std::string(trim(line.substr(colon + 1)));
+}
+
+/// Read a "DIMENSION : n" line, once per file: the sections are sized by it.
+/// The loaders build n (n - 1) arcs, numbered by int.
+inline void read_dimension(std::string_view kind, std::string_view line, int& dimension) {
+    if (dimension != 0) {
+        invalid(kind, "a second DIMENSION");
+    }
+    if (!scan_fields(line, 1, dimension) || dimension < 1 ||
+        std::int64_t{dimension} * (dimension - 1) > std::numeric_limits<int>::max()) {
+        malformed(kind, line);
+    }
+}
+
+/// Read a "CAPACITY : Q" line, once per file; capacity is -1 until then.
+inline void read_capacity(std::string_view kind, std::string_view line, double& capacity) {
+    if (capacity >= 0) {
+        invalid(kind, "a second CAPACITY");
+    }
+    if (!scan_fields(line, 1, capacity) || capacity < 0) {
+        malformed(kind, line);
+    }
+}
+
+/// Read the next whitespace-separated token of file, a number, as scan_token
+/// would: `>>` would take the 2 of a "2.5" meant as an id, and leave ".5".
+template <typename T>
+T next_number(std::istream& file, std::string_view kind, std::string_view section) {
+    std::string token;
+    if (!(file >> token)) {
+        invalid(kind, std::string(section) + " ends early");
+    }
+    T value{};
+    std::size_t pos = 0;
+    if (!scan_token(token, pos, value) || pos != token.size()) {
+        invalid(kind, std::string(section) + ": bad number " + token);
+    }
+    return value;
+}
+
+/// The 1-based ids a section has listed: each of 1..n is to be there once.
+class SeenIds {
+public:
+    /// Whether id is in 1..n and new.
+    bool insert(int id, int n) {
+        if (id < 1 || id > n) {
+            return false;
+        }
+        seen_.resize(static_cast<std::size_t>(n));
+        if (seen_[static_cast<std::size_t>(id) - 1]) {
+            return false;
+        }
+        seen_[static_cast<std::size_t>(id) - 1] = true;
+        ++count_;
+        return true;
+    }
+
+    void require_all(std::string_view kind, std::string_view section, int n) const {
+        if (count_ != n) {
+            invalid(kind, std::string(section) + " lists " + std::to_string(count_) + " of " +
+                              std::to_string(n) + " ids");
+        }
+    }
+
+private:
+    std::vector<bool> seen_;
+    int count_ = 0;
+};
+
+/// Open path for reading, or throw.
+inline std::ifstream open_input(const std::string& path) {
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        throw std::runtime_error("cannot open " + path);
+    }
+    return file;
 }
 
 }  // namespace detail
@@ -179,54 +297,86 @@ struct Instance {
 ///   (node_weight is negative for customers = profit subtracted)
 ///
 /// The depot's node_weight is the vehicle dual — applied as initial label cost.
+///
+/// Throws std::runtime_error for malformed data: a number that is not one, a
+/// section that is missing or incomplete, data no section takes.
 inline Instance load_sppcc(const std::string& path) {
     Instance inst;
-    std::ifstream file(path);
-    assert(file.is_open());
+    std::ifstream file = detail::open_input(path);
 
     int dimension = 0;
-    double capacity = 0;
+    double capacity = -1;
     std::vector<std::vector<double>> dist_matrix;
     std::vector<double> node_weights;
     std::vector<double> demands;
+    detail::SeenIds demand_ids;
 
-    std::string line;
-    while (std::getline(file, line)) {
+    // A section's own data is read with it. What is left is data too many,
+    // unless it belongs to a section that is not read.
+    bool skipping = false;
+    const auto start_section = [&](std::string_view line, bool read_before) {
+        if (read_before) {
+            detail::invalid("sppcc", "a second " + std::string(line));
+        }
+        if (dimension == 0) {
+            detail::invalid("sppcc", std::string(line) + " before DIMENSION");
+        }
+    };
+
+    std::string raw;
+    while (std::getline(file, raw)) {
+        const std::string_view line = detail::trim(raw);
+        if (!detail::is_keyword(line)) {
+            if (!line.empty() && !skipping) {
+                detail::malformed("sppcc", line);
+            }
+            continue;
+        }
+        skipping = false;
         if (line.starts_with("NAME")) {
-            auto pos = line.find(':');
-            if (pos != std::string::npos) {
-                inst.name = line.substr(pos + 2);
-            }
+            inst.name = detail::name_of(line);
         } else if (line.starts_with("DIMENSION")) {
-            if (!detail::scan_fields(line, 1, dimension)) {
-                detail::malformed("sppcc", line);
-            }
+            detail::read_dimension("sppcc", line, dimension);
         } else if (line.starts_with("CAPACITY")) {
-            if (!detail::scan_fields(line, 1, capacity)) {
-                detail::malformed("sppcc", line);
-            }
+            detail::read_capacity("sppcc", line, capacity);
         } else if (line.starts_with("EDGE_WEIGHT_SECTION")) {
-            dist_matrix.resize(dimension);
+            start_section(line, !dist_matrix.empty());
             for (int i = 0; i < dimension; ++i) {
-                dist_matrix[i].resize(dimension);
+                auto& row = dist_matrix.emplace_back();
                 for (int j = 0; j < dimension; ++j) {
-                    file >> dist_matrix[i][j];
+                    row.push_back(
+                        detail::next_number<double>(file, "sppcc", "EDGE_WEIGHT_SECTION"));
                 }
             }
         } else if (line.starts_with("NODE_WEIGHT_SECTION")) {
-            node_weights.resize(dimension);
+            start_section(line, !node_weights.empty());
             for (int i = 0; i < dimension; ++i) {
-                file >> node_weights[i];
+                node_weights.push_back(
+                    detail::next_number<double>(file, "sppcc", "NODE_WEIGHT_SECTION"));
             }
         } else if (line.starts_with("DEMAND_SECTION")) {
-            demands.resize(dimension, 0);
+            start_section(line, !demands.empty());
+            demands.resize(dimension);
             for (int i = 0; i < dimension; ++i) {
-                int id;
-                double d;
-                file >> id >> d;
+                const int id = detail::next_number<int>(file, "sppcc", "DEMAND_SECTION");
+                const auto d = detail::next_number<double>(file, "sppcc", "DEMAND_SECTION");
+                if (!demand_ids.insert(id, dimension)) {
+                    detail::invalid("sppcc",
+                                    "DEMAND_SECTION: bad or repeated id " + std::to_string(id));
+                }
                 demands[id - 1] = d;  // 1-indexed → 0-indexed
             }
+        } else if (line.starts_with("EOF")) {
+            break;
+        } else {
+            skipping = true;
         }
+    }
+    if (dimension == 0 || capacity < 0 || dist_matrix.empty() || node_weights.empty() ||
+        demands.empty()) {
+        detail::invalid("sppcc",
+                        "needs DIMENSION, CAPACITY, EDGE_WEIGHT_SECTION, NODE_WEIGHT_SECTION "
+                        "and DEMAND_SECTION");
     }
 
     // Build instance: source=0 (depot), sink=dimension (copy of depot)
@@ -304,45 +454,46 @@ inline Instance load_sppcc(const std::string& path) {
 ///
 /// Format: CVRP with EUC_2D coordinates, demands, profits (duals).
 /// Arc cost = euclidean_distance(i,j) - profit[j]
-/// Depot = vertex 1 (1-indexed), becomes source=0, sink=N.
+/// Depot = DEPOT_SECTION's vertex d (1-indexed), becomes source=d-1, sink=N.
+///
+/// Throws std::runtime_error for malformed data, as load_sppcc does.
 inline Instance load_roberti_vrp(const std::string& path) {
     Instance inst;
-    std::ifstream file(path);
-    assert(file.is_open());
+    std::ifstream file = detail::open_input(path);
 
     int dimension = 0;
-    double capacity = 0;
+    double capacity = -1;
     std::vector<double> x;
     std::vector<double> y;
     std::vector<double> demands;
     std::vector<double> profits;
-    int depot = 1;
+    detail::SeenIds coord_ids;
+    detail::SeenIds demand_ids;
+    detail::SeenIds profit_ids;
+    int depot = 0;
 
-    std::string line;
-    enum Section : std::uint8_t { NONE, COORDS, DEMANDS, DEPOT, PROFIT } section = NONE;
+    std::string raw;
+    // NONE takes no data, SKIP (a keyword that is not read) takes any.
+    enum Section : std::uint8_t { NONE, SKIP, COORDS, DEMANDS, DEPOT, PROFIT } section = NONE;
 
-    while (std::getline(file, line)) {
+    while (std::getline(file, raw)) {
+        const std::string_view line = detail::trim(raw);
+        if (line.empty()) {
+            continue;
+        }
         if (line.starts_with("NAME")) {
-            auto pos = line.find(':');
-            if (pos != std::string::npos) {
-                inst.name = line.substr(pos + 2);
-                // Trim
-                while (!inst.name.empty() && inst.name.back() == ' ') {
-                    inst.name.pop_back();
-                }
-            }
+            inst.name = detail::name_of(line);
+            section = NONE;
         } else if (line.starts_with("DIMENSION")) {
-            if (!detail::scan_fields(line, 1, dimension)) {
-                detail::malformed("vrp", line);
-            }
+            detail::read_dimension("vrp", line, dimension);
+            section = NONE;
             x.resize(dimension);
             y.resize(dimension);
-            demands.resize(dimension, 0);
-            profits.resize(dimension, 0);
+            demands.resize(dimension);
+            profits.resize(dimension);
         } else if (line.starts_with("CAPACITY")) {
-            if (!detail::scan_fields(line, 1, capacity)) {
-                detail::malformed("vrp", line);
-            }
+            detail::read_capacity("vrp", line, capacity);
+            section = NONE;
         } else if (line.starts_with("NODE_COORD_SECTION")) {
             section = COORDS;
         } else if (line.starts_with("DEMAND_SECTION")) {
@@ -351,35 +502,55 @@ inline Instance load_roberti_vrp(const std::string& path) {
             section = DEPOT;
         } else if (line.starts_with("PROFIT_SECTION")) {
             section = PROFIT;
-        } else if (line.starts_with("EOF") || line.starts_with("EDGE_WEIGHT")) {
-            section = NONE;
+        } else if (line.starts_with("EOF")) {
+            break;
+        } else if (detail::is_keyword(line)) {
+            section = SKIP;
         } else if (section == COORDS) {
             int id;
             double cx;
             double cy;
-            if (detail::scan_fields(line, 0, id, cx, cy)) {
-                x[id - 1] = cx;
-                y[id - 1] = cy;
+            if (!detail::scan_fields(line, 0, id, cx, cy) || !coord_ids.insert(id, dimension)) {
+                detail::malformed("vrp", line);
             }
+            x[id - 1] = cx;
+            y[id - 1] = cy;
         } else if (section == DEMANDS) {
             int id;
             double d;
-            if (detail::scan_fields(line, 0, id, d)) {
-                demands[id - 1] = d;
+            if (!detail::scan_fields(line, 0, id, d) || !demand_ids.insert(id, dimension)) {
+                detail::malformed("vrp", line);
             }
+            demands[id - 1] = d;
         } else if (section == DEPOT) {
             int d;
-            if (detail::scan_fields(line, 0, d) && d > 0) {
+            if (!detail::scan_fields(line, 0, d)) {
+                detail::malformed("vrp", line);
+            }
+            if (d == -1) {
+                section = NONE;
+            } else if (depot != 0 || d < 1 || d > dimension) {  // one depot, a node
+                detail::malformed("vrp", line);
+            } else {
                 depot = d;
             }
         } else if (section == PROFIT) {
             int id;
             double p;
-            if (detail::scan_fields(line, 0, id, p)) {
-                profits[id - 1] = p;
+            if (!detail::scan_fields(line, 0, id, p) || !profit_ids.insert(id, dimension)) {
+                detail::malformed("vrp", line);
             }
+            profits[id - 1] = p;
+        } else if (section == NONE) {
+            detail::malformed("vrp", line);
         }
     }
+    if (dimension == 0 || capacity < 0 || depot == 0) {
+        detail::invalid("vrp", "needs DIMENSION, CAPACITY and DEPOT_SECTION");
+    }
+    coord_ids.require_all("vrp", "NODE_COORD_SECTION", dimension);
+    demand_ids.require_all("vrp", "DEMAND_SECTION", dimension);
+    profit_ids.require_all("vrp", "PROFIT_SECTION", dimension);
 
     // Compute Euclidean distance matrix
     auto dist = [&](int i, int j) -> double {
@@ -444,6 +615,9 @@ inline Instance load_roberti_vrp(const std::string& path) {
     return inst;
 }
 
+/// The size of the ng sets of a .graph file that gives neither sets nor a size.
+inline constexpr int kDefaultNgSize = 8;
+
 /// Compute ng-neighborhoods from pairwise metrics or outgoing arc costs.
 /// For each vertex v, finds the k nearest neighbors.
 /// When use_distance=true and ng_dist is populated, ranks by Euclidean
@@ -454,16 +628,20 @@ inline Instance load_roberti_vrp(const std::string& path) {
 /// is never a real revisit candidate, and the sink is terminal) — applied in
 /// both the dense (sppcc/vrp pairwise-metric) and sparse (graph outgoing-arc)
 /// branches. The sink's own ng-set is left as {sink}.
-inline void compute_ng_neighbors(Instance& inst, int k = 8, bool use_distance = false) {
+///
+/// The sets are the ones a solve uses: k is cut to kMaxNgNeighbors, which is
+/// what an ng-path state holds. Throws std::invalid_argument for a distance
+/// metric on an instance without distances.
+inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
+                                 bool use_distance = false) {
+    if (use_distance && inst.ng_dist.empty()) {
+        throw std::invalid_argument(
+            "--ng-metric distance needs distances, which only sppcc and vrp carry");
+    }
+
     int nv = inst.n_vertices;
     inst.ng_neighbors.resize(nv);
-
-    if (use_distance && inst.ng_dist.empty()) {
-        std::println(stderr,
-                     "Error: --ng-metric distance requested but instance has no "
-                     "coordinate data (only sppcc/vrp formats support distance)");
-        std::exit(1);
-    }
+    k = std::min(k, kMaxNgNeighbors);
 
     // Pick the metric: distance if requested, else cost.
     const auto& metric = use_distance ? inst.ng_dist : inst.ng_cost;
@@ -563,47 +741,59 @@ inline void compute_ng_neighbors(Instance& inst, int k = 8, bool use_distance = 
 ///
 /// Sparse graph with explicit arcs, time windows, capacity, neighborhoods.
 /// Vertex 0 = source, last vertex = sink.
+///
+/// Throws std::runtime_error for malformed data: an unknown record, a bad or
+/// missing field, an id out of range or given twice (a vertex has at most one
+/// n line, which names a neighbor once), or records that are not as many as
+/// the p line says (one v line per vertex, m e lines).
 inline Instance load_rcspp_graph(const std::string& path) {
     Instance inst;
-    std::ifstream file(path);
-    assert(file.is_open());
+    std::ifstream file = detail::open_input(path);
 
     int n_vertices = 0;
     int n_edges = 0;
     int ng_size = 0;
 
     struct Vertex {
+        int id;
         double a, b, d, Q;
     };
-    std::vector<Vertex> vertices;
+    struct NgSet {
+        int v;
+        std::vector<int> neighbors;
+    };
+    // As read: n_vertices sizes nothing until as many v lines have borne it out.
+    std::vector<Vertex> vertex_lines;
+    std::vector<int> edge_ids;
+    std::vector<NgSet> ng_lines;
+    const auto is_vertex = [&](int v) { return v >= 0 && v < n_vertices; };
 
-    std::string line;
-    while (std::getline(file, line)) {
+    std::string raw;
+    while (std::getline(file, raw)) {
+        const std::string_view line = detail::trim(raw);
         if (line.empty() || line[0] == 'c') {
             continue;
+        }
+        if (line.size() > 1 && line[1] != ' ' && line[1] != '\t') {
+            detail::malformed("graph", line);  // a tag is one letter
         }
 
         if (line[0] == 'p') {
             // p name n_vertices n_edges ng_size
             std::string name;
-            if (!detail::scan_fields(line, 1, name, n_vertices, n_edges, ng_size) ||
-                n_vertices <= 0) {
+            if (n_vertices != 0 ||
+                !detail::scan_fields(line, 1, name, n_vertices, n_edges, ng_size) ||
+                n_vertices <= 0 || n_edges < 0 || ng_size < 0) {
                 detail::malformed("graph", line);
             }
             inst.name = std::move(name);
-            vertices.resize(n_vertices);
-            inst.ng_neighbors.resize(n_vertices);
         } else if (line[0] == 'v') {
             // v id a b d Q
-            int id;
-            double a;
-            double b;
-            double d;
-            double Q;
-            if (!detail::scan_fields(line, 1, id, a, b, d, Q) || id < 0 || id >= n_vertices) {
+            Vertex v;
+            if (!detail::scan_fields(line, 1, v.id, v.a, v.b, v.d, v.Q) || !is_vertex(v.id)) {
                 detail::malformed("graph", line);
             }
-            vertices[id] = {.a = a, .b = b, .d = d, .Q = Q};
+            vertex_lines.push_back(v);
         } else if (line[0] == 'e') {
             // e id source target cost time
             int eid;
@@ -611,25 +801,75 @@ inline Instance load_rcspp_graph(const std::string& path) {
             int tgt;
             double cost;
             double time;
-            if (!detail::scan_fields(line, 1, eid, src, tgt, cost, time) || src < 0 ||
-                src >= n_vertices || tgt < 0 || tgt >= n_vertices) {
+            if (!detail::scan_fields(line, 1, eid, src, tgt, cost, time) || eid < 0 ||
+                eid >= n_edges || !is_vertex(src) || !is_vertex(tgt)) {
                 detail::malformed("graph", line);
             }
+            edge_ids.push_back(eid);
             inst.arc_from.push_back(src);
             inst.arc_to.push_back(tgt);
             inst.arc_cost.push_back(cost);
             inst.arc_time.push_back(time);
-            inst.arc_demand.push_back(vertices[tgt].d);
         } else if (line[0] == 'n') {
             // n vertex neighbor1 neighbor2 ...
-            std::istringstream iss(line.substr(2));
-            int v;
-            int w;
-            iss >> v;
-            while (iss >> w) {
-                inst.ng_neighbors[v].push_back(w);
+            NgSet set{};
+            std::size_t pos = 1;
+            if (!detail::scan_token(line, pos, set.v) || !is_vertex(set.v)) {
+                detail::malformed("graph", line);
             }
+            while (pos < line.size()) {
+                int w;
+                if (!detail::scan_token(line, pos, w) || !is_vertex(w)) {
+                    detail::malformed("graph", line);
+                }
+                set.neighbors.push_back(w);
+            }
+            std::vector<int> sorted = set.neighbors;
+            std::ranges::sort(sorted);
+            if (std::ranges::adjacent_find(sorted) != sorted.end()) {
+                detail::malformed("graph", line);  // a neighbor twice
+            }
+            ng_lines.push_back(std::move(set));
+        } else {
+            detail::malformed("graph", line);
         }
+    }
+
+    if (n_vertices == 0) {
+        detail::invalid("graph", "no p line");
+    }
+    if (std::ssize(inst.arc_from) != n_edges) {
+        detail::invalid("graph", std::to_string(inst.arc_from.size()) +
+                                     " e lines where the p line says " + std::to_string(n_edges));
+    }
+    if (std::ssize(vertex_lines) != n_vertices) {
+        detail::invalid("graph", std::to_string(vertex_lines.size()) +
+                                     " v lines where the p line says " +
+                                     std::to_string(n_vertices));
+    }
+    std::vector<Vertex> vertices(n_vertices, Vertex{.id = -1, .a = 0, .b = 0, .d = 0, .Q = 0});
+    for (const Vertex& v : vertex_lines) {
+        if (vertices[v.id].id >= 0) {
+            detail::invalid("graph", "two v lines for vertex " + std::to_string(v.id));
+        }
+        vertices[v.id] = v;
+    }
+    for (const int to : inst.arc_to) {
+        inst.arc_demand.push_back(vertices[to].d);
+    }
+    detail::SeenIds seen_edges;
+    for (const int eid : edge_ids) {
+        if (!seen_edges.insert(eid + 1, n_edges)) {
+            detail::invalid("graph", "two e lines with id " + std::to_string(eid));
+        }
+    }
+    inst.ng_neighbors.resize(n_vertices);
+    detail::SeenIds seen_sets;
+    for (NgSet& set : ng_lines) {
+        if (!seen_sets.insert(set.v + 1, n_vertices)) {
+            detail::invalid("graph", "two n lines for vertex " + std::to_string(set.v));
+        }
+        inst.ng_neighbors[set.v] = std::move(set.neighbors);
     }
 
     inst.n_vertices = n_vertices;
@@ -652,16 +892,10 @@ inline Instance load_rcspp_graph(const std::string& path) {
     inst.n_main_resources = 2;
     inst.ng_size = ng_size;
 
-    // If no n-lines were parsed, compute ng-neighbors from arc costs
-    bool has_ng_lines = false;
-    for (int v = 0; v < n_vertices; ++v) {
-        if (!inst.ng_neighbors[v].empty()) {
-            has_ng_lines = true;
-            break;
-        }
-    }
-    if (!has_ng_lines && ng_size > 0) {
-        compute_ng_neighbors(inst, ng_size);
+    // If no n-lines were parsed, compute ng-neighbors from arc costs: of the
+    // file's size, or of the default size where it gives none.
+    if (ng_lines.empty()) {
+        compute_ng_neighbors(inst, ng_size > 0 ? ng_size : kDefaultNgSize);
     }
 
     return inst;

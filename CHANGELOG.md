@@ -16,6 +16,10 @@
 
 - **`R1CData::set_cuts` refuses malformed cuts** (#142): it throws `std::invalid_argument` on a multiplier that is not k/d with d ≤ 8, a base-set vertex or memory arc out of range, or a NaN multiplier or dual, and when the fields need more bits than the words hold; it keeps the previous cuts. Before, an out-of-range vertex or memory arc was skipped and a NaN dual priced as β = 0, without error.
 - **A vertex listed twice in an `R1Cut` counts twice** (#142): its multipliers add up. Before, a 3/2 cut counted it once.
+- **The CLI refuses malformed `.sppcc`, `.vrp` and `.graph` data** (#176): a field that is missing, extra or not a finite number within double's range, an id out of range or given twice, a section that is missing or incomplete, or a `.graph` whose records are not as many as its `p` line says. Before, such data could be skipped, solved wrongly or crash the run. The multi-capacity (`MULTICAP`) variants of `.sppcc` and `.vrp`, which are not supported, are refused too. A file's error, also one of the file system, is reported on stderr and no longer ends the run, and neither does `--ng-metric distance` on a `.graph`.
+- **A `.graph` without ng sets and with k = 0 is solved with sets of size 8** (#176), as was meant. Before, nothing was restricted; `--ng 0` still does that.
+- **`--auto-steps` overrides `--steps` on `.graph`** too, where it did nothing, and a `--steps` with both steps negative is there the same as giving none, as `0,0` was (#176).
+- **`--write-ng` writes at most 31 entries per set** (#176), the sets a solve keeps, rather than all K.
 
 ## 0.2.0 (2026-11-11)
 

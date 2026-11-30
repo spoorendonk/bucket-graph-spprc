@@ -1,6 +1,7 @@
 #include "instance_io.h"
 #include "sppg_io.h"
 
+#include <algorithm>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/side.h>
@@ -17,6 +18,7 @@
 #include <string>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 using namespace bgspprc;
 
@@ -163,6 +165,274 @@ TEST_CASE("load_rcspp_graph: a malformed line throws") {
     CHECK_THROWS_AS(
         io::load_rcspp_graph(write_temp("bgspprc_bad_v.graph", "p bad 2 0 1\nv 5 0 20 0 100\n")),
         std::runtime_error);
+}
+
+// The text of a fixture, with its one `from` replaced by `to`.
+static std::string fixture_with(const char* name, const std::string& from, const std::string& to) {
+    std::ifstream file(fixture(name));
+    std::stringstream text;
+    text << file.rdbuf();
+    std::string s = text.str();
+    const auto pos = s.find(from);
+    REQUIRE(pos != std::string::npos);
+    s.replace(pos, from.size(), to);
+    return s;
+}
+
+struct BadEdit {
+    const char* from;
+    const char* to;
+    const char* error;  // a part of the message
+};
+
+// Every edit of the fixture must throw std::runtime_error with its message.
+template <typename Load>
+static void check_bad_edits(const char* name, const std::vector<BadEdit>& edits, Load load) {
+    const std::string temp = std::string("bgspprc_bad_") + name;
+    for (const BadEdit& edit : edits) {
+        CAPTURE(edit.from);
+        CAPTURE(edit.to);
+        std::string error;
+        try {
+            load(write_temp(temp.c_str(), fixture_with(name, edit.from, edit.to)));
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        CAPTURE(error);
+        CHECK(error.find(edit.error) != std::string::npos);
+    }
+}
+
+TEST_CASE("load_sppcc: malformed data throws") {
+    const std::string matrix =
+        "EDGE_WEIGHT_SECTION\n  0 10  5 20\n 10  0  3  8\n  5  3  0  6\n 20  8  6  0\n";
+    const std::string demands = "DEMAND_SECTION\n 1 0\n 2 10\n 3 20\n 4 0\n";
+    const std::string twice = matrix + "NODE_WEIGHT_SECTION";
+    check_bad_edits(
+        "tiny.sppcc",
+        {
+            {.from = "10  0  3  8", .to = "10  0  oops  8", .error = "bad number oops"},
+            {.from = "10  0  3  8", .to = "10  0  nan  8", .error = "bad number nan"},
+            {.from = "10  0  3  8", .to = "10  0  1e999  8", .error = "bad number 1e999"},
+            {.from = "10  0  3  8", .to = "10  0  3", .error = "bad number NODE_WEIGHT_SECTION"},
+            {.from = "10  0  3  8", .to = "10  0  3  8  9", .error = "malformed line: 0"},
+            {.from = " 0 0 0 0\n", .to = " 0 0 0 0 0\n", .error = "malformed line: 0"},
+            {.from = "2 10", .to = "2.5 10", .error = "bad number 2.5"},
+            {.from = "2 10", .to = "5 10", .error = "id 5"},
+            {.from = "2 10", .to = "0 10", .error = "id 0"},
+            {.from = "2 10", .to = "1 10", .error = "id 1"},
+            {.from = " 4 0\nEOF", .to = "EOF", .error = "bad number EOF"},
+            {.from = " 4 0\nEOF\n", .to = "", .error = "ends early"},
+            {.from = matrix.c_str(), .to = "", .error = "needs DIMENSION"},
+            {.from = demands.c_str(), .to = "", .error = "needs DIMENSION"},
+            {.from = "NODE_WEIGHT_SECTION", .to = "X_SECTION", .error = "needs DIMENSION"},
+            {.from = "CAPACITY : 100", .to = "", .error = "needs DIMENSION"},
+            {.from = "CAPACITY : 100",
+             .to = "CAPACITY : 100 50",
+             .error = "malformed line: CAPACITY"},
+            {.from = "CAPACITY : 100", .to = "CAPACITY : -1", .error = "malformed line: CAPACITY"},
+            {.from = "CAPACITY : 100",
+             .to = "CAPACITY : 100\nCAPACITY : 5",
+             .error = "second CAPACITY"},
+            {.from = "NODE_WEIGHT_SECTION",
+             .to = twice.c_str(),
+             .error = "second EDGE_WEIGHT_SECTION"},
+            {.from = " 0 0 0 0\n",
+             .to = " 0 0 0 0\nNODE_WEIGHT_SECTION\n 1 1 1 1\n",
+             .error = "second NODE_WEIGHT_SECTION"},
+            {.from = "EOF", .to = demands.c_str(), .error = "second DEMAND_SECTION"},
+            {.from = "10  0  3  8", .to = "10  0  +-3  8", .error = "bad number +-3"},
+            {.from = "10  0  3  8", .to = "10  0  +  8", .error = "bad number +"},
+            {.from = "10  0  3  8", .to = "10  0  1e-400  8", .error = "bad number 1e-400"},
+            {.from = "DIMENSION : 4", .to = "", .error = "before DIMENSION"},
+            {.from = "DIMENSION : 4", .to = "DIMENSION : 0", .error = "malformed line: DIMENSION"},
+            {.from = "DIMENSION : 4",
+             .to = "DIMENSION : 2000000000",
+             .error = "malformed line: DIMENSION"},
+            {.from = "DIMENSION : 4",
+             .to = "DIMENSION : 4\nDIMENSION : 5",
+             .error = "second DIMENSION"},
+            {.from = "DIMENSION : 4",
+             .to = "DIMENSION : 5",
+             .error = "bad number NODE_WEIGHT_SECTION"},
+        },
+        [](const std::string& path) { io::load_sppcc(path); });
+}
+
+TEST_CASE("load_sppcc: sections that are not read are skipped") {
+    auto inst = io::load_sppcc(write_temp(
+        "bgspprc_skip.sppcc", fixture_with("tiny.sppcc", "EOF", "X_SECTION\n 1 2\n 3\nEOF\n 4")));
+    CHECK(inst.arc_from.size() == 12);
+    inst = io::load_sppcc(write_temp("bgspprc_noname.sppcc",
+                                     fixture_with("tiny.sppcc", "NAME : tiny_sppcc", "NAME:")));
+    CHECK(inst.name.empty());
+}
+
+TEST_CASE("loaders: a leading + is read") {
+    auto inst = io::load_sppcc(
+        write_temp("bgspprc_plus.sppcc", fixture_with("tiny.sppcc", "10  0  3  8", "10 0 +4.5 8")));
+    CHECK(std::ranges::contains(inst.arc_cost, 4.5));
+    inst = io::load_rcspp_graph(
+        write_temp("bgspprc_plus.graph", fixture_with("tiny.graph", "n 3 3 1 2", "n +3 +3 +1 +2")));
+    CHECK(inst.ng_neighbors[3] == std::vector<int>{3, 1, 2});
+}
+
+TEST_CASE("load_roberti_vrp: malformed data throws") {
+    check_bad_edits(
+        "tiny.vrp",
+        {
+            {.from = " 2 3 0\n", .to = " 2 oops 0\n", .error = "malformed line: 2 oops 0"},
+            {.from = " 2 3 0\n", .to = " 2 inf 0\n", .error = "malformed line: 2 inf 0"},
+            {.from = " 2 3 0\n", .to = " 2 3\n", .error = "malformed line: 2 3"},
+            {.from = " 2 3 0\n", .to = " 2 3 0 4\n", .error = "malformed line: 2 3 0 4"},
+            {.from = " 2 3 0\n", .to = " 5 3 0\n", .error = "malformed line: 5 3 0"},
+            {.from = " 2 3 0\n", .to = " 0 3 0\n", .error = "malformed line: 0 3 0"},
+            {.from = " 2 3 0\n", .to = " 1 3 0\n", .error = "malformed line: 1 3 0"},
+            {.from = " 2 3 0\n", .to = "", .error = "NODE_COORD_SECTION lists 3 of 4 ids"},
+            {.from = " 2 3 0\n",
+             .to = "oops 3 0\n",
+             .error = "NODE_COORD_SECTION lists 1 of 4 ids"},
+            {.from = " 2 10\n", .to = " 2 10 5\n", .error = "malformed line: 2 10 5"},
+            {.from = " 2 10\n", .to = "", .error = "DEMAND_SECTION lists 3 of 4 ids"},
+            {.from = " 4 0\n", .to = "", .error = "PROFIT_SECTION lists 3 of 4 ids"},
+            {.from = " 4 0\n", .to = " 4 x\n", .error = "malformed line: 4 x"},
+            {.from = "PROFIT_SECTION",
+             .to = "X_SECTION",
+             .error = "PROFIT_SECTION lists 0 of 4 ids"},
+            {.from = "DEPOT_SECTION\n 1", .to = "DEPOT_SECTION\n 5", .error = "malformed line: 5"},
+            {.from = "DEPOT_SECTION\n 1",
+             .to = "DEPOT_SECTION\n 1\n 2",
+             .error = "malformed line: 2"},
+            {.from = "DEPOT_SECTION\n 1", .to = "DEPOT_SECTION", .error = "needs DIMENSION"},
+            {.from = "DEPOT_SECTION\n 1", .to = "DEPOT_SECTION\n x", .error = "needs DIMENSION"},
+            {.from = "CAPACITY : 100", .to = "", .error = "needs DIMENSION"},
+            {.from = "CAPACITY : 100",
+             .to = "CAPACITY : 100 50",
+             .error = "malformed line: CAPACITY"},
+            {.from = "CAPACITY : 100",
+             .to = "CAPACITY : 100\nCAPACITY : 5",
+             .error = "second CAPACITY"},
+            {.from = "CAPACITY : 100", .to = "CAPACITY : 100\n 50 60", .error = "line: 50 60"},
+            {.from = "NAME : tiny_vrp", .to = "NAME : tiny_vrp\n 1", .error = "malformed line: 1"},
+            {.from = "DIMENSION : 4", .to = "DIMENSION : 4\n 1", .error = "malformed line: 1"},
+            {.from = " -1\n", .to = " -1\n 2\n", .error = "malformed line: 2"},
+            {.from = " 4 0\n", .to = " 4 0\nNAME : a\n 5 0\n", .error = "malformed line: 5 0"},
+            {.from = "DIMENSION : 4", .to = "", .error = "malformed line: 1 0 0"},
+            {.from = "DIMENSION : 4", .to = "DIMENSION : -4", .error = "malformed line: DIMENSION"},
+            {.from = "DIMENSION : 4", .to = "DIMENSION : 5", .error = "lists 4 of 5 ids"},
+        },
+        [](const std::string& path) { io::load_roberti_vrp(path); });
+}
+
+TEST_CASE("load_roberti_vrp: a section that is not read ends the one before it") {
+    auto inst = io::load_roberti_vrp(write_temp(
+        "bgspprc_tw.vrp", fixture_with("tiny.vrp", "DEPOT_SECTION",
+                                       "TIME_WINDOW_SECTION\n 1 7\n 2 7\nDEPOT_SECTION")));
+    bool found = false;
+    for (size_t a = 0; a < inst.arc_from.size(); ++a) {
+        if (inst.arc_from[a] == 0 && inst.arc_to[a] == 1) {
+            found = true;
+            CHECK(inst.arc_cost[a] == doctest::Approx(3.0));  // profit 0, not 7
+        }
+    }
+    CHECK(found);
+}
+
+TEST_CASE("load_rcspp_graph: malformed records throw") {
+    check_bad_edits(
+        "tiny.graph",
+        {
+            {.from = "n 3 3 1 2", .to = "n 9 3 1 2", .error = "malformed line: n 9"},
+            {.from = "n 3 3 1 2", .to = "n -1 3 1 2", .error = "malformed line: n -1"},
+            {.from = "n 3 3 1 2", .to = "n 3 3 5 2", .error = "malformed line: n 3 3 5 2"},
+            {.from = "n 3 3 1 2", .to = "n 3 3 x 2", .error = "malformed line: n 3 3 x 2"},
+            {.from = "n 3 3 1 2", .to = "n 3 3 1 1", .error = "malformed line: n 3 3 1 1"},
+            {.from = "n 3 3 1 2", .to = "n 2 3 1 2", .error = "two n lines for vertex 2"},
+            {.from = "n 3 3 1 2", .to = "n", .error = "malformed line: n"},
+            {.from = "n 3 3 1 2", .to = "x 3 3 1 2", .error = "malformed line: x"},
+            {.from = "n 3 3 1 2", .to = "n3 3 1 2", .error = "malformed line: n3"},
+            {.from = "v 1 0 20 0 100", .to = "v 1 0 inf 0 100", .error = "malformed line: v 1"},
+            {.from = "v 1 0 20 0 100", .to = "v 1 0 20 0 100 7", .error = "malformed line: v 1"},
+            {.from = "v 1 0 20 0 100", .to = "v 2 0 20 0 100", .error = "two v lines for vertex 2"},
+            {.from = "v 1 0 20 0 100\n", .to = "", .error = "4 v lines"},
+            {.from = "e 1 0 2 3 4\n", .to = "", .error = "6 e lines"},
+            {.from = "e 1 0 2 3 4", .to = "e 0 0 2 3 4", .error = "two e lines with id 0"},
+            {.from = "e 1 0 2 3 4", .to = "e 7 0 2 3 4", .error = "malformed line: e 7"},
+            {.from = "e 1 0 2 3 4", .to = "e -1 0 2 3 4", .error = "malformed line: e -1"},
+            {.from = "p tiny 5 7 2", .to = "p tiny 5 7 -2", .error = "malformed line: p"},
+            {.from = "p tiny 5 7 2",
+             .to = "p tiny 5 7 2\np tiny 5 7 2",
+             .error = "malformed line: p"},
+            {.from = "p tiny 5 7 2", .to = "p tiny 2000000000 7 2", .error = "5 v lines"},
+            {.from = "p tiny 5 7 2", .to = "", .error = "malformed line: v 0"},
+        },
+        [](const std::string& path) { io::load_rcspp_graph(path); });
+    CHECK_THROWS_WITH_AS(io::load_rcspp_graph(write_temp("bgspprc_empty.graph", "c nothing\n")),
+                         "graph: no p line", std::runtime_error);
+}
+
+TEST_CASE("load_rcspp_graph: demands do not depend on the record order") {
+    auto inst = io::load_rcspp_graph(write_temp("bgspprc_order.graph",
+                                                "p order 2 1 1\n"
+                                                "e 0 0 1 3 1\n"
+                                                "v 0 0 20 0 100\n"
+                                                "v 1 0 20 7 100\n"));
+    REQUIRE(inst.arc_demand.size() == 1);
+    CHECK(inst.arc_demand[0] == 7.0);
+}
+
+// A complete digraph on n vertices, no n lines, of the given ng size.
+static std::string complete_graph(int n, int ng_size) {
+    std::string v_lines;
+    std::string e_lines;
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        v_lines += "v " + std::to_string(i) + " 0 100 1 100\n";
+        for (int j = 0; j < n; ++j) {
+            if (i != j) {
+                e_lines += "e " + std::to_string(m++) + " " + std::to_string(i) + " " +
+                           std::to_string(j) + " 1 1\n";
+            }
+        }
+    }
+    return "p complete " + std::to_string(n) + " " + std::to_string(m) + " " +
+           std::to_string(ng_size) + "\n" + v_lines + e_lines;
+}
+
+TEST_CASE("load_rcspp_graph: ng sets default to the file's size, and then to 8") {
+    auto inst = io::load_rcspp_graph(write_temp("bgspprc_ng0.graph", complete_graph(12, 0)));
+    CHECK(inst.ng_size == 0);
+    CHECK(inst.ng_neighbors[1].size() == 8);
+    inst = io::load_rcspp_graph(write_temp("bgspprc_ng5.graph", complete_graph(12, 5)));
+    CHECK(inst.ng_neighbors[1].size() == 5);
+    // An n line, even an empty one, is the file's sets: none are built.
+    inst = io::load_rcspp_graph(write_temp("bgspprc_ngn.graph", complete_graph(12, 0) + "n 1\n"));
+    CHECK(inst.ng_neighbors[1].empty());
+    CHECK(inst.ng_neighbors[2].empty());
+}
+
+TEST_CASE("compute_ng_neighbors: at most the entries a state holds") {
+    auto inst = io::load_rcspp_graph(write_temp("bgspprc_ng40.graph", complete_graph(45, 40)));
+    for (int v = 0; v < inst.n_vertices - 1; ++v) {
+        CHECK(inst.ng_neighbors[v].size() == kMaxNgNeighbors);
+    }
+    // The sets are the ones the solver relaxes: every entry has its bit.
+    const auto pv = inst.problem_view();
+    const NgPathData ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst.ng_neighbors);
+    for (const int w : inst.ng_neighbors[1]) {
+        CHECK(ng.bit_map[static_cast<size_t>(pv.n_vertices) + w] >= 0);
+    }
+    io::compute_ng_neighbors(inst, 31);
+    const auto sets = inst.ng_neighbors;
+    io::compute_ng_neighbors(inst, 44);
+    CHECK(inst.ng_neighbors == sets);
+}
+
+TEST_CASE("compute_ng_neighbors: distance without distances throws") {
+    auto inst = io::load_rcspp_graph(fixture("tiny.graph"));
+    const auto sets = inst.ng_neighbors;
+    CHECK_THROWS_AS(io::compute_ng_neighbors(inst, 3, true), std::invalid_argument);
+    CHECK(inst.ng_neighbors == sets);
 }
 
 TEST_CASE("compute_ng_neighbors: on sppcc instance with k=2") {
