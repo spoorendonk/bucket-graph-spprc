@@ -191,12 +191,11 @@ html_favicon = "figures/favicon.svg"
 html_scaled_image_link = False
 
 # The site in a sentence: the landing page's description in link previews and
-# search results, and llms.txt's summary. The page's own first paragraph,
-# which they would take otherwise, is the README's badge row.
+# search results, and llms.txt's summary.
 SUMMARY = (
-    "bucket-graph-spprc is a header-only C++ template library implementing the "
+    "bucket-graph-spprc is a header-only C++ library and CLI implementing the "
     "bucket graph labeling algorithm for the shortest path problem with resource "
-    "constraints (SPPRC) and vehicle routing variants, with a command-line solver."
+    "constraints (SPPRC) and vehicle routing variants."
 )
 
 # Open Graph tags, so that a link to the site shows a card on LinkedIn and
@@ -244,6 +243,8 @@ def setup(app: Any) -> None:
 
 
 myst_heading_anchors = 3
+# The README's Problem section is LaTeX between $ and $$, as GitHub renders it.
+myst_enable_extensions = ["dollarmath"]
 
 breathe_projects = {"bgspprc": str(DOXYGEN_OUT / "xml")}
 breathe_default_project = "bgspprc"

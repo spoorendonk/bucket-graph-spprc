@@ -5,6 +5,8 @@ Reads the source CSVs directly and joins them in-memory — there are no
 intermediate `comparison_*.csv` files. The joins reproduce the ones that
 `run_comparison.sh` and `build_comparison_pathwyse.py` used to materialise:
 
+  summary    the README's table: per (set, ng), bgspprc's and Pathwyse's sgm
+             from the `pathwyse` join, their ratio and both solved counts.
   pathwyse   bgspprc.csv (mode=para_bidir_vec, set∈{spprclib,roberti})
              ⋈ pathwyse.csv on (instance, ng); sgm shift = 1 s. Also prints
              a bgspprc-vs-Pathwyse cost-agreement summary to stderr.
@@ -24,22 +26,29 @@ completed within the 120 s timeout). Timeouts substitute as 120 s in both means
 (never dropped). A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
 PathWyse 1.1.0) and a bgspprc solve its label cap cut (`CAPPED`) are no
 result: the row is left out of the table and named on stderr. Each table is
-printed as github-flavored markdown so the output can be pasted directly into
-`benchmarks/README.md`.
+printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
-    python3 benchmarks/compute_means.py [pathwyse|pathwyse11|rcspp|modes|all] [--rows]
+    python3 benchmarks/compute_means.py [summary|pathwyse|pathwyse11|rcspp|modes|all] [--rows]
+    python3 benchmarks/compute_means.py --check FILE...
 
 Defaults to `all`. `--rows` dumps the per-row joined data as CSV (the
 spot-check replacement for the former comparison_*.csv files) instead of the
 aggregate tables; it applies to the `pathwyse` and `rcspp` joins.
+
+`--check` regenerates every table a FILE marks, between a line
+`<!-- compute_means: TABLE -->` and the next `<!-- compute_means: end -->`,
+and fails, with a diff, where the file shows something else. ctest runs it on
+README.md and docs/results.md.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import difflib
 import math
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -537,6 +546,84 @@ def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float =
     return "\n".join(lines)
 
 
+def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
+    """The README's table: one row per (set, ng) of `pathwyse_table`'s join,
+    bgspprc's and Pathwyse's sgm, the ratio (pw_sgm + shift) / (bg_sgm +
+    shift), above 1 where bgspprc is faster, and the solved counts of both."""
+    rows = drop_failed(
+        join_pathwyse(bg_path, pw_path),
+        ("bgspprc",),
+        lambda r: f"{r['instance']} ng{r['ng']}",
+    )
+    grouped: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    for r in rows:
+        grouped[(r["set"], r["ng"])].append(r)
+
+    lines = [
+        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |",
+        "|----------|---:|----------------:|-----------------:|------:|----------------------------:|",
+    ]
+    for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
+        for ng in NG_ORDER:
+            rs = grouped.get((s, ng), [])
+            if not rs:
+                continue
+            sgm: dict[str, float] = {}
+            solved: dict[str, int] = {}
+            for col in ("bgspprc_s", "pathwyse_s"):
+                ts = [tl if r[col] == "" else float(r[col]) for r in rs]
+                sgm[col] = shifted_geomean(ts, shift)
+                solved[col] = sum(1 for r in rs if r[col] != "")
+            ratio = (sgm["pathwyse_s"] + shift) / (sgm["bgspprc_s"] + shift)
+            counts = f"{solved['bgspprc_s']} / {solved['pathwyse_s']} of {len(rs)}"
+            lines.append(
+                f"| {s:<8} | {int(ng):>2} | {sgm['bgspprc_s']:>15.3f} | "
+                f"{sgm['pathwyse_s']:>16.3f} | {ratio:>4.2f}× | {counts:>27} |"
+            )
+    return "\n".join(lines)
+
+
+MARK = re.compile(r"<!-- compute_means: (\S+) -->")
+MARK_END = "<!-- compute_means: end -->"
+
+
+def check_files(files: list[Path], tables: dict[str, Callable[[], str]]) -> int:
+    """0 if every table marked in `files` (see the module doc) is what
+    `tables` gives now, else 1, with a diff on stderr per stale table. A file
+    that marks no table, or a mark without its end or naming no table, is 1."""
+    stale = 0
+    for path in files:
+        lines = path.read_text().splitlines()
+        marked = 0
+        i = 0
+        while i < len(lines):
+            m = MARK.fullmatch(lines[i].strip())
+            i += 1
+            if not m or m[1] == "end":
+                continue
+            name = m[1]
+            end = next((j for j in range(i, len(lines)) if lines[j].strip() == MARK_END), None)
+            if end is None:
+                print(f"{path}: `{name}` has no `{MARK_END}`", file=sys.stderr)
+                return 1
+            if name not in tables:
+                print(f"{path}: no table `{name}` (one of {', '.join(tables)})", file=sys.stderr)
+                return 1
+            shown = [ln for ln in lines[i:end] if ln.strip()]
+            want = tables[name]().splitlines()
+            if shown != want:
+                stale += 1
+                print(f"{path}: table `{name}` is stale:", file=sys.stderr)
+                diff = difflib.unified_diff(shown, want, "shown", "generated", lineterm="")
+                sys.stderr.writelines(d + "\n" for d in diff)
+            marked += 1
+            i = end + 1
+        if marked == 0:
+            print(f"{path}: marks no table", file=sys.stderr)
+            return 1
+    return 1 if stale else 0
+
+
 def dump_rows(rows: list[Row], columns: list[str]) -> None:
     """Write joined rows as CSV to stdout (spot-check / per-row inspection)."""
     w = csv.DictWriter(sys.stdout, fieldnames=columns, extrasaction="ignore")
@@ -550,7 +637,13 @@ def main() -> int:
         "table",
         nargs="?",
         default="all",
-        choices=["pathwyse", "pathwyse11", "rcspp", "modes", "all"],
+        choices=["summary", "pathwyse", "pathwyse11", "rcspp", "modes", "all"],
+    )
+    ap.add_argument(
+        "--check",
+        nargs="+",
+        metavar="FILE",
+        help="fail where a FILE shows a table other than the one generated",
     )
     ap.add_argument("--bg", default=str(ROOT / "bgspprc.csv"))
     ap.add_argument("--pw", default=str(ROOT / "pathwyse.csv"))
@@ -569,9 +662,11 @@ def main() -> int:
     # Validate the inputs the chosen table actually reads, with a hint on how to
     # generate each one — beats a raw FileNotFoundError traceback.
     needed = {"bg": bg}
-    if args.table == "pathwyse11":
+    if args.check:
+        needed.update(pw=pw, paper=paper)
+    elif args.table == "pathwyse11":
         needed = {"bg11": bg11, "pw11": pw11}
-    if args.table in ("pathwyse", "all"):
+    if args.table in ("summary", "pathwyse", "all"):
         needed["pw"] = pw
     if args.table in ("rcspp", "all"):
         needed["paper"] = paper
@@ -587,6 +682,17 @@ def main() -> int:
         for k, p in missing:
             print(f"error: {p} not found ({hint[k]})", file=sys.stderr)
         return 1
+
+    if args.check:
+        return check_files(
+            [Path(f) for f in args.check],
+            {
+                "summary": lambda: summary_table(bg, pw),
+                "pathwyse": lambda: pathwyse_table(bg, pw),
+                "rcspp": lambda: rcspp_table(bg, paper),
+                "modes": lambda: modes_table(bg),
+            },
+        )
 
     if args.rows:
         # Each join has its own column schema, so a row dump is for one table.
@@ -626,6 +732,10 @@ def main() -> int:
 
     if args.table == "pathwyse11":
         print(pathwyse11_table(bg11, pw11))
+        return 0
+
+    if args.table == "summary":
+        print(summary_table(bg, pw))
         return 0
 
     if args.table in ("pathwyse", "all"):

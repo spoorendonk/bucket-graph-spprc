@@ -276,6 +276,13 @@ if(BGSPPRC_BUILD_TESTS)
                 $<TARGET_FILE:bgspprc-solve>
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         set_tests_properties(cli_integration PROPERTIES TIMEOUT 30)
+
+        # Two committed spprclib instances through the benchmark harness, so
+        # the scripts behind the published tables keep working.
+        add_test(NAME benchmark_smoke
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/benchmark_smoke.sh
+                $<TARGET_FILE:bgspprc-solve>)
+        set_tests_properties(benchmark_smoke PROPERTIES TIMEOUT 120)
     endif()
 
     add_executable(bench_runner tests/test_main.cpp tests/test_benchmarks.cpp)
@@ -326,10 +333,19 @@ if(BGSPPRC_BUILD_TESTS)
                         ${CMAKE_CURRENT_SOURCE_DIR}/docs/figures/make_bucket_graph.py --check
                         $<TARGET_FILE:docs_bucket_graph>)
             set_tests_properties(docs_figure PROPERTIES LABELS docs)
+            # The results tables in the README and on the results page are
+            # what benchmarks/compute_means.py makes of the committed CSVs.
+            add_test(NAME results_tables
+                COMMAND ${BGSPPRC_PYTHON}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/compute_means.py --check
+                        ${CMAKE_CURRENT_SOURCE_DIR}/README.md
+                        ${CMAKE_CURRENT_SOURCE_DIR}/docs/results.md)
+            set_tests_properties(results_tables PROPERTIES LABELS docs)
         else()
-            message(WARNING "No Python 3.10 or later found: docs_figure is not "
-                            "registered, so the gate does not check the "
-                            "documentation's figure.")
+            message(WARNING "No Python 3.10 or later found: docs_figure and "
+                            "results_tables are not registered, so the gate "
+                            "checks neither the documentation's figure nor its "
+                            "results tables.")
         endif()
     endif()
 

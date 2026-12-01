@@ -1,8 +1,57 @@
 # Development
 
-How to build, test and change bucket-graph-spprc. The README covers using the
-library, the CLI, the benchmarks and running the tests; this page is for
-working on it.
+How to build, test and change bucket-graph-spprc. The README and the other
+pages cover using it; this page is for working on it.
+
+## Compilers
+
+The library needs a C++23 compiler and CMake 3.25: GCC 14, Clang 18, or Apple
+clang 17 (Xcode 16.3) on. Configure picks up `g++-15` or `g++-14` when the
+default `g++` is older; `CXX` or `-DCMAKE_CXX_COMPILER=` overrides it. The CLI,
+tests and examples also need `<print>` (libstdc++ 14 or libc++ 17 on), which
+configure checks for.
+
+On macOS the Xcode Command Line Tools' Apple clang builds it as is (tested
+with Apple clang 21):
+
+```bash
+xcode-select --install          # once, for Apple clang and libc++
+brew install cmake ninja uv
+uv venv && uv pip install -r requirements-dev.txt   # the lint and Python tools ctest runs
+cmake -B build -G Ninja
+cmake --build build
+```
+
+libc++ has no `<experimental/simd>`, so with Apple clang the engine's SIMD
+loops take their scalar paths; a Homebrew GCC (libstdc++) builds them. The
+benchmark scripts run each solve under `timeout`: a recent macOS has one in
+`/usr/bin`, and on an older one `brew install coreutils` adds GNU's as
+`gtimeout`, which the scripts fall back on. With neither, they stop before the
+first solve and say so.
+
+## Tests
+
+```bash
+# Once, before configuring: the pinned lint and Python tools ctest also runs
+# (without them configure warns and drops those tests)
+uv venv && uv pip install -r requirements-dev.txt
+
+ctest --test-dir build --output-on-failure -j"$(nproc)"   # everything
+ctest --test-dir build -LE lint                           # without the lint tests
+./build/test_runner --test-case="Bucket construction"     # one doctest case
+./build/test_runner -tc="*NgPath*"                        # cases matching a pattern
+```
+
+Every test target is built twice, once with `BGSPPRC_DISABLE_SIMD`, so a SIMD
+path that diverges from its scalar fallback fails the suite. Besides the C++
+tests, ctest runs the CLI's integration test (`tests/test_cli.sh`, which also
+runs the README's example solve and compares `--help` with
+[Command-line options](options.md)), a benchmark smoke (two committed spprclib
+instances through `benchmarks/run_benchmarks.sh`, checked against the
+committed optima), the benchmark tooling's pytest suite, `results_tables`
+(the tables in the README and on [Results](results.md) are what
+`benchmarks/compute_means.py` makes of the committed CSVs), and the docs
+checks below.
 
 ## Build and gate
 
@@ -19,7 +68,8 @@ tests (label `lint`), the Python tools in `.venv`
 
 The site at <https://spoorendonk.dk/bucket-graph-spprc/> is built with Sphinx
 from `docs/`: `docs/index.md` includes the README, and beside it are this page,
-the internals (`docs/internals.md`) and a C++ reference (Doxygen XML of the
+the quick reference, options, formats, results and internals pages, and a
+C++ reference (Doxygen XML of the
 user-facing headers, rendered by Breathe; `CPP_HEADERS` in `docs/conf.py`
 lists them). It also writes `llms.txt` and `llms-full.txt`, the latter with
 the README and those headers appended. Build it with `doxygen` on PATH:
@@ -49,7 +99,7 @@ it to GitHub Pages. It runs on a release tag (`v` and a digit) or by hand
 (`gh workflow run docs.yml`), never on a push to a branch or a pull request:
 the local gate is the CI. The sidebar and `llms.txt` name the version the site
 was built from, read from `git describe` over the release tags: the tag for a
-tag deploy, or `main (after v0.2.0, abc1234)` for a build from main.
+tag deploy, or `main (after v0.2.0, <commit>)` for a build from main.
 
 The accent colour is set in `docs/conf.py`. The landing page's figure, the
 link-preview card, the sidebar logos and the favicon in `docs/figures/` are

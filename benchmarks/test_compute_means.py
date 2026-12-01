@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
     bg_status,
+    check_files,
     classify,
     costs_agree,
     join_pathwyse,
@@ -24,6 +25,7 @@ from compute_means import (
     pathwyse_table,
     quartiles,
     rcspp_table,
+    summary_table,
 )
 
 # bgspprc.csv before its status column (#157), and since.
@@ -500,3 +502,77 @@ class TestFailedBgspprcRunsExcluded:
         out = modes_table(_write(tmp_path, "bgspprc.csv", BG_HEADER, legacy))
         assert _solved(out, "spprclib", "8", "para_bidir_vec") == "1/4"
         assert "excluded" not in capsys.readouterr().err
+
+
+def _summary_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """spprclib ng 8: A solved by both, B a bgspprc timeout, C a failed run."""
+    bg = _write(
+        tmp_path,
+        "bgspprc.csv",
+        BG_STATUS_HEADER,
+        [
+            "A,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK",
+            "B,spprclib,8,para_bidir_vec,,,,t,TIMEOUT",
+            "C,spprclib,8,para_bidir_vec,,,,t,ERROR(1)",
+        ],
+    )
+    pw = _write(
+        tmp_path,
+        "pathwyse.csv",
+        PW_HEADER,
+        [f"{i},spprclib,8,-1,3.000,1000000,t" for i in "ABC"],
+    )
+    return bg, pw
+
+
+class TestSummaryTable:
+    def test_row(self, tmp_path: Path) -> None:
+        out = summary_table(*_summary_fixture(tmp_path), tl=120.0)
+        (row,) = out.splitlines()[2:]
+        cells = [c.strip() for c in row.split("|")[1:-1]]
+        bg_sgm = math.sqrt(2 * 121) - 1  # 1 s and the 120 s timeout, shift 1
+        assert cells[:4] == ["spprclib", "8", f"{bg_sgm:.3f}", "3.000"]
+        assert cells[4] == f"{4 / (bg_sgm + 1):.2f}×"
+        assert cells[5] == "1 / 2 of 2"
+
+
+class TestCheckFiles:
+    def _doc(self, tmp_path: Path, table: str) -> Path:
+        p = tmp_path / "doc.md"
+        p.write_text(
+            f"Intro.\n\n<!-- compute_means: summary -->\n{table}\n<!-- compute_means: end -->\n"
+        )
+        return p
+
+    def test_current_table_passes(self, tmp_path: Path) -> None:
+        bg, pw = _summary_fixture(tmp_path)
+        doc = self._doc(tmp_path, summary_table(bg, pw))
+        assert check_files([doc], {"summary": lambda: summary_table(bg, pw)}) == 0
+
+    def test_stale_table_fails_with_a_diff(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        bg, pw = _summary_fixture(tmp_path)
+        doc = self._doc(tmp_path, summary_table(bg, pw).replace("1 / 2 of 2", "2 / 2 of 2"))
+        assert check_files([doc], {"summary": lambda: summary_table(bg, pw)}) == 1
+        err = capsys.readouterr().err
+        assert "table `summary` is stale" in err
+        assert "+| spprclib" in err
+
+    def test_unmarked_file_unknown_table_and_missing_end_fail(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tables = {"summary": lambda: ""}
+        plain = tmp_path / "plain.md"
+        plain.write_text("No table here.\n")
+        assert check_files([plain], tables) == 1
+        unknown = tmp_path / "unknown.md"
+        unknown.write_text("<!-- compute_means: bogus -->\n<!-- compute_means: end -->\n")
+        assert check_files([unknown], tables) == 1
+        open_ended = tmp_path / "open.md"
+        open_ended.write_text("<!-- compute_means: summary -->\n| a |\n")
+        assert check_files([open_ended], tables) == 1
+        err = capsys.readouterr().err
+        assert "marks no table" in err
+        assert "no table `bogus`" in err
+        assert "has no `<!-- compute_means: end -->`" in err

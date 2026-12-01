@@ -1,16 +1,13 @@
-% The README, without its badge to this site, around the figure.
+# bucket-graph-spprc
+
+% The README from its docs:start marker, with the site's own figure in place
+% of the README's <picture>, whose relative paths do not resolve here.
 
 ```{include} ../README.md
 :relative-docs: docs/
 :relative-images:
-:end-before: <!-- docs/index.md leaves out the docs badge. -->
-```
-
-```{include} ../README.md
-:relative-docs: docs/
-:relative-images:
-:start-after: <!-- docs/index.md goes on here. -->
-:end-before: <!-- docs/index.md puts the docs site's bucket graph figure here. -->
+:start-after: <!-- docs:start -->
+:end-before: <!-- figure:start -->
 ```
 
 % Drawn by figures/make_bucket_graph.py from the library's own bucket graph;
@@ -43,13 +40,17 @@ time at which it reaches each bucket.
 ```{include} ../README.md
 :relative-docs: docs/
 :relative-images:
-:start-after: <!-- docs/index.md puts the docs site's bucket graph figure here. -->
+:start-after: <!-- figure:end -->
 ```
 
 ```{toctree}
 :hidden:
 
+quickref
+options
+formats
+results
+internals
 cpp
 development
-internals
 ```

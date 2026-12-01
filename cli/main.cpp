@@ -1,40 +1,5 @@
 /// bgspprc-solve — instance-driven CLI for the bucket-graph SPPRC solver.
-///
-/// Usage: bgspprc-solve [OPTIONS] <path>...
-///
-/// Arguments:
-///   <path>    Instance file, or a directory whose own instance files are solved
-///             (subdirectories are not entered; type by extension: .sppcc, .vrp,
-///             .graph, .sppg)
-///
-/// Options:
-///   --version       Print version and build git hash, then exit
-///   --mono          Use mono solver (default: bidir)
-///   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
-///   --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
-///                   from file for graph, or 8 without one; 0 disables)
-///   --ng-metric M   distance|cost — metric for ng neighborhoods
-///                   (default: cost everywhere — parity with Pathwyse buildNG)
-///   --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp, per-vertex
-///                   steps for graph, the ξ rule for sppg)
-///   --xi X          Derive steps from ξ = X buckets per vertex (BG2021 §6.3)
-///                   not with --steps or --auto-steps
-///   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
-///   --no-jump-arcs  Disable jump arcs (for ablation studies)
-///   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
-///   --theta T       Pricing threshold θ (default: -1e-6 for CG)
-///   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
-///                   not exact, and a warning on stderr says so
-///   --stats         Print solve statistics after each instance
-///   --csv           Machine-readable CSV output (all fields)
-///   --timing        Print phase timing breakdown (ignored with --csv)
-///   --parallel      Use parallel executor (default: on)
-///   --no-parallel   Use sequential executor
-///   --no-parallel-bidir  Data-parallel only, sequential fw/bw labeling
-///   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
-///   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
-///                     DIR/<stem>.ng<K>.csv (PathWyse's ng/set_path form)
-///                     instead of solving
+/// Its options are in kUsage below.
 
 #include "instance_io.h"
 #include "sppg_io.h"
@@ -800,6 +765,45 @@ static int run_path(const std::string& path, const Options& opts) {
 
 // ── CLI parsing ──
 
+/// What `--help` prints on stdout, and a run without a path on stderr.
+/// docs/options.md shows it verbatim; tests/test_cli.sh checks that it does.
+static constexpr std::string_view kUsage =
+    R"(Usage: bgspprc-solve [OPTIONS] <path>...
+
+Arguments:
+  <path>    Instance file, or a directory whose own instance files are solved
+            (subdirectories are not entered; type by extension: .sppcc, .vrp,
+            .graph, .sppg)
+
+Options:
+  -h, --help      Print this help, then exit
+  --version       Print version and build git hash, then exit
+  --mono          Use mono solver (default: bidir)
+  --stage STAGE   heuristic1|heuristic2|exact (default: exact)
+  --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
+                  from file for graph, or 8 without one; 0 disables)
+  --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
+                  distance needs coordinates or a distance matrix: sppcc, vrp)
+  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp, per-vertex
+                  steps for graph, the xi rule for sppg)
+  --xi X          Derive steps from xi = X buckets per vertex;
+                  not with --steps or --auto-steps
+  --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
+  --no-jump-arcs  Disable jump arcs (for ablation studies)
+  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
+  --theta T       Pricing threshold theta (default: -1e-6)
+  --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
+                  not exact, and a warning on stderr says so
+  --stats         Print solve statistics after each instance
+  --csv           Machine-readable CSV output
+  --timing        Print phase timing breakdown (ignored with --csv)
+  --parallel      Use the parallel executor (the default)
+  --no-parallel   Use the sequential executor
+  --no-parallel-bidir  Sequential fw/bw labeling
+  --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
+  --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
+                    DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving)";
+
 static Stage parse_stage(const char* s) {
     if (std::strcmp(s, "heuristic1") == 0) {
         return Stage::Heuristic1;
@@ -839,6 +843,10 @@ static int run_main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0) {
             std::println("bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
+            return 0;
+        }
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            std::println("{}", kUsage);
             return 0;
         }
         if (std::strcmp(argv[i], "--mono") == 0) {
@@ -919,36 +927,7 @@ static int run_main(int argc, char** argv) {
     }
 
     if (paths.empty()) {
-        std::println(stderr,
-                     "Usage: bgspprc-solve [OPTIONS] <path>...\n"
-                     "Options:\n"
-                     "  --version       Print version and build git hash, then exit\n"
-                     "  --mono          Use mono solver (default: bidir)\n"
-                     "  --stage STAGE   heuristic1|heuristic2|exact (default: exact)\n"
-                     "  --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;\n"
-                     "                  from file for graph, or 8 without one; 0 disables)\n"
-                     "  --ng-metric M   distance|cost — ng neighbor metric\n"
-                     "                  (default: cost — parity with Pathwyse buildNG)\n"
-                     "  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp,\n"
-                     "                  per-vertex steps for graph, the xi rule for sppg)\n"
-                     "  --xi X          Derive steps from xi = X buckets per vertex (BG2021)\n"
-                     "                  not with --steps or --auto-steps\n"
-                     "  --auto-steps    Use per-vertex auto-computed steps (overrides --steps)\n"
-                     "  --no-jump-arcs  Disable jump arcs (for ablation studies)\n"
-                     "  --max-paths N   Number of paths to return (0=all, 1=best; default: 1)\n"
-                     "  --theta T       Pricing threshold θ (default: -1e-6)\n"
-                     "  --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts\n"
-                     "                  is not exact, and a warning on stderr says so\n"
-                     "  --stats         Print solve statistics after each instance\n"
-                     "  --csv           Machine-readable CSV output (all fields)\n"
-                     "  --timing        Print phase timing breakdown (ignored with --csv)\n"
-                     "  --parallel      Use parallel executor (default: on)\n"
-                     "  --no-parallel   Use sequential executor\n"
-                     "  --no-parallel-bidir  Data-parallel only, sequential fw/bw labeling\n"
-                     "  --write-sppg DIR  Write each instance to DIR/<stem>.sppg, no solve\n"
-                     "  --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to\n"
-                     "                    DIR/<stem>.ng<K>.csv (n x n 0/1, PathWyse's\n"
-                     "                    ng/set_path form), no solve");
+        std::println(stderr, "{}", kUsage);
         return 1;
     }
 

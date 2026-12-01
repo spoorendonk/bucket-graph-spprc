@@ -10,6 +10,8 @@
 - **Per-vertex R1C layout** (#146, part of #86): the `ProblemView` overloads of `set_cuts` (the new `set_cuts(std::span<const R1Cut>, const ProblemView&)` and the `R1VertexCut` one) give each cut state bits only at the vertices of its M', so `64·Words` bits bound the cuts sharing a vertex rather than all of them. A cut takes the lowest place free at every vertex of its M' where there is one, so most arcs keep it in place by a mask, and otherwise each vertex's own lowest free place, which an arc moves to its place at the other end (#150). Which cuts fit is still decided by packing each vertex in cut order without gaps, and that packing is the layout wherever the shared places would leave a cut out. Each vertex stores its field masks and its own fields' β and d, not a table of `64·Words` entries. `field(cut, vertex)` reads a cut's place at a vertex. On the per-vertex layout `field(cut)` gives only the width and denominator (`word == -1`), so code reading state bits through it after an `R1VertexCut` `set_cuts` (#144) must switch to `field(cut, vertex)`. The `(cuts, n_vertices, n_arcs)` overload keeps the global layout unchanged.
 - **`R1CFit` and `fit`** (#147, part of #86): `BasicR1CData<Words>::fit(cuts, view)`, a static for both cut forms, packs the cuts as the per-vertex `set_cuts` would without throwing for lack of room: `unplaced` holds the cuts with no room at some vertex of their M', and `bit_fails[v]` counts them per vertex. Unplaced cuts take no room, so the placed ones are what `set_cuts` accepts, though possibly in other slots. A malformed cut still throws `R1CError` (InvalidCut).
 - **`R1CError`** (#144): `set_cuts` throws it, for either cut form, with `code` (`R1CErrc::InvalidCut` or `TooManyCounters`), `cut` and `vertex`. It derives from `std::invalid_argument`, so existing handlers keep catching it.
+- **`bgspprc-solve --help`** prints the usage on stdout and exits 0; without a path the CLI prints the same usage on stderr and exits 1, as before.
+- **`compute_means.py summary` and `--check`**: the README's results table, and a check, run by ctest, that the README and the docs' results page show the tables the committed CSVs give. A benchmark smoke runs two committed spprclib instances through `run_benchmarks.sh` in ctest.
 - **The CLI says when a label cap made the result inexact** (#174): `bgspprc-solve` prints a warning naming the instance file on stderr after a solve the cap cut. The stdout format, the CSV columns and the exit status are unchanged. `--max-scc-labels N` sets the cap (`Options::max_scc_labels`, still 500000 by default).
 
 ### Breaking changes
@@ -26,9 +28,22 @@
 
 - **`StdThreadExecutor` no longer hangs when a worker thread cannot start** (#181): its pool goes on with the workers that did start, possibly none, where everything runs on the calling thread and `n_threads()` is 1. Before, the failure destroyed the pool under the workers already waiting on it. A dispatch whose task queue cannot grow (`std::bad_alloc`) now takes back the tasks it had queued.
 
+### Documentation
+
+- The README follows the standard of the spoorendonk repositories: problem, method, results, usage, citing. The library guide moved to the docs site's C++ page, the CLI reference to its options and formats pages, the benchmark results to its results page, and the references to its internals page. The PathWyse speedup reads 1.3×–2.35×, as the paper states it, rather than 1.3×–2.4×.
+
 ## 0.2.0 (2026-11-11)
 
 bucket-graph-spprc 0.2.0 carries the shared pricer contract (flowty/flowty#58) and a round of correctness fixes since 0.1.0.
+
+### Known issues in 0.2.0
+
+The documentation on the site and on `main` describes the code after 0.2.0; the README at the [v0.2.0 tag](https://github.com/spoorendonk/bucket-graph-spprc/tree/v0.2.0) describes the release. Fixed after it:
+
+- `update_arc_costs()` does not drop the last solve as proof: call `solve()` after it before eliminating arcs or fixing buckets.
+- A solve prices at the base costs once the bucket arcs are rebuilt (#175): call `update_arc_costs()` again after `build()`, `adapt_bucket_steps()` and `reset_elimination()`. A `solve()` that changed `xi()` rebuilt the grid by itself: call `update_arc_costs()` and solve again, until a `solve()` leaves `xi()` unchanged, before using its paths or `exact_complete()`, eliminating arcs, fixing buckets or enumerating.
+- A grid too large to index is not refused.
+- The rank-1 cut API of the Unreleased section (denominators past 2, vertex memory, the per-vertex layout, `fit`, `R1CError`) is missing.
 
 ### Breaking changes
 

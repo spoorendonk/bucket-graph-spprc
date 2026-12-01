@@ -14,6 +14,26 @@
 <!-- wcp-declined: 913ba5bd4d6f LSP -->
 <!-- wcp-declined: 52f74794c76e Git Workflow -->
 <!-- wcp-declined: 40f7d86bc594 Issue Tracking -->
+## Quick reference
+
+From a fresh clone (GCC 14+ or Clang 18+, CMake 3.25+; details under Build & Test):
+
+```bash
+uv venv && uv pip install -r requirements-dev.txt     # lint tools and pytest, into .venv
+uv pip install --group docs                           # Sphinx; the site also needs doxygen on PATH
+cmake -B build -G Ninja && cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure -j"$(nproc)"   # the gate's tests; -LE lint skips lint
+./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc   # cost=-135225.000 paths=1
+./build/bgspprc-solve --help                          # every option; docs/options.md shows it
+.venv/bin/python -m sphinx -W -E -q -b html docs build/docs/html        # the docs site
+ctest --test-dir build -R 'benchmark_smoke|results_tables'              # benchmark smoke, tables
+python3 benchmarks/compute_means.py summary           # the README's results table
+```
+
+Results live in `benchmarks/bgspprc.csv`, `pathwyse.csv` and
+`pull_algo_runtimes.csv`; the README and `docs/results.md` show them, and
+`benchmarks/README.md` has the full runs (hours: benchmark-labelled, scheduled).
+
 # Project: bucket-graph-spprc
 
 Header-only C++23 template library implementing the bucket graph labeling algorithm for SPPRC (Shortest Path Problem with Resource Constraints) and vehicle routing variants. Based on Sadykov/Uchoa/Pessoa 2021, with extensions from Meta-Solver 2026.

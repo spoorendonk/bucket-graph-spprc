@@ -28,7 +28,7 @@ benchmarks/
 ├── fetch_instances.sh     download all instance sets
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
 ├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 1.0), produce its pathwyse.csv
-├── compute_means.py       README tables — joins the source CSVs in-memory (--rows for per-row)
+├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── solver_output.sh       sourced by the scripts that run the solver: spots a capped solve
@@ -70,7 +70,7 @@ cmake --build build
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 1.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
-| `compute_means.py` | Print the README comparison/ablation tables; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`summary`, `pathwyse`, `rcspp`, `modes`, `pathwyse11`), or `--check` the pages that show them; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 
@@ -152,8 +152,8 @@ done
 python3 benchmarks/compute_means.py pathwyse        # add --rows for per-row costs
 ```
 
-See `## Results → Pathwyse comparison` below for the cost-inequality and
-rcspp-exclusion rationale.
+The [Results](https://spoorendonk.dk/bucket-graph-spprc/results.html) page
+gives the cost agreement and why rcspp is left out.
 
 #### Pathwyse patches for parity comparison
 
@@ -244,138 +244,14 @@ favour.
 
 ## Results
 
-All numbers below are produced by `compute_means.py` from the committed source
-CSVs (`bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`). Each table is
-followed by a one-liner that reproduces it. Columns:
-
-- **`sgm (s)`** — shifted geometric mean,
-  `exp(mean(log(t + s))) − s`, with **shift `s` = 1 s**. The 1 s shift
-  preserves resolution in the sub-second / few-seconds regime where most
-  instances live; bigger shifts (the 10 s convention used in MILP
-  benchmarks like Mittelmann's
-  [lpfeas](https://plato.asu.edu/ftp/lpfeas.html)) over-compress those
-  differences here.
-- **`mean (s)`** — arithmetic mean of times.
-- **`solved`** — count of instances that finished within the 120 s
-  timeout (timeouts substitute as 120 s in both `sgm` and `mean`). A failed
-  run (`status` `ERROR(rc)` or `UNPARSED`) is not a timeout, and a solve the
-  label cap cut (`CAPPED`) is not exact: the instance is left out of the table
-  and named on stderr (in the mode ablation, out of every mode of its set and
-  ng).
-
-### Pathwyse comparison (sppcc + vrp)
-
-bgspprc `para_bidir_vec` vs patched Pathwyse, both in pure-ng mode (Baldacci
-2011 / Sadykov-Uchoa-Pessoa 2021 §4 — no 2-cycle elimination, no DSSR).
-bgspprc implements pure ng directly; Pathwyse needs the two patches in
-`benchmarks/patches/` (see "Pathwyse patches for parity comparison" above).
-bgspprc's default ng-metric for `.sppcc`/`.vrp` is **cost** (matches
-Pathwyse `buildNG`). Optimal reduced cost is identical modulo cost-scale
-rounding; `compute_means.py pathwyse --rows` dumps the per-row cost values for
-spot-checking, and the run prints a `bg_leq/bg_gt/bg_zero` tally to stderr.
-
-| set      | ng | solver   | sgm (s) | mean (s) | solved |
-|----------|---:|----------|--------:|---------:|-------:|
-| spprclib |  8 | bgspprc  |   0.917 |    7.238 |  44/45 |
-| spprclib |  8 | pathwyse |   1.522 |   12.133 |  42/45 |
-| spprclib | 16 | bgspprc  |   2.048 |   15.801 |  40/45 |
-| spprclib | 16 | pathwyse |   4.284 |   24.290 |  38/45 |
-| spprclib | 24 | bgspprc  |   5.838 |   26.725 |  38/45 |
-| spprclib | 24 | pathwyse |  10.590 |   42.512 |  31/45 |
-| roberti  |  8 | bgspprc  |   0.551 |    0.911 |  31/31 |
-| roberti  |  8 | pathwyse |   2.330 |    9.999 |  30/31 |
-| roberti  | 16 | bgspprc  |   3.176 |   15.003 |  28/31 |
-| roberti  | 16 | pathwyse |   8.796 |   28.152 |  28/31 |
-| roberti  | 24 | bgspprc  |  14.813 |   44.346 |  23/31 |
-| roberti  | 24 | pathwyse |  26.824 |   62.019 |  19/31 |
-
-bgspprc is **1.3×–2.4× faster** than Pathwyse by sgm across the six
-(set, ng) cells; ratio = `(pathwyse_sgm + 1) / (bgspprc_sgm + 1)` per
-row. Per-cell speedup factors (rounded):
-
-| set      | ng=8 | ng=16 | ng=24 |
-|----------|-----:|------:|------:|
-| spprclib | 1.32× | 1.73× | 1.69× |
-| roberti  | 2.15× | 2.35× | 1.76× |
-
-Reproduce: `python3 benchmarks/compute_means.py pathwyse`
-
-### Paper comparison (rcspp)
-
-bgspprc `para_bidir_vec` vs Petersen & Spoorendonk 2025 (arXiv:2511.01397)
-`all_s` column. Shared 120 s timeout — `TL` rows substitute as 120 s.
-56 Solomon instances per ng. (Same shift convention as the Pathwyse
-table above.)
-
-| ng | solver   | sgm (s) | mean (s) | solved |
-|---:|----------|--------:|---------:|-------:|
-|  8 | bgspprc  |   1.884 |    5.640 |  56/56 |
-|  8 | paper    |   0.203 |    0.406 |  56/56 |
-| 16 | bgspprc  |   2.200 |    8.783 |  56/56 |
-| 16 | paper    |   0.526 |    3.010 |  56/56 |
-| 24 | bgspprc  |   2.588 |   15.433 |  52/56 |
-| 24 | paper    |   0.873 |    9.123 |  53/56 |
-
-bgspprc is **1.9×–2.4× slower** than the paper on rcspp at sgm — same
-formula, both sides share the 120 s timeout budget. The gap narrows with
-ng (2.40× at ng=8 → 2.10× at ng=16 → 1.92× at ng=24), suggesting
-bgspprc's overhead is fixed-per-instance rather than proportional to
-search-tree size.
-
-Reproduce: `python3 benchmarks/compute_means.py rcspp`
-
-### bgspprc mode/SIMD ablation (rcspp)
-
-bgspprc-only across `(ng, mode)` on the rcspp `.graph` set: mono vs
-bidir vs para_bidir, with SIMD on (`_vec`) or off (`_base`). The
-default CLI build maps to `para_bidir_vec` (used in the paper
-comparison above).
-
-| set   | ng | mode             | sgm (s) | mean (s) | solved |
-|-------|---:|------------------|--------:|---------:|-------:|
-| rcspp |  8 | mono_base        |   1.100 |    2.627 |  37/37 |
-| rcspp |  8 | mono_vec         |   1.090 |    2.584 |  37/37 |
-| rcspp |  8 | bidir_base       |   2.015 |    7.497 |  37/37 |
-| rcspp |  8 | bidir_vec        |   2.071 |    7.654 |  37/37 |
-| rcspp |  8 | para_bidir_base  |   1.695 |    5.918 |  37/37 |
-| rcspp |  8 | para_bidir_vec   |   1.617 |    5.387 |  37/37 |
-| rcspp | 16 | mono_base        |   1.578 |    4.979 |  56/56 |
-| rcspp | 16 | mono_vec         |   1.598 |    5.134 |  56/56 |
-| rcspp | 16 | bidir_base       |   2.824 |   12.800 |  55/56 |
-| rcspp | 16 | bidir_vec        |   2.855 |   12.952 |  55/56 |
-| rcspp | 16 | para_bidir_base  |   2.222 |    8.913 |  56/56 |
-| rcspp | 16 | para_bidir_vec   |   2.200 |    8.783 |  56/56 |
-| rcspp | 24 | mono_base        |   1.940 |   11.005 |  54/56 |
-| rcspp | 24 | mono_vec         |   1.974 |   11.567 |  54/56 |
-| rcspp | 24 | bidir_base       |   3.156 |   17.821 |  51/56 |
-| rcspp | 24 | bidir_vec        |   3.222 |   18.443 |  51/56 |
-| rcspp | 24 | para_bidir_base  |   2.532 |   14.792 |  52/56 |
-| rcspp | 24 | para_bidir_vec   |   2.588 |   15.433 |  52/56 |
-
-The ng=8 rows cover 37 of the 56 instances: C1, C2, R1 and R201–R208. The
-2026-05-07 `para_bidir_base` ng=8 sweep has no result for the last 19 in
-sorted order (R209–R211 and the whole RC family), and the runner of the
-time wrote a failed run like a timeout. They were failed runs, not
-timeouts (#159): the sweep started at 11:41:30Z and was committed 17.6 min
-later, while 19 timeouts alone take 38 min, and the April run of the same
-mode it replaced solved all 19, none slower than 43.5 s. That sweep's
-commit (05064d7) reports the build removing the solver binaries while it
-ran, which `timeout` reports as exit 127. So `bgspprc.csv` records them as
-`ERROR(127)` (inferred: the runner of the time recorded no code), and the table leaves those 19 instances out of every ng=8
-mode, keeping the modes on the same instances. The ng=8 `para_bidir_vec`
-row here is therefore not the paper comparison's, which has all 56.
-
-On rcspp, mono leads at every ng, with para_bidir_vec 0.5–0.7 s of sgm
-behind it and plain bidir further back. Read the ng=8 rows against each
-other only: they leave out the RC family, so they are no point on a trend
-with ng=16 and ng=24. By sgm,
-SIMD (`_vec`) and scalar (`_base`) are within 5% of each other in every
-rcspp row — these instances are dominated by graph traversal, not the
-dominance inner loop.
-
-Reproduce: `python3 benchmarks/compute_means.py modes` (full 54-row
-table including spprclib + roberti).
-
+The tables, their setup and the metric are on the docs site's
+[Results](https://spoorendonk.dk/bucket-graph-spprc/results.html) page
+(`docs/results.md`), with the README's summary. `compute_means.py` prints
+each from the committed CSVs, and `compute_means.py --check README.md
+docs/results.md`, which ctest runs as `results_tables`, fails where a page
+shows a table other than the one it generates. After a run that changes a
+CSV, paste the new output of `compute_means.py summary|pathwyse|rcspp|modes`
+between the page's `<!-- compute_means: ... -->` markers.
 
 ## CSV columns
 
@@ -391,7 +267,7 @@ table including spprclib + roberti).
 | `paths` | Number of optimal paths found |
 | `time_s` | Wall-clock time in seconds |
 | `timestamp` | UTC timestamp of the run |
-| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then. An `OK` row from before `CAPPED` (#177) may be a capped solve |
+| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then. An `OK` row from before `CAPPED` was recorded may be a capped solve |
 
 ### `pathwyse.csv`
 

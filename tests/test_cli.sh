@@ -38,6 +38,9 @@ expect_exit_and_output() {
   [ "$rc" -eq "$expected_exit" ] && echo "$out" | grep -q "$expected_str"
 }
 
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
 # ── Tests ──
 
 run_test "no args → exit 1" \
@@ -48,6 +51,44 @@ run_test "--version → exit 0, prints bgspprc" \
 
 run_test "--version → prints semver MAJOR.MINOR.PATCH" \
   expect_exit_and_output 0 "bgspprc [0-9][0-9]*\.[0-9][0-9]*\.[0-9]" "$SOLVER" --version
+
+# --help prints the usage on stdout alone and exits 0; without a path the same
+# usage goes to stderr, exit 1. docs/options.md shows the usage verbatim,
+# between its help:start and help:end markers, inside a ```text fence.
+check_help() {
+  local out rc=0
+  out=$("$SOLVER" "$@" 2>"$TMP/help.err") || rc=$?
+  [ "$rc" -eq 0 ] && [ ! -s "$TMP/help.err" ] && [[ "$out" == "Usage: bgspprc-solve "* ]]
+}
+check_usage_on_stderr() {
+  local rc=0
+  "$SOLVER" >"$TMP/help.out" 2>"$TMP/help.err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -s "$TMP/help.out" ] && diff <("$SOLVER" --help) "$TMP/help.err"
+}
+check_help_doc() {
+  local doc
+  doc="$(dirname "${BASH_SOURCE[0]}")/../docs/options.md"
+  diff <("$SOLVER" --help) \
+    <(awk '/<!-- help:end -->/ { on = 0 } on && !/^```/ { print } /<!-- help:start -->/ { on = 1 }' "$doc")
+}
+run_test "--help → exit 0, usage on stdout only" check_help --help
+run_test "-h → exit 0, usage on stdout only" check_help -h
+run_test "no path → the same usage on stderr, exit 1" check_usage_on_stderr
+run_test "docs/options.md shows --help verbatim" check_help_doc
+
+# The README's example solve, `$ ./build/bgspprc-solve ARGS` in a console
+# fence, prints the two lines under it, but for the time, from the repo root.
+check_readme_solve() {
+  local root args want got
+  root="$(dirname "${BASH_SOURCE[0]}")/.."
+  args=$(awk 'sub(/^\$ \.\/build\/bgspprc-solve /, "") { print; exit }' "$root/README.md")
+  want=$(awk 'f && n++ < 2 { print } /^\$ \.\/build\/bgspprc-solve / { f = 1 }' "$root/README.md")
+  [ -n "$args" ] && [ -n "$want" ] || return 1
+  # shellcheck disable=SC2086  # the README's arguments, split as a shell would
+  got=$(cd "$root" && "$SOLVER" $args 2>/dev/null) || return 1
+  diff <(sed -E 's/ +[0-9.]+ms$//' <<<"$want") <(sed -E 's/ +[0-9.]+ms$//' <<<"$got")
+}
+run_test "README's example solve prints what the README shows" check_readme_solve
 
 run_test "unknown option → exit 1" \
   expect_exit 1 "$SOLVER" --bogus
@@ -129,9 +170,6 @@ run_test "infinite arc consumption → exit 1" \
 
 run_test "unbounded main window → exit 1" \
   expect_exit_and_output 1 "unbounded window at vertex 1" "$SOLVER" "$FIXTURES/bad/unbounded_main.sppg"
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
 
 run_test "--write-sppg converts tiny.graph" \
   expect_exit_and_output 0 "tiny.sppg" "$SOLVER" --write-sppg "$TMP" "$FIXTURES/tiny.graph"
@@ -407,6 +445,7 @@ if [ -w /dev/full ]; then
   run_test "--stats --timing, stdout full → exit 1" \
     check_full_stdout --stats --timing "$FIXTURES/tiny.graph"
   run_test "--version, stdout full → exit 1" check_full_stdout --version
+  run_test "--help, stdout full → exit 1" check_full_stdout --help
   run_test "--write-sppg, stdout full → exit 1" \
     check_full_stdout_conversion --write-sppg "$TMP/conv" "$FIXTURES/tiny.vrp"
   run_test "--write-ng, stdout full → exit 1" \
