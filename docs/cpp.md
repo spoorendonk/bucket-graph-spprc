@@ -23,6 +23,12 @@ top-level project and when it is embedded:
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
 | `BGSPPRC_INSTALL_GIT_HOOKS` | ON | (ignored) | set this clone's `core.hooksPath` to `.githooks` |
 
+This site describes the library as of its build; the v0.2.0 release lacks
+parts of it (the rank-1 cut API of the next release, among others) and needs
+workarounds after cost changes and rebuilds, listed under the
+[CHANGELOG's known issues of 0.2.0](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
+To use what no release has yet, pin `GIT_TAG` to a commit of `main`.
+
 The library passes your target no optimization or `-march` flags. This
 repository's own CLI and tests build with `-O2`, and with `-march=native`
 where the compiler has it; add the same to your own target for comparable

@@ -2,12 +2,19 @@
 # A seconds-long slice of the benchmark behind the README's results: two
 # spprclib instances (committed under fixtures/spprclib, as the fetched sets
 # are not in a fresh checkout) through run_benchmarks.sh at ng 8 into a
-# temporary CSV, each cost then checked against the committed ng 8 optimum
-# (check_optimal.sh's rule, cost <= optimal + 0.001; that script needs
-# bash 4, which macOS lacks). RUN_PREFIX is cleared: under a push that holds
+# temporary CSV, each cost then checked against the committed ng 8 optimum,
+# within 0.001 either way (check_optimal.sh checks one side and needs bash 4,
+# which macOS lacks). RUN_PREFIX is cleared: under a push that holds
 # the machine lock, a prefix taking it again would wait for the push.
 # Usage: benchmark_smoke.sh <bgspprc-solve>
+# Exits 77, which ctest reads as a skip, where neither timeout nor gtimeout
+# is installed (an older macOS without coreutils): the harness needs one.
 set -euo pipefail
+
+if ! command -v timeout >/dev/null && ! command -v gtimeout >/dev/null; then
+  echo "SKIP: run_benchmarks.sh needs timeout or gtimeout (brew install coreutils)"
+  exit 77
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 bench="$here/../benchmarks"
@@ -23,7 +30,7 @@ if ! awk -F, -v eps=0.001 '
   NR == FNR { opt[$1] = $2; next }
   {
     n++
-    if ($9 != "OK" || !($1 in opt) || $5 > opt[$1] + eps) {
+    if ($9 != "OK" || !($1 in opt) || $5 > opt[$1] + eps || $5 < opt[$1] - eps) {
       print "FAIL: " $1 " status=" $9 " cost=" $5 " optimal=" opt[$1]; bad = 1
     }
   }

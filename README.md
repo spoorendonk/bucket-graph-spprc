@@ -98,7 +98,7 @@ Needs CMake 3.25 and a C++23 compiler: GCC 14, Clang 18 or Apple clang 17 on.
 
 ```bash
 git clone https://github.com/spoorendonk/bucket-graph-spprc.git && cd bucket-graph-spprc
-cmake -B build && cmake --build build -j
+cmake -B build && cmake --build build
 ```
 
 Solve a test instance with ng-sets of size 8; the result line gives the best path's reduced
@@ -165,7 +165,9 @@ The paper, and the software by its concept DOI, which resolves to the latest rel
 }
 ```
 
-GitHub's *Cite this repository* reads `CITATION.cff`.
+To pin the code and the tables, cite a version DOI instead: v0.2.0 is
+[10.5281/zenodo.24137027](https://doi.org/10.5281/zenodo.24137027). GitHub's *Cite this
+repository* reads `CITATION.cff`.
 
 ## License
 

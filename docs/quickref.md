@@ -4,7 +4,7 @@
 
 | Task | How |
 |---|---|
-| Build the CLI | `cmake -B build && cmake --build build -j` (CMake 3.25, GCC 14, Clang 18 or Apple clang 17 on) |
+| Build the CLI | `cmake -B build && cmake --build build` (CMake 3.25, GCC 14, Clang 18 or Apple clang 17 on) |
 | Solve a file | `./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc` |
 | Solve every file in a directory | `./build/bgspprc-solve DIR` (`.sppcc`, `.vrp`, `.graph`, `.sppg`; subdirectories not entered) |
 | Machine-readable output | `./build/bgspprc-solve --csv FILE...`: a header, then one row per instance |

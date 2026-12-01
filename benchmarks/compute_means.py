@@ -560,8 +560,10 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
         grouped[(r["set"], r["ng"])].append(r)
 
     lines = [
-        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |",
-        "|----------|---:|----------------:|-----------------:|------:|----------------------------:|",
+        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio "
+        "| solved (bgspprc / PathWyse) |",
+        "|----------|---:|----------------:|-----------------:|------:"
+        "|----------------------------:|",
     ]
     for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
         for ng in NG_ORDER:

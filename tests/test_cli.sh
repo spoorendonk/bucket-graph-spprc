@@ -3,7 +3,7 @@
 # Usage: test_cli.sh <solver-binary> <fixtures-dir>
 set -euo pipefail
 
-SOLVER="$1"
+SOLVER="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"  # absolute: a check cds
 FIXTURES="$2"
 PASS=0
 FAIL=0

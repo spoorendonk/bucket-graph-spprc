@@ -282,7 +282,7 @@ if(BGSPPRC_BUILD_TESTS)
         add_test(NAME benchmark_smoke
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/benchmark_smoke.sh
                 $<TARGET_FILE:bgspprc-solve>)
-        set_tests_properties(benchmark_smoke PROPERTIES TIMEOUT 120)
+        set_tests_properties(benchmark_smoke PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endif()
 
     add_executable(bench_runner tests/test_main.cpp tests/test_benchmarks.cpp)
