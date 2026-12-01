@@ -102,6 +102,7 @@ public:
     /// buckets is refused (BucketGraph::build(), #161): then there is no
     /// refinement, and the old grid, ξ and steps stay.
     std::vector<Path> solve() {
+        forget_last_solve();
         accumulated_timings_.reset();
         bg_.set_stage(stage_);
         auto paths = bg_.solve();
@@ -128,7 +129,6 @@ public:
 
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
-        labelled_gap_ = NEG_INF;
         update_stage(paths);
         return paths;
     }
@@ -213,8 +213,8 @@ public:
         return bg_.cost_of(arcs);
     }
 
-    /// False when the last solve() or enumerate() was an enumeration cut by
-    /// one of its caps; true otherwise, which says something only after an
+    /// False when the last solve() or enumerate() was an enumeration that
+    /// threw or was cut by one of its caps; true otherwise, which says something only after an
     /// enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it
     /// returned every path costing below its bound (`gap`, or
     /// Options::theta), over the arcs and buckets not eliminated or fixed.
@@ -227,7 +227,8 @@ public:
     /// max_paths), not all of them, so an empty result proves no path costs
     /// below it up to the dominance tolerance, over the arcs and buckets not
     /// eliminated or fixed; only an enumeration lists them all. False after
-    /// build() or update_arc_costs() until the next solve. See
+    /// one that threw (#183), and after build() or update_arc_costs(), until
+    /// the next solve. See
     /// BucketGraph::exact_complete().
     [[nodiscard]] bool exact_complete() const { return exact_complete_; }
 
@@ -247,14 +248,21 @@ public:
 
     /// Path enumeration within gap.
     std::vector<Path> enumerate(double gap) {
+        // Restores even when solve() throws, or every later solve would price
+        // up to the gap (#183).
+        struct Restore {
+            Solver& solver;
+            ~Restore() {
+                solver.bg_.set_theta(solver.opts_.theta);
+                solver.bg_.set_stage(solver.stage_);
+            }
+        } restore{*this};
+        forget_last_solve();
         bg_.set_stage(Stage::Enumerate);
         bg_.set_theta(gap);
         auto paths = bg_.solve();
-        bg_.set_theta(opts_.theta);
-        bg_.set_stage(stage_);
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
-        labelled_gap_ = NEG_INF;
         return paths;
     }
 
@@ -299,6 +307,13 @@ private:
     void invalidate_proof() {
         exact_complete_ = false;
         labelled_gap_ = NEG_INF;
+    }
+
+    /// Before a new solve, so that one that throws leaves no claim of the
+    /// solve before it (#183).
+    void forget_last_solve() {
+        invalidate_proof();
+        label_cap_hit_ = false;
     }
 
     /// Label at `gap` when the last solve was exact but its bounds do not

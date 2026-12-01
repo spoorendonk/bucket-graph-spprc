@@ -507,12 +507,18 @@ public:
         return WalkCost{.reduced_cost = cost, .original_cost = real_cost};
     }
 
-    /// Solve: returns paths of reduced cost below Options::theta.
+    /// Solve: returns paths of reduced cost below Options::theta. When a
+    /// resource, the executor or an allocation throws, the exception is passed
+    /// on and the graph proves nothing until a solve completes (#183):
+    /// exact_complete() and bounds_cover_gap() are false, and so is
+    /// enumeration_complete() after Stage::Enumerate. It can be solved again.
     std::vector<Path> solve() {
-        if (opts_.bidirectional) {
-            return solve_bidirectional();
+        try {
+            return opts_.bidirectional ? solve_bidirectional() : solve_mono();
+        } catch (...) {
+            abandon_solve();
+            throw;
         }
-        return solve_mono();
     }
 
     // Accessors
@@ -523,8 +529,8 @@ public:
     void set_stage(Stage s) { opts_.stage = s; }
     void set_theta(double t) { opts_.theta = t; }
 
-    /// False when the last solve() ran Stage::Enumerate and stopped at one of
-    /// its caps (max_enum_labels, max_paths, kEnumSccLabelCap); true
+    /// False when the last solve() ran Stage::Enumerate and threw or stopped at
+    /// one of its caps (max_enum_labels, max_paths, kEnumSccLabelCap); true
     /// otherwise, which says something only after Enumerate. That stage has
     /// no dominance: it keeps every label that can still reach a path below
     /// theta, so an uncut one is exhaustive. Its result is every path the
@@ -566,11 +572,11 @@ public:
     ///   is none.
     /// False after a heuristic stage, when an SCC's label cap cut the solve
     /// (label_cap_hit()) or enumeration stopped short
-    /// (enumeration_complete()), and before the first solve after build() or
-    /// update_arc_costs(). Arc elimination and bucket fixing do nothing
-    /// unless labelling was exact_complete(); an Enumerate whose result alone
-    /// was cut to max_paths made every label and still allows them, though
-    /// exact_complete() itself is then false.
+    /// (enumeration_complete()), after a solve that threw, and before the
+    /// first solve after build() or update_arc_costs(). Arc elimination and bucket fixing do
+    /// nothing unless labelling was exact_complete(); an Enumerate whose result alone was cut to
+    /// max_paths made every label and still allows them, though exact_complete() itself is then
+    /// false.
     bool exact_complete() const {
         return solved_ && (solved_stage_ == Stage::Exact || solved_stage_ == Stage::Enumerate) &&
                !label_cap_hit_.load(std::memory_order_relaxed) && enum_complete_;
@@ -955,6 +961,20 @@ private:
         solved_ = false;
     }
 
+    /// A solve() threw (#183). Whatever it left half done proves nothing, and
+    /// nor does an earlier solve's state it had not reset yet. The labels are
+    /// dropped because the pools they point into may be freed already
+    /// (save_warm_labels would read them).
+    void abandon_solve() noexcept {
+        invalidate_proof();
+        if (opts_.stage == Stage::Enumerate) {
+            enum_complete_ = false;
+        }
+        parallel_ = false;
+        fw_labels_.clear();
+        bw_labels_.clear();
+    }
+
     // Per-direction counters for parallel mode. Separate structs with
     // cache-line padding to avoid false sharing between fw/bw threads.
     struct alignas(64) DirCounters {
@@ -1026,6 +1046,14 @@ private:
             if constexpr (has_ng_) {
                 ng_bits.resize(n);
             }
+        }
+
+        void clear() noexcept {
+            labels.clear();
+            costs.clear();
+            q0.clear();
+            q1.clear();
+            ng_bits.clear();
         }
 
         [[nodiscard]] std::size_t size() const { return labels.size(); }

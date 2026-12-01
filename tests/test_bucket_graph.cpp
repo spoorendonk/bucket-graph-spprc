@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/r1c.h>
@@ -9,9 +10,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <doctest/doctest.h>
+#include <memory>
+#include <new>
 #include <numbers>
 #include <set>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <unistd.h>
@@ -3994,4 +3998,258 @@ TEST_CASE("BucketLabelPool: resize to zero buckets") {
     // Should not crash
     pool.clear();
     CHECK(pool.count() == 0);
+}
+
+// ── A solve that throws (#183) ──
+
+namespace {
+
+/// Throws std::bad_alloc at the `left`-th tick from arming; 0 is not armed.
+struct Fuse {
+    std::atomic<int> left{0};
+
+    void tick() {
+        if (left.load() > 0 && left.fetch_sub(1) == 1) {
+            throw std::bad_alloc();
+        }
+    }
+};
+
+/// Constrains nothing; every call but the constant ones ticks the fuse.
+struct FuseResource {
+    using State = int;
+    Fuse* fuse;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const {
+        fuse->tick();
+        return 0;
+    }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc_id*/) const {
+        fuse->tick();
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        fuse->tick();
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        fuse->tick();
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*s1*/,
+                                            State /*s2*/) const {
+        fuse->tick();
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+
+using FusePack = ResourcePack<FuseResource>;
+
+/// Runs in line; every dispatch ticks the fuse.
+struct FuseExecutor {
+    Fuse* fuse = nullptr;
+
+    void parallel_for(int begin, int end, auto&& f) const {
+        fuse->tick();
+        SequentialExecutor{}.parallel_for(begin, end, f);
+    }
+    void parallel_for_chunked(int begin, int end, auto&& f) const {
+        fuse->tick();
+        SequentialExecutor{}.parallel_for_chunked(begin, end, f);
+    }
+    void parallel_invoke(auto&& f, auto&& g) const {
+        fuse->tick();
+        SequentialExecutor{}.parallel_invoke(f, g);
+    }
+    [[nodiscard]] int n_threads() const { return 1; }
+};
+
+template <typename Paths>
+std::set<std::pair<double, std::vector<int>>> cost_and_arcs(const Paths& paths) {
+    std::set<std::pair<double, std::vector<int>>> result;
+    for (const auto& p : paths) {
+        result.emplace(p.reduced_cost, p.arcs);
+    }
+    return result;
+}
+
+/// Solve `make()`'s graph once for each tick of `fuse` a solve makes, throwing
+/// at that tick, on a new graph and on one that has solved before. Returns how
+/// many ticks threw.
+template <typename Make>
+int check_throwing_solves(Fuse& fuse, Stage stage, Make make) {
+    fuse.left = 0;
+    auto fresh = make();
+    fresh->set_stage(stage);
+    const auto expected = cost_and_arcs(fresh->solve());
+    REQUIRE(fresh->exact_complete());
+    REQUIRE(fresh->bounds_cover_gap(-1.0));
+    REQUIRE(!expected.empty());
+
+    int throws = 0;
+    for (bool solved_before : {false, true}) {
+        CAPTURE(solved_before);
+        for (int at = 1;; ++at) {
+            CAPTURE(at);
+            auto bg = make();
+            bg->set_stage(stage);
+            if (solved_before) {
+                bg->solve();
+            }
+            fuse.left = at;
+            bool threw = false;
+            try {
+                bg->solve();
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            fuse.left = 0;
+            if (!threw) {
+                break;  // the solve makes fewer ticks than `at`
+            }
+            ++throws;
+
+            CHECK_FALSE(bg->exact_complete());
+            CHECK_FALSE(bg->bounds_cover_gap(-1.0));
+            CHECK_FALSE(bg->bounds_cover_gap(-1.0, true));
+            CHECK(bg->enumeration_complete() == (stage != Stage::Enumerate));
+            // At a gap every path exceeds, so a proof would eliminate.
+            bg->eliminate_arcs(-1.0);
+            bg->eliminate_arcs_label_based(-1.0);
+            CHECK(bg->fix_buckets(-1.0) == 0);
+            CHECK(bg->eliminated_bucket_arcs() == 0);
+            bg->save_warm_labels(1.0);  // saves none: the labels are dropped
+
+            CHECK(cost_and_arcs(bg->solve()) == expected);
+            CHECK(bg->exact_complete());
+            CHECK(bg->enumeration_complete());
+            CHECK(bg->bounds_cover_gap(-1.0));
+        }
+    }
+    return throws;
+}
+
+}  // namespace
+
+TEST_CASE("A solve whose resource throws proves nothing until one completes (#183)") {
+    LargerGraph g;
+    Fuse fuse;
+    const FusePack pack{FuseResource{&fuse}};
+    for (Stage stage : {Stage::Exact, Stage::Enumerate}) {
+        CAPTURE(stage == Stage::Enumerate);
+        for (bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            auto sequential = [&] {
+                auto bg = std::make_unique<BucketGraph<FusePack>>(
+                    g.pv, pack,
+                    BucketGraph<FusePack>::Options{
+                        .bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+                bg->build();
+                return bg;
+            };
+            CHECK(check_throwing_solves(fuse, stage, sequential) > 0);
+        }
+        using Parallel = BucketGraph<FusePack, StdThreadExecutor>;
+        auto parallel = [&] {
+            auto bg = std::make_unique<Parallel>(
+                g.pv, pack,
+                Parallel::Options{.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = true});
+            bg->build();
+            return bg;
+        };
+        CHECK(check_throwing_solves(fuse, stage, parallel) > 0);
+    }
+}
+
+TEST_CASE("A solve whose dispatch throws proves nothing until one completes (#183)") {
+    // Steps fine enough for 1024 buckets, from where a solve dispatches its
+    // resets: the first throws before it has touched any earlier proof.
+    LargerGraph g;
+    Fuse fuse;
+    using BG = BucketGraph<EmptyPack, FuseExecutor>;
+    for (Stage stage : {Stage::Exact, Stage::Enumerate}) {
+        CAPTURE(stage == Stage::Enumerate);
+        for (bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            auto make = [&] {
+                auto bg = std::make_unique<BG>(
+                    g.pv, EmptyPack{},
+                    BG::Options{.bucket_steps = {0.1, 1.0}, .theta = 1e9, .bidirectional = bidir},
+                    FuseExecutor{&fuse});
+                bg->build();
+                REQUIRE(bg->n_buckets() >= 1024);
+                return bg;
+            };
+            CHECK(check_throwing_solves(fuse, stage, make) > 0);
+        }
+    }
+}
+
+TEST_CASE("Solver: a solve or enumeration that throws leaves no claim (#183)") {
+    LargerGraph g;  // its four paths cost 10, 11, 13 and 13
+    Fuse fuse;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        Solver<FusePack, StdThreadExecutor> solver(
+            g.pv, FusePack{FuseResource{&fuse}},
+            {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        CHECK(solver.solve().empty());
+        REQUIRE(solver.exact_complete());
+
+        fuse.left = 3;
+        CHECK_THROWS_AS(solver.solve(), std::bad_alloc);
+        CHECK_FALSE(solver.exact_complete());
+        solver.eliminate_arcs(-1.0);
+        CHECK(solver.fix_buckets(-1.0) == 0);
+        CHECK(solver.eliminated_bucket_arcs() == 0);
+        CHECK(solver.solve().empty());
+        REQUIRE(solver.exact_complete());
+
+        // theta is back at its option, where no path costs below it.
+        fuse.left = 3;
+        CHECK_THROWS_AS(solver.enumerate(20.0), std::bad_alloc);
+        CHECK_FALSE(solver.exact_complete());
+        CHECK_FALSE(solver.enumeration_complete());
+        CHECK(solver.solve().empty());
+        CHECK(solver.exact_complete());
+        CHECK(solver.enumerate(20.0).size() == 4);
+        CHECK(solver.enumeration_complete());
+    }
+}
+
+TEST_CASE("Solver: elimination labels again after its labelling threw (#183)") {
+    // Parallel bidir prunes against theta, so elimination at a larger gap
+    // labels at the gap first.
+    LargerGraph g;
+    Fuse fuse;
+    auto make = [&] {
+        auto solver = std::make_unique<Solver<FusePack, StdThreadExecutor>>(
+            g.pv, FusePack{FuseResource{&fuse}},
+            Solver<FusePack, StdThreadExecutor>::Options{.bucket_steps = {5.0, 1.0},
+                                                         .bidirectional = true});
+        solver->build();
+        solver->set_stage(Stage::Exact);
+        CHECK(solver->solve().empty());
+        return solver;
+    };
+    auto control = make();
+    control->eliminate_arcs(10.5);
+    REQUIRE(control->eliminated_bucket_arcs() > 0);
+
+    auto solver = make();
+    fuse.left = 3;
+    CHECK_THROWS_AS(solver->eliminate_arcs(10.5), std::bad_alloc);
+    CHECK(solver->eliminated_bucket_arcs() == 0);
+    CHECK(solver->exact_complete());  // the solve before it stands
+    solver->eliminate_arcs(10.5);
+    CHECK(solver->eliminated_bucket_arcs() == control->eliminated_bucket_arcs());
+    CHECK(solver->solve().empty());
+    CHECK(solver->enumerate(10.5).size() == 1);
 }
