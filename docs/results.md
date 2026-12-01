@@ -129,13 +129,20 @@ bgspprc per labeling mode: mono, `bidir` (forward and backward in turn) and
 ## Reproduce
 
 ```bash
+# README summary table
 python3 benchmarks/compute_means.py summary
+# PathWyse table, per instance with --rows
 python3 benchmarks/compute_means.py pathwyse --rows
+# Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
+# Modes and SIMD table
 python3 benchmarks/compute_means.py modes
+# Check every marked table on the README and this page
 python3 benchmarks/compute_means.py --check README.md docs/results.md
+# Rerun bgspprc, every mode, set and ng (hours; fetch the instances once)
 benchmarks/fetch_instances.sh
 benchmarks/regen_all_modes.sh
+# Rerun PathWyse 1.0
 for ng in 8 16 24; do
   benchmarks/run_pathwyse.sh --pathwyse 1.0 --ng "$ng" --timeout 120 --append \
     benchmarks/instances/spprclib benchmarks/instances/roberti

@@ -1,21 +1,39 @@
 # Quick reference
 
-| Task | How |
-|---|---|
-| Build the CLI | `cmake -B build && cmake --build build` |
-| Solve a file | `./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc` |
-| Solve a directory | `./build/bgspprc-solve DIR` (its own instance files, not subdirectories) |
-| CSV output | `./build/bgspprc-solve --csv FILE...` |
-| Convert to `.sppg` | `./build/bgspprc-solve --write-sppg DIR FILE...` |
-| Use from C++ | FetchContent at a release tag, link `bgspprc`, include `<bgspprc/solver.h>` |
-| Solve from arrays | a `ProblemView` over your arrays, `Solver<EmptyPack>`, `set_stage(Stage::Exact)`, `build()`, `solve()` |
-| Options and defaults | `bgspprc-solve --help`; [Options](options.md) |
-| Exit status | 0 when every file is solved or converted, also a directory without instance files, `--help` and `--version`; 1 on a bad option, no path, a file not read, solved or parsed, a missing output directory, or a failed write |
-| Benchmark tables | `python3 benchmarks/compute_means.py summary`; [Results](results.md) |
-| API reference | [C++ reference](cpp.md#api-reference) |
-| All pages as text | [llms.txt](https://spoorendonk.dk/bucket-graph-spprc/llms.txt), [llms-full.txt](https://spoorendonk.dk/bucket-graph-spprc/llms-full.txt) |
+```bash
+# Build the CLI
+cmake -B build && cmake --build build
+# Solve a file (ng sets of size 8)
+./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc
+# Solve a directory's own instance files, not its subdirectories
+./build/bgspprc-solve DIR
+# CSV output: a header, then one row per instance
+./build/bgspprc-solve --csv FILE...
+# Convert to .sppg instead of solving
+./build/bgspprc-solve --write-sppg DIR FILE...
+# Every option and its default
+./build/bgspprc-solve --help
+# The README's results table, from the committed CSVs
+python3 benchmarks/compute_means.py summary
+```
+
+```cmake
+# Use from C++: link bgspprc, include <bgspprc/solver.h>
+include(FetchContent)
+FetchContent_Declare(bgspprc GIT_REPOSITORY https://github.com/spoorendonk/bucket-graph-spprc.git
+                             GIT_TAG v0.2.0)
+FetchContent_MakeAvailable(bgspprc)
+target_link_libraries(your_target PRIVATE bgspprc)
+```
 
 ## Notes
+
+- Solve from arrays: a `ProblemView` over your arrays, `Solver<EmptyPack>`,
+  `set_stage(Stage::Exact)`, `build()`, `solve()`.
+- Exit status 0 when every file is solved or converted, also a directory
+  without instance files, `--help` and `--version`; 1 on a bad option, no
+  path, a file not read, solved or parsed, a missing output directory, or a
+  failed write.
 
 - Output, per instance on stdout: name, type, vertices, arcs, θ, the best
   reduced cost, paths returned, wall clock; then the best path's vertices.
@@ -45,3 +63,8 @@
 - `--timing`'s `sum` counts parallel forward and backward labeling twice.
 - Built with libc++ (macOS), the CLI cannot tell a read error from the end of
   a file.
+
+[Options](options.md) · [Results](results.md) · [Method](internals.md) ·
+[C++ reference](cpp.md) · [API reference](cpp.md#api-reference) ·
+[llms.txt](https://spoorendonk.dk/bucket-graph-spprc/llms.txt) ·
+[llms-full.txt](https://spoorendonk.dk/bucket-graph-spprc/llms-full.txt)

@@ -47,8 +47,9 @@ default -1e-6): no path means none is that cheap, not that the optimum is 0
 exact solve:
 
 - **Stages.** One `solve()` runs the current stage and may advance it
-  ([Method](internals.md#stages)). A new solver starts at `Heuristic1`; it
-  enters `Enumerate` only on `set_stage(Stage::Enumerate)` or `enumerate(gap)`.
+  ([Method](internals.md#stages)). A new solver starts at `Heuristic1` and
+  never enters `Enumerate` by itself: `set_stage(Stage::Enumerate)` does, and
+  `enumerate(gap)` enumerates once without changing the stage.
 - **Heuristic stages prove nothing**: their dominance ignores every resource
   but the main ones, and `Heuristic1` keeps one label per bucket. Call
   `set_stage(Stage::Exact)` first.
@@ -57,8 +58,9 @@ exact solve:
   missed. `label_cap_hit()` reports the cap alone.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
   after `update_arc_costs()`, though ruled out at their own call's costs.
-  `reset_elimination()` or a grid rebuild brings them back; only the rebuild
-  clears `exact_complete()`.
+  `reset_elimination()` or a grid rebuild brings them back; unlike a rebuild
+  or `update_arc_costs()`, `reset_elimination()` leaves `exact_complete()` as
+  it was.
 - **ξ-doubling.** An exact solve that finds nothing may rebuild the grid and
   solve again at the same costs; `exact_complete()` then describes the second
   solve.
