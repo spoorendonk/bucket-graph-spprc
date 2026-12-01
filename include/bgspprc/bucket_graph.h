@@ -222,6 +222,27 @@ inline constexpr std::int64_t kMaxGridBuckets = std::numeric_limits<int>::max();
     return static_cast<int>(sum);
 }
 
+/// Words of label-based elimination's B̄ sets at one vertex: a set of
+/// `n_words` words for each of its `n_arcs` arcs and `n_buckets` buckets.
+/// Counted in size_t, each product checked, since it passes INT_MAX on grids
+/// well within kMaxGridBuckets (100 arcs at a vertex of 1000 buckets, of 1.4M
+/// buckets in all): nullopt when it does not fit size_t (#190).
+[[nodiscard]] inline std::optional<std::size_t> b_bar_words(int n_arcs, int n_buckets,
+                                                            int n_words) noexcept {
+    const auto a = static_cast<std::size_t>(n_arcs);
+    const auto b = static_cast<std::size_t>(n_buckets);
+    const auto w = static_cast<std::size_t>(n_words);
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    if (b != 0 && a > kMax / b) {
+        return std::nullopt;
+    }
+    const std::size_t entries = a * b;
+    if (w != 0 && entries > kMax / w) {
+        return std::nullopt;
+    }
+    return entries * w;
+}
+
 }  // namespace detail
 
 /// Phase timing breakdown from a single solve() call.
@@ -352,7 +373,8 @@ public:
     /// from (bucket_steps(), xi()), so it still solves and a later rebuild or
     /// refinement starts from them. Other exceptions (std::bad_alloc) keep
     /// no such promise: the grid then proves nothing, and one left half built
-    /// is built again by the next solve() first (#183).
+    /// is built again by the next solve() first (#183), as is a first one that
+    /// threw anywhere (#190).
     void build() {
         build_buckets();
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
@@ -513,8 +535,9 @@ public:
     /// on and the graph proves nothing until a solve completes (#183):
     /// exact_complete() and bounds_cover_gap() are false, and so is
     /// enumeration_complete() after Stage::Enumerate. It can be solved again.
-    /// After a throw in build() or in elimination or its reset, it first
-    /// builds the grid again or brings back the arcs and buckets (#183, #186).
+    /// Without a whole grid (no build() through yet, #190, or one that threw
+    /// while replacing the grid, #183) it builds first, and after a throw in
+    /// elimination or its reset it first brings back the arcs and buckets (#186).
     std::vector<Path> solve() {
         try {
             if (!grid_whole_) {
@@ -835,7 +858,9 @@ public:
     /// eliminate_arcs because it checks actual θ-compatible (L, L̃) pairs.
     /// Falls back to bound-based for mono-directional (no opposite labels).
     /// Does nothing unless the last solve() covers theta (bounds_cover_gap).
-    /// A throw leaves what one in eliminate_arcs does (#186).
+    /// A throw leaves what one in eliminate_arcs does (#186). Its B̄ sets need
+    /// arcs × buckets × ⌈n_buckets()/64⌉ words at a vertex; more than size_t
+    /// counts throws std::length_error, as more than a vector holds does (#190).
     void eliminate_arcs_label_based(double theta) {
         if (!bounds_cover_gap(theta, true)) {
             return;
@@ -873,7 +898,9 @@ public:
     /// midpoint of the last solve, and bw_c_best only those at or above it
     /// (#111), so a bucket is fixed only when both bounds rule it out.
     ///
-    /// Returns number of newly fixed buckets.
+    /// Returns number of newly fixed buckets. When the executor throws, the
+    /// buckets fixed before it stay fixed, each proven at theta, and are
+    /// counted in n_fixed_buckets(); the exception is passed on (#190).
     int fix_buckets(double theta) {
         if (!bounds_cover_gap(theta)) {
             return 0;
@@ -886,8 +913,7 @@ public:
         // Use parallel path for large bucket counts to amortize overhead.
         if (nb > 1024) {
             std::atomic<int> newly_fixed{0};
-
-            executor_.parallel_for(0, nb, [&](int bi) {
+            const auto fix = [&](int bi) {
                 if (fixed_.atomic_test(bi)) {
                     return;
                 }
@@ -907,7 +933,15 @@ public:
                         newly_fixed.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
-            });
+            };
+            try {
+                executor_.parallel_for(0, nb, fix);
+            } catch (...) {
+                // The tasks are through (the executor's contract), and the bits
+                // they set must not go uncounted (#190).
+                fixed_.add_fixed(newly_fixed.load(std::memory_order_relaxed));
+                throw;
+            }
 
             int count = newly_fixed.load(std::memory_order_relaxed);
             fixed_.add_fixed(count);
@@ -1246,8 +1280,18 @@ private:
         }
         BuiltRequest request{opts_.bucket_steps, vertex_bucket_steps_, xi_};
 
+        int n_total = 0;  // size_grid checked it fits
+        for (const auto& nb : n_buckets) {
+            n_total += nb[0] * nb[1];
+        }
+
         grid_whole_ = false;  // from here a throw leaves no whole grid (#183)
         buckets_.clear();
+        // Sized for the whole grid before any bucket is added, so the buckets
+        // a throw leaves are in it, and is_bucket_fixed() and
+        // non_fixed_arc_count() read within it (#190). It throws only before
+        // the first bucket, keeping its old size over no buckets.
+        fixed_.resize(n_total);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
         vertex_n_buckets_ = std::move(n_buckets);
         grid_steps_ = std::move(steps);
@@ -1283,7 +1327,6 @@ private:
 
         fw_labels_.resize(buckets_.size());
         bw_labels_.resize(buckets_.size());
-        fixed_.resize(static_cast<int>(buckets_.size()));
 
         // Size scratch_visited_ to max buckets per vertex
         int max_bv = 0;
@@ -3724,8 +3767,9 @@ private:
     /// B̄ sets are per-(arc, source bucket), scoped per vertex and propagated
     /// through Φ_b predecessors within the same vertex.
     void bucket_arc_elimination(double theta, Direction dir) {
-        int nb = static_cast<int>(buckets_.size());
-        int n_words = (nb + 63) / 64;
+        // In int64: nb + 63 overflows int for a grid near INT_MAX (#190).
+        const int n_words =
+            static_cast<int>((static_cast<std::int64_t>(buckets_.size()) + 63) / 64);
 
         // Use adjacency lists and compute arc_id → local index mapping
         const auto arcs_by_vertex = adjacency(dir);
@@ -3737,19 +3781,26 @@ private:
             }
         }
 
-        // Reusable flat buffer for B̄ bitsets — sized to max across all vertices
-        int max_flat_size = 0;
+        // Reusable flat buffer for B̄ bitsets — sized to max across all vertices,
+        // in size_t (#190): the vector refuses (std::length_error) or fails to
+        // allocate what it cannot hold, rather than being sized short.
+        std::size_t max_flat_size = 0;
         for (int v = 0; v < pv_.n_vertices; ++v) {
             const auto arcs_v = arcs_by_vertex(v);
             if (arcs_v.empty()) {
                 continue;
             }
             auto [vs, ve] = vertex_bucket_range(v);
-            int n_bv = ve - vs;
-            int entries = static_cast<int>(arcs_v.size()) * n_bv;
-            max_flat_size = std::max(max_flat_size, entries * n_words);
+            const std::optional<std::size_t> words =
+                detail::b_bar_words(static_cast<int>(arcs_v.size()), ve - vs, n_words);
+            if (!words) {
+                throw std::length_error(
+                    "BucketGraph: the B-bar sets of label-based elimination at vertex " +
+                    std::to_string(v) + " exceed size_t words");
+            }
+            max_flat_size = std::max(max_flat_size, *words);
         }
-        if (static_cast<int>(scratch_b_bar_.size()) < max_flat_size) {
+        if (scratch_b_bar_.size() < max_flat_size) {
             scratch_b_bar_.resize(max_flat_size);
         }
 
@@ -3763,14 +3814,15 @@ private:
             auto& nb_v = vertex_n_buckets_[v];
             int n_bv = vend - vstart;
 
-            // Per-(local_arc, local_bucket) B̄ bitsets — flat, reused
+            // Per-(local_arc, local_bucket) B̄ bitsets — flat, reused. Offsets
+            // in ptrdiff_t: they fit the buffer, but not always int (#190).
             int n_arcs_v = static_cast<int>(arcs_from_v.size());
-            int n_entries = n_arcs_v * n_bv;
-            int flat_size = n_entries * n_words;
+            const auto flat_size =
+                static_cast<std::ptrdiff_t>(n_arcs_v) * n_bv * static_cast<std::ptrdiff_t>(n_words);
             std::fill_n(scratch_b_bar_.data(), flat_size, static_cast<uint64_t>(0));
-            auto b_bar = [&](int idx) -> std::span<uint64_t> {
-                return {scratch_b_bar_.data() + static_cast<std::ptrdiff_t>(idx) * n_words,
-                        static_cast<size_t>(n_words)};
+            auto b_bar = [&](int lai, int local_bi) -> std::span<uint64_t> {
+                const std::ptrdiff_t idx = (static_cast<std::ptrdiff_t>(lai) * n_bv) + local_bi;
+                return {scratch_b_bar_.data() + (idx * n_words), static_cast<size_t>(n_words)};
             };
 
             // Process a single bucket: propagate Φ, then run elimination
@@ -3783,29 +3835,29 @@ private:
 
                 // Propagate B̄ from Φ_b predecessors (source-sense)
                 for (int lai = 0; lai < n_arcs_v; ++lai) {
-                    auto cur = b_bar(lai * n_bv + local_bi);
+                    auto cur = b_bar(lai, local_bi);
                     if (dir == Direction::Forward) {
                         if (k0 > 0) {
-                            auto pred = b_bar(lai * n_bv + ((k0 - 1) * nb_v[1] + k1));
+                            auto pred = b_bar(lai, ((k0 - 1) * nb_v[1]) + k1);
                             for (int w = 0; w < n_words; ++w) {
                                 cur[w] |= pred[w];
                             }
                         }
                         if (k1 > 0) {
-                            auto pred = b_bar(lai * n_bv + (k0 * nb_v[1] + (k1 - 1)));
+                            auto pred = b_bar(lai, (k0 * nb_v[1]) + (k1 - 1));
                             for (int w = 0; w < n_words; ++w) {
                                 cur[w] |= pred[w];
                             }
                         }
                     } else {
                         if (k0 + 1 < nb_v[0]) {
-                            auto pred = b_bar(lai * n_bv + ((k0 + 1) * nb_v[1] + k1));
+                            auto pred = b_bar(lai, ((k0 + 1) * nb_v[1]) + k1);
                             for (int w = 0; w < n_words; ++w) {
                                 cur[w] |= pred[w];
                             }
                         }
                         if (k1 + 1 < nb_v[1]) {
-                            auto pred = b_bar(lai * n_bv + (k0 * nb_v[1] + (k1 + 1)));
+                            auto pred = b_bar(lai, (k0 * nb_v[1]) + (k1 + 1));
                             for (int w = 0; w < n_words; ++w) {
                                 cur[w] |= pred[w];
                             }
@@ -3815,7 +3867,7 @@ private:
 
                 // Process arcs at this bucket using per-bucket B̄
                 auto get_bbar = [&](int arc_id) -> std::span<uint64_t> {
-                    return b_bar(scratch_arc_local_[arc_id] * n_bv + local_bi);
+                    return b_bar(scratch_arc_local_[arc_id], local_bi);
                 };
                 process_bucket_elimination(bi, dir, theta, get_bbar);
             };
@@ -4939,7 +4991,9 @@ private:
     std::vector<std::array<double, 2>> vertex_bucket_steps_;  // per-vertex steps (optional)
     std::vector<std::array<double, 2>> grid_steps_;           // per-vertex steps of the built grid
     std::optional<BuiltRequest> built_request_;               // what grid_steps_ came from
-    bool grid_whole_ = true;  // false while build() replaces the grid, and after it threw there
+    // False before the first build() is through (#190), while build() replaces
+    // the grid, and after it threw there (#183): solve() builds first.
+    bool grid_whole_ = false;
     bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
     BucketFixBitmap fixed_;
     std::vector<double> fw_completion_;    // forward cost-to-go (b → sink)

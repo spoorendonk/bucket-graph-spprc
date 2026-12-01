@@ -1,8 +1,10 @@
 // StdThreadExecutor when threads or memory run out (#181), and a solve (#183),
-// the label pool and elimination (#186) when memory does. Its own executable, since it replaces
+// the label pool and elimination (#186), and a build or bucket fixing (#190) when memory does.
+// Its own executable, since it replaces
 // pthread_create, operator new and aligned_alloc: nothing here uses up the machine's threads or
 // memory. A failure of these tests is often a hang, so they run under a ctest timeout.
 
+#include <array>
 #include <atomic>
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
@@ -10,6 +12,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <doctest/doctest.h>
@@ -170,6 +173,45 @@ bool runs_out(int& left, int n, const auto& f) {
         return true;
     }
     return false;
+}
+
+/// Runs a parallel_for in order, taking one allocation per index as a
+/// dispatch may, so running out of memory stops it partway.
+struct AllocatingExecutor : SequentialExecutor {
+    void parallel_for(int begin, int end, auto&& f) const {
+        for (int i = begin; i < end; ++i) {
+            void* slot = ::operator new(sizeof(int));
+            f(i);
+            ::operator delete(slot);
+        }
+    }
+};
+
+/// The buckets of `bg` that are fixed, read one by one.
+template <typename BG>
+int count_fixed(const BG& bg) {
+    int n = 0;
+    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+        n += bg.is_bucket_fixed(bi) ? 1 : 0;
+    }
+    return n;
+}
+
+/// non_fixed_arc_count() of `bg`, counted from its buckets.
+template <typename BG>
+std::int64_t count_non_fixed_arcs(const BG& bg, bool bidir) {
+    std::int64_t n = 0;
+    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+        if (bg.is_bucket_fixed(bi)) {
+            continue;
+        }
+        const Bucket& b = bg.bucket(bi);
+        n += static_cast<std::int64_t>(b.bucket_arcs.size() + b.jump_arcs.size());
+        if (bidir) {
+            n += static_cast<std::int64_t>(b.bw_bucket_arcs.size() + b.bw_jump_arcs.size());
+        }
+    }
+    return n;
 }
 
 // Pools are leaked, as global_thread_pool's is: the workers of one that has any
@@ -519,5 +561,172 @@ TEST_CASE("A reset of a grid left half built leaves it to the next solve (#186)"
             REQUIRE(!paths.empty());
             CHECK(paths[0].reduced_cost == best);
         }
+    }
+}
+
+TEST_CASE("Buckets fixed before a throw are counted (#190)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>, AllocatingExecutor>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        // 1000 buckets a vertex: past the 1024 in all that has fixing dispatch.
+        auto make = [&] {
+            auto bg = std::make_unique<BG>(
+                g.pv, ResourcePack<>{},
+                BG::Options{.bucket_steps = {0.01, 1.0}, .theta = 1e9, .bidirectional = bidir});
+            bg->build();
+            return bg;
+        };
+        auto fresh = make();
+        const double gap = fresh->solve().at(0).reduced_cost + 0.5;
+        const int all = fresh->fix_buckets(gap);
+        REQUIRE(fresh->n_buckets() > 1024);
+        REQUIRE(all > 0);
+        REQUIRE(count_fixed(*fresh) == all);
+
+        for (int n : {0, 1, 1000, 3999}) {
+            CAPTURE(n);
+            auto bg = make();
+            bg->solve();
+            CHECK(runs_out(allocations_left, n, [&] { bg->fix_buckets(gap); }));
+            // Each bucket fixed so far is proven, and counted: an enumeration
+            // at another gap warns of them.
+            const int fixed = count_fixed(*bg);
+            CHECK(bg->n_fixed_buckets() == fixed);
+            if (n >= 1000) {
+                CHECK(fixed > 0);
+            }
+            CHECK(bg->exact_complete());
+            const int more = bg->fix_buckets(gap);
+            CHECK(fixed + more == all);
+            CHECK(bg->n_fixed_buckets() == all);
+            CHECK(count_fixed(*bg) == all);
+        }
+    }
+}
+
+TEST_CASE("A rebuild that runs out of memory keeps the fixed buckets readable (#190)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        auto make = [&] {
+            auto bg = std::make_unique<BG>(
+                g.pv, ResourcePack<>{},
+                BG::Options{.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+            bg->build();
+            return bg;
+        };
+        auto fresh = make();
+        const double best = fresh->solve().at(0).reduced_cost;
+        const double gap = best + 0.5;
+        // From 2 buckets a vertex to 100: past the one word the bitmap had.
+        const std::vector<std::array<double, 2>> fine(4, {0.1, 1.0});
+        int threw = 0;
+        for (int n = 0;; ++n) {
+            CAPTURE(n);
+            auto bg = make();
+            bg->solve();
+            bg->fix_buckets(gap);
+            bg->set_vertex_bucket_steps(fine);
+            if (!runs_out(allocations_left, n, [&] { bg->build(); })) {
+                CHECK(bg->n_buckets() >= 400);
+                break;
+            }
+            ++threw;
+            // Read within the bitmap (AddressSanitizer), and agreeing with it.
+            CHECK(bg->n_fixed_buckets() == count_fixed(*bg));
+            CHECK(bg->non_fixed_arc_count() == count_non_fixed_arcs(*bg, bidir));
+            CHECK_FALSE(bg->exact_complete());
+
+            bg->reset_midpoint();
+            const auto paths = bg->solve();
+            CHECK(bg->exact_complete());
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == best);
+        }
+        CHECK(threw > 0);
+    }
+}
+
+TEST_CASE("Solver: a build that runs out of memory leaves no claim (#190)") {
+    const CycleGraph g;
+    using S = Solver<ResourcePack<>>;
+    for (bool adapt : {false, true}) {
+        CAPTURE(adapt);
+        double best = 0.0;
+        int threw = 0;
+        for (int n = 0;; ++n) {
+            CAPTURE(n);
+            S solver(g.pv, ResourcePack<>{}, {.bucket_steps = {1.0, 1.0}, .theta = 1e9});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            const auto first = solver.solve();
+            REQUIRE(solver.exact_complete());
+            REQUIRE(!first.empty());
+            best = first[0].reduced_cost;
+            // 10 buckets a vertex, over the threshold of 5: the steps halve.
+            bool changed = true;
+            const bool out = runs_out(allocations_left, n, [&] {
+                if (adapt) {
+                    changed = solver.adapt_bucket_steps(5.0);
+                } else {
+                    solver.build();
+                }
+            });
+            CHECK(changed);
+            if (!out) {
+                CHECK_FALSE(solver.exact_complete());  // a new grid, not yet solved
+                break;
+            }
+            ++threw;
+            CHECK_FALSE(solver.exact_complete());
+
+            const auto paths = solver.solve();
+            CHECK(solver.exact_complete());
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == best);
+        }
+        CHECK(threw > 0);
+    }
+}
+
+TEST_CASE("A solve without a whole first build builds first (#190)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        const BG::Options opts{.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = bidir};
+        BG fresh(g.pv, ResourcePack<>{}, opts);
+        fresh.build();
+        const double best = fresh.solve().at(0).reduced_cost;
+
+        // No build() at all.
+        BG unbuilt(g.pv, ResourcePack<>{}, opts);
+        CHECK(unbuilt.n_buckets() == 0);
+        const auto unbuilt_paths = unbuilt.solve();
+        CHECK(unbuilt.exact_complete());
+        REQUIRE(!unbuilt_paths.empty());
+        CHECK(unbuilt_paths[0].reduced_cost == best);
+        CHECK(unbuilt.n_buckets() == fresh.n_buckets());
+
+        // A first build() out of memory anywhere, its sizing included.
+        int threw = 0;
+        for (int n = 0;; ++n) {
+            CAPTURE(n);
+            BG bg(g.pv, ResourcePack<>{}, opts);
+            if (!runs_out(allocations_left, n, [&] { bg.build(); })) {
+                break;
+            }
+            ++threw;
+            CHECK(bg.n_fixed_buckets() == count_fixed(bg));
+            CHECK_FALSE(bg.exact_complete());
+            const auto paths = bg.solve();
+            CHECK(bg.exact_complete());
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == best);
+            CHECK(bg.n_buckets() == fresh.n_buckets());
+        }
+        CHECK(threw > 0);
     }
 }

@@ -3,8 +3,10 @@
 // signed-overflow sanitizers (test_grid_ubsan), where the compiler has them.
 #include <array>
 #include <bgspprc/bucket_graph.h>
+#include <cstddef>
 #include <doctest/doctest.h>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 using namespace bgspprc;
@@ -190,4 +192,31 @@ TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
     CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+}
+
+TEST_CASE("Label-based elimination's B-bar sets are sized in size_t (#190)") {
+    constexpr int kMax = std::numeric_limits<int>::max();
+    constexpr std::size_t kSizeMax = std::numeric_limits<std::size_t>::max();
+    // 100 arcs at a vertex of 1000 buckets, of 1.4M buckets in all: past INT_MAX
+    // words, which an int count wrapped below what the elimination reads.
+    const int n_words = (1400 * 1000 + 63) / 64;
+    const std::optional<std::size_t> words = detail::b_bar_words(100, 1000, n_words);
+    REQUIRE(words);
+    CHECK(*words == std::size_t{100} * 1000 * static_cast<std::size_t>(n_words));
+    CHECK(*words > static_cast<std::size_t>(kMax));
+
+    CHECK(detail::b_bar_words(0, kMax, kMax) == std::size_t{0});
+    CHECK(detail::b_bar_words(kMax, 0, kMax) == std::size_t{0});
+    CHECK(detail::b_bar_words(kMax, kMax, 0) == std::size_t{0});
+    CHECK(detail::b_bar_words(1, 1, 1) == std::size_t{1});
+    // Every arc of a vertex holding a whole grid near INT_MAX buckets.
+    const auto big = static_cast<std::size_t>(kMax);
+    const std::optional<std::size_t> most = detail::b_bar_words(kMax, kMax, 1);
+    if (big * big / big == big) {  // size_t of 64 bits
+        CHECK(most == big * big);
+    } else {
+        CHECK_FALSE(most);
+    }
+    CHECK_FALSE(detail::b_bar_words(kMax, kMax, (kMax / 64) + 1));
+    CHECK(kSizeMax / big / big < static_cast<std::size_t>((kMax / 64) + 1));
 }

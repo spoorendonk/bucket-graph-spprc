@@ -73,13 +73,11 @@ public:
 
     /// Build bucket graph (call once, or after step size changes). Throws
     /// std::invalid_argument for a grid it cannot index, as
-    /// BucketGraph::build() does (#161).
-    void build() {
-        bg_.build();
-        exact_complete_ = false;
-        label_cap_hit_ = false;
-        labelled_gap_ = NEG_INF;
-    }
+    /// BucketGraph::build() does (#161), keeping the grid and what the last
+    /// solve proved. Any other throw (std::bad_alloc) leaves exact_complete()
+    /// false (#190), and the next solve() builds first when the grid was left
+    /// half built.
+    void build() { rebuild(); }
 
     /// Fast cost update — O(1), just stores the pointer. Like
     /// BucketGraph::update_arc_costs(), it drops the last solve as proof
@@ -275,15 +273,12 @@ public:
     void save_warm_labels(double fraction = 0.7) { bg_.save_warm_labels(fraction); }
 
     /// Adaptive bucket step sizes. Returns true if steps changed and the grid
-    /// was rebuilt; the rebuild throws as BucketGraph::build() does (#161),
-    /// keeping the old grid and putting the steps back.
+    /// was rebuilt; the rebuild throws as build() does (#161, #190): a
+    /// refusal keeps the old grid and puts the steps back.
     bool adapt_bucket_steps(double threshold = 20.0) {
         bool changed = bg_.adapt_bucket_steps(threshold);
         if (changed) {
-            bg_.build();
-            exact_complete_ = false;
-            label_cap_hit_ = false;
-            labelled_gap_ = NEG_INF;
+            rebuild();
         }
         return changed;
     }
@@ -311,6 +306,23 @@ private:
     /// gap on its say-so.
     void invalidate_proof() {
         exact_complete_ = false;
+        labelled_gap_ = NEG_INF;
+    }
+
+    /// bg_.build(), with the claims a new grid starts with. A refusal (#161)
+    /// keeps bg_'s grid and proof, and so these claims; any other throw has
+    /// dropped bg_'s proof, so they go too (#190).
+    void rebuild() {
+        try {
+            bg_.build();
+        } catch (const std::invalid_argument&) {
+            throw;
+        } catch (...) {
+            invalidate_proof();
+            throw;
+        }
+        exact_complete_ = false;
+        label_cap_hit_ = false;
         labelled_gap_ = NEG_INF;
     }
 
