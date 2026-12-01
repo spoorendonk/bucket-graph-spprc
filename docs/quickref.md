@@ -61,8 +61,6 @@ target_link_libraries(your_target PRIVATE bgspprc)
   silently; `--write-ng` names its files by the K asked for.
 - `--ng-metric` ranks only the sets `--ng` builds, not a `.graph` file's own.
 - `--timing`'s `sum` counts parallel forward and backward labeling twice.
-- Built with libc++ (macOS), the CLI cannot tell a read error from the end of
-  a file.
 
 [Options](options.md) · [Results](results.md) · [Method](internals.md) ·
 [C++ reference](cpp.md) · [API reference](cpp.md#api-reference) ·

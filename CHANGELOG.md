@@ -27,6 +27,7 @@
 ### Fixed
 
 - **`StdThreadExecutor` no longer hangs when a worker thread cannot start** (#181): its pool goes on with the workers that did start, possibly none, where everything runs on the calling thread and `n_threads()` is 1. Before, the failure destroyed the pool under the workers already waiting on it. A dispatch whose task queue cannot grow (`std::bad_alloc`) now takes back the tasks it had queued.
+- **The CLI reports a read error when built with libc++ too** (#182; macOS): it reads its files with stdio. Before, an error part-way looked like the end of the file there, and an instance missing its last lines could be solved.
 
 ### Documentation
 

@@ -34,7 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <expected>
-#include <fstream>
+#include <istream>
 #include <limits>
 #include <memory>
 #include <ostream>
@@ -42,6 +42,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace bgspprc::io {
@@ -341,11 +342,14 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
 }
 
 inline std::expected<Instance, std::string> load_sppg(const std::string& path) {
-    std::ifstream file(path);
-    if (!file.is_open()) {
+    detail::UniqueFile file = detail::open_file(path);
+    if (file == nullptr) {
         return std::unexpected("cannot open " + path);
     }
-    return read_sppg(file);
+    // A plain istream: read_sppg reports what reading throws with its line.
+    detail::FileBuf buf(std::move(file), "sppg");
+    std::istream in(&buf);
+    return read_sppg(in);
 }
 
 /// Write `pv` as sppg v1. Vertices whose windows are [-inf, +inf] in every

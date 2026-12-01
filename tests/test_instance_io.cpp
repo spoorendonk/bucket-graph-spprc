@@ -7,12 +7,16 @@
 #include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
 #include <bit>
+#include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <doctest/doctest.h>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -168,12 +172,16 @@ TEST_CASE("load_rcspp_graph: a malformed line throws") {
         std::runtime_error);
 }
 
-// The text of a fixture, with its one `from` replaced by `to`.
-static std::string fixture_with(const char* name, const std::string& from, const std::string& to) {
+static std::string fixture_text(const char* name) {
     std::ifstream file(fixture(name));
     std::stringstream text;
     text << file.rdbuf();
-    std::string s = text.str();
+    return text.str();
+}
+
+// The text of a fixture, with its one `from` replaced by `to`.
+static std::string fixture_with(const char* name, const std::string& from, const std::string& to) {
+    std::string s = fixture_text(name);
     const auto pos = s.find(from);
     REQUIRE(pos != std::string::npos);
     s.replace(pos, from.size(), to);
@@ -681,9 +689,6 @@ TEST_CASE("read_sppg: a read error is not the end of the file") {
     }
 }
 
-// libc++'s basic_filebuf (as of LLVM 21) reports a read error as the end of the
-// file, so there is nothing for the loaders to see.
-#ifdef __GLIBCXX__
 TEST_CASE("the loaders report a read error") {
     // Opens, and cannot be read.
     const std::string dir = std::filesystem::temp_directory_path().string();
@@ -694,7 +699,110 @@ TEST_CASE("the loaders report a read error") {
     REQUIRE_FALSE(inst.has_value());
     CHECK(inst.error() == "read error after line 0");
 }
+
+// A text, read in pieces, with an EIO once, at the byte fail_at if there is
+// one. Reading on after it would find the rest.
+struct FakeFile {
+    std::string text;
+    std::size_t fail_at = std::string::npos;
+    std::size_t pos = 0;
+
+    long read(char* buf, std::size_t n) {
+        if (pos == fail_at) {
+            fail_at = std::string::npos;
+            errno = EIO;
+            return -1;
+        }
+        n = std::min({n, text.size() - pos, std::size_t{1000}});
+        if (pos < fail_at) {
+            n = std::min(n, fail_at - pos);
+        }
+        std::copy_n(text.data() + pos, n, buf);
+        pos += n;
+        return static_cast<long>(n);
+    }
+
+    // A stdio stream of it, which is not to outlive it.
+    io::detail::UniqueFile open() {
+#ifdef __APPLE__
+        return io::detail::UniqueFile(::funopen(
+            this,
+            [](void* self, char* buf, int n) {
+                return static_cast<int>(
+                    static_cast<FakeFile*>(self)->read(buf, static_cast<std::size_t>(n)));
+            },
+            nullptr, nullptr, nullptr));
+#else
+        return io::detail::UniqueFile(
+            ::fopencookie(this, "r",
+                          {.read = [](void* self, char* buf, std::size_t n) -> ssize_t {
+                               return static_cast<FakeFile*>(self)->read(buf, n);
+                           },
+                           .write = nullptr,
+                           .seek = nullptr,
+                           .close = nullptr}));
 #endif
+    }
+};
+
+// A fixture with an error before each byte up to `end`. Were an error the end
+// of the file or passed over, many of these would load.
+template <typename Read>
+static void check_cuts(const std::string& text, std::size_t end, const char* kind, Read read) {
+    for (std::size_t cut = 0; cut <= end; ++cut) {
+        CAPTURE(cut);
+        FakeFile fake{.text = text, .fail_at = cut};
+        io::detail::InputFile file(fake.open(), kind);
+        const std::string error = std::string(kind) + ": read error";
+        CHECK_THROWS_WITH_AS(read(file), error.c_str(), std::runtime_error);
+    }
+}
+
+TEST_CASE("a read error part-way through a file is its error") {
+    // Nothing after the EOF line is read.
+    std::string text = fixture_text("tiny.sppcc");
+    check_cuts(text, text.find("EOF") + 3, "sppcc",
+               [](io::detail::InputFile& file) { io::read_sppcc(file); });
+    text = fixture_text("tiny.vrp");
+    check_cuts(text, text.find("EOF") + 3, "vrp",
+               [](io::detail::InputFile& file) { io::read_roberti_vrp(file); });
+    text = fixture_text("tiny.graph");
+    check_cuts(text, text.size(), "graph",
+               [](io::detail::InputFile& file) { io::read_rcspp_graph(file); });
+
+    text = fixture_text("tiny.sppg");
+    for (std::size_t cut = 0; cut <= text.size(); ++cut) {
+        CAPTURE(cut);
+        FakeFile fake{.text = text, .fail_at = cut};
+        io::detail::FileBuf buf(fake.open(), "sppg");
+        std::istream in(&buf);
+        const auto inst = io::read_sppg(in);
+        REQUIRE_FALSE(inst.has_value());
+        CHECK(inst.error() == "read error after line " +
+                                  std::to_string(std::ranges::count(text.substr(0, cut), '\n')));
+    }
+}
+
+// Sizes around a chunk's, 16 KiB.
+TEST_CASE("InputFile: the whole text, or its read error") {
+    for (const std::size_t size : {1, 999, 1000, 16383, 16384, 16385, 32768, 50000}) {
+        CAPTURE(size);
+        for (const bool fails : {false, true}) {
+            CAPTURE(fails);
+            FakeFile fake{.text = std::string(size, '\xff')};
+            fake.fail_at = fails ? size : std::string::npos;
+            io::detail::InputFile file(fake.open(), "x");
+            std::string line;
+            if (fails) {
+                CHECK_THROWS_WITH_AS(std::getline(file, line), "x: read error", std::runtime_error);
+            } else {
+                CHECK(static_cast<bool>(std::getline(file, line)));
+                CHECK(file.eof());
+                CHECK(line == fake.text);
+            }
+        }
+    }
+}
 
 // The counts here are small enough to allocate, should the reader do so: the
 // large ones are in test_cli.sh, under a memory limit (#179).

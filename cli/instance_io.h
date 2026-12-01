@@ -6,18 +6,21 @@
 ///   - sppg (.sppg):     spp-graph's general format, in sppg_io.h
 
 #include <algorithm>
+#include <array>
 #include <bgspprc/problem_view.h>
 #include <bgspprc/resources/ng_path.h>
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <fstream>
+#include <cstdio>
 #include <istream>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -165,21 +168,12 @@ inline void read_capacity(std::string_view kind, std::string_view line, double& 
     }
 }
 
-/// Throw if reading file failed, which ends a loop over its lines as the end
-/// of the file does: the lines not read would be missing unnoticed.
-inline void require_no_read_error(const std::istream& file, std::string_view kind) {
-    if (file.bad()) {
-        invalid(kind, "read error");
-    }
-}
-
 /// Read the next whitespace-separated token of file, a number, as scan_token
 /// would: `>>` would take the 2 of a "2.5" meant as an id, and leave ".5".
 template <typename T>
 T next_number(std::istream& file, std::string_view kind, std::string_view section) {
     std::string token;
     if (!(file >> token)) {
-        require_no_read_error(file, kind);
         invalid(kind, std::string(section) + " ends early");
     }
     T value{};
@@ -226,13 +220,66 @@ inline void require_finite_costs(std::string_view kind, const std::vector<double
     }
 }
 
+struct FileCloser {
+    void operator()(std::FILE* file) const { std::fclose(file); }
+};
+
+using UniqueFile = std::unique_ptr<std::FILE, FileCloser>;
+
+/// Open path for reading: null when that fails.
+inline UniqueFile open_file(const std::string& path) {
+    return UniqueFile(std::fopen(path.c_str(), "r"));
+}
+
+/// The bytes of a file, read with stdio. A read error is thrown, naming kind:
+/// libc++'s filebuf takes one for the end of the file (#182), and the lines
+/// not read would be missing unnoticed.
+class FileBuf : public std::streambuf {
+public:
+    FileBuf(UniqueFile file, std::string_view kind) : file_(std::move(file)), kind_(kind) {}
+
+protected:
+    int_type underflow() override {
+        // Not reading on after an error: the bytes before it are served first.
+        const std::size_t n = std::ferror(file_.get()) != 0
+                                  ? 0
+                                  : std::fread(chunk_.data(), 1, chunk_.size(), file_.get());
+        if (n == 0 && std::ferror(file_.get()) != 0) {
+            invalid(kind_, "read error");
+        }
+        setg(chunk_.data(), chunk_.data(), chunk_.data() + n);
+        return n == 0 ? traits_type::eof() : traits_type::to_int_type(chunk_[0]);
+    }
+
+private:
+    UniqueFile file_;
+    std::string kind_;
+    std::array<char, std::size_t{1} << 14> chunk_{};
+};
+
+/// A file to read_sppcc and the like. Passes on what reading it throws, a
+/// FileBuf's read error or a bad_alloc: a stream keeps that to itself by
+/// default, and a loop over its lines would end as at the end of the file.
+class InputFile : public std::istream {
+public:
+    /// Takes an open file.
+    InputFile(UniqueFile file, std::string_view kind)
+        : std::istream(nullptr), buf_(std::move(file), kind) {
+        rdbuf(&buf_);
+        exceptions(std::ios::badbit);
+    }
+
+private:
+    FileBuf buf_;
+};
+
 /// Open path for reading, or throw.
-inline std::ifstream open_input(const std::string& path) {
-    std::ifstream file(path);
-    if (!file.is_open()) {
+inline InputFile open_input(const std::string& path, std::string_view kind) {
+    UniqueFile file = open_file(path);
+    if (file == nullptr) {
         throw std::runtime_error("cannot open " + path);
     }
-    return file;
+    return {std::move(file), kind};
 }
 
 }  // namespace detail
@@ -338,10 +385,9 @@ struct Instance {
 ///
 /// Throws std::runtime_error for malformed data: a number that is not one, a
 /// section that is missing or incomplete, data no section takes; and for a read
-/// error, where the standard library reports one (libc++ does not).
-inline Instance load_sppcc(const std::string& path) {
+/// error.
+inline Instance read_sppcc(detail::InputFile& file) {
     Instance inst;
-    std::ifstream file = detail::open_input(path);
 
     int dimension = 0;
     double capacity = -1;
@@ -417,7 +463,6 @@ inline Instance load_sppcc(const std::string& path) {
             skipping = true;
         }
     }
-    detail::require_no_read_error(file, "sppcc");
     if (dimension == 0 || capacity < 0 || dist_matrix.empty() || node_weights.empty() ||
         demands.empty()) {
         detail::invalid("sppcc",
@@ -497,16 +542,20 @@ inline Instance load_sppcc(const std::string& path) {
     return inst;
 }
 
+inline Instance load_sppcc(const std::string& path) {
+    detail::InputFile file = detail::open_input(path, "sppcc");
+    return read_sppcc(file);
+}
+
 /// Parse Roberti VRP file (ESPPRC pricing instances).
 ///
 /// Format: CVRP with EUC_2D coordinates, demands, profits (duals).
 /// Arc cost = euclidean_distance(i,j) - profit[j]
 /// Depot = DEPOT_SECTION's vertex d (1-indexed), becomes source=d-1, sink=N.
 ///
-/// Throws std::runtime_error for malformed data or a read error, as load_sppcc does.
-inline Instance load_roberti_vrp(const std::string& path) {
+/// Throws std::runtime_error for malformed data or a read error, as read_sppcc does.
+inline Instance read_roberti_vrp(detail::InputFile& file) {
     Instance inst;
-    std::ifstream file = detail::open_input(path);
 
     int dimension = 0;
     double capacity = -1;
@@ -597,7 +646,6 @@ inline Instance load_roberti_vrp(const std::string& path) {
             detail::malformed("vrp", line);
         }
     }
-    detail::require_no_read_error(file, "vrp");
     if (dimension == 0 || capacity < 0 || depot == 0) {
         detail::invalid("vrp", "needs DIMENSION, CAPACITY and DEPOT_SECTION");
     }
@@ -668,6 +716,11 @@ inline Instance load_roberti_vrp(const std::string& path) {
     }
 
     return inst;
+}
+
+inline Instance load_roberti_vrp(const std::string& path) {
+    detail::InputFile file = detail::open_input(path, "vrp");
+    return read_roberti_vrp(file);
 }
 
 /// The size of the ng sets of a .graph file that gives neither sets nor a size.
@@ -801,10 +854,9 @@ inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
 /// missing field, an id out of range or given twice (a vertex has at most one
 /// n line, which names a neighbor once), or records that are not as many as
 /// the p line says (one v line per vertex, m e lines); and for a read error, as
-/// load_sppcc does.
-inline Instance load_rcspp_graph(const std::string& path) {
+/// read_sppcc does.
+inline Instance read_rcspp_graph(detail::InputFile& file) {
     Instance inst;
-    std::ifstream file = detail::open_input(path);
 
     int n_vertices = 0;
     int n_edges = 0;
@@ -891,7 +943,6 @@ inline Instance load_rcspp_graph(const std::string& path) {
         }
     }
 
-    detail::require_no_read_error(file, "graph");
     if (n_vertices == 0) {
         detail::invalid("graph", "no p line");
     }
@@ -956,6 +1007,11 @@ inline Instance load_rcspp_graph(const std::string& path) {
     }
 
     return inst;
+}
+
+inline Instance load_rcspp_graph(const std::string& path) {
+    detail::InputFile file = detail::open_input(path, "graph");
+    return read_rcspp_graph(file);
 }
 
 }  // namespace bgspprc::io
