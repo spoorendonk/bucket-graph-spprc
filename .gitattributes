@@ -1,0 +1,5 @@
+# Third-party scripts the docs site serves itself (docs/conf.py): out of
+# GitHub's language statistics and diffs.
+docs/_static/mathjax/** linguist-vendored -diff
+docs/_static/pseudocode/pseudocode.js linguist-vendored -diff
+docs/_static/pseudocode/pseudocode.min.css linguist-vendored -diff

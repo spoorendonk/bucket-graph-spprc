@@ -1,0 +1,6 @@
+/* pseudocode.min.css draws an algorithm's rules in #000, which vanish on
+   Furo's dark background: draw them in the theme's text colour instead. */
+.ps-root .ps-algorithm,
+.ps-root .ps-algorithm.with-caption > .ps-line:first-child {
+  border-color: var(--color-foreground-primary);
+}

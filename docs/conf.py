@@ -118,7 +118,7 @@ extensions = [
 ]
 
 # The Method page's {pcode} blocks, set as cptp sets them: pseudocode.js
-# typesets them with MathJax 3's tex2chtml, which MathJax 4 (Sphinx 8's
+# typesets them with MathJax 3's tex2chtml, which MathJax 4 (Sphinx 9's
 # default) no longer has, and the extension names each block's element by its
 # number, so numfig is on (and only those blocks are numbered: see
 # _name_pseudocode and _number_only_pseudocode). Every math script and font is
@@ -137,14 +137,19 @@ extensions = [
 #   603be2a345786dd56af3411bd240627dac5f3ac0), the CSS without its @import of
 #   KaTeX's CSS from cdnjs: fonts.css gives the KaTeX font names it uses to
 #   MathJax's fonts instead. fallback.js shows a block's LaTeX source when
-#   typesetting it throws.
+#   typesetting it throws. colors.css, bgspprc's own, draws the rules in the
+#   theme's text colour, since the CSS's #000 vanishes in dark mode.
 # The extension loads pseudocode.js from jsDelivr's @latest; _use_local_pseudocode
 # swaps in these files.
 mathjax_path = "mathjax/tex-chtml.js"
 numfig = True
 PSEUDOCODE_CDN = "https://cdn.jsdelivr.net/npm/pseudocode@"
 PSEUDOCODE_JS = ["pseudocode/pseudocode.js", "pseudocode/fallback.js"]
-PSEUDOCODE_CSS = ["pseudocode/pseudocode.min.css", "pseudocode/fonts.css"]
+PSEUDOCODE_CSS = [
+    "pseudocode/pseudocode.min.css",
+    "pseudocode/fonts.css",
+    "pseudocode/colors.css",
+]
 
 html_theme = "furo"
 # Furo shows it in the sidebar, under the logo.
