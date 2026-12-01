@@ -1,9 +1,10 @@
-// StdThreadExecutor when threads or memory run out (#181). Its own executable,
-// since it replaces pthread_create and operator new: nothing here uses up the
-// machine's threads or memory. A failure of these tests is often a hang, so
-// they run under a ctest timeout.
+// StdThreadExecutor when threads or memory run out (#181), and a solve when
+// memory does (#183). Its own executable, since it replaces pthread_create and operator new:
+// nothing here uses up the machine's threads or memory. A failure of these tests is often a hang,
+// so they run under a ctest timeout.
 
 #include <atomic>
+#include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <cerrno>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <doctest/doctest.h>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <new>
 #include <pthread.h>
 #include <thread>
@@ -213,4 +215,68 @@ TEST_CASE("ThreadPool submit takes back only its own tasks when the queue cannot
     }
     // Nothing of that batch is left to run, and the pool still works.
     CHECK(run_batch(*pool, 1000) == 1000);
+}
+
+TEST_CASE("A solve that runs out of memory can be solved again (#183)") {
+    // 1 and 2 share an SCC, whose negative cycle has the completion bounds
+    // use all their scratch.
+    int from[] = {0, 0, 1, 2, 1, 2};
+    int to[] = {1, 2, 2, 1, 3, 3};
+    double cost[] = {1.0, 2.0, -5.0, 3.0, 1.0, 1.0};
+    double time_d[] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    double lb[] = {0.0, 0.0, 0.0, 0.0};
+    double ub[] = {10.0, 10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {lb};
+    const double* v_ub[] = {ub};
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 6;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        auto make = [&] {
+            auto bg = std::make_unique<BG>(
+                pv, ResourcePack<>{},
+                BG::Options{.bucket_steps = {20.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+            bg->build();
+            return bg;
+        };
+        auto fresh = make();
+        const auto expected = fresh->solve();
+        REQUIRE(!expected.empty());
+        REQUIRE(fresh->exact_complete());
+
+        int threw = 0;
+        for (int n = 0;; ++n) {
+            CAPTURE(n);
+            auto bg = make();
+            try {
+                const Limit limit(allocations_left, n);
+                bg->solve();
+                break;
+            } catch (const std::bad_alloc&) {
+                ++threw;
+            }
+            CHECK_FALSE(bg->exact_complete());
+            CHECK_FALSE(bg->bounds_cover_gap(-1e9));
+
+            const auto paths = bg->solve();
+            CHECK(bg->exact_complete());
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == expected[0].reduced_cost);
+        }
+        CHECK(threw > 0);
+    }
 }

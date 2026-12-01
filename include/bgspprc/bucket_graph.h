@@ -548,7 +548,8 @@ public:
     /// (Options::max_scc_labels; kEnumSccLabelCap in Stage::Enumerate) with
     /// labels there still to extend, in any stage, so its result may miss
     /// paths. A cap reached only by labels inserted into later SCCs cuts
-    /// nothing and leaves it false. False after build() until a solve; the
+    /// nothing and leaves it false. False after build() until a solve, and
+    /// after a solve that threw (exact_complete() is false then); the
     /// enumeration caps (max_enum_labels, max_paths) are
     /// enumeration_complete() alone.
     bool label_cap_hit() const { return label_cap_hit_.load(std::memory_order_relaxed); }
@@ -967,6 +968,7 @@ private:
     /// (save_warm_labels would read them).
     void abandon_solve() noexcept {
         invalidate_proof();
+        label_cap_hit_ = false;
         if (opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
@@ -3252,8 +3254,11 @@ private:
         auto& scc_buckets = (dir == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
         const auto& bucket_scc =
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
+        // Each by its own size: the second may have thrown in an earlier solve.
         if (cb_parent_.size() != completion.size()) {
             cb_parent_.assign(completion.size(), -1);
+        }
+        if (cb_mark_.size() != completion.size()) {
             cb_mark_.assign(completion.size(), 0);
         }
 

@@ -4090,6 +4090,7 @@ int check_throwing_solves(Fuse& fuse, Stage stage, Make make) {
     REQUIRE(fresh->exact_complete());
     REQUIRE(fresh->bounds_cover_gap(-1.0));
     REQUIRE(!expected.empty());
+    const auto expected_labels = fresh->labels_created();
 
     int throws = 0;
     for (bool solved_before : {false, true}) {
@@ -4123,9 +4124,14 @@ int check_throwing_solves(Fuse& fuse, Stage stage, Make make) {
             bg->eliminate_arcs_label_based(-1.0);
             CHECK(bg->fix_buckets(-1.0) == 0);
             CHECK(bg->eliminated_bucket_arcs() == 0);
-            bg->save_warm_labels(1.0);  // saves none: the labels are dropped
+            // Saves none, since the labels are dropped: a warm label would add
+            // to those the next solve creates. At the first solve's midpoint,
+            // as a throw past the labelling has moved it already.
+            bg->save_warm_labels(1.0);
+            bg->reset_midpoint();
 
             CHECK(cost_and_arcs(bg->solve()) == expected);
+            CHECK(bg->labels_created() == expected_labels);
             CHECK(bg->exact_complete());
             CHECK(bg->enumeration_complete());
             CHECK(bg->bounds_cover_gap(-1.0));
@@ -4164,6 +4170,17 @@ TEST_CASE("A solve whose resource throws proves nothing until one completes (#18
         };
         CHECK(check_throwing_solves(fuse, stage, parallel) > 0);
     }
+
+    SymmetricGraph sg;
+    auto symmetric = [&] {
+        auto bg = std::make_unique<BucketGraph<FusePack>>(
+            sg.pv, pack,
+            BucketGraph<FusePack>::Options{
+                .bucket_steps = {5.0, 1.0}, .theta = 1e9, .symmetric = true});
+        bg->build();
+        return bg;
+    };
+    CHECK(check_throwing_solves(fuse, Stage::Exact, symmetric) > 0);
 }
 
 TEST_CASE("A solve whose dispatch throws proves nothing until one completes (#183)") {
@@ -4252,4 +4269,20 @@ TEST_CASE("Solver: elimination labels again after its labelling threw (#183)") {
     CHECK(solver->eliminated_bucket_arcs() == control->eliminated_bucket_arcs());
     CHECK(solver->solve().empty());
     CHECK(solver->enumerate(10.5).size() == 1);
+
+    // The same with a labelling at a larger gap before the one that throws:
+    // it proves nothing any more, so the next elimination labels again too.
+    auto wide_control = make();
+    wide_control->eliminate_arcs(12.5);
+    const auto wide = wide_control->eliminated_bucket_arcs();
+    wide_control->eliminate_arcs(10.5);
+    REQUIRE(wide_control->eliminated_bucket_arcs() > wide);
+
+    auto wide_solver = make();
+    wide_solver->eliminate_arcs(12.5);
+    fuse.left = 3;
+    CHECK_THROWS_AS(wide_solver->fix_buckets(20.0), std::bad_alloc);
+    CHECK(wide_solver->eliminated_bucket_arcs() == wide);
+    wide_solver->eliminate_arcs(10.5);
+    CHECK(wide_solver->eliminated_bucket_arcs() == wide_control->eliminated_bucket_arcs());
 }

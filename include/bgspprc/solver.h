@@ -320,6 +320,7 @@ private:
     /// cover the gap, so elimination and fixing there keep every path below it.
     void cover_gap(double gap, bool label_based) {
         if (exact_complete_ && gap > labelled_gap_ && !bg_.bounds_cover_gap(gap, label_based)) {
+            labelled_gap_ = NEG_INF;  // a throw takes an earlier labelling's bounds with it
             bg_.label_bounds(gap);
             labelled_gap_ = gap;
         }
