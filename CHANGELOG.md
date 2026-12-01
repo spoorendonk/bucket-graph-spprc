@@ -22,6 +22,10 @@
 - **`--auto-steps` overrides `--steps` on `.graph`** too, where it did nothing, and a `--steps` with both steps negative is there the same as giving none, as `0,0` was (#176).
 - **`--write-ng` writes at most 31 entries per set** (#176), the sets a solve keeps, rather than all K.
 
+### Fixed
+
+- **`StdThreadExecutor` no longer hangs when a worker thread cannot start** (#181): its pool goes on with the workers that did start, possibly none, where everything runs on the calling thread and `n_threads()` is 1. Before, the failure destroyed the pool under the workers already waiting on it. A dispatch whose task queue cannot grow (`std::bad_alloc`) now takes back the tasks it had queued.
+
 ## 0.2.0 (2026-11-11)
 
 bucket-graph-spprc 0.2.0 carries the shared pricer contract (flowty/flowty#58) and a round of correctness fixes since 0.1.0.

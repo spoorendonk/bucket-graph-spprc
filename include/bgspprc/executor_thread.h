@@ -184,8 +184,9 @@ inline ThreadPool& global_thread_pool() {
 
 }  // namespace detail
 
-/// Thread-backed executor using a static thread pool, one thread per CPU or as
-/// many as could start; with none, everything runs on the calling thread.
+/// Thread-backed executor using a static thread pool: one thread per CPU, the
+/// calling one included, or as many as could start. With no pool thread,
+/// everything runs on the calling thread.
 /// parallel_for distributes work across pool threads + the calling thread.
 /// parallel_invoke runs two tasks concurrently (one on pool, one on caller).
 ///

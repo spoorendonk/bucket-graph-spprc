@@ -111,7 +111,8 @@ int run_batch(detail::ThreadPool& pool, int n) {
     return ran.load();
 }
 
-// Pools are leaked, as global_thread_pool's is: their workers are detached.
+// Pools are leaked, as global_thread_pool's is: the workers of one that has any
+// are detached and wait on it.
 
 }  // namespace
 
@@ -176,8 +177,19 @@ TEST_CASE("ThreadPool survives any one failing allocation") {
     }
 }
 
-TEST_CASE("ThreadPool submit queues nothing when the queue cannot grow") {
-    auto* pool = new detail::ThreadPool(2);
+TEST_CASE("ThreadPool submit takes back only its own tasks when the queue cannot grow") {
+    // No worker, so the first batch is still queued when the second fails.
+    detail::ThreadPool* pool = nullptr;
+    {
+        const Limit limit(thread_starts_left, 0);
+        pool = new detail::ThreadPool(2);
+    }
+    REQUIRE(pool->n_workers() == 0);
+
+    std::atomic<int> first_ran{0};
+    std::vector<std::function<void()>> first_tasks(10, [&first_ran] { ++first_ran; });
+    detail::ThreadPool::Batch first;
+    pool->submit(first, first_tasks.data(), 10);
     {
         std::atomic<int> ran{0};
         std::vector<std::function<void()>> tasks(1000, [&ran] { ++ran; });
@@ -194,6 +206,8 @@ TEST_CASE("ThreadPool submit queues nothing when the queue cannot grow") {
         }
         CHECK(threw);
         CHECK(batch.remaining.load() == 0);
+        pool->wait(first);  // runs what is queued, until `first` is done
+        CHECK(first_ran.load() == 10);
         pool->wait(batch);
         CHECK(ran.load() == 0);
     }
