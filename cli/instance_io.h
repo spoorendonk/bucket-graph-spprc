@@ -165,12 +165,21 @@ inline void read_capacity(std::string_view kind, std::string_view line, double& 
     }
 }
 
+/// Throw if reading file failed, which ends a loop over its lines as the end
+/// of the file does: the lines not read would be missing unnoticed.
+inline void require_no_read_error(const std::istream& file, std::string_view kind) {
+    if (file.bad()) {
+        invalid(kind, "read error");
+    }
+}
+
 /// Read the next whitespace-separated token of file, a number, as scan_token
 /// would: `>>` would take the 2 of a "2.5" meant as an id, and leave ".5".
 template <typename T>
 T next_number(std::istream& file, std::string_view kind, std::string_view section) {
     std::string token;
     if (!(file >> token)) {
+        require_no_read_error(file, kind);
         invalid(kind, std::string(section) + " ends early");
     }
     T value{};
@@ -328,7 +337,8 @@ struct Instance {
 /// The depot's node_weight is the vehicle dual — applied as initial label cost.
 ///
 /// Throws std::runtime_error for malformed data: a number that is not one, a
-/// section that is missing or incomplete, data no section takes.
+/// section that is missing or incomplete, data no section takes; and for a read
+/// error, where the standard library reports one (libc++ does not).
 inline Instance load_sppcc(const std::string& path) {
     Instance inst;
     std::ifstream file = detail::open_input(path);
@@ -407,6 +417,7 @@ inline Instance load_sppcc(const std::string& path) {
             skipping = true;
         }
     }
+    detail::require_no_read_error(file, "sppcc");
     if (dimension == 0 || capacity < 0 || dist_matrix.empty() || node_weights.empty() ||
         demands.empty()) {
         detail::invalid("sppcc",
@@ -492,7 +503,7 @@ inline Instance load_sppcc(const std::string& path) {
 /// Arc cost = euclidean_distance(i,j) - profit[j]
 /// Depot = DEPOT_SECTION's vertex d (1-indexed), becomes source=d-1, sink=N.
 ///
-/// Throws std::runtime_error for malformed data, as load_sppcc does.
+/// Throws std::runtime_error for malformed data or a read error, as load_sppcc does.
 inline Instance load_roberti_vrp(const std::string& path) {
     Instance inst;
     std::ifstream file = detail::open_input(path);
@@ -586,6 +597,7 @@ inline Instance load_roberti_vrp(const std::string& path) {
             detail::malformed("vrp", line);
         }
     }
+    detail::require_no_read_error(file, "vrp");
     if (dimension == 0 || capacity < 0 || depot == 0) {
         detail::invalid("vrp", "needs DIMENSION, CAPACITY and DEPOT_SECTION");
     }
@@ -788,7 +800,8 @@ inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
 /// Throws std::runtime_error for malformed data: an unknown record, a bad or
 /// missing field, an id out of range or given twice (a vertex has at most one
 /// n line, which names a neighbor once), or records that are not as many as
-/// the p line says (one v line per vertex, m e lines).
+/// the p line says (one v line per vertex, m e lines); and for a read error, as
+/// load_sppcc does.
 inline Instance load_rcspp_graph(const std::string& path) {
     Instance inst;
     std::ifstream file = detail::open_input(path);
@@ -878,6 +891,7 @@ inline Instance load_rcspp_graph(const std::string& path) {
         }
     }
 
+    detail::require_no_read_error(file, "graph");
     if (n_vertices == 0) {
         detail::invalid("graph", "no p line");
     }

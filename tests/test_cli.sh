@@ -383,15 +383,42 @@ check_capped_empty() {
 }
 run_test "capped, no path found where one exists → warning" check_capped_empty
 
-# The flush before the warning must not lose a write error.
+# A failed write to stdout must not be lost: not by the flush at exit (#180),
+# nor by the one before the warning. macOS has no /dev/full.
 if [ -w /dev/full ]; then
   check_full_stdout() {
     local rc=0
-    "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg" \
-      >/dev/full 2>"$TMP/err" || rc=$?
-    [ "$rc" -eq 1 ] && grep -q "error: stdout" "$TMP/err"
+    "$SOLVER" "$@" >/dev/full 2>"$TMP/err" || rc=$?
+    [ "$rc" -eq 1 ] && [ "$(grep -c "^error: " "$TMP/err")" -eq 1 ]
   }
-  run_test "capped, stdout full → exit 1" check_full_stdout
+  check_full_stdout_conversion() {
+    rm -rf "$TMP/conv"
+    mkdir "$TMP/conv"
+    check_full_stdout "$@"
+  }
+  # The flush before the warning fails, so the warning is not reached.
+  check_full_stdout_capped() {
+    check_full_stdout "$@" && ! grep -q "warning: the label cap" "$TMP/err"
+  }
+  run_test "capped, stdout full → exit 1" check_full_stdout_capped \
+    --max-scc-labels 1 --steps 1000,1000 --theta 1e9 "$FIXTURES/cap/cyclic.sppg"
+  run_test "stdout full → exit 1" check_full_stdout "$FIXTURES/tiny.sppcc"
+  run_test "--csv, stdout full → exit 1" check_full_stdout --csv "$FIXTURES/tiny.sppcc"
+  run_test "--stats --timing, stdout full → exit 1" \
+    check_full_stdout --stats --timing "$FIXTURES/tiny.graph"
+  run_test "--version, stdout full → exit 1" check_full_stdout --version
+  run_test "--write-sppg, stdout full → exit 1" \
+    check_full_stdout_conversion --write-sppg "$TMP/conv" "$FIXTURES/tiny.vrp"
+  run_test "--write-ng, stdout full → exit 1" \
+    check_full_stdout_conversion --write-ng "$TMP/conv" --ng 2 "$FIXTURES/tiny.vrp"
+
+  # More than stdio's buffer holds, so a write fails before any flush: println
+  # throws then, or the flush in main finds the stream's error flag set.
+  mapfile -t MANY < <(for _ in {1..600}; do echo "$FIXTURES/tiny.sppcc"; done)
+  run_test "stdout full before the last file → exit 1" \
+    check_full_stdout --no-parallel --no-parallel-bidir --csv "${MANY[@]}"
+else
+  echo "SKIP: a failed write to stdout, no /dev/full here"
 fi
 
 # A capped CSV is the header and one row of as many fields, as uncapped.

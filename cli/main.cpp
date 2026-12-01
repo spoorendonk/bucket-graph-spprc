@@ -702,6 +702,16 @@ static void print_result(const Result& r, const Options& opts) {
     }
 }
 
+/// Flush stdout, or throw std::system_error for what could not be written to
+/// it: a failed flush drops the results, and no later write would say so. The
+/// error flag is for a write that failed before this flush.
+static void flush_stdout() {
+    errno = 0;
+    if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0) {
+        throw std::system_error(errno != 0 ? errno : EIO, std::generic_category(), "stdout");
+    }
+}
+
 /// Solve (or convert) one file. Returns false when it failed.
 template <Executor Exec>
 static bool run_file(const std::string& path, const Options& opts, Exec executor) {
@@ -743,11 +753,7 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
         // On stderr, so the stdout formats stay as they are. The flush puts it
         // after its result where the streams are merged, never inside a line:
         // the benchmark scripts take the first line with "cost=" as the result.
-        // Checked, since a failed flush drops the result, and println would
-        // not report it later.
-        if (std::fflush(stdout) != 0) {
-            throw std::system_error(errno, std::generic_category(), "stdout");
-        }
+        flush_stdout();
         std::println(stderr,
                      "{}: warning: the label cap cut the solve: the result is not exact "
                      "(--max-scc-labels sets the cap)",
@@ -997,10 +1003,13 @@ static int run_main(int argc, char** argv) {
 }
 
 // Whatever escapes (an allocation failure, a reader's or the solver's
-// std::invalid_argument) is reported and exits 1, rather than terminating.
+// std::invalid_argument) is reported and exits 1, rather than terminating. So
+// are results stdout did not take: exit would flush them unchecked (#180).
 int main(int argc, char** argv) {
     try {
-        return run_main(argc, argv);
+        const int status = run_main(argc, argv);
+        flush_stdout();
+        return status;
     } catch (const std::exception& e) {
         // Not std::println: it may throw, and nothing may escape main.
         std::fputs("error: ", stderr);

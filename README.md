@@ -477,13 +477,14 @@ stdout format and the exit status stay the same. Its cost can be too high, or no
 one exists; see "What an empty result proves" above.
 
 **Exit status.** 1 on any failure the CLI detects: an unknown or malformed option, no path given, a
-file that cannot be opened or solved, an output directory that does not exist, or a malformed
+file that cannot be opened, read or solved, an output directory that does not exist, or a malformed
 instance: a field that is missing, extra, not a (finite) number or outside double's range (1e999,
 1e-400), arc costs that overflow it, an id out of range or given twice, a section that is missing or
 incomplete, or records that are not as many as the file says. A file's failure is reported on stderr
-with its path, and the other files are still solved. Otherwise the status is 0, also when a
-directory holds no instance files. An unknown `--stage` only warns and uses `exact`; a malformed
-`--steps` only warns and uses the defaults.
+with its path, and the other files are still solved. A failed write to stdout (a full disk, say) is
+reported on stderr and is status 1 too, whatever was solved: results are missing. Otherwise the
+status is 0, also when a directory holds no instance files. An unknown `--stage` only warns and uses
+`exact`; a malformed `--steps` only warns and uses the defaults.
 
 ### Instance formats
 

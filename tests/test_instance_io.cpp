@@ -15,6 +15,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -647,6 +648,53 @@ TEST_CASE("read_sppg: errors carry their line") {
         CHECK(inst.error() == error);
     }
 }
+
+// The text, and then a read error in place of the end.
+class FailingBuf : public std::streambuf {
+public:
+    explicit FailingBuf(std::string text) : text_(std::move(text)) {
+        setg(text_.data(), text_.data(), text_.data() + text_.size());
+    }
+
+protected:
+    int_type underflow() override { throw std::runtime_error("read error"); }
+
+private:
+    std::string text_;
+};
+
+// Cut after the a lines the counts match, and vertex 2's window is lost (#180).
+TEST_CASE("read_sppg: a read error is not the end of the file") {
+    const std::pair<std::string, const char*> cases[] = {
+        {"", "read error after line 0"},
+        {"p sppg 1 3 2 1 1\nt 0 2\na 0 1 1 1\na 1 2 1 1\n", "read error after line 4"},
+        {"p sppg 1 3 2 1 1\nt 0 2\na 0 1 1 1\na 1 2 1 1\nw 2 0 1", "read error after line 4"},
+        {"p sppg 1 3 2 1 1\nt 0 2\na 0 1 1 1\n", "read error after line 3"},
+    };
+    for (const auto& [text, error] : cases) {
+        CAPTURE(text);
+        FailingBuf buf(text);
+        std::istream in(&buf);
+        auto inst = io::read_sppg(in);
+        REQUIRE_FALSE(inst.has_value());
+        CHECK(inst.error() == error);
+    }
+}
+
+// libc++'s basic_filebuf (as of LLVM 21) reports a read error as the end of the
+// file, so there is nothing for the loaders to see.
+#ifdef __GLIBCXX__
+TEST_CASE("the loaders report a read error") {
+    // Opens, and cannot be read.
+    const std::string dir = std::filesystem::temp_directory_path().string();
+    CHECK_THROWS_WITH_AS(io::load_sppcc(dir), "sppcc: read error", std::runtime_error);
+    CHECK_THROWS_WITH_AS(io::load_roberti_vrp(dir), "vrp: read error", std::runtime_error);
+    CHECK_THROWS_WITH_AS(io::load_rcspp_graph(dir), "graph: read error", std::runtime_error);
+    auto inst = io::load_sppg(dir);
+    REQUIRE_FALSE(inst.has_value());
+    CHECK(inst.error() == "read error after line 0");
+}
+#endif
 
 // The counts here are small enough to allocate, should the reader do so: the
 // large ones are in test_cli.sh, under a memory limit (#179).

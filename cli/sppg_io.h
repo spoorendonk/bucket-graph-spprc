@@ -301,6 +301,11 @@ inline std::expected<Instance, std::string> read_sppg(std::istream& in) {
         }
     }
 
+    // A read error ends the loop as the end of the file does, and the lines
+    // not read may be ones the counts do not miss: w lines (#180).
+    if (in.bad()) {
+        return std::unexpected("read error after line " + std::to_string(line_no));
+    }
     if (!seen_p) {
         return std::unexpected(error_at(0, "no p line"));
     }
