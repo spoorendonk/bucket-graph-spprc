@@ -2,18 +2,64 @@
 
 The user-facing part of the library, in namespace `bgspprc`: describe the
 problem in a `ProblemView` over arrays you own, bundle the resources past the
-grid's main ones in a `ResourcePack`, and solve with a `Solver` (first example
-in the [README](index.md)).
+grid's main ones in a `ResourcePack`, and solve with a `Solver`.
 
 Headers are under `include/bgspprc/`; `bgspprc.h` includes all but
 `executor_thread.h` (`StdThreadExecutor`), `resources/cumulative_cost.h` and
 `resources/pickup_delivery.h`.
 
-## Build options
+## Using it from CMake
 
-Add the library with CMake's FetchContent, `GIT_TAG` pinned to a release tag
-(not `main`, so a build can be repeated), or with `add_subdirectory`, and link
-the `bgspprc` target.
+Header-only: link the target `bgspprc`, which brings the include root
+(`include/`) and C++23. It needs CMake 3.25 and GCC 14, Clang 18 or Apple
+clang 17 on. Fetch a release, `GIT_TAG` pinned to its tag so a build can be
+repeated:
+
+```cmake
+cmake_minimum_required(VERSION 3.25)
+project(app LANGUAGES CXX)
+
+include(FetchContent)
+FetchContent_Declare(bgspprc
+    GIT_REPOSITORY https://github.com/spoorendonk/bucket-graph-spprc.git
+    GIT_TAG        v0.2.0)
+FetchContent_MakeAvailable(bgspprc)
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE bgspprc)
+```
+
+- **Clone or submodule** in your source tree: `add_subdirectory(bucket-graph-spprc)`
+  replaces the `FetchContent` lines.
+- **v0.2.0** lacks parts of what this site documents (among them the rank-1
+  cut API) and needs workarounds after cost changes and rebuilds: after a
+  bucket-arc rebuild it prices at the base costs
+  ([CHANGELOG's known issues of 0.2.0](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020)).
+  For what no release has yet, pin `GIT_TAG` to a commit of `main`.
+- **No optimization flags**: the library passes your target no `-O` or
+  `-march`. The repository's CLI and tests build with `-O2`, and
+  `-march=native` where the compiler has it; add the same for comparable speed.
+
+A solve from arrays: a `ProblemView` over them, then `Solver`'s stage, build
+and solve.
+
+```cpp
+#include <bgspprc/solver.h>
+#include <print>
+using namespace bgspprc;
+
+ProblemView pv;  // a view of arrays you own: they and pv must outlive the solver
+pv.n_vertices = n;  pv.source = 0;  pv.sink = n - 1;
+pv.n_arcs = m;  pv.arc_from = from.data();  pv.arc_to = to.data();  pv.arc_base_cost = cost.data();
+pv.n_resources = 1;  pv.arc_resource = &time_ptr;  pv.vertex_lb = &lb_ptr;  pv.vertex_ub = &ub_ptr;
+
+Solver<EmptyPack> solver(pv, EmptyPack{});
+solver.set_stage(Stage::Exact);  // a heuristic stage's empty result proves nothing
+solver.build();
+for (auto& p : solver.solve()) std::println("cost={} arcs={}", p.reduced_cost, p.arcs.size());
+```
+
+Its CMake options, by default:
 
 | Option | Top level | Embedded | Effect |
 |---|---|---|---|
@@ -22,15 +68,6 @@ the `bgspprc` target.
 | `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
 | `BGSPPRC_INSTALL_GIT_HOOKS` | ON | (ignored) | set this clone's `core.hooksPath` to `.githooks` |
-
-- This site documents the code it is built from. v0.2.0 lacks parts of it
-  (among them the rank-1 cut API) and needs workarounds after cost changes and
-  rebuilds: the
-  [CHANGELOG's known issues of 0.2.0](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
-  For what no release has yet, pin `GIT_TAG` to a commit of `main`.
-- The library passes your target no optimization or `-march` flags. The
-  repository's CLI and tests build with `-O2`, and `-march=native` where the
-  compiler has it; add the same for comparable speed.
 
 ## Bucket steps
 

@@ -18,3 +18,6 @@ pytest==9.2.0
 ruff==0.17.4
 mypy==2.4.1
 shellcheck-py==0.11.0.1
+# Pygments' types, for docs/conf.py's bash lexer: mypy checks it without the
+# docs group, and pytest already installs pygments.
+types-Pygments==2.21.0.20261115

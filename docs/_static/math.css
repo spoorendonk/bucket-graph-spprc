@@ -1,0 +1,8 @@
+/* Furo's .math-wrapper scrolls on both axes. MathJax's hidden MathML copy
+   for screen readers (mjx-assistive-mml, clipped to nothing) is taller than
+   the rendered display and overflows it, so a tall display such as the
+   Method page's aligned ones got a vertical scrollbar. The visible glyphs
+   fit, so only the horizontal axis scrolls. */
+.math-wrapper {
+  overflow-y: hidden;
+}

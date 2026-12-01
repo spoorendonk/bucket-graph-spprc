@@ -16,8 +16,25 @@ import re
 import shutil
 import struct
 import subprocess
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
+
+# Typed by types-Pygments (requirements-dev.txt), so that mypy checks the
+# lexer without the docs group installed; pytest brings pygments itself.
+from pygments.lexers.shell import BashLexer
+from pygments.token import (
+    Comment,
+    Keyword,
+    Name,
+    Operator,
+    Punctuation,
+    String,
+    Text,
+    Whitespace,
+    _TokenType,
+    is_token_subtype,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -217,7 +234,7 @@ html_theme_options = {
 }
 # The logos and the link-preview card are named one by one, so that _static
 # gets nothing else of figures/; docs/_static holds the vendored MathJax and
-# pseudocode.js.
+# pseudocode.js, and math.css.
 html_static_path = [
     "_static",
     "figures/logo-light.svg",
@@ -225,6 +242,8 @@ html_static_path = [
     "figures/bucket-graph-card.png",
 ]
 html_favicon = "figures/favicon.svg"
+# _static/math.css: no vertical scrollbar on tall display math.
+html_css_files = ["math.css"]
 # No link from the figure to its SVG: the dark one is transparent, and hard to
 # read alone on a browser's white page.
 html_scaled_image_link = False
@@ -280,6 +299,80 @@ def _describe_landing_page(
     context["metatags"] += f'<meta name="description" content="{html.escape(SUMMARY)}" />\n'
 
 
+class _CommandState:
+    """Where CommandBashLexer is in a command line, token by token."""
+
+    STARTS = frozenset({"&&", "||", ";", "|", "&", "(", "{", "do", "then", "else", "elif"})
+    STARTS |= {"if", "while", "until", "!"}
+    FLAG = re.compile(r"--?[A-Za-z][\w.-]*")
+    NAME = re.compile(r"[A-Za-z_]\w*")
+
+    def __init__(self) -> None:
+        self.start = True  # the next word is a command
+        self.assigning = False  # in a leading VAR=value, the command after it
+        self.outer: list[bool] = []  # `assigning` outside each open $( or backtick
+        self.backtick = False
+
+    def mark(self, token: _TokenType, value: str) -> _TokenType:
+        """The token to show for BashLexer's `token`."""
+        if is_token_subtype(token, Whitespace) or is_token_subtype(token, Comment):
+            self.start = self.start or "\n" in value
+            self.assigning = False  # a blank ends VAR=value; `start` is still set
+        elif self._nest(token, value):
+            pass
+        elif value in self.STARTS and token in (Operator, Punctuation, Keyword):
+            self.start, self.assigning = True, False
+        elif self.assigning:
+            pass
+        elif self.start and token is Name.Variable and self.NAME.fullmatch(value):
+            self.assigning = True  # VAR=value: still before the command
+        elif self.start:
+            self.start = False
+            return Name.Function if token is Text else token
+        elif token is Text and self.FLAG.fullmatch(value):
+            return Name.Attribute
+        return token
+
+    def _nest(self, token: _TokenType, value: str) -> bool:
+        """Open or close a `$(...)` or backtick substitution, else False."""
+        opens = (token is Keyword and value == "$(") or (
+            token is String.Backtick and not self.backtick
+        )
+        closes = (token is Keyword and value == ")" and bool(self.outer)) or (
+            token is String.Backtick and self.backtick
+        )
+        if token is String.Backtick:
+            self.backtick = not self.backtick
+        if opens:
+            self.outer.append(self.assigning)
+            self.start, self.assigning = True, False
+        elif closes:
+            # A command follows only a substitution inside an assignment.
+            self.start = self.assigning = self.outer.pop() if self.outer else False
+        return opens or closes
+
+
+class CommandBashLexer(BashLexer):
+    """Pygments' bash lexer, also marking command names and options.
+
+    The command at the start of each command (after a newline, `;`, `|`,
+    `&&`, `||`, `do`, `then` ..., after leading `VAR=value` assignments, and
+    inside `$(...)` and backticks) becomes Name.Function, and a word such as
+    `--flag` or `-f` Name.Attribute; everything else, text and offsets
+    included, is BashLexer's. Register it as `bash` in setup():
+    `app.add_lexer("bash", CommandBashLexer)`.
+    """
+
+    name = "Bash (commands)"
+
+    def get_tokens_unprocessed(
+        self, text: str, stack: Iterable[str] = ("root",)
+    ) -> Iterator[tuple[int, _TokenType, str]]:
+        state = _CommandState()
+        for index, token, value in super().get_tokens_unprocessed(text, stack):
+            yield index, state.mark(token, value), value
+
+
 def _name_pseudocode(app: Any, doctree: Any) -> None:
     """Give each {pcode} block an id: numfig numbers only nodes that have one."""
     std = app.env.domains.standard_domain
@@ -325,6 +418,7 @@ def setup(app: Any) -> None:
     app.connect("html-page-context", _describe_landing_page, priority=400)
     app.connect("doctree-read", _name_pseudocode)
     app.connect("env-get-updated", _number_only_pseudocode, priority=900)
+    app.add_lexer("bash", CommandBashLexer)
 
 
 myst_heading_anchors = 3

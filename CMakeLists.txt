@@ -349,6 +349,13 @@ if(BGSPPRC_BUILD_TESTS)
         endif()
     endif()
 
+    # project(VERSION) is the one version; CITATION.cff and the FetchContent
+    # tag in docs/cpp.md agree (cmake/check_versions.cmake).
+    add_test(NAME version_sync
+        COMMAND ${CMAKE_COMMAND} -DVERSION=${PROJECT_VERSION}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_versions.cmake)
+
     # The documentation site builds warning-free (docs_build, label `docs`):
     # the `docs` workflow's build, `-W` included; `-E` re-reads every page, so
     # a warning in one that did not change is not lost to Sphinx's cache.

@@ -2,7 +2,8 @@
 
 The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], with
 the resource interface of the bucket graph meta-solver [2], for the problem the
-README states.
+README states. The algorithms show each method's core and leave out guards,
+tolerances, caps and bookkeeping, which are in the source.
 
 ## Labels and their extension
 

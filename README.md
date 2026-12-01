@@ -1,11 +1,8 @@
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/logo-dark.svg">
-  <img src="docs/figures/logo-light.svg" alt="" height="72">
-</picture></p>
-
 # bucket-graph-spprc
 
 <!-- docs:start -->
+*Bucket graph labeling for the shortest path problem with resource constraints*
+
 [![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fbucket--graph--spprc-6d28d9.svg)](https://spoorendonk.dk/bucket-graph-spprc/)
 [![arXiv](https://img.shields.io/badge/arXiv-2606.30847-b31b1b.svg)](https://arxiv.org/abs/2606.30847)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20819208.svg)](https://doi.org/10.5281/zenodo.20819208)
@@ -88,8 +85,6 @@ commands for every table.
 
 ## Usage
 
-Needs CMake 3.25 and a C++23 compiler: GCC 14, Clang 18 or Apple clang 17 on.
-
 ```bash
 git clone https://github.com/spoorendonk/bucket-graph-spprc.git && cd bucket-graph-spprc
 cmake -B build && cmake --build build
@@ -103,34 +98,7 @@ B-n45-k6-54                     sppcc  n=46    arcs=1980    theta=-1e-06  cost=-
   0 17 24 17 36 17 24 17 36 10 36 17 24 17 36 17 24 45
 ```
 
-From C++, fetch the release with CMake and describe the problem in a `ProblemView`:
-
-```cmake
-include(FetchContent)
-FetchContent_Declare(bgspprc GIT_REPOSITORY https://github.com/spoorendonk/bucket-graph-spprc.git
-                             GIT_TAG v0.2.0)
-FetchContent_MakeAvailable(bgspprc)
-target_link_libraries(your_target PRIVATE bgspprc)
-```
-
-```cpp
-#include <bgspprc/solver.h>
-#include <print>
-using namespace bgspprc;
-
-ProblemView pv;  // a view of arrays you own: they and pv must outlive the solver
-pv.n_vertices = n;  pv.source = 0;  pv.sink = n - 1;
-pv.n_arcs = m;  pv.arc_from = from.data();  pv.arc_to = to.data();  pv.arc_base_cost = cost.data();
-pv.n_resources = 1;  pv.arc_resource = &time_ptr;  pv.vertex_lb = &lb_ptr;  pv.vertex_ub = &ub_ptr;
-
-Solver<EmptyPack> solver(pv, EmptyPack{});
-solver.set_stage(Stage::Exact);  // a heuristic stage's empty result proves nothing
-solver.build();
-for (auto& p : solver.solve()) std::println("cost={} arcs={}", p.reduced_cost, p.arcs.size());
-```
-
-v0.2.0 prices at the base costs after a bucket-arc rebuild ([CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020)).
-More: [quick reference](docs/quickref.md) · [options](docs/options.md) · [results](docs/results.md) · [method](docs/internals.md) · [C++ reference](docs/cpp.md).
+More: [quick reference](docs/quickref.md) (every command), [options](docs/options.md) (and instance formats), [results](docs/results.md), [method](docs/internals.md), [C++ reference](docs/cpp.md) (CMake, an example, the API).
 
 ## Citing
 

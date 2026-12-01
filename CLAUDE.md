@@ -109,6 +109,10 @@ benchmarks/run_benchmarks.sh
 
 Options `BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` default ON at top-level, OFF as submodule.
 
+A version bump changes `project(VERSION)`, `CITATION.cff`'s `version` and the
+FetchContent `GIT_TAG` in `docs/cpp.md` together: the `version_sync` test
+(`cmake/check_versions.cmake`) fails otherwise.
+
 ## Architecture
 
 ### Core Types (include/bgspprc/)
@@ -194,6 +198,9 @@ only the `docs` group (Sphinx), which `uv pip install --group docs` adds to
 `.venv`; never `uv sync`, which drops `requirements-dev.txt`'s tools.
 
 - Full type annotations on all functions, held by `mypy --strict`.
+  `docs/conf.py` types Sphinx objects as `Any` and imports pygments (for its
+  bash lexer) through `types-Pygments`, so mypy checks it without the docs
+  group.
 - Built-in generics (`list[int]`, `dict[str, Any]`) and `|` unions.
 - `ruff` for format and lint (rules in `ruff.toml`); `test_<module>.py` for
   tests, run with pytest.

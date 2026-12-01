@@ -51,8 +51,9 @@ runs the README's example solve and compares `--help` with
 instances through `benchmarks/run_benchmarks.sh`, checked against the
 committed optima), the benchmark tooling's pytest suite, `results_tables`
 (the tables in the README and on [`docs/results.md`](../docs/results.md) are what
-`benchmarks/compute_means.py` makes of the committed CSVs), and the docs
-checks below.
+`benchmarks/compute_means.py` makes of the committed CSVs), `version_sync`
+(`CITATION.cff` and the FetchContent tag in [`docs/cpp.md`](../docs/cpp.md)
+name `project(VERSION)`), and the docs checks below.
 
 ## Build and gate
 

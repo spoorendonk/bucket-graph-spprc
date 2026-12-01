@@ -46,3 +46,21 @@ Options:
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving
 ```
 <!-- help:end -->
+
+## Instance formats
+
+- `.sppcc`: spprclib's TSPLIB-like capacity SPPRC ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#sppcc)).
+- `.vrp`: CVRP pricing with Roberti's profits ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#vrp)).
+- `.graph`: DIMACS-like Solomon RCSPP, time and capacity, with ng sets ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#graph)).
+- `.sppg`: spp-graph's general format ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/cli/sppg_io.h)).
+
+## Not in the help
+
+- `cost=0.000 paths=0` means no path below θ, not an optimum of 0: raise
+  `--theta` to see the cheapest path.
+- An unknown `--stage` falls back to `exact`, and a malformed `--steps` to the
+  defaults, with a warning only.
+- `--ng 1` builds the sets of `--ng 2`; `--write-ng` names its files by the K
+  asked for, also past 31.
+- `--ng-metric` ranks only the sets `--ng` builds, not a `.graph` file's own.
+- `--timing`'s `sum` counts parallel forward and backward labeling twice.
