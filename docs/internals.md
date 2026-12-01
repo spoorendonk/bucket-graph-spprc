@@ -73,7 +73,8 @@ $n$ the number of main resources, rounded to 0.1 [1, §6.3].
 \begin{algorithmic}
 \If{an exact solve, not cut by the label cap, finds nothing}
   \State $\rho \gets$ dominance checks per kept label, over the exact solves since the last check
-  \If{$\rho > 500$ and arcs per vertex $< 10000$}
+  \State $\alpha \gets$ bucket and jump arcs of the unfixed buckets, both directions if bidirectional, per vertex
+  \If{$\rho > 500$ and $\alpha < 10000$}
     \State $\xi \gets 2\xi$ (steps $\div 2$ in 1D, $\div \sqrt{2}$ in 2D); rebuild the grid; solve again
   \EndIf
 \EndIf
@@ -119,37 +120,84 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 ## Bidirectional labeling and concatenation
 
 Forward labels are extended up to a midpoint $\mu$ of the first main resource,
-backward labels down to it, at once with a parallel executor. Concatenation is
-across an arc [2]: a forward label $L_f$ at $v$ not extended further is taken
-along $(v, w)$ and joined with each backward label $L_b$ at $w$:
+backward labels down to it, in turn or at once with a parallel executor.
+Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
+extended further is taken along $a = (v, w)$ and joined with each backward
+label $L_b$ at $w$, so every path is joined exactly once.
 
-$$
-c(L_f \oplus_a L_b) = c(L'_f) + c(L_b) + \textstyle\sum_R \mathrm{conc}_R(s'_f, s_b),
-\qquad q'_f \le q_b,
-$$
+```{pcode}
+\begin{algorithm}
+\caption{Bidirectional labeling and concatenation}
+\begin{algorithmic}
+\State label forward from $s$ and backward from $t$; store but do not extend a forward label with $q_0 > \mu$ or a backward one with $q_0 < \mu$
+\State compute the completion bounds
+\State drop each backward label $L_b$ at $w$ with $c_{\text{best}}(v) + \bar c_{vw} + c(L_b) + m \ge \theta$ for every arc $(v, w)$, $c_{\text{best}}(v)$ the least over $v$'s buckets
+\State $\mathcal C \gets$ the forward labels at $t$ of cost $< \theta$
+\For{each arc $a = (v, w)$ with $v \ne t$ and $w \ne s$}
+  \For{each forward label $L_f$ at $v$ not extended}
+    \State $L'_f \gets \mathrm{ext}(L_f, a)$
+    \For{each backward label $L_b$ at $w$ with $q'_f \le q_b$, only the start label if $w = t$}
+      \State $c \gets c(L'_f) + c(L_b) + \sum_R \mathrm{conc}_R(s'_f, s_b)$
+      \State add $L_f \oplus_a L_b$ to $\mathcal C$ if $c < \theta$
+    \EndFor
+  \EndFor
+\EndFor
+\State \Return the cheapest paths of $\mathcal C$
+\end{algorithmic}
+\end{algorithm}
+```
 
-so every path is joined exactly once.
+After an exact solve, $\mu$ moves 5% of the way toward the end of the side that
+made more than 1.2 times the other side's labels.
 
 ## Completion bounds, fixing and elimination
 
-The completion bound of a bucket is the cheapest way on from it, over bucket
-and jump arcs, ignoring every resource but the main ones:
+The completion bound $\mathrm{fw}(b)$ of a bucket is the cheapest way on from
+it to $t$ over the bucket graph, ignoring every resource but the main ones;
+$\mathrm{bw}(b)$ is the same back to $s$. With $g$ the gap given to
+`fix_buckets` and `eliminate_arcs` (UB − LB in column generation [1, eq.
+(16)]), a bucket is fixed, or a bucket arc eliminated, when lower bounds show
+that no path through it costs $g$ or less [1, §4]. In bidirectional mode
+$c_{\text{best}}(b)$ bounds the cost from $s$ to $b$ only if $b$ lies at or
+below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
+only if it lies at or above.
 
-$$
-\mathrm{fw}(b) = \min_{(b, a, b')} \bigl(\bar c_a + \mathrm{fw}(b')\bigr),
-\qquad \mathrm{fw}(b) = 0 \text{ at the sink},
-$$
+```{pcode}
+\begin{algorithm}
+\caption{Completion bounds, fixing and elimination}
+\begin{algorithmic}
+\State $\mathrm{fw}(b) \gets 0$ for the buckets of $t$, $\infty$ for the rest
+\For{each SCC $C$ in reverse topological order}
+  \Repeat
+    \For{each bucket $b$ of $C$ and each move $(b, b')$: a bucket arc, $\gamma = \bar c_a$, or the step to the next bucket of $b$'s vertex, $\gamma = 0$}
+      \State $\mathrm{fw}(b) \gets \min\lbrace \mathrm{fw}(b),\ \gamma + \mathrm{fw}(b') \rbrace$
+    \EndFor
+  \Until{nothing changes, or after $|C| + 1$ passes: a negative cycle, bounded by how often the main resource lets a path lap it}
+\EndFor
+\State $\mathrm{fw}(b) \gets \min$ of $\mathrm{fw}(b')$ over the buckets $b'$ of $b$'s vertex with $b \preceq b'$
+\State $\mathrm{bw}$ likewise from $s$, against the arcs
+\For{each bucket $b$}
+  \State fix $b$ if $c_{\text{best}}(b) + \mathrm{fw}(b) > g$; bidirectionally only if also $c^{\text{bw}}_{\text{best}}(b) + \mathrm{bw}(b) > g$ and $c_{\text{best}}(b) + c^{\text{bw}}_{\text{best}}(b) > g$
+\EndFor
+\For{each forward bucket arc $(b, a, b')$}
+  \State $p \gets c_{\text{best}}(b)$ if $b$ lies at or below $\mu$ or labeling is forward only, else $\min\lbrace c_{\text{best}}(b), \mathrm{bw}(b) \rbrace$
+  \State eliminate it if $p + \bar c_a + \mathrm{fw}(b') > g$
+\EndFor
+\For{each backward bucket arc $(b, a, b')$}
+  \State $p \gets c^{\text{bw}}_{\text{best}}(b)$ if $b$ lies at or above $\mu$, else $\min\lbrace c^{\text{bw}}_{\text{best}}(b), \mathrm{fw}(b) \rbrace$
+  \State eliminate it if $p + \bar c_a + \mathrm{bw}(b') > g$
+\EndFor
+\State add jump arcs for the arcs a bucket lost and a later bucket of its vertex kept
+\end{algorithmic}
+\end{algorithm}
+```
 
-computed per SCC in reverse topological order, relaxed inside an SCC until it
-settles. With $g$ the gap given to `fix_buckets` and `eliminate_arcs`
-(UB − LB in column generation [1, eq. (16)]):
-
-- bucket $b$ is fixed when $c_{\text{best}}(b) + \mathrm{fw}(b) > g$
-  (bidirectionally, also its backward pair and
-  $c_{\text{best}}(b) + c^{\text{bw}}_{\text{best}}(b) > g$);
-- a bucket arc is eliminated when no path through it can be below $g$ [1, §4];
-- both stay out of later solves; a change of costs keeps them but proves
-  nothing new until the next exact solve.
+- **Label-based elimination** (`eliminate_arcs_label_based`, bidirectional):
+  an arc $(b, a, b')$ crossing $\mu$ stays only if a label of a bucket
+  $\preceq b$, taken along $a$, joins below $g$ an opposite label of a bucket
+  $\succeq b'$ [1, §4.2]; other arcs go by the bounds above.
+- Fixed buckets and eliminated arcs stay out of later solves; a change of
+  costs keeps them but proves nothing new until the next exact solve.
 
 Every solve returns only paths below the threshold θ.
 
