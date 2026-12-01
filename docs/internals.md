@@ -85,8 +85,7 @@ $n$ the number of main resources, rounded to 0.1 [1, §6.3].
 The bucket graph's strongly connected components are labelled in
 topological order. $b'' \preceq b$ is a bucket of the same vertex no higher
 than $b$ in any main resource (backward: no lower);
-$c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$ in
-$b$'s SCC, lets dominance skip a bucket whole; $m = \sum_R$
+$c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets dominance skip a bucket whole; $m = \sum_R$
 `min_domination_cost()`.
 
 ```{pcode}
