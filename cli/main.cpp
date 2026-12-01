@@ -780,12 +780,14 @@ Options:
   --version       Print version and build git hash, then exit
   --mono          Use mono solver (default: bidir)
   --stage STAGE   heuristic1|heuristic2|exact (default: exact)
-  --ng K          ng-neighborhood size (default: 0/off for sppcc/vrp/sppg;
-                  from file for graph, or 8 without one; 0 disables)
+  --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31
+                  (default: 0/off for sppcc/vrp/sppg; from file for graph,
+                  or 8 without one; 0 disables)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
-  --steps S1,S2   Bucket step sizes (default: 10,1 for sppcc/vrp, per-vertex
-                  steps for graph, the xi rule for sppg)
+  --steps S1,S2   Bucket step sizes; one <= 0 takes its default (default: 10,1
+                  for sppcc/vrp; per-vertex steps for graph, or 20,50 beside
+                  one given; the xi rule, xi = 25, for sppg)
   --xi X          Derive steps from xi = X buckets per vertex;
                   not with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
@@ -799,7 +801,7 @@ Options:
   --timing        Print phase timing breakdown (ignored with --csv)
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
-  --no-parallel-bidir  Sequential fw/bw labeling
+  --no-parallel-bidir  Label fw and bw in turn (default: at once)
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving)";

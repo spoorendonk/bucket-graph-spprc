@@ -1,57 +1,41 @@
 # Quick reference
 
-## Entry points
-
 | Task | How |
 |---|---|
-| Build the CLI | `cmake -B build && cmake --build build` (CMake 3.25, GCC 14, Clang 18 or Apple clang 17 on) |
+| Build the CLI | `cmake -B build && cmake --build build` |
 | Solve a file | `./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc` |
-| Solve every file in a directory | `./build/bgspprc-solve DIR` (`.sppcc`, `.vrp`, `.graph`, `.sppg`; subdirectories not entered) |
-| Machine-readable output | `./build/bgspprc-solve --csv FILE...`: a header, then one row per instance |
-| Convert a file | `./build/bgspprc-solve --write-sppg DIR FILE...` |
-| Use from C++ | FetchContent with `GIT_TAG` at a release tag, link `bgspprc`, include `<bgspprc/solver.h>`; see [C++ library](cpp.md) |
-| Solve from arrays | a `ProblemView` over your arrays, then `Solver<EmptyPack>`, `set_stage(Stage::Exact)`, `build()`, `solve()` |
-| Options and output | [Command-line options](options.md), or `bgspprc-solve --help` |
-| File formats | [Instance formats](formats.md) |
+| Solve a directory | `./build/bgspprc-solve DIR` (its own instance files, not subdirectories) |
+| CSV output | `./build/bgspprc-solve --csv FILE...` |
+| Convert to `.sppg` | `./build/bgspprc-solve --write-sppg DIR FILE...` |
+| Use from C++ | FetchContent at a release tag, link `bgspprc`, include `<bgspprc/solver.h>` |
+| Solve from arrays | a `ProblemView` over your arrays, `Solver<EmptyPack>`, `set_stage(Stage::Exact)`, `build()`, `solve()` |
+| Options and defaults | `bgspprc-solve --help`; [Options](options.md) |
+| Exit status | 0 when every file solved; 1 on a bad option, no path, a file not read, solved or parsed, or a failed write |
 | Benchmark tables | `python3 benchmarks/compute_means.py summary`; [Results](results.md) |
-| API reference | [C++ library](cpp.md#api-reference) |
+| API reference | [C++ reference](cpp.md#api-reference) |
 | All pages as text | [llms.txt](https://spoorendonk.dk/bucket-graph-spprc/llms.txt), [llms-full.txt](https://spoorendonk.dk/bucket-graph-spprc/llms-full.txt) |
 
-## Output
+## Notes
 
-On stdout, per instance:
-
-```text
-B-n45-k6-54                     sppcc  n=46    arcs=1980    theta=-1e-06  cost=-135225.000  paths=1    54.4ms
-  0 17 24 17 36 17 24 17 36 10 36 17 24 17 36 17 24 45
-```
-
-name, file type, vertices (`n`, the depot's sink copy included), arcs, θ, the
-best path's reduced cost, the number of paths returned and the wall clock of
-building and solving; then the best path's vertices. The version banner,
-warnings and errors go to stderr.
-
-## Exit status
-
-| Status | When |
-|---|---|
-| 0 | every file solved or converted, also a directory with no instance files; `--help`, `--version` |
-| 1 | an unknown or malformed option, no path given, a file that cannot be read, solved or parsed (the others are still solved), a missing output directory, or a failed write to stdout |
-
-## Mistakes that pass silently
-
-- `cost=0.000 paths=0` means no path is below θ (default -1e-6), not that the
-  optimum is 0. Raise `--theta` (`Options::theta`) to see the cheapest path
-  whatever its cost.
-- A library `Solver` starts at `Stage::Heuristic1`: its empty result proves
-  nothing. Call `set_stage(Stage::Exact)` before relying on one, and read
-  `exact_complete()`.
-- After changing reduced costs, even in place, or a resource's data, call
-  `update_arc_costs()` before the next `solve()`; the solver keeps a copy.
-- The `ProblemView`, its arrays and any borrowed `AdjacencyView`,
-  `NgPathData` or `R1CData` must outlive the solver.
-- `--ng K` above 31 is cut to 31 without a warning.
-- A solve cut by the label cap (`--max-scc-labels`) is not exact: the CLI
-  warns on stderr, but stdout and the exit status are as for an exact solve.
-- An unknown `--stage` falls back to `exact` and a malformed `--steps` to the
+- Output, per instance on stdout: name, type, vertices, arcs, θ, the best
+  reduced cost, paths returned, wall clock; then the best path's vertices.
+- The version banner, warnings and errors go to stderr; a file that fails is
+  named there and the others are still solved.
+- `.sppcc`: spprclib's TSPLIB-like capacity SPPRC
+  ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#sppcc)).
+- `.vrp`: CVRP pricing with Roberti's profits
+  ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#vrp)).
+- `.graph`: DIMACS-like Solomon RCSPP, time and capacity, with ng sets
+  ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#graph)).
+- `.sppg`: spp-graph's general format
+  ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/cli/sppg_io.h)).
+- `cost=0.000 paths=0` means no path below θ, not an optimum of 0; raise
+  `--theta` to see the cheapest path.
+- A library `Solver` starts at `Stage::Heuristic1`, whose empty result proves
+  nothing; call `set_stage(Stage::Exact)` and read `exact_complete()`.
+- After changing reduced costs or a resource's data, call
+  `update_arc_costs()` before the next `solve()`.
+- The `ProblemView`, its arrays and any borrowed data must outlive the solver.
+- A solve cut by `--max-scc-labels` is not exact; only stderr says so.
+- An unknown `--stage` falls back to `exact`, a malformed `--steps` to the
   defaults, with a warning only.

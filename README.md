@@ -5,12 +5,12 @@
 
 # bucket-graph-spprc
 
+<!-- docs:start -->
 [![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fbucket--graph--spprc-6d28d9.svg)](https://spoorendonk.dk/bucket-graph-spprc/)
 [![arXiv](https://img.shields.io/badge/arXiv-2606.30847-b31b1b.svg)](https://arxiv.org/abs/2606.30847)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20819208.svg)](https://doi.org/10.5281/zenodo.20819208)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/LICENSE)
 
-<!-- docs:start -->
 Header-only C++ library and CLI implementing the bucket graph labeling algorithm for the
 Shortest Path Problem with Resource Constraints (SPPRC) and vehicle routing variants. Based on
 Sadykov, Uchoa & Pessoa (2021) with extensions from Sadykov et al. (2026), it accompanies the
@@ -67,7 +67,7 @@ compile time.
 6. **Resources** are types with the meta-solver's seven functions, a C++ concept; standard,
    ng-path, rank-1 cut, cumulative cost and pickup-and-delivery resources are built in.
 
-[Internals](docs/internals.md) has the details and the references.
+[Method](docs/internals.md) has the math, the pseudocode and the references.
 
 ## Results
 
@@ -139,7 +139,7 @@ for (auto& p : solver.solve()) std::println("cost={} arcs={}", p.reduced_cost, p
 v0.2.0 prices at the base costs after a rebuild of the bucket arcs: see the
 [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
 More: [quick reference](docs/quickref.md) · [options](docs/options.md) ·
-[formats](docs/formats.md) · [C++ library](docs/cpp.md) · [development](docs/development.md).
+[results](docs/results.md) · [method](docs/internals.md) · [C++ reference](docs/cpp.md).
 
 ## Citing
 

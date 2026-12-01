@@ -306,7 +306,8 @@ def draw_card(g: Graph, pal: Palette) -> str:
 def draw_logo(g: Graph, accent: str, bucket: str, size: float, icon: bool) -> str:
     """A stretch of the figure around the path: its buckets and bucket arcs.
 
-    An `icon` is square, with a heavier stroke, to read at 16 pixels.
+    An `icon` is square, its stroke about 2 pixels wide at 16 pixels, so that
+    the path still reads in a browser tab.
     """
     frame = Frame(g, LEFT, TOP)
     labels = [i for i, _ in g.labels()]
@@ -325,7 +326,7 @@ def draw_logo(g: Graph, accent: str, bucket: str, size: float, icon: bool) -> st
     d = " ".join(frame.arc(g.buckets[a], g.buckets[b]) for a, b in itertools.pairwise(stretch))
     body = [
         *(frame.rect(g.buckets[i], accent if i in stretch else bucket) for i in shown),
-        f'<path d="{d}" fill="none" stroke="{accent}" stroke-width="{14 if icon else 9}"/>',
+        f'<path d="{d}" fill="none" stroke="{accent}" stroke-width="{36 if icon else 9}"/>',
     ]
     return svg((size, size * view[3] / view[2]), view, "bucket-graph-spprc", body)
 

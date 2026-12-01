@@ -1,66 +1,179 @@
-# Internals
+# Method
 
-Details of the implementation that matter when changing it, kept out of the
-API reference. [Development](development.md) covers the build and the gate.
+The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], with
+the resource interface of the bucket graph meta-solver [2]. The README states
+the problem; this page gives the label, each component's math and its
+algorithm, and the features with their defaults.
 
-## Rank-1 cut state (`r1c.h`)
+## Labels and their extension
 
-`R1CResource` handles rank-1 cuts with multipliers k/d, d ∈ [2, 8].
-Each cut's running sum mod d is a field of ⌈log2 d⌉ bits, packed in cut order
-into `Words` 64-bit words (`BasicR1C*<Words>`; `R1C*` is one word,
-`State = uint64_t`, a 3/2 cut is bit c). 1-bit numerator-1 cuts take an XOR
-toggle; dominance is `s1 & ~s2` on 1-bit fields plus a packed field-wise `>`
-on 2- and 3-bit ones.
+A forward label $L = (v, c, q, s)$ is a partial path from $s$ to $v$: its
+reduced cost $c$, its main resources $q$ (one or two standard resources) and
+the states $s = (s_R)_R$ of the other resources. Extending it along an arc
+$a = (v, w)$ gives
 
-`set_cuts` takes `R1Cut` (multipliers, arc memory; d reduced to the smallest
-common one) or `R1VertexCut` (pull-rcspp's form: `(vertex, numerator)`, d as
-given, vertex memory: an arc keeps the sum iff both ends are in memory ∪
-coefficient vertices, read from a `ProblemView`), both normalized into one
-private `NormCut` and built once. Refusals throw `R1CError` (`R1CErrc` code,
-cut, vertex), a `std::invalid_argument`.
+$$
+\begin{aligned}
+q'_r &= \max\lbrace l^r_w,\ q_r + q^r_a \rbrace, \quad \text{infeasible if } q'_r > u^r_w,\\
+(s'_R, \delta_R) &= \mathrm{ext}_R(s_R, a), \qquad
+c' = c + \bar c_a + \textstyle\sum_R \delta_R,
+\end{aligned}
+$$
 
-There are two layouts:
+and a resource returns $\delta_R = \infty$ for an infeasible extension. A
+backward label from $t$ extends against the arc:
+$q'_r = \min\lbrace u^r_v,\ q_r - q^r_a \rbrace$, infeasible below $l^r_v$.
+$L_1$ dominates $L_2$ at the same vertex when
 
-- `set_cuts(cuts, n_vertices, n_arcs)` is global: every cut's field at every
-  vertex, one table row kept inline.
-- The `ProblemView` overloads are per-vertex: a cut's field sits only at the
-  vertices of M', at the lowest place free at all of them, else at each
-  vertex's own lowest free place. Which cuts fit is decided by gap-free
-  per-vertex packing, which is also the layout where the shared places would
-  leave a cut out. Each vertex keeps its masks and its fields' β and d, not a
-  full row.
+$$
+c_1 + \textstyle\sum_R \mathrm{dom}_R(s_1, s_2) \le c_2
+\quad\text{and}\quad q_1 \le q_2 \ \text{(forward; } \ge \text{ backward)}.
+$$
 
-A state is in the layout of the vertex it is at, so `extend_along_arc` keeps a
-field whose places at the arc's ends agree by mask and moves the others
-tail→head (Forward) or head→tail (Backward), and anything reading a state's
-bits must use `field(cut, vertex)`.
+A resource is a type with the meta-solver's seven functions (`symmetric`,
+`init_state`, `extend_along_arc`, `extend_to_vertex`, `domination_cost`,
+`concatenation_cost`, `min_domination_cost`), checked by a C++ concept, and a
+`ResourcePack` composes them at compile time.
 
-The static `fit(cuts, view)` packs as the per-vertex `set_cuts` does,
-without throwing for room, through the same `pack_per_vertex`:
-`R1CFit{unplaced, bit_fails}`, where an unplaced cut takes no room, so
-`set_cuts` accepts the placed ones, though possibly in other slots. That
-packing is not monotone in width: an `R1Cut` whose d reduces gets a narrower
-field and may pack differently from its `R1VertexCut` twin.
+## Features
 
-## Benchmark tables
+| Feature | Default | Options (CLI; library) |
+|---|---|---|
+| [Bucket steps](#bucket-graph) | ξ = 25 buckets per vertex; the CLI's per format in `--help` | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
+| [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
+| [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
+| [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
+| [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
+| [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
+| [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
+| [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
+| [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta` |
+| [Stages](#stages) | CLI: exact; library: Heuristic1 | `--stage`; `Solver::set_stage` |
+| [Enumeration](#stages) | off; at most 5000000 labels | `Stage::Enumerate`; `Options::max_enum_labels` |
+| [ng-paths](#ng-paths) | off | `--ng K`, `--ng-metric`; `NgPathResource` |
+| [Rank-1 cuts](#rank-1-cuts) | none | `R1CResource::set_cuts` |
 
-The benchmark tables in the README and on [Results](results.md) come solely
-from `benchmarks/compute_means.py`,
-which reads the source CSVs (`bgspprc.csv`, `pathwyse.csv`,
-`pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
-`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, which a rerun writes and the
-repository does not hold) and joins them in memory; there are no
-committed `comparison_*.csv` files. It uses shift = 1 s and TL → 120 s for
-every table; `--rows` dumps the per-row joins for spot-checking, and
-`--check` fails where a page's marked table differs from what it generates now.
-A materialized join CSV would go stale against `bgspprc.csv`.
+## Bucket graph
 
-`bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
-directory). Canonicalize to a single `rcspp` bucket before grouping by set
-(`compute_means.py` does this via `SET_DISPLAY`). The PathWyse table excludes
-rcspp rows (`INCLUDED_SETS = {spprclib, roberti}`) because the ng metric
-differs between bgspprc and PathWyse on `.graph` instances; rcspp is compared
-against the paper (`pull_algo_runtimes.csv`) instead.
+The main resources' window at each vertex is cut into buckets of width
+$\Delta_r$; a label lands in bucket $b(L) = (v, \lfloor (q_r - l^r_v) /
+\Delta_r \rfloor_r)$. A step left at 0 is the range over $\xi^{1/n}$, with
+$n$ the number of main resources, rounded to 0.1 [1, §6.3]. A *bucket arc*
+joins bucket $b$ of $v$ to the buckets of $w$ that a label of $b$ can reach
+along $(v, w)$. Once arcs are eliminated, a *jump arc* lets a label of $b$
+take an arc whose bucket arc from $b$ is gone but not from a later bucket $b'$
+of $v$: the label moves to $b'$, its main resources raised to the lower bound
+of $b'$, and takes the arc from there.
+
+```text
+A+ (on an exact solve that finds nothing):
+  if dominance checks per kept label > 500 and arcs per vertex < 10000:
+    ξ ← 2ξ  (steps ÷ 2 in 1D, ÷ √2 in 2D); rebuild the grid; solve again
+```
+
+## Labeling
+
+The bucket graph's strongly connected components are labelled in
+topological order. $\bar c_{\text{best}}(b)$ is the cheapest label of bucket
+$b$, which lets dominance skip a bucket whole.
+
+```text
+for each SCC C in topological order:
+  repeat until no label of C is left to extend:
+    for each bucket b of C, by its lower bound:
+      for each label L of b not yet extended:
+        for each bucket arc and jump arc (b, a, b') not eliminated:
+          L' ← extend(L, a); skip if infeasible or b(L') is fixed
+          for each bucket b'' ≤ b(L') of the same vertex
+              with c_best(b'') + min_dom ≤ c(L'):
+            if a label of b'' dominates L': drop L', next arc
+          insert L' into b(L') by cost; drop the labels of b(L') it dominates
+```
+
+The dominance scan over a bucket's labels runs on SIMD lanes where the
+standard library has `<experimental/simd>`. A solve that reaches the label cap
+in an SCC stops extending there, and is then not exact.
+
+## Bidirectional labeling and concatenation
+
+Forward labels are extended up to a midpoint $\mu$ of the first main resource,
+backward labels down to it; with a parallel executor the two directions run
+at once. Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
+extended further is taken along $(v, w)$ and joined with each backward label
+$L_b$ at $w$:
+
+$$
+c(L_f \oplus_a L_b) = c(L'_f) + c(L_b) + \textstyle\sum_R \mathrm{conc}_R(s'_f, s_b),
+\qquad q'_f \le q_b,
+$$
+
+so every path is joined exactly once. A path below θ is returned.
+
+## Completion bounds, fixing and elimination
+
+The completion bound of a bucket is the cheapest way on from it, over bucket
+and jump arcs, ignoring every resource but the main ones:
+
+$$
+\mathrm{fw}(b) = \min_{(b, a, b')} \bigl(\bar c_a + \mathrm{fw}(b')\bigr),
+\qquad \mathrm{fw}(b) = 0 \text{ at the sink},
+$$
+
+computed per SCC in reverse topological order, relaxed inside an SCC until it
+settles. With $g$ the gap given to `fix_buckets` and `eliminate_arcs`
+(UB − LB in column generation [1, eq. (16)]), bucket $b$ is fixed when
+$c_{\text{best}}(b) + \mathrm{fw}(b) > g$ (bidirectionally, also its
+backward pair and $c_{\text{best}}(b) + c^{\text{bw}}_{\text{best}}(b) > g$),
+and a bucket arc is eliminated when no path through it can be below $g$
+[1, §4]. Every solve returns only paths below the threshold θ. Fixed buckets and eliminated arcs stay out of later solves; a
+change of costs keeps them but proves nothing new until the next exact solve.
+
+## Stages
+
+```text
+Heuristic1: one label per bucket, the cheapest
+Heuristic2: dominance on cost and the main resources only
+Exact:      full dominance; an empty result proves no path below θ
+Enumerate:  no dominance; every path below θ, up to the label limit
+Solver: Heuristic1 → Heuristic2 after an empty solve or the 4th,
+        Heuristic2 → Exact after an empty solve or 11 more
+```
+
+## ng-paths
+
+Each vertex $v$ has an ng-set $N(v) \ni v$ [3]. The state is the set $M$ of
+vertices the path may not return to:
+
+$$
+M' = (M \cap N(w)) \cup \lbrace w \rbrace, \quad \text{infeasible if } w \in M,
+\qquad \mathrm{dom}(M_1, M_2) = 0 \text{ if } M_1 \subseteq M_2, \text{ else } \infty.
+$$
+
+$M$ is stored as 32 bits, remapped locally to the $k + 1$ places of $N(v)$ and
+its destination mark [2, §4.2.2], so $|N(v)| \le 31$.
+
+## Rank-1 cuts
+
+A limited-memory rank-1 cut $c$ [9] has numerators $k_v$ over a denominator
+$d \in [2, 8]$, a memory (arcs, or vertices) and a dual $\sigma_c \le 0$,
+charged as $\beta_c = -\sigma_c \ge 0$. Its state is the running sum
+$s \in \lbrace 0, \dots, d - 1 \rbrace$; an arc out of the memory resets it to
+0, and arriving at $w$
+
+$$
+s' = (s + k_w) \bmod d, \qquad \delta = \beta_c \left\lfloor \frac{s + k_w}{d} \right\rfloor,
+\qquad \mathrm{dom}_c(s_1, s_2) = \begin{cases}\beta_c & s_1 > s_2\\ 0 & \text{else.}\end{cases}
+$$
+
+Each cut's sum is a field of $\lceil \log_2 d \rceil$ bits, packed in cut order
+into 64-bit words (`BasicR1C*<Words>`; a 1-bit numerator-1 cut takes an XOR
+toggle). `set_cuts` takes `R1Cut` (multipliers, arc memory) or `R1VertexCut`
+(vertex memory: an arc keeps the sum when both ends are in memory or $C$);
+refusals throw `R1CError`. The global layout, from `set_cuts(cuts, n_vertices,
+n_arcs)`, places every cut at every vertex; the per-vertex one, from the
+`ProblemView` overloads, places a cut only where its memory reaches, so a
+state is read through `field(cut, vertex)`. `fit(cuts, view)` packs as
+the per-vertex `set_cuts` does, without throwing for room.
 
 ## References
 
@@ -70,20 +183,28 @@ against the paper (`pull_algo_runtimes.csv`) instead.
 2. Sadykov, Froger, Uchoa, Pessoa, Bulhões, de Araujo (2026). *Bucket graph
    meta-solver for the resource constrained shortest path problem*.
    [hal-05486295](https://inria.hal.science/hal-05486295v2)
-3. Pessoa, Sadykov, Uchoa, Vanderbeck (2020). *A generic exact solver for
+3. Baldacci, Mingozzi, Roberti (2011). *New route relaxation and pricing
+   strategies for the vehicle routing problem*. Operations Research
+   59(5):1269–1283.
+   [doi:10.1287/opre.1110.0975](https://doi.org/10.1287/opre.1110.0975)
+4. Pessoa, Sadykov, Uchoa, Vanderbeck (2020). *A generic exact solver for
    vehicle routing and related problems*. Mathematical Programming
    183:483–523.
    [doi:10.1007/s10107-020-01523-z](https://doi.org/10.1007/s10107-020-01523-z)
-4. Petersen, Spoorendonk (2025). *A parallel pull labelling algorithm for the
+5. Petersen, Spoorendonk (2025). *A parallel pull labelling algorithm for the
    resource constrained shortest path problem*.
    [arXiv:2511.01397](https://arxiv.org/abs/2511.01397)
-5. Salani, Basso, Giuffrida (2024). *PathWyse: a flexible, open-source library
+6. Salani, Basso, Giuffrida (2024). *PathWyse: a flexible, open-source library
    for the resource constrained shortest path problem*. Optimization Methods
    and Software, 1–23.
    [doi:10.1080/10556788.2023.2296978](https://doi.org/10.1080/10556788.2023.2296978)
-6. Seman, Munari, Bulhões, Camponogara (2024). *BALDES: a branch-cut-and-price
+7. Seman, Munari, Bulhões, Camponogara (2024). *BALDES: a branch-cut-and-price
    bucket graph labeling algorithm for vehicle routing*.
    [github.com/lseman/baldes](https://github.com/lseman/baldes)
-7. Spoorendonk (2026). *bucket-graph-spprc: an extensible C++ library for the
+8. Spoorendonk (2026). *bucket-graph-spprc: an extensible C++ library for the
    shortest path problem with resource constraints*.
    [arXiv:2606.30847](https://arxiv.org/abs/2606.30847)
+9. Pecin, Pessoa, Poggi, Uchoa (2017). *Improved branch-cut-and-price for
+   capacitated vehicle routing*. Mathematical Programming Computation
+   9:61–100.
+   [doi:10.1007/s12532-016-0108-8](https://doi.org/10.1007/s12532-016-0108-8)

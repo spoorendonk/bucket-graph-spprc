@@ -48,9 +48,7 @@ time at which it reaches each bucket.
 
 quickref
 options
-formats
 results
 internals
 cpp
-development
 ```

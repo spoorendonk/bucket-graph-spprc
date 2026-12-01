@@ -32,7 +32,9 @@ python3 benchmarks/compute_means.py summary           # the README's results tab
 
 Results live in `benchmarks/bgspprc.csv`, `pathwyse.csv` and
 `pull_algo_runtimes.csv`; the README and `docs/results.md` show them, and
-`benchmarks/README.md` has the full runs, which take hours.
+`benchmarks/README.md` has the full runs, which take hours. `docs/` holds
+only user-facing pages; tests, macOS, the docs build and the instance
+grammars are in `dev/`.
 
 # Project: bucket-graph-spprc
 
@@ -126,7 +128,7 @@ Resources are defined by the `Resource` concept (`resource.h`) with 7 functions:
 Built-in resources:
 - **`StandardResource`** (`resources/standard.h`) — Single double state (time windows, capacity).
 - **`NgPathResource`** (`resources/ng_path.h`) — uint32_t state, local k+1 bit remapping with destination marking per Meta-Solver §4.2.2.
-- **`R1CResource`** (`r1c.h`) — rank-1 cuts k/d, d ∈ [2, 8] (#142): each cut's sum mod d is a ⌈log2 d⌉-bit field packed into `Words` 64-bit words; `set_cuts` takes `R1Cut` (arc memory) or `R1VertexCut` (vertex memory), refusals throw `R1CError` (#144). Global layout from `set_cuts(cuts, n_vertices, n_arcs)`, per-vertex from the `ProblemView` overloads (#146, #150), so read a state's bits only through `field(cut, vertex)`; `fit(cuts, view)` (#147) packs without throwing for room. Field layout, packing and `fit`: [docs/internals.md](docs/internals.md).
+- **`R1CResource`** (`r1c.h`) — rank-1 cuts k/d, d ∈ [2, 8] (#142): each cut's sum mod d is a ⌈log2 d⌉-bit field packed into `Words` 64-bit words; `set_cuts` takes `R1Cut` (arc memory) or `R1VertexCut` (vertex memory), refusals throw `R1CError` (#144). Global layout from `set_cuts(cuts, n_vertices, n_arcs)`, per-vertex from the `ProblemView` overloads (#146, #150), so read a state's bits only through `field(cut, vertex)`; `fit(cuts, view)` (#147) packs without throwing for room. Field layout, packing and `fit`: [docs/internals.md](docs/internals.md#rank-1-cuts).
 - **Borrowing split**: `NgPathData`/`R1CData` own the derived tables; `NgPathView`/`R1CView` are 8-byte resources borrowing them, so a caller can build the data once and share it across solvers. `NgPathResource`/`R1CResource` derive from the data and forward to `view()`. BucketGraph finds ng by duck-typing `compress_state`, so the view keeps it. The R1C views keep the `is_r1c_resource` tag, which the engine no longer reads (its R1C pre-filter only repeated the cost check, since R1C's `min_domination_cost()` is 0) but flowty's `has_r1c` does.
 - **`SideResources`** (`resources/side.h`) — a `ProblemView`'s resources past its main ones, enforced from the view as standard resources (up to `kMaxSideResources`). The grid never reads them: a view's non-main resources are enforced only by the pack. `BucketGraph`'s constructor throws `std::invalid_argument` for a view without a main resource (#119).
 - **`CumulativeCostResource`** (`resources/cumulative_cost.h`) — struct{S, T_or_W} for CCVRP.
@@ -199,7 +201,7 @@ only the `docs` group (Sphinx), which `uv pip install --group docs` adds to
   pytest (`.venv/bin` first: `uv venv && uv pip install -r requirements-dev.txt`); without one
   configure warns and the gate skips it. Likewise `docs_build` (label `docs`)
   builds the documentation site with `sphinx-build -W` when configure finds
-  `doxygen` and that Python with the `docs` group (docs/development.md), and
+  `doxygen` and that Python with the `docs` group (dev/development.md), and
   `docs_figure` checks the site's figure against the engine's bucket graph.
   ruff and mypy run as lint tests
   (`ruff_check`, `ruff_format`, `mypy`; see Tooling and Gates), so the gate
@@ -423,4 +425,4 @@ See [References](docs/internals.md#references) for full citations. Key papers:
 - Grid counts are taken in double and int64 before any `int` conversion (`detail::grid_axis_count`, `grid_add_vertex`): `build()` sizes the grid before touching it, and a step that is not positive and finite, a non-finite window, or more than `INT_MAX` buckets on an axis, at a vertex or in total throws `std::invalid_argument` and keeps the old grid (#161). Steps are changed before the build that may refuse them (`set_vertex_bucket_steps`, `double_xi`, `adapt_bucket_steps`), so the refusal puts the steps and ξ back to the kept grid's (`built_request_`), and the built grid reads its own `grid_steps_`, never `step_for_vertex` (the request). `Solver`'s A+ refinement takes a refusal as no refinement. `vertex_bucket_index` clamps the offset in double before its cast.
 - Solver starts at `Stage::Heuristic1` by default. Benchmarks should call `set_stage(Stage::Exact)` for deterministic results.
 - F-class Roberti instances with large capacity windows are inherently slow with step=10 bidir — filter them from benchmarks.
-- Benchmark tables come solely from `benchmarks/compute_means.py`, joined in memory from the source CSVs: don't commit a materialized join CSV, it goes stale. Its sets, joins and exclusions: [docs/internals.md](docs/internals.md#benchmark-tables).
+- Benchmark tables come solely from `benchmarks/compute_means.py`, joined in memory from the source CSVs: don't commit a materialized join CSV, it goes stale. Its sets, joins and exclusions: [dev/development.md](dev/development.md#benchmark-tables).

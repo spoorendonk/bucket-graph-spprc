@@ -1,4 +1,4 @@
-# C++ library
+# C++ reference
 
 The user-facing part of the library, in namespace `bgspprc`. Describe the
 problem in a `ProblemView` over arrays the caller owns, bundle the resources
@@ -195,7 +195,7 @@ auto paths = solver.solve();
   `64·Words` bounds the cuts sharing a vertex, not all of them. Local cuts, as
   separation produces them, then fit many times over. `TooManyCounters` names
   the vertex that overflowed; `field(cut, vertex)` gives a cut's place at a
-  vertex. [Internals](internals.md) describes the packing.
+  vertex. [Method](internals.md#rank-1-cuts) describes the packing.
 - **Checking the room first.** `BasicR1CData<Words>::fit(cuts, view)`, for
   either cut form, tells a separator which cuts the per-vertex layout has room
   for without catching a throw. It packs as `set_cuts` does, greedily in cut

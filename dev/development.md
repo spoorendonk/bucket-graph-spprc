@@ -1,7 +1,8 @@
 # Development
 
-How to build, test and change bucket-graph-spprc. The README and the other
-pages cover using it; this page is for working on it.
+How to build, test and change bucket-graph-spprc. The README and the docs
+site cover using it; this file, outside the site, is for working on it, and
+[formats.md](formats.md) has the instance files' grammar.
 
 ## Compilers
 
@@ -46,10 +47,10 @@ Every test target is built twice, once with `BGSPPRC_DISABLE_SIMD`, so a SIMD
 path that diverges from its scalar fallback fails the suite. Besides the C++
 tests, ctest runs the CLI's integration test (`tests/test_cli.sh`, which also
 runs the README's example solve and compares `--help` with
-[Command-line options](options.md)), a benchmark smoke (two committed spprclib
+[`docs/options.md`](../docs/options.md)), a benchmark smoke (two committed spprclib
 instances through `benchmarks/run_benchmarks.sh`, checked against the
 committed optima), the benchmark tooling's pytest suite, `results_tables`
-(the tables in the README and on [Results](results.md) are what
+(the tables in the README and on [`docs/results.md`](../docs/results.md) are what
 `benchmarks/compute_means.py` makes of the committed CSVs), and the docs
 checks below.
 
@@ -67,8 +68,8 @@ tests (label `lint`), the Python tools in `.venv`
 ## Documentation site
 
 The site at <https://spoorendonk.dk/bucket-graph-spprc/> is built with Sphinx
-from `docs/`: `docs/index.md` includes the README, and beside it are this page,
-the quick reference, options, formats, results and internals pages, and a
+from `docs/`: `docs/index.md` includes the README, and beside it are the
+quick reference, options, results and method (`internals.md`) pages, and a
 C++ reference (Doxygen XML of the
 user-facing headers, rendered by Breathe; `CPP_HEADERS` in `docs/conf.py`
 lists them). It also writes `llms.txt` and `llms-full.txt`, the latter with
@@ -99,7 +100,8 @@ it to GitHub Pages. It runs on a release tag (`v` and a digit) or by hand
 (`gh workflow run docs.yml`), never on a push to a branch or a pull request:
 the local gate is the CI. The sidebar and `llms.txt` name the version the site
 was built from, read from `git describe` over the release tags: the tag for a
-tag deploy, or `main (after v0.2.0, <commit>)` for a build from main.
+tag deploy, or `v0.2.0+ (<commit>)`, the last tag and the short commit, for a
+build from main.
 
 The accent colour is set in `docs/conf.py`. The landing page's figure, the
 link-preview card, the sidebar logos and the favicon in `docs/figures/` are
@@ -116,3 +118,22 @@ The script needs Python 3.10 or later, and draws the card, a PNG, with cairosvg
 through `uvx`.
 The ctest test `docs_figure` (label `docs`) fails when the committed SVGs are
 not what the script draws, so run it after a change that moves the bucket graph.
+
+## Benchmark tables
+
+The benchmark tables in the README and on the results page come solely from
+`benchmarks/compute_means.py`, which reads the source CSVs (`bgspprc.csv`,
+`pathwyse.csv`, `pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
+`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, which a rerun writes and the
+repository does not hold) and joins them in memory; there are no committed
+`comparison_*.csv` files. It uses shift = 1 s and TL → 120 s for every table;
+`--rows` dumps the per-row joins for spot-checking, and `--check` fails where
+a page's marked table differs from what it generates now. A materialized join
+CSV would go stale against `bgspprc.csv`.
+
+`bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
+directory). Canonicalize to a single `rcspp` bucket before grouping by set
+(`compute_means.py` does this via `SET_DISPLAY`). The PathWyse table excludes
+rcspp rows (`INCLUDED_SETS = {spprclib, roberti}`) because the ng metric
+differs between bgspprc and PathWyse on `.graph` instances; rcspp is compared
+against the paper (`pull_algo_runtimes.csv`) instead.

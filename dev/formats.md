@@ -1,6 +1,7 @@
 # Instance formats
 
-`bgspprc-solve` reads four file types, told apart by extension. Every format
+The grammar of the four file types `bgspprc-solve` reads, told apart by
+extension; the docs site's quick reference has a line on each. Every format
 but `.sppg` has one resource-0 capacity window of [0, Q] per vertex. Small
 examples of each are under `tests/fixtures/`.
 

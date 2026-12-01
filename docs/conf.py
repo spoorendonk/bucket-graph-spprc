@@ -1,6 +1,6 @@
 """Sphinx configuration for the bucket-graph-spprc documentation site.
 
-Build it from the repository root (see docs/development.md):
+Build it from the repository root (see dev/development.md):
 
     uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def _describe() -> str:
     """The version the site is built from, for the sidebar and llms.txt.
 
-    A tag deploy names its tag (v0.3.0); a build from main names the tag it
-    follows and its commit: main (after v0.2.0, abc1234). The docs workflow
+    A tag deploy names its tag (v0.3.0); a build off a tag names the last tag,
+    a plus and the short commit: v0.2.0+ (abc1234). The docs workflow
     checks out the full history, without which git knows no tags. With no git,
     CMakeLists.txt's project(VERSION).
     """
@@ -41,9 +41,9 @@ def _describe() -> str:
     except (OSError, subprocess.CalledProcessError):
         described = ""
     if after := re.fullmatch(r"(.+)-\d+-g([0-9a-f]+)", described):
-        return f"main (after {after[1]}, {after[2]})"
+        return f"{after[1]}+ ({after[2]})"
     if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
-        return f"main ({described})"
+        return f"({described})"
     if described:
         return described
     cmake = (ROOT / "CMakeLists.txt").read_text()
@@ -105,7 +105,7 @@ project = "bucket-graph-spprc"
 author = "Simon Spoorendonk"
 copyright = "2026, Simon Spoorendonk"
 release = _describe()
-# The short form: the release's number, or that of the tag main follows.
+# The short form: the release's number, or that of the last tag.
 _number = re.search(r"\d+\.\d+\.\d+", release)
 version = _number[0] if _number else release
 

@@ -1,38 +1,33 @@
 # Results
 
-Every table on this page and in the README is what
-`benchmarks/compute_means.py` makes of the committed CSVs
-(`benchmarks/bgspprc.csv`, `benchmarks/pathwyse.csv`,
-`benchmarks/pull_algo_runtimes.csv`); the gate regenerates them and fails
-where a page shows something else.
+Setup: 45 spprclib (`.sppcc`) and 31 Roberti (`.vrp`) instances from
+[cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
+instances from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset),
+each at ng = 8, 16 and 24; 120 s per instance; bgspprc's v0.2.0 CSVs, default
+build (`para_bidir_vec`). sgm is the shifted geometric mean of the times,
+shift 1 s, a timeout counted as 120 s; ratio = (other sgm + 1) / (bgspprc sgm
++ 1), above 1 bgspprc ahead. A failed or label-capped run is left out.
 
-## Setup and metric
+## Known issues
 
-- **Instances**: 45 spprclib (`.sppcc`) and 31 Roberti CVRP pricing (`.vrp`)
-  instances from [cptp](https://github.com/spoorendonk/cptp), and 56 Solomon
-  RCSPP instances (`.graph`) from
-  [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset), each at
-  ng = 8, 16 and 24; [Instance formats](formats.md) describes the files.
-- **bgspprc**: the benchmark CSVs released with v0.2.0, run with
-  `benchmarks/run_benchmarks.sh`, 120 s per instance. The comparisons use the
-  default build, `para_bidir_vec`: bidirectional, forward and backward on two
-  threads, parallel compaction and SIMD dominance.
-- **sgm (s)**: the shifted geometric mean of the times,
-  `exp(mean(log(t + s))) − s`, with shift s = 1 s, which keeps the
-  sub-second range most instances solve in apart; `mean (s)` is the
-  arithmetic mean. A timeout counts as 120 s in both. `solved` counts the
-  instances finished within the 120 s.
-- **ratio**: (other sgm + 1) / (bgspprc sgm + 1); above 1, bgspprc is ahead.
-- A failed run, or a solve the label cap cut (not exact), is no result: the
-  instance is left out of the table, and `compute_means.py` names it on stderr.
+- The rcspp ng = 8 mode rows cover 37 of 56 instances: `para_bidir_base` has no result for R209–R211 and RC.
 
 ## PathWyse
 
-bgspprc against PathWyse (Salani, Basso and Giuffrida, 2024), upstream commit
-`d53c01b` with two patches that make it compute the same pure ng-relaxation
-(Baldacci et al. 2011; Sadykov et al. 2021, §4), on the `.sppcc` and `.vrp`
-sets. The `.graph` set is left out, as the two build its ng sets by different
-metrics:
+PathWyse (Salani, Basso and Giuffrida, 2024) at `d53c01b`, with the two
+patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
+bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
+
+<!-- compute_means: summary -->
+| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |
+|----------|---:|----------------:|-----------------:|------:|----------------------------:|
+| spprclib |  8 |           0.917 |            1.522 | 1.32× |               44 / 42 of 45 |
+| spprclib | 16 |           2.048 |            4.284 | 1.73× |               40 / 38 of 45 |
+| spprclib | 24 |           5.838 |           10.590 | 1.69× |               38 / 31 of 45 |
+| roberti  |  8 |           0.551 |            2.330 | 2.15× |               31 / 30 of 31 |
+| roberti  | 16 |           3.176 |            8.796 | 2.35× |               28 / 28 of 31 |
+| roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
+<!-- compute_means: end -->
 
 <!-- compute_means: pathwyse -->
 | set      | ng | solver   | sgm (s) | mean (s) | solved |
@@ -51,45 +46,10 @@ metrics:
 | roberti  | 24 | pathwyse |  26.824 |   62.019 |  19/31  |
 <!-- compute_means: end -->
 
-bgspprc is 1.3×–2.35× faster by sgm in every (set, ng) cell and solves at
-least as many instances in each. On every instance both solve, bgspprc's
-optimal reduced cost is at most PathWyse's, within PathWyse's integer cost
-scaling (`compute_means.py pathwyse --rows` lists both per instance). The README shows the same comparison per cell, with
-the ratio:
-
-<!-- compute_means: summary -->
-| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |
-|----------|---:|----------------:|-----------------:|------:|----------------------------:|
-| spprclib |  8 |           0.917 |            1.522 | 1.32× |               44 / 42 of 45 |
-| spprclib | 16 |           2.048 |            4.284 | 1.73× |               40 / 38 of 45 |
-| spprclib | 24 |           5.838 |           10.590 | 1.69× |               38 / 31 of 45 |
-| roberti  |  8 |           0.551 |            2.330 | 2.15× |               31 / 30 of 31 |
-| roberti  | 16 |           3.176 |            8.796 | 2.35× |               28 / 28 of 31 |
-| roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
-<!-- compute_means: end -->
-
-The patches are under `benchmarks/patches/`, and `run_pathwyse.sh --pathwyse
-1.0` applies them when it builds PathWyse:
-
-| Patch | What it changes |
-|---|---|
-| `pathwyse-skip-terminals-in-buildng.patch` | `PWDefault::buildNG` ranks every outgoing neighbor by reduced cost, so on `.sppcc` and `.vrp` the arc back to the sink can take an ng slot. With the patch PathWyse builds the same ng sets as bgspprc. |
-| `pathwyse-pure-ng.patch` | PathWyse forbids 2-cycles (`v→u→v`) in extension and in the bidirectional join, a tightening on top of the ng-relaxation. Without it both solvers compute the same bound. |
-
-Unpatched, PathWyse's relaxation is tighter than bgspprc's where 2-cycles
-lower the bound, and bgspprc then reports a more negative reduced cost.
-
-PathWyse 1.1.0 makes both changes settings (`algo/two_cycle_elimination = 0`,
-and ng sets read from `bgspprc-solve --write-ng`). `run_pathwyse.sh` builds
-that release by default and `compute_means.py pathwyse11` compares it, per
-PathWyse algorithm and thread setting; those runs are not in the committed
-CSVs.
-
 ## Parallel pull labelling
 
-bgspprc against the parallel pull labelling algorithm of Petersen and
-Spoorendonk (2025), the `all_s` times of that paper, on the 56 Solomon RCSPP
-instances with the same 120 s limit:
+The `all_s` times of Petersen and Spoorendonk (2025), the 56 Solomon RCSPP
+instances, 120 s.
 
 <!-- compute_means: rcspp -->
 | ng | solver   | sgm (s) | mean (s) | solved |
@@ -102,15 +62,10 @@ instances with the same 120 s limit:
 | 24 | paper    |   0.873 |    9.123 |  53/56  |
 <!-- compute_means: end -->
 
-bgspprc is 1.9×–2.4× slower here (2.40× at ng = 8, 2.10× at 16, 1.92× at
-24). The gap narrows as ng grows, which points at a fixed cost per instance
-rather than one that grows with the search.
-
 ## Modes and SIMD
 
-bgspprc alone, per labeling mode: mono, bidirectional (`bidir`, forward and
-backward in turn) and parallel bidirectional (`para_bidir`), each with SIMD
-dominance (`_vec`) or without (`_base`, the `bgspprc-solve-nosimd` build):
+bgspprc per labeling mode: mono, `bidir` (forward and backward in turn) and
+`para_bidir` (at once), with SIMD dominance (`_vec`) or without (`_base`).
 
 <!-- compute_means: modes -->
 | set       | ng | mode             | sgm (s) | mean (s) | solved |
@@ -171,43 +126,16 @@ dominance (`_vec`) or without (`_base`, the `bgspprc-solve-nosimd` build):
 | rcspp     | 24 | para_bidir_vec   |   2.588 |   15.433 |  52/56  |
 <!-- compute_means: end -->
 
-Direction matters most, and which way depends on how deep the search goes:
-mono leads on rcspp at every ng and on spprclib at ng = 8, and bidirectional
-labeling on the deeper searches, up to 3.1× (spprclib, ng = 24). Running
-forward and backward on two threads adds 1.01×–1.28× over `bidir`. SIMD
-dominance gains at most 3% on these instances, which have no rank-1 cuts, and
-loses up to 26% (0.74×–1.03×): the scalar scan over cost-sorted labels stops
-early.
-
-## Known issues
-
-- The rcspp ng = 8 rows of the mode table cover 37 of the 56 instances (C1,
-  C2, R1 and R201–R208). The `para_bidir_base` run has no result for the
-  other 19 (R209–R211 and the RC family); `bgspprc.csv` records them as
-  failed runs (`ERROR(127)`), and the table leaves those instances out of
-  every ng = 8 mode, so the modes are compared on the same instances. The
-  ng = 8 `para_bidir_vec` row is therefore not the one in the pull-labelling
-  table, which has all 56, and the ng = 8 rows are no point on a trend with
-  ng = 16 and 24.
-
 ## Reproduce
 
-Each table from the committed CSVs, without running a solver:
-
 ```bash
-python3 benchmarks/compute_means.py summary    # the README's table
-python3 benchmarks/compute_means.py pathwyse   # add --rows for per-instance rows
+python3 benchmarks/compute_means.py summary
+python3 benchmarks/compute_means.py pathwyse --rows
 python3 benchmarks/compute_means.py rcspp
 python3 benchmarks/compute_means.py modes
 python3 benchmarks/compute_means.py --check README.md docs/results.md
-```
-
-The runs behind them (hours; `benchmarks/README.md` has every script and
-option):
-
-```bash
-benchmarks/fetch_instances.sh             # once
-benchmarks/regen_all_modes.sh             # bgspprc, every mode, set and ng
+benchmarks/fetch_instances.sh
+benchmarks/regen_all_modes.sh
 for ng in 8 16 24; do
   benchmarks/run_pathwyse.sh --pathwyse 1.0 --ng "$ng" --timeout 120 --append \
     benchmarks/instances/spprclib benchmarks/instances/roberti

@@ -30,7 +30,7 @@
 
 ### Documentation
 
-- The README follows the standard of the spoorendonk repositories: problem, method, results, usage, citing. The library guide moved to the docs site's C++ page, the CLI reference to its options and formats pages, the benchmark results to its results page, and the references to its internals page. The PathWyse speedup reads 1.3×–2.35×, as the paper states it, rather than 1.3×–2.4×.
+- The README follows the standard of the spoorendonk repositories: problem, method, results, usage, citing. The library guide moved to the docs site's C++ reference, the CLI reference to `--help` and its options page, the benchmark results to its results page, and the method, with its math, pseudocode, features and references, to its method page. The site's pages are for users: the development notes and instance grammars moved to `dev/`. Off a release tag the site's version reads `v0.2.0+ (<commit>)`. `--help` states more of the defaults. The PathWyse speedup reads 1.3×–2.35×, as the paper states it, rather than 1.3×–2.4×.
 
 ## 0.2.0 (2026-11-11)
 
