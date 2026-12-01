@@ -761,9 +761,11 @@ static void check_cuts(const std::string& text, std::size_t end, const char* kin
 TEST_CASE("a read error part-way through a file is its error") {
     // Nothing after the EOF line is read.
     std::string text = fixture_text("tiny.sppcc");
+    REQUIRE(text.contains("EOF"));
     check_cuts(text, text.find("EOF") + 3, "sppcc",
                [](io::detail::InputFile& file) { io::read_sppcc(file); });
     text = fixture_text("tiny.vrp");
+    REQUIRE(text.contains("EOF"));
     check_cuts(text, text.find("EOF") + 3, "vrp",
                [](io::detail::InputFile& file) { io::read_roberti_vrp(file); });
     text = fixture_text("tiny.graph");
@@ -781,6 +783,16 @@ TEST_CASE("a read error part-way through a file is its error") {
         CHECK(inst.error() == "read error after line " +
                                   std::to_string(std::ranges::count(text.substr(0, cut), '\n')));
     }
+}
+
+// A pipe whose writer stays open would block it.
+TEST_CASE("InputFile: a line is served without reading on") {
+    FakeFile fake{.text = std::string(999, 'x') + '\n' + std::string(50000, 'y')};
+    io::detail::InputFile file(fake.open(), "x");
+    std::string line;
+    CHECK(static_cast<bool>(std::getline(file, line)));
+    CHECK(line.size() == 999);
+    CHECK(fake.pos == 1000);
 }
 
 // Sizes around a chunk's, 16 KiB.

@@ -240,10 +240,19 @@ public:
 
 protected:
     int_type underflow() override {
-        // Not reading on after an error: the bytes before it are served first.
-        const std::size_t n = std::ferror(file_.get()) != 0
-                                  ? 0
-                                  : std::fread(chunk_.data(), 1, chunk_.size(), file_.get());
+        // A line at most: fread would wait for a whole chunk of a pipe. Not
+        // reading on after an error: the bytes before it are served first.
+        std::size_t n = 0;
+        while (n < chunk_.size() && std::ferror(file_.get()) == 0) {
+            const int c = std::getc(file_.get());
+            if (c == EOF) {
+                break;
+            }
+            chunk_[n++] = static_cast<char>(c);
+            if (c == '\n') {
+                break;
+            }
+        }
         if (n == 0 && std::ferror(file_.get()) != 0) {
             invalid(kind_, "read error");
         }
