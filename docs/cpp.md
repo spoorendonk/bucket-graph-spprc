@@ -195,7 +195,7 @@ auto paths = solver.solve();
   `64·Words` bounds the cuts sharing a vertex, not all of them. Local cuts, as
   separation produces them, then fit many times over. `TooManyCounters` names
   the vertex that overflowed; `field(cut, vertex)` gives a cut's place at a
-  vertex. [Method](internals.md#rank-1-cuts) describes the packing.
+  vertex. [Method](internals.md#rank-1-cuts) describes the state and its fields.
 - **Checking the room first.** `BasicR1CData<Words>::fit(cuts, view)`, for
   either cut form, tells a separator which cuts the per-vertex layout has room
   for without catching a throw. It packs as `set_cuts` does, greedily in cut

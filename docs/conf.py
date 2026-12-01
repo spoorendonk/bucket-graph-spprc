@@ -27,8 +27,9 @@ def _describe() -> str:
 
     A tag deploy names its tag (v0.3.0); a build off a tag names the last tag,
     a plus and the short commit: v0.2.0+ (abc1234). The docs workflow
-    checks out the full history, without which git knows no tags. With no git,
-    CMakeLists.txt's project(VERSION).
+    checks out the full history, without which git knows no tags; with no tag
+    in reach, CMakeLists.txt's project(VERSION) stands in for it, and with no
+    git, it alone.
     """
     try:
         described = subprocess.run(
@@ -42,13 +43,12 @@ def _describe() -> str:
         described = ""
     if after := re.fullmatch(r"(.+)-\d+-g([0-9a-f]+)", described):
         return f"{after[1]}+ ({after[2]})"
-    if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
-        return f"({described})"
-    if described:
-        return described
     cmake = (ROOT / "CMakeLists.txt").read_text()
     project = re.search(r"project\(bgspprc VERSION ([0-9.]+)", cmake)
-    return f"v{project[1]}" if project else "unknown version"
+    declared = f"v{project[1]}" if project else "unknown version"
+    if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
+        return f"{declared}+ ({described})"
+    return described or declared
 
 
 # The one configure found, unless it has gone since: then PATH's.

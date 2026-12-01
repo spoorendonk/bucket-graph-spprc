@@ -10,7 +10,7 @@
 | Use from C++ | FetchContent at a release tag, link `bgspprc`, include `<bgspprc/solver.h>` |
 | Solve from arrays | a `ProblemView` over your arrays, `Solver<EmptyPack>`, `set_stage(Stage::Exact)`, `build()`, `solve()` |
 | Options and defaults | `bgspprc-solve --help`; [Options](options.md) |
-| Exit status | 0 when every file solved; 1 on a bad option, no path, a file not read, solved or parsed, or a failed write |
+| Exit status | 0 when every file is solved or converted, also a directory without instance files, `--help` and `--version`; 1 on a bad option, no path, a file not read, solved or parsed, a missing output directory, or a failed write |
 | Benchmark tables | `python3 benchmarks/compute_means.py summary`; [Results](results.md) |
 | API reference | [C++ reference](cpp.md#api-reference) |
 | All pages as text | [llms.txt](https://spoorendonk.dk/bucket-graph-spprc/llms.txt), [llms-full.txt](https://spoorendonk.dk/bucket-graph-spprc/llms-full.txt) |
@@ -39,3 +39,9 @@
 - A solve cut by `--max-scc-labels` is not exact; only stderr says so.
 - An unknown `--stage` falls back to `exact`, a malformed `--steps` to the
   defaults, with a warning only.
+- `--ng 1` builds the sets of `--ng 2`, and `--ng` above 31 those of 31, both
+  silently; `--write-ng` names its files by the K asked for.
+- `--ng-metric` ranks only the sets `--ng` builds, not a `.graph` file's own.
+- `--timing`'s `sum` counts parallel forward and backward labeling twice.
+- Built with libc++ (macOS), the CLI cannot tell a read error from the end of
+  a file.

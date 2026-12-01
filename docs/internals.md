@@ -49,8 +49,8 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta` |
 | [Stages](#stages) | CLI: exact; library: Heuristic1 | `--stage`; `Solver::set_stage` |
-| [Enumeration](#stages) | off; at most 5000000 labels | `Stage::Enumerate`; `Options::max_enum_labels` |
-| [ng-paths](#ng-paths) | off | `--ng K`, `--ng-metric`; `NgPathResource` |
+| [Enumeration](#stages) | off; at most 5000000 labels | `Solver::enumerate(gap)`, `Stage::Enumerate`; `Options::max_enum_labels` |
+| [ng-paths](#ng-paths) | off; the CLI's per format in `--help` | `--ng K`, `--ng-metric`; `NgPathResource` |
 | [Rank-1 cuts](#rank-1-cuts) | none | `R1CResource::set_cuts` |
 
 ## Bucket graph
@@ -66,8 +66,9 @@ of $v$: the label moves to $b'$, its main resources raised to the lower bound
 of $b'$, and takes the arc from there.
 
 ```text
-A+ (on an exact solve that finds nothing):
-  if dominance checks per kept label > 500 and arcs per vertex < 10000:
+A+ (on an exact solve, not cut by the label cap, that finds nothing):
+  if dominance checks per kept label, over the exact solves since the last
+      check, > 500 and arcs per vertex < 10000:
     ξ ← 2ξ  (steps ÷ 2 in 1D, ÷ √2 in 2D); rebuild the grid; solve again
 ```
 
@@ -134,7 +135,8 @@ change of costs keeps them but proves nothing new until the next exact solve.
 Heuristic1: one label per bucket, the cheapest
 Heuristic2: dominance on cost and the main resources only
 Exact:      full dominance; an empty result proves no path below θ
-Enumerate:  no dominance; every path below θ, up to the label limit
+Enumerate:  no dominance; every path below the bound, up to the label
+            limit: the gap of enumerate(gap), or θ for solve() at this stage
 Solver: Heuristic1 → Heuristic2 after an empty solve or the 4th,
         Heuristic2 → Exact after an empty solve or 11 more
 ```
@@ -149,8 +151,9 @@ M' = (M \cap N(w)) \cup \lbrace w \rbrace, \quad \text{infeasible if } w \in M,
 \qquad \mathrm{dom}(M_1, M_2) = 0 \text{ if } M_1 \subseteq M_2, \text{ else } \infty.
 $$
 
-$M$ is stored as 32 bits, remapped locally to the $k + 1$ places of $N(v)$ and
-its destination mark [2, §4.2.2], so $|N(v)| \le 31$.
+$M$ is stored in 32 bits, one per member of the current vertex's $N(v)$,
+remapped at each extension, and one for the destination mark [2, §4.2.2], so
+$|N(v)| \le 31$.
 
 ## Rank-1 cuts
 
