@@ -29,14 +29,12 @@ cmake -B build && cmake --build build
 python3 benchmarks/compute_means.py summary
 ```
 
-- **Output**, per instance on stdout: name, type, vertices, arcs, θ, the best
-  reduced cost, paths returned and wall clock, then the best path's vertices.
-  The version banner, warnings and errors go to stderr; a file that fails is
-  named there, and the others are still solved.
-- **`bgspprc-solve` exits** 0 when every file is solved or converted, also for
-  a directory without instance files, `--help` and `--version`; 1 on a bad
-  option, no path, a file not read, solved or parsed, a missing output
-  directory, or a failed write.
+- **Output** on stdout, per instance: name, type, vertices, arcs, θ, best
+  reduced cost, paths, wall clock; then the best path's vertices. Banner,
+  warnings and errors go to stderr; a failed file does not stop the others.
+- **Exit status** 0 when every file is solved or converted (also none,
+  `--help`, `--version`); 1 on a bad option, no `<path>` argument, or a file
+  or output directory that fails.
 
 ## C++
 

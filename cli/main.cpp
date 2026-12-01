@@ -779,13 +779,16 @@ Options:
   -h, --help      Print this help, then exit
   --version       Print version and build git hash, then exit
   --mono          Use mono solver (default: bidir)
-  --stage STAGE   heuristic1|heuristic2|exact (default: exact)
-  --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31
-                  (default: 0/off for sppcc/vrp/sppg; from file for graph,
-                  or 8 without one; 0 disables)
+  --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
+                  STAGE warns and runs exact)
+  --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,
+                  and K = 1 builds the sets of K = 2 (default: 0/off for
+                  sppcc/vrp/sppg; from file for graph, or 8 without one;
+                  0 disables)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
-  --steps S1,S2   Bucket step sizes; one <= 0 takes its default (default: 10,1
+  --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
+                  malformed S1,S2 warns and takes both (default: 10,1
                   for sppcc/vrp; per-vertex steps for graph, or 20,50 beside
                   one given; the xi rule, xi = 25, for sppg)
   --xi X          Derive steps from xi = X buckets per vertex;
@@ -793,12 +796,14 @@ Options:
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
-  --theta T       Pricing threshold theta (default: -1e-6)
+  --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
+                  paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
-  --timing        Print phase timing breakdown (ignored with --csv)
+  --timing        Print phase timing breakdown (ignored with --csv); its sum
+                  counts parallel fw and bw labeling twice
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)
