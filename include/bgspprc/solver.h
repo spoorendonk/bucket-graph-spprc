@@ -319,6 +319,7 @@ private:
             throw;
         } catch (...) {
             invalidate_proof();
+            label_cap_hit_ = false;  // reports the last solve, which the grid no longer has
             throw;
         }
         exact_complete_ = false;

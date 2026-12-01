@@ -1290,7 +1290,9 @@ private:
         // Sized for the whole grid before any bucket is added, so the buckets
         // a throw leaves are in it, and is_bucket_fixed() and
         // non_fixed_arc_count() read within it (#190). It throws only before
-        // the first bucket, keeping its old size over no buckets.
+        // the first bucket, keeping its old size over no buckets; cleared
+        // first, which allocates nothing, so it then counts none fixed.
+        fixed_.clear();
         fixed_.resize(n_total);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
         vertex_n_buckets_ = std::move(n_buckets);
