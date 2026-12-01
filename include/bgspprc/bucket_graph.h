@@ -351,7 +351,8 @@ public:
     /// keeps the grid, and puts the steps and ξ back to those it was built
     /// from (bucket_steps(), xi()), so it still solves and a later rebuild or
     /// refinement starts from them. Other exceptions (std::bad_alloc) keep
-    /// no such promise.
+    /// no such promise: the grid then proves nothing, and one left half built
+    /// is built again by the next solve() first (#183).
     void build() {
         build_buckets();
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
@@ -366,9 +367,8 @@ public:
         }
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
-        completion_ready_ = false;  // any bounds are for the old grid
-        solved_ = false;
         label_cap_hit_ = false;
+        grid_whole_ = true;
     }
 
     /// Update reduced costs (fast, O(1) — just stores the pointer). Call it
@@ -514,6 +514,9 @@ public:
     /// enumeration_complete() after Stage::Enumerate. It can be solved again.
     std::vector<Path> solve() {
         try {
+            if (!grid_whole_) {
+                build();
+            }
             return opts_.bidirectional ? solve_bidirectional() : solve_mono();
         } catch (...) {
             abandon_solve();
@@ -1192,13 +1195,18 @@ private:
                 xi_ = built_request_->xi;
             }
             throw;
+        } catch (...) {
+            invalidate_proof();
+            throw;
         }
+        invalidate_proof();  // not a refusal, so a throw from here keeps no claim (#183)
         std::vector<std::array<double, 2>> steps(static_cast<std::size_t>(pv_.n_vertices));
         for (int v = 0; v < pv_.n_vertices; ++v) {
             steps[static_cast<std::size_t>(v)] = step_for_vertex(v);
         }
         BuiltRequest request{opts_.bucket_steps, vertex_bucket_steps_, xi_};
 
+        grid_whole_ = false;  // from here a throw leaves no whole grid (#183)
         buckets_.clear();
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
         vertex_n_buckets_ = std::move(n_buckets);
@@ -4891,6 +4899,7 @@ private:
     std::vector<std::array<double, 2>> vertex_bucket_steps_;  // per-vertex steps (optional)
     std::vector<std::array<double, 2>> grid_steps_;           // per-vertex steps of the built grid
     std::optional<BuiltRequest> built_request_;               // what grid_steps_ came from
+    bool grid_whole_ = true;  // false while build() replaces the grid, and after it threw there
     BucketFixBitmap fixed_;
     std::vector<double> fw_completion_;    // forward cost-to-go (b → sink)
     std::vector<double> bw_completion_;    // backward cost-to-go (b → source)

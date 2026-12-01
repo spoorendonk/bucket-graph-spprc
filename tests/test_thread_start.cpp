@@ -6,6 +6,7 @@
 #include <atomic>
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
+#include <bgspprc/solver.h>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -279,4 +280,74 @@ TEST_CASE("A solve that runs out of memory can be solved again (#183)") {
         }
         CHECK(threw > 0);
     }
+}
+
+TEST_CASE("A solve whose refinement runs out of memory leaves no claim (#183)") {
+    // Parallel arcs 0 -> 1, then 1 -> 2: one label dominates the rest, so an
+    // empty exact solve refines the grid (A+) and solves again.
+    constexpr int kArcs = 3000;
+    std::vector<int> from(kArcs + 1, 0);
+    std::vector<int> to(kArcs + 1, 1);
+    from[kArcs] = 1;
+    to[kArcs] = 2;
+    const std::vector<double> cost(kArcs + 1, 1.0);
+    const std::vector<double> cheap(kArcs + 1, -1.0);
+    const std::vector<double> time_d(kArcs + 1, 1.0);
+    double lb[] = {0.0, 0.0, 0.0};
+    double ub[] = {10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d.data()};
+    const double* v_lb[] = {lb};
+    const double* v_ub[] = {ub};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = kArcs + 1;
+    pv.arc_from = from.data();
+    pv.arc_to = to.data();
+    pv.arc_base_cost = cost.data();
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    int threw_refining = 0;
+    for (int n = 0;; ++n) {
+        CAPTURE(n);
+        Solver<ResourcePack<>> solver(pv, ResourcePack<>{}, {.bucket_steps = {10.0, 1.0}});
+        solver.set_stage(Stage::Exact);
+        solver.build();
+        const double xi = solver.xi();
+        bool threw = false;
+        std::vector<Solver<ResourcePack<>>::Path> none;
+        try {  // no checks in here: doctest allocates too
+            const Limit limit(allocations_left, n);
+            none = solver.solve();
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        if (!threw) {
+            CHECK(none.empty());
+            CHECK(solver.xi() > xi);  // it did refine
+            break;
+        }
+        threw_refining += solver.xi() > xi ? 1 : 0;
+        CHECK_FALSE(solver.exact_complete());
+        // Every path costs 2, so a proof would fix and eliminate here.
+        // The count is from the last whole build, so only its change says.
+        const auto eliminated = solver.eliminated_bucket_arcs();
+        solver.eliminate_arcs(0.5);
+        CHECK(solver.fix_buckets(0.5) == 0);
+        CHECK(solver.eliminated_bucket_arcs() == eliminated);
+
+        // The next solve sees the whole grid: it finds the paths at costs
+        // that make them worth finding.
+        solver.update_arc_costs(cheap);
+        const auto paths = solver.solve();
+        CHECK(solver.exact_complete());
+        REQUIRE(!paths.empty());
+        CHECK(paths[0].reduced_cost == -2.0);
+    }
+    CHECK(threw_refining > 0);
 }
