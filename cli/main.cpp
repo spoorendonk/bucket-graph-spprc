@@ -724,8 +724,8 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
     // What a loader or the solver throws is this file's error, and the other
     // files are still solved: malformed data, a view the solver refuses (#119),
     // an instance too large to allocate, a path the file system refuses (a
-    // filesystem_error, which is a system_error too). Not what stdout throws,
-    // nor a thread that cannot be started: those end the run.
+    // filesystem_error, which is a system_error too). Not what stdout throws:
+    // that ends the run.
     try {
         if (!opts.write_sppg_dir.empty()) {
             r.error = convert_to_sppg(path, opts.write_sppg_dir);

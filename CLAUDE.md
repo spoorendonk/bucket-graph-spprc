@@ -97,7 +97,7 @@ Options `BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` default ON at top-level, O
 - **`Bucket`** (`bucket.h`) — Grid cell: vertex, SCC, resource interval [lb,ub), c_best, bucket arcs, and jump arcs.
 - **`ProblemView`** (`problem_view.h`) — Non-owning view of problem data (vertices, arcs, costs, resource bounds). Caller retains ownership.
 - **`AdjacencyView`** / **`CsrAdjacency`** (`problem_view.h`) — Non-owning CSR topology and its owning builder, from the shared pricer contract (flowty/flowty#58). `Adjacency` (`vector<vector<int>>`) is bgspprc's own and stays as is, but the engine no longer uses it. `BucketGraph` and `Solver` take an optional borrowed `AdjacencyView` after the `ProblemView` (#133): with one they build no CSR and the caller keeps it alive; without one `BucketGraph` builds and owns a `CsrAdjacency`. Both paths read through `detail::EngineAdjacency::view()`, and a borrowed CSR may list a vertex's arcs in any order.
-- **Executors** — `executor.h` is the shared contract text (flowty/flowty#58), kept byte-identical to the reference modulo namespace: the `Executor` concept, `SequentialExecutor`, and `ThreadPoolExecutor`, an 8-byte handle over a caller-owned `ThreadPool`. Don't edit it alone; change the reference and every copy. `StdThreadExecutor` (`executor_thread.h`) uses a process-wide pool. A nested dispatch (parallel bidir's `compact_labels` inside `parallel_invoke`) fans out on `StdThreadExecutor` but runs inline on `ThreadPoolExecutor`, so there compaction uses at most 2 threads (#136; README "Executors"). `parallel_sort` lives in `parallel_sort.h`.
+- **Executors** — `executor.h` is the shared contract text (flowty/flowty#58), kept byte-identical to the reference modulo namespace: the `Executor` concept, `SequentialExecutor`, and `ThreadPoolExecutor`, an 8-byte handle over a caller-owned `ThreadPool`. Don't edit it alone; change the reference and every copy. `StdThreadExecutor` (`executor_thread.h`) uses a process-wide pool, of as many workers as could start, possibly none (#181). A nested dispatch (parallel bidir's `compact_labels` inside `parallel_invoke`) fans out on `StdThreadExecutor` but runs inline on `ThreadPoolExecutor`, so there compaction uses at most 2 threads (#136; README "Executors"). `parallel_sort` lives in `parallel_sort.h`.
 
 ### Resource System
 
@@ -131,6 +131,7 @@ Built-in resources:
 | `test_scc.cpp` | `detail::tarjan_scc` (`scc.h`): numbering vs. the old recursive Tarjan, partition, topo order, deep chain |
 | `test_bucket_graph.cpp` | Bucket construction, arcs, labeling basics |
 | `test_grid_size.cpp` | Grid sizing checks (#161): axis, vertex and total counts, refusal, boundary mapping; its own file because the UBSan targets build it alone |
+| `test_thread_start.cpp` | `StdThreadExecutor`'s pool when a thread cannot start or memory runs out (#181); its own executable because it replaces `pthread_create` and `operator new` |
 | `test_small_instance.cpp` | End-to-end solver on 5-10 vertex instances |
 | `test_stress.cpp` | Larger instances, 2D buckets, bidir, ng-paths, elimination, fixing, enumeration |
 | `test_benchmarks.cpp` | Solver vs benchmark instances, checks optimal values |

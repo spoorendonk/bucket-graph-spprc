@@ -226,6 +226,17 @@ if(BGSPPRC_BUILD_TESTS)
     target_compile_definitions(test_runner_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
     add_test(NAME unit_tests_nosimd COMMAND test_runner_nosimd)
 
+    # StdThreadExecutor when a thread cannot start or memory runs out (#181).
+    # Its own executables, since they replace pthread_create and operator new.
+    # A failure is often a hang, hence the timeout.
+    foreach(_variant thread_start thread_start_nosimd)
+        add_executable(test_${_variant} tests/test_main.cpp tests/test_thread_start.cpp)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc doctest::doctest ${CMAKE_DL_LIBS})
+        add_test(NAME ${_variant} COMMAND test_${_variant})
+        set_tests_properties(${_variant} PROPERTIES TIMEOUT 30)
+    endforeach()
+    target_compile_definitions(test_thread_start_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
+
     # Grid sizing (#161) under the sanitizers that flag an unrepresentable
     # float-to-int cast or an int overflow, aborting on the first one. Both
     # SIMD builds, as for every test target. Skipped with a warning where the
@@ -364,7 +375,7 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_benchmarks.cpp
-        docs/figures/bucket_graph.cpp)
+        tests/test_thread_start.cpp docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp)
     endif()

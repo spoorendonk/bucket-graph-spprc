@@ -279,7 +279,10 @@ dispatch, which the parallel bidirectional solve makes: it runs
   however large the pool.
 - `StdThreadExecutor` (`executor_thread.h`, a process-wide pool) lets a
   waiting thread run queued tasks, so a nested `parallel_for` fans out across
-  the whole pool.
+  the whole pool. The pool has a thread per CPU, or as many as the system lets
+  it start: one that cannot start is not an error, only less parallelism
+  (`n_threads()` tells). `ThreadPool` throws instead, since its caller chose
+  the size.
 
 Results are identical; only speed differs, so `StdThreadExecutor` timings
 overstate what a `ThreadPoolExecutor` of the same size gives a bidir solve.

@@ -1,0 +1,202 @@
+// StdThreadExecutor when threads or memory run out (#181). Its own executable,
+// since it replaces pthread_create and operator new: nothing here uses up the
+// machine's threads or memory. A failure of these tests is often a hang, so
+// they run under a ctest timeout.
+
+#include <atomic>
+#include <bgspprc/executor_thread.h>
+#include <cerrno>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <doctest/doctest.h>
+#include <functional>
+#include <limits>
+#include <new>
+#include <pthread.h>
+#include <thread>
+#include <vector>
+
+using namespace bgspprc;
+
+namespace {
+
+constexpr int kNoLimit = std::numeric_limits<int>::max();
+
+// What the next calls on this thread may still do before they fail.
+thread_local int thread_starts_left = kNoLimit;
+thread_local int allocations_left = kNoLimit;
+
+// Threads this thread has started.
+thread_local int threads_started = 0;
+
+/// Takes one from a limit; false when it is used up.
+bool take(int& left) {
+    if (left == kNoLimit) {
+        return true;
+    }
+    if (left == 0) {
+        return false;
+    }
+    --left;
+    return true;
+}
+
+/// Limits this thread for the scope's lifetime.
+class Limit {
+public:
+    Limit(int& left, int n) : left_(left) { left_ = n; }
+    ~Limit() { left_ = kNoLimit; }
+    Limit(const Limit&) = delete;
+    Limit& operator=(const Limit&) = delete;
+
+private:
+    int& left_;
+};
+
+using StartRoutine = void* (*)(void*);
+using PthreadCreate = int (*)(pthread_t*, const pthread_attr_t*, StartRoutine, void*);
+
+// glibc declares pthread_create noexcept and macOS does not; a redeclaration
+// must agree.
+constexpr bool kCreateNoexcept =
+    noexcept(::pthread_create(nullptr, nullptr, static_cast<StartRoutine>(nullptr), nullptr));
+
+}  // namespace
+
+extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attr, StartRoutine routine,
+                              void* arg) noexcept(kCreateNoexcept) {
+    if (!take(thread_starts_left)) {
+        // Time for the workers already started to wait on the pool: destroying
+        // it under them is what hung.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return EAGAIN;
+    }
+    static auto* real = reinterpret_cast<PthreadCreate>(dlsym(RTLD_NEXT, "pthread_create"));
+    const int rc = real(thread, attr, routine, arg);
+    if (rc == 0) {
+        ++threads_started;
+    }
+    return rc;
+}
+
+// Not inlined: GCC would otherwise see free() on memory from operator new and
+// warn (-Wmismatched-new-delete).
+[[gnu::noinline]] void* operator new(std::size_t size) {
+    void* p = take(allocations_left) ? std::malloc(size) : nullptr;
+    if (p == nullptr) {
+        throw std::bad_alloc();
+    }
+    return p;
+}
+
+[[gnu::noinline]] void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+[[gnu::noinline]] void operator delete(void* p, std::size_t /*size*/) noexcept {
+    std::free(p);
+}
+
+namespace {
+
+/// Runs n counting tasks on the pool; returns how many ran.
+int run_batch(detail::ThreadPool& pool, int n) {
+    std::atomic<int> ran{0};
+    std::vector<std::function<void()>> tasks(static_cast<std::size_t>(n), [&ran] { ++ran; });
+    detail::ThreadPool::Batch batch;
+    pool.submit(batch, tasks.data(), n);
+    pool.wait(batch);
+    return ran.load();
+}
+
+// Pools are leaked, as global_thread_pool's is: their workers are detached.
+
+}  // namespace
+
+TEST_CASE("StdThreadExecutor runs inline when no thread can start") {
+    // The first use in this process of the executor's pool.
+    const StdThreadExecutor exec;
+    {
+        const Limit limit(thread_starts_left, 0);
+        CHECK(exec.n_threads() == 1);
+    }
+
+    std::vector<int> hits(1000, 0);
+    exec.parallel_for(0, 1000, [&](int i) { ++hits[static_cast<std::size_t>(i)]; });
+    CHECK(hits == std::vector<int>(1000, 1));
+
+    int f = 0;
+    int g = 0;
+    exec.parallel_invoke([&] { ++f; }, [&] { ++g; });
+    CHECK(f == 1);
+    CHECK(g == 1);
+}
+
+TEST_CASE("ThreadPool keeps the workers started before one fails") {
+    // Most first: an exception after some have started is the case that hung.
+    for (int started = 3; started >= 0; --started) {
+        CAPTURE(started);
+        detail::ThreadPool* pool = nullptr;
+        {
+            const Limit limit(thread_starts_left, started);
+            pool = new detail::ThreadPool(4);
+        }
+        CHECK(pool->n_workers() == started);
+        CHECK(run_batch(*pool, 100) == 100);
+    }
+}
+
+TEST_CASE("ThreadPool survives any one failing allocation") {
+    // One more allocation each round, until both workers start: the pool's own
+    // members (a throw, before any worker runs) and then each thread's state.
+    int workers = 0;
+    for (int n = 0; workers < 2; ++n) {
+        CAPTURE(n);
+        REQUIRE(n < 100);
+        detail::ThreadPool* pool = nullptr;
+        const int before = threads_started;
+        {
+            const Limit limit(allocations_left, n);
+            try {
+                pool = new detail::ThreadPool(2);
+            } catch (const std::bad_alloc&) {
+                pool = nullptr;
+            }
+        }
+        if (pool == nullptr) {
+            // Its members went with the exception, so no worker may be running.
+            CHECK(threads_started == before);
+            continue;
+        }
+        workers = pool->n_workers();
+        CHECK(workers == threads_started - before);
+        CHECK(run_batch(*pool, 100) == 100);
+    }
+}
+
+TEST_CASE("ThreadPool submit queues nothing when the queue cannot grow") {
+    auto* pool = new detail::ThreadPool(2);
+    {
+        std::atomic<int> ran{0};
+        std::vector<std::function<void()>> tasks(1000, [&ran] { ++ran; });
+        detail::ThreadPool::Batch batch;
+        bool threw = false;
+        {
+            // Not CHECK_THROWS_AS: doctest may allocate.
+            const Limit limit(allocations_left, 3);
+            try {
+                pool->submit(batch, tasks.data(), 1000);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+        }
+        CHECK(threw);
+        CHECK(batch.remaining.load() == 0);
+        pool->wait(batch);
+        CHECK(ran.load() == 0);
+    }
+    // Nothing of that batch is left to run, and the pool still works.
+    CHECK(run_batch(*pool, 1000) == 1000);
+}

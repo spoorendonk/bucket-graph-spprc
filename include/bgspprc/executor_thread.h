@@ -11,7 +11,6 @@
 #include <mutex>
 #include <thread>
 #include <utility>
-#include <vector>
 
 namespace bgspprc {
 
@@ -22,11 +21,20 @@ namespace detail {
 /// The pool is process-lifetime — worker threads are detached.
 class ThreadPool {
 public:
-    explicit ThreadPool(int n_workers) : n_workers_(n_workers) {
-        workers_.reserve(n_workers);
-        for (int i = 0; i < n_workers; ++i) {
-            workers_.emplace_back([this] { worker_loop(); });
-            workers_.back().detach();
+    /// Starts n_workers threads, or as many as the system allows: n_workers()
+    /// is the number that started, possibly 0. A thread that cannot start does
+    /// not throw (#181). The workers already running are detached and wait on
+    /// this pool's mutex and condition variable, which an exception leaving
+    /// the constructor would destroy under them.
+    explicit ThreadPool(int n_workers) {
+        try {
+            while (n_workers_ < n_workers) {
+                std::thread([this] { worker_loop(); }).detach();
+                ++n_workers_;
+            }
+        } catch (const std::exception&) {
+            // system_error (EAGAIN) or bad_alloc: go on with those that started.
+            return;
         }
     }
 
@@ -43,7 +51,8 @@ public:
     };
 
     /// Submit tasks to the pool. Returns immediately.
-    /// The Batch must outlive all submitted tasks (caller owns it).
+    /// The Batch must outlive all submitted tasks (caller owns it). If the
+    /// queue cannot grow, none of them is queued and the exception is thrown.
     void submit(Batch& batch, std::function<void()>* tasks, int n_tasks) {
         if (n_tasks <= 0) {
             return;
@@ -51,8 +60,18 @@ public:
         batch.remaining.fetch_add(n_tasks, std::memory_order_relaxed);
         {
             std::scoped_lock lock(mutex_);
-            for (int i = 0; i < n_tasks; ++i) {
-                queue_.push_back({.fn = &tasks[i], .batch = &batch});
+            int pushed = 0;
+            try {
+                for (; pushed < n_tasks; ++pushed) {
+                    queue_.push_back({.fn = &tasks[pushed], .batch = &batch});
+                }
+            } catch (...) {
+                // No worker has seen them: mutex_ is held since the first push.
+                for (; pushed > 0; --pushed) {
+                    queue_.pop_back();
+                }
+                batch.remaining.fetch_sub(n_tasks, std::memory_order_relaxed);
+                throw;
             }
         }
         if (n_tasks >= n_workers_) {
@@ -133,8 +152,7 @@ private:
         }
     }
 
-    int n_workers_;
-    std::vector<std::thread> workers_;
+    int n_workers_ = 0;  // written only by the constructor
     std::mutex mutex_;
     std::condition_variable cv_work_;
     std::deque<Task> queue_;
@@ -166,7 +184,8 @@ inline ThreadPool& global_thread_pool() {
 
 }  // namespace detail
 
-/// Thread-backed executor using a static thread pool.
+/// Thread-backed executor using a static thread pool, one thread per CPU or as
+/// many as could start; with none, everything runs on the calling thread.
 /// parallel_for distributes work across pool threads + the calling thread.
 /// parallel_invoke runs two tasks concurrently (one on pool, one on caller).
 ///
