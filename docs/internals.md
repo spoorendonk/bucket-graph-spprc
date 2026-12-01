@@ -1,9 +1,8 @@
 # Method
 
 The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], with
-the resource interface of the bucket graph meta-solver [2]. The README states
-the problem; this page gives the label, each component's math and its
-algorithm, and the features with their defaults.
+the resource interface of the bucket graph meta-solver [2], for the problem the
+README states.
 
 ## Labels and their extension
 
@@ -32,7 +31,7 @@ $$
 
 A resource is a type with the meta-solver's seven functions (`symmetric`,
 `init_state`, `extend_along_arc`, `extend_to_vertex`, `domination_cost`,
-`concatenation_cost`, `min_domination_cost`), checked by a C++ concept, and a
+`concatenation_cost`, `min_domination_cost`), checked by a C++ concept; a
 `ResourcePack` composes them at compile time.
 
 ## Features
@@ -58,12 +57,14 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 The main resources' window at each vertex is cut into buckets of width
 $\Delta_r$; a label lands in bucket $b(L) = (v, \lfloor (q_r - l^r_v) /
 \Delta_r \rfloor_r)$. A step left at 0 is the range over $\xi^{1/n}$, with
-$n$ the number of main resources, rounded to 0.1 [1, §6.3]. A *bucket arc*
-joins bucket $b$ of $v$ to the buckets of $w$ that a label of $b$ can reach
-along $(v, w)$. Once arcs are eliminated, a *jump arc* lets a label of $b$
-take an arc whose bucket arc from $b$ is gone but not from a later bucket $b'$
-of $v$: the label moves to $b'$, its main resources raised to the lower bound
-of $b'$, and takes the arc from there.
+$n$ the number of main resources, rounded to 0.1 [1, §6.3].
+
+- A *bucket arc* joins bucket $b$ of $v$ to the buckets of $w$ that a label of
+  $b$ can reach along $(v, w)$.
+- A *jump arc*, once arcs are eliminated, lets a label of $b$ take an arc
+  whose bucket arc from $b$ is gone but not from a later bucket $b'$ of $v$:
+  the label moves to $b'$, its main resources raised to the lower bound of
+  $b'$, and takes the arc from there.
 
 ```text
 A+ (on an exact solve, not cut by the label cap, that finds nothing):
@@ -75,8 +76,8 @@ A+ (on an exact solve, not cut by the label cap, that finds nothing):
 ## Labeling
 
 The bucket graph's strongly connected components are labelled in
-topological order. $\bar c_{\text{best}}(b)$ is the cheapest label of bucket
-$b$, which lets dominance skip a bucket whole.
+topological order. $\bar c_{\text{best}}(b)$, the cheapest label of bucket
+$b$, lets dominance skip a bucket whole.
 
 ```text
 for each SCC C in topological order:
@@ -91,24 +92,24 @@ for each SCC C in topological order:
           insert L' into b(L') by cost; drop the labels of b(L') it dominates
 ```
 
-The dominance scan over a bucket's labels runs on SIMD lanes where the
-standard library has `<experimental/simd>`. A solve that reaches the label cap
-in an SCC stops extending there, and is then not exact.
+- **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
+  the standard library has `<experimental/simd>`.
+- **Label cap**: a solve that reaches it in an SCC stops extending there and is
+  not exact.
 
 ## Bidirectional labeling and concatenation
 
 Forward labels are extended up to a midpoint $\mu$ of the first main resource,
-backward labels down to it; with a parallel executor the two directions run
-at once. Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
-extended further is taken along $(v, w)$ and joined with each backward label
-$L_b$ at $w$:
+backward labels down to it, at once with a parallel executor. Concatenation is
+across an arc [2]: a forward label $L_f$ at $v$ not extended further is taken
+along $(v, w)$ and joined with each backward label $L_b$ at $w$:
 
 $$
 c(L_f \oplus_a L_b) = c(L'_f) + c(L_b) + \textstyle\sum_R \mathrm{conc}_R(s'_f, s_b),
 \qquad q'_f \le q_b,
 $$
 
-so every path is joined exactly once. A path below θ is returned.
+so every path is joined exactly once.
 
 ## Completion bounds, fixing and elimination
 
@@ -122,12 +123,16 @@ $$
 
 computed per SCC in reverse topological order, relaxed inside an SCC until it
 settles. With $g$ the gap given to `fix_buckets` and `eliminate_arcs`
-(UB − LB in column generation [1, eq. (16)]), bucket $b$ is fixed when
-$c_{\text{best}}(b) + \mathrm{fw}(b) > g$ (bidirectionally, also its
-backward pair and $c_{\text{best}}(b) + c^{\text{bw}}_{\text{best}}(b) > g$),
-and a bucket arc is eliminated when no path through it can be below $g$
-[1, §4]. Every solve returns only paths below the threshold θ. Fixed buckets and eliminated arcs stay out of later solves; a
-change of costs keeps them but proves nothing new until the next exact solve.
+(UB − LB in column generation [1, eq. (16)]):
+
+- bucket $b$ is fixed when $c_{\text{best}}(b) + \mathrm{fw}(b) > g$
+  (bidirectionally, also its backward pair and
+  $c_{\text{best}}(b) + c^{\text{bw}}_{\text{best}}(b) > g$);
+- a bucket arc is eliminated when no path through it can be below $g$ [1, §4];
+- both stay out of later solves; a change of costs keeps them but proves
+  nothing new until the next exact solve.
+
+Every solve returns only paths below the threshold θ.
 
 ## Stages
 
@@ -168,15 +173,8 @@ s' = (s + k_w) \bmod d, \qquad \delta = \beta_c \left\lfloor \frac{s + k_w}{d} \
 \qquad \mathrm{dom}_c(s_1, s_2) = \begin{cases}\beta_c & s_1 > s_2\\ 0 & \text{else.}\end{cases}
 $$
 
-Each cut's sum is a field of $\lceil \log_2 d \rceil$ bits, packed in cut order
-into 64-bit words (`BasicR1C*<Words>`; a 1-bit numerator-1 cut takes an XOR
-toggle). `set_cuts` takes `R1Cut` (multipliers, arc memory) or `R1VertexCut`
-(vertex memory: an arc keeps the sum when both ends are in memory or $C$);
-refusals throw `R1CError`. The global layout, from `set_cuts(cuts, n_vertices,
-n_arcs)`, places every cut at every vertex; the per-vertex one, from the
-`ProblemView` overloads, places a cut only where its memory reaches, so a
-state is read through `field(cut, vertex)`. `fit(cuts, view)` packs as
-the per-vertex `set_cuts` does, without throwing for room.
+The state's bit fields, the two cut forms and the two layouts are on the
+[C++ reference](cpp.md#rank-1-cuts).
 
 ## References
 
