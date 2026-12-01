@@ -66,30 +66,47 @@ $n$ the number of main resources, rounded to 0.1 [1, §6.3].
   the label moves to $b'$, its main resources raised to the lower bound of
   $b'$, and takes the arc from there.
 
-```text
-A+ (on an exact solve, not cut by the label cap, that finds nothing):
-  if dominance checks per kept label, over the exact solves since the last
-      check, > 500 and arcs per vertex < 10000:
-    ξ ← 2ξ  (steps ÷ 2 in 1D, ÷ √2 in 2D); rebuild the grid; solve again
+```{pcode}
+\begin{algorithm}
+\caption{A+ ξ-doubling}
+\begin{algorithmic}
+\If{an exact solve, not cut by the label cap, finds nothing}
+  \State $\rho \gets$ dominance checks per kept label, over the exact solves since the last check
+  \If{$\rho > 500$ and arcs per vertex $< 10000$}
+    \State $\xi \gets 2\xi$ (steps $\div 2$ in 1D, $\div \sqrt{2}$ in 2D); rebuild the grid; solve again
+  \EndIf
+\EndIf
+\end{algorithmic}
+\end{algorithm}
 ```
 
 ## Labeling
 
 The bucket graph's strongly connected components are labelled in
-topological order. $\bar c_{\text{best}}(b)$, the cheapest label of bucket
-$b$, lets dominance skip a bucket whole.
+topological order. $c_{\text{best}}(b)$, the cheapest label of bucket $b$,
+lets dominance skip a bucket whole; $m = \sum_R$ `min_domination_cost()`.
 
-```text
-for each SCC C in topological order:
-  repeat until no label of C is left to extend:
-    for each bucket b of C, by its lower bound:
-      for each label L of b not yet extended:
-        for each bucket arc and jump arc (b, a, b') not eliminated:
-          L' ← extend(L, a); skip if infeasible or b(L') is fixed
-          for each bucket b'' ≤ b(L') of the same vertex
-              with c_best(b'') + min_dom ≤ c(L'):
-            if a label of b'' dominates L': drop L', next arc
-          insert L' into b(L') by cost; drop the labels of b(L') it dominates
+```{pcode}
+\begin{algorithm}
+\caption{Labeling}
+\begin{algorithmic}
+\For{each SCC $C$ in topological order}
+  \Repeat
+    \For{each bucket $b$ of $C$, by its lower bound}
+      \For{each label $L$ of $b$ not yet extended}
+        \For{each bucket arc and jump arc $(b, a, b')$ not eliminated}
+          \State $L' \gets \mathrm{ext}(L, a)$; skip if infeasible or $b(L')$ is fixed
+          \For{each bucket $b'' \le b(L')$ of the same vertex with $c_{\text{best}}(b'') + m \le c(L')$}
+            \State if a label of $b''$ dominates $L'$: drop $L'$, next arc
+          \EndFor
+          \State insert $L'$ into $b(L')$ by cost; drop the labels of $b(L')$ it dominates
+        \EndFor
+      \EndFor
+    \EndFor
+  \Until{no label of $C$ is left to extend}
+\EndFor
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
@@ -136,15 +153,15 @@ Every solve returns only paths below the threshold θ.
 
 ## Stages
 
-```text
-Heuristic1: one label per bucket, the cheapest
-Heuristic2: dominance on cost and the main resources only
-Exact:      full dominance; an empty result proves no path below θ
-Enumerate:  no dominance; every path below the bound, up to the label
-            limit: the gap of enumerate(gap), or θ for solve() at this stage
-Solver: Heuristic1 → Heuristic2 after an empty solve or the 4th,
-        Heuristic2 → Exact after an empty solve or 11 more
-```
+| Stage | Labels kept |
+|---|---|
+| Heuristic1 | one per bucket, the cheapest |
+| Heuristic2 | dominance on cost and the main resources only |
+| Exact | full dominance; an empty result proves no path below θ |
+| Enumerate | no dominance: every path below the bound, up to the label limit; the bound is the gap of `enumerate(gap)`, or θ for `solve()` at this stage |
+
+`Solver` moves from Heuristic1 to Heuristic2 after an empty solve or the 4th,
+and from Heuristic2 to Exact after an empty solve or 11 more.
 
 ## ng-paths
 

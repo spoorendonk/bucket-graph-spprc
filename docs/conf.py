@@ -114,7 +114,37 @@ extensions = [
     "breathe",
     "sphinx_llms_txt",
     "sphinxext.opengraph",
+    "sphinxcontrib.pseudocode",
 ]
+
+# The Method page's {pcode} blocks, set as cptp sets them: pseudocode.js
+# typesets them with MathJax 3's tex2chtml, which MathJax 4 (Sphinx 8's
+# default) no longer has, and the extension names each block's element by its
+# number, so numfig is on (and only those blocks are numbered: see
+# _name_pseudocode and _number_only_pseudocode). Every math script and font is
+# served from _static, none from a CDN, byte for byte cptp's:
+# - _static/mathjax/: MathJax 3.2.2, es5/tex-chtml.js, its CommonHTML fonts
+#   (es5/output/chtml/fonts/woff-v2/, where tex-chtml.js looks for them,
+#   relative to itself) and LICENSE, from
+#   https://registry.npmjs.org/mathjax/-/mathjax-3.2.2.tgz, sha1
+#   c754d7b46a679d7f3fa03543d6b8bf124ddf9f6b. Not the SVG build: pseudocode.js
+#   calls tex2chtml, which only the CommonHTML output defines. Only the
+#   built-in TeX macros work: an extension MathJax loads on demand (\color,
+#   \boldsymbol, mathtools, ...) is not vendored and shows the formula's source.
+# - _static/pseudocode/: pseudocode.js 2.4.1 (build/pseudocode.js,
+#   build/pseudocode.min.css and LICENSE from
+#   https://registry.npmjs.org/pseudocode/-/pseudocode-2.4.1.tgz, sha1
+#   603be2a345786dd56af3411bd240627dac5f3ac0), the CSS without its @import of
+#   KaTeX's CSS from cdnjs: fonts.css gives the KaTeX font names it uses to
+#   MathJax's fonts instead. fallback.js shows a block's LaTeX source when
+#   typesetting it throws.
+# The extension loads pseudocode.js from jsDelivr's @latest; _use_local_pseudocode
+# swaps in these files.
+mathjax_path = "mathjax/tex-chtml.js"
+numfig = True
+PSEUDOCODE_CDN = "https://cdn.jsdelivr.net/npm/pseudocode@"
+PSEUDOCODE_JS = ["pseudocode/pseudocode.js", "pseudocode/fallback.js"]
+PSEUDOCODE_CSS = ["pseudocode/pseudocode.min.css", "pseudocode/fonts.css"]
 
 html_theme = "furo"
 # Furo shows it in the sidebar, under the logo.
@@ -179,8 +209,10 @@ html_theme_options = {
     ],
 }
 # The logos and the link-preview card are named one by one, so that _static
-# gets nothing else of figures/.
+# gets nothing else of figures/; docs/_static holds the vendored MathJax and
+# pseudocode.js.
 html_static_path = [
+    "_static",
     "figures/logo-light.svg",
     "figures/logo-dark.svg",
     "figures/bucket-graph-card.png",
@@ -238,8 +270,51 @@ def _describe_landing_page(
     context["metatags"] += f'<meta name="description" content="{html.escape(SUMMARY)}" />\n'
 
 
+def _name_pseudocode(app: Any, doctree: Any) -> None:
+    """Give each {pcode} block an id: numfig numbers only nodes that have one."""
+    std = app.env.domains.standard_domain
+    for node in doctree.findall():
+        if std.get_enumerable_node_type(node) == "pseudocode" and not node["ids"]:
+            doctree.set_id(node)
+
+
+def _number_only_pseudocode(app: Any, env: Any) -> list[str]:
+    """Drop every number numfig gave but the pseudocode blocks' (no "Fig. 1").
+
+    Runs after Sphinx's own env-get-updated handler, which assigns them.
+    """
+    for numbers in env.toc_fignumbers.values():
+        for figtype in [k for k in numbers if k != "pseudocode"]:
+            del numbers[figtype]
+    return []
+
+
+def _use_local_pseudocode(app: Any) -> None:
+    """Load pseudocode.js from _static, not the CDN sphinxcontrib-pseudocode names.
+
+    Runs after the extension's builder-inited handler, which registers the CDN
+    files; an HTML builder then rereads the registry.
+    """
+    registry = app.registry
+    js = [f for f in registry.js_files if not (f[0] or "").startswith(PSEUDOCODE_CDN)]
+    css = [f for f in registry.css_files if not f[0].startswith(PSEUDOCODE_CDN)]
+    if len(js) == len(registry.js_files) or len(css) == len(registry.css_files):
+        raise RuntimeError(f"sphinxcontrib-pseudocode no longer loads {PSEUDOCODE_CDN}*")
+    registry.js_files, registry.css_files = js, css
+    for js_file in PSEUDOCODE_JS:
+        app.add_js_file(js_file)
+    for css_file in PSEUDOCODE_CSS:
+        app.add_css_file(css_file)
+    if hasattr(app.builder, "init_js_files"):  # an HTML builder
+        app.builder.init_js_files()
+        app.builder.init_css_files()
+
+
 def setup(app: Any) -> None:
+    app.connect("builder-inited", _use_local_pseudocode, priority=600)
     app.connect("html-page-context", _describe_landing_page, priority=400)
+    app.connect("doctree-read", _name_pseudocode)
+    app.connect("env-get-updated", _number_only_pseudocode, priority=900)
 
 
 myst_heading_anchors = 3

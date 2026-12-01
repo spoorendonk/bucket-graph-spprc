@@ -360,7 +360,7 @@ if(BGSPPRC_BUILD_TESTS)
         set(BGSPPRC_HAS_DOCS 1)
         if(BGSPPRC_DOXYGEN AND BGSPPRC_PYTHON)
             execute_process(COMMAND ${BGSPPRC_PYTHON} -c
-                "import breathe, furo, myst_parser, sphinx, sphinx_llms_txt, sphinxext.opengraph"
+                "import breathe, furo, myst_parser, sphinx, sphinx_llms_txt, sphinxcontrib.pseudocode, sphinxext.opengraph"
                 RESULT_VARIABLE BGSPPRC_HAS_DOCS OUTPUT_QUIET ERROR_QUIET)
         endif()
         if(BGSPPRC_HAS_DOCS EQUAL 0)

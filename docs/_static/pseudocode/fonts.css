@@ -1,0 +1,46 @@
+/* pseudocode.min.css sets its text in KaTeX's fonts, which its @import
+   fetched from a CDN (KaTeX 0.16.7's katex.min.css). The site typesets math
+   with MathJax instead, so this names MathJax's own Computer Modern fonts,
+   vendored in _static/mathjax, under the KaTeX families pseudocode.js uses. */
+@font-face {
+  font-family: KaTeX_Main;
+  font-style: normal;
+  font-weight: 400;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_Main-Regular.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_Main;
+  font-style: normal;
+  font-weight: 700;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_Main-Bold.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_Main;
+  font-style: italic;
+  font-weight: 400;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_Main-Italic.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_SansSerif;
+  font-style: normal;
+  font-weight: 400;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_SansSerif-Regular.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_SansSerif;
+  font-style: normal;
+  font-weight: 700;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_SansSerif-Bold.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_SansSerif;
+  font-style: italic;
+  font-weight: 400;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_SansSerif-Italic.woff) format("woff");
+}
+@font-face {
+  font-family: KaTeX_Typewriter;
+  font-style: normal;
+  font-weight: 400;
+  src: url(../mathjax/output/chtml/fonts/woff-v2/MathJax_Typewriter-Regular.woff) format("woff");
+}
