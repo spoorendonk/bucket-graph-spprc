@@ -68,7 +68,7 @@ $n$ the number of main resources, rounded to 0.1 [1, §6.3].
 
 ```{pcode}
 \begin{algorithm}
-\caption{A+ ξ-doubling}
+\caption{A+ $\xi$-doubling}
 \begin{algorithmic}
 \If{an exact solve, not cut by the label cap, finds nothing}
   \State $\rho \gets$ dominance checks per kept label, over the exact solves since the last check
@@ -83,8 +83,11 @@ $n$ the number of main resources, rounded to 0.1 [1, §6.3].
 ## Labeling
 
 The bucket graph's strongly connected components are labelled in
-topological order. $c_{\text{best}}(b)$, the cheapest label of bucket $b$,
-lets dominance skip a bucket whole; $m = \sum_R$ `min_domination_cost()`.
+topological order. $b'' \preceq b$ is a bucket of the same vertex no higher
+than $b$ in any main resource (backward: no lower);
+$c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$ in
+$b$'s SCC, lets dominance skip a bucket whole; $m = \sum_R$
+`min_domination_cost()`.
 
 ```{pcode}
 \begin{algorithm}
@@ -92,13 +95,12 @@ lets dominance skip a bucket whole; $m = \sum_R$ `min_domination_cost()`.
 \begin{algorithmic}
 \For{each SCC $C$ in topological order}
   \Repeat
-    \For{each bucket $b$ of $C$, by its lower bound}
+    \For{each bucket $b$ of $C$}
       \For{each label $L$ of $b$ not yet extended}
+        \State drop $L$, next label, if a label of a bucket $b'' \preceq b$, $b'' \ne b$, with $c_{\text{best}}(b'') + m \le c(L)$ dominates it
         \For{each bucket arc and jump arc $(b, a, b')$ not eliminated}
           \State $L' \gets \mathrm{ext}(L, a)$; skip if infeasible or $b(L')$ is fixed
-          \For{each bucket $b'' \le b(L')$ of the same vertex with $c_{\text{best}}(b'') + m \le c(L')$}
-            \State if a label of $b''$ dominates $L'$: drop $L'$, next arc
-          \EndFor
+          \State skip if a label of $b(L')$ dominates $L'$
           \State insert $L'$ into $b(L')$ by cost; drop the labels of $b(L')$ it dominates
         \EndFor
       \EndFor
@@ -157,7 +159,7 @@ Every solve returns only paths below the threshold θ.
 |---|---|
 | Heuristic1 | one per bucket, the cheapest |
 | Heuristic2 | dominance on cost and the main resources only |
-| Exact | full dominance; an empty result proves no path below θ |
+| Exact | full dominance; an empty result, unless the label cap cut the solve, proves no path below θ |
 | Enumerate | no dominance: every path below the bound, up to the label limit; the bound is the gap of `enumerate(gap)`, or θ for `solve()` at this stage |
 
 `Solver` moves from Heuristic1 to Heuristic2 after an empty solve or the 4th,

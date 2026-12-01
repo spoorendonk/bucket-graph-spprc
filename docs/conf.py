@@ -130,7 +130,8 @@ extensions = [
 #   c754d7b46a679d7f3fa03543d6b8bf124ddf9f6b. Not the SVG build: pseudocode.js
 #   calls tex2chtml, which only the CommonHTML output defines. Only the
 #   built-in TeX macros work: an extension MathJax loads on demand (\color,
-#   \boldsymbol, mathtools, ...) is not vendored and shows the formula's source.
+#   \boldsymbol, mathtools, ...) is not vendored and shows the formula's source,
+#   and neither are the menu's accessibility items (a11y/*.js), which fail.
 # - _static/pseudocode/: pseudocode.js 2.4.1 (build/pseudocode.js,
 #   build/pseudocode.min.css and LICENSE from
 #   https://registry.npmjs.org/pseudocode/-/pseudocode-2.4.1.tgz, sha1
