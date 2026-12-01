@@ -369,6 +369,7 @@ public:
         initial_bucket_arc_count_ = current_bucket_arc_count();
         label_cap_hit_ = false;
         grid_whole_ = true;
+        arcs_whole_ = true;
     }
 
     /// Update reduced costs (fast, O(1) — just stores the pointer). Call it
@@ -512,10 +513,14 @@ public:
     /// on and the graph proves nothing until a solve completes (#183):
     /// exact_complete() and bounds_cover_gap() are false, and so is
     /// enumeration_complete() after Stage::Enumerate. It can be solved again.
+    /// After a throw in build() or in elimination or its reset, it first
+    /// builds the grid again or brings back the arcs and buckets (#183, #186).
     std::vector<Path> solve() {
         try {
             if (!grid_whole_) {
                 build();
+            } else if (!arcs_whole_) {
+                reset_elimination();
             }
             return opts_.bidirectional ? solve_bidirectional() : solve_mono();
         } catch (...) {
@@ -796,27 +801,33 @@ public:
     /// completion (cost-to-go to the terminal).
     /// Then generates jump arcs to maintain reachability.
     /// Does nothing unless the last solve() covers theta (bounds_cover_gap).
+    /// When the executor or an allocation throws, arcs may be gone without
+    /// the jump arcs that stand in for them. The exception is passed on, the
+    /// last solve proves nothing any more (exact_complete() and
+    /// bounds_cover_gap() are false), and the next solve() first drops all
+    /// elimination and fixing, as reset_elimination() does (#186).
     void eliminate_arcs(double theta) {
         if (!bounds_cover_gap(theta)) {
             return;
         }
-
-        int nb = static_cast<int>(buckets_.size());
-        executor_.parallel_for(0, nb, [&](int bi) {
-            std::erase_if(buckets_[bi].bucket_arcs, [&](const BucketArc& ba) {
-                return arc_bound_exceeds(bi, ba, Direction::Forward, theta);
-            });
-        });
-        obtain_jump_arcs(Direction::Forward);
-
-        if (opts_.bidirectional) {
+        change_arcs([&] {
+            int nb = static_cast<int>(buckets_.size());
             executor_.parallel_for(0, nb, [&](int bi) {
-                std::erase_if(buckets_[bi].bw_bucket_arcs, [&](const BucketArc& ba) {
-                    return arc_bound_exceeds(bi, ba, Direction::Backward, theta);
+                std::erase_if(buckets_[bi].bucket_arcs, [&](const BucketArc& ba) {
+                    return arc_bound_exceeds(bi, ba, Direction::Forward, theta);
                 });
             });
-            obtain_jump_arcs(Direction::Backward);
-        }
+            obtain_jump_arcs(Direction::Forward);
+
+            if (opts_.bidirectional) {
+                executor_.parallel_for(0, nb, [&](int bi) {
+                    std::erase_if(buckets_[bi].bw_bucket_arcs, [&](const BucketArc& ba) {
+                        return arc_bound_exceeds(bi, ba, Direction::Backward, theta);
+                    });
+                });
+                obtain_jump_arcs(Direction::Backward);
+            }
+        });
     }
 
     /// Label-based arc elimination per Sadykov et al. 2021, Section 4.2.
@@ -824,6 +835,7 @@ public:
     /// eliminate_arcs because it checks actual θ-compatible (L, L̃) pairs.
     /// Falls back to bound-based for mono-directional (no opposite labels).
     /// Does nothing unless the last solve() covers theta (bounds_cover_gap).
+    /// A throw leaves what one in eliminate_arcs does (#186).
     void eliminate_arcs_label_based(double theta) {
         if (!bounds_cover_gap(theta, true)) {
             return;
@@ -834,19 +846,21 @@ public:
             return;
         }
 
-        // Phase 1: compute jump arcs (needed by BucketArcElimination)
-        obtain_jump_arcs(Direction::Forward);
-        obtain_jump_arcs(Direction::Backward);
+        change_arcs([&] {
+            // Phase 1: compute jump arcs (needed by BucketArcElimination)
+            obtain_jump_arcs(Direction::Forward);
+            obtain_jump_arcs(Direction::Backward);
 
-        // Phase 2: forward elimination
-        bucket_arc_elimination(theta, Direction::Forward);
+            // Phase 2: forward elimination
+            bucket_arc_elimination(theta, Direction::Forward);
 
-        // Phase 3: backward elimination
-        bucket_arc_elimination(theta, Direction::Backward);
+            // Phase 3: backward elimination
+            bucket_arc_elimination(theta, Direction::Backward);
 
-        // Phase 4: recompute jump arcs after elimination
-        obtain_jump_arcs(Direction::Forward);
-        obtain_jump_arcs(Direction::Backward);
+            // Phase 4: recompute jump arcs after elimination
+            obtain_jump_arcs(Direction::Forward);
+            obtain_jump_arcs(Direction::Backward);
+        });
     }
 
     /// Bucket fixing: mark buckets as fixed using completion bounds.
@@ -940,24 +954,50 @@ public:
     /// Number of bw labels pruned by post-pass exact completion bounds.
     int n_bw_labels_pruned() const { return bw_labels_pruned_; }
 
+    /// Bring back all eliminated arcs and fixed buckets. Elimination and
+    /// fixing do nothing until the next solve(); exact_complete() stays as it
+    /// was. When the executor or an allocation throws, the exception is
+    /// passed on, exact_complete() is false too, and the next solve() resets
+    /// again first (#186). Does nothing on a grid a build() left half done,
+    /// which the next solve() builds anew.
     void reset_elimination() {
-        fixed_.clear();
-        fixing_theta_ = INF;
-        fw_completion_.clear();
-        bw_completion_.clear();
-        completion_ready_ = false;
-        for (auto& b : buckets_) {
-            b.jump_arcs.clear();
-            b.bw_jump_arcs.clear();
+        if (!grid_whole_) {
+            return;
         }
-        clear_multi_jump_fronts();
-        build_bucket_arcs(Direction::Forward);
-        if (opts_.bidirectional) {
-            build_bucket_arcs(Direction::Backward);
-        }
+        change_arcs([&] {
+            fixed_.clear();
+            fixing_theta_ = INF;
+            fw_completion_.clear();
+            bw_completion_.clear();
+            completion_ready_ = false;
+            for (auto& b : buckets_) {
+                b.jump_arcs.clear();
+                b.bw_jump_arcs.clear();
+            }
+            clear_multi_jump_fronts();
+            build_bucket_arcs(Direction::Forward);
+            if (opts_.bidirectional) {
+                build_bucket_arcs(Direction::Backward);
+            }
+        });
     }
 
 private:
+    /// Runs `change`, which changes the bucket or jump arcs or the fixed
+    /// buckets. They are consistent only once it is through, so one that
+    /// throws takes the proof with it and has the next solve reset them (#186).
+    template <typename F>
+    void change_arcs(F change) {
+        arcs_whole_ = false;
+        try {
+            change();
+        } catch (...) {
+            invalidate_proof();
+            throw;
+        }
+        arcs_whole_ = true;
+    }
+
     /// The last solve's c_best, completions and labels no longer price paths
     /// as the next solve will: they prove nothing for elimination or fixing.
     void invalidate_proof() {
@@ -4900,6 +4940,7 @@ private:
     std::vector<std::array<double, 2>> grid_steps_;           // per-vertex steps of the built grid
     std::optional<BuiltRequest> built_request_;               // what grid_steps_ came from
     bool grid_whole_ = true;  // false while build() replaces the grid, and after it threw there
+    bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
     BucketFixBitmap fixed_;
     std::vector<double> fw_completion_;    // forward cost-to-go (b → sink)
     std::vector<double> bw_completion_;    // backward cost-to-go (b → source)

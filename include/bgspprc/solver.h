@@ -142,18 +142,23 @@ public:
     // reduced costs passed to update_arc_costs() must still be alive. A gap
     // labelling that hits max_scc_labels leaves them doing nothing, and is
     // not run again at that gap before the next solve.
+    //
+    // An elimination or reset_elimination() that throws partway leaves
+    // exact_complete() false, and the next solve() first drops all
+    // elimination and fixing (#186). A throw in the labelling at the gap
+    // leaves the last solve standing.
 
     /// Arc elimination using optimality gap (bound-based).
     void eliminate_arcs(double theta) {
         cover_gap(theta, false);
-        bg_.eliminate_arcs(theta);
+        forget_proof_on_throw([&] { bg_.eliminate_arcs(theta); });
     }
 
     /// Label-based arc elimination (Section 4.2). Tighter but requires prior
     /// solve.
     void eliminate_arcs_label_based(double theta) {
         cover_gap(theta, true);
-        bg_.eliminate_arcs_label_based(theta);
+        forget_proof_on_throw([&] { bg_.eliminate_arcs_label_based(theta); });
     }
 
     /// Bucket fixing using optimality gap. Returns number of newly fixed buckets.
@@ -191,7 +196,7 @@ public:
 
     /// Reset all elimination/fixing.
     void reset_elimination() {
-        bg_.reset_elimination();
+        forget_proof_on_throw([&] { bg_.reset_elimination(); });
         labelled_gap_ = NEG_INF;
     }
 
@@ -307,6 +312,17 @@ private:
     void invalidate_proof() {
         exact_complete_ = false;
         labelled_gap_ = NEG_INF;
+    }
+
+    /// Runs a change to bg_'s arcs; one that throws has dropped bg_'s proof (#186).
+    template <typename F>
+    void forget_proof_on_throw(F change) {
+        try {
+            change();
+        } catch (...) {
+            invalidate_proof();
+            throw;
+        }
     }
 
     /// Before a new solve, so that one that throws leaves no claim of the

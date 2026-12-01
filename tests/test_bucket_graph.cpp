@@ -4286,3 +4286,163 @@ TEST_CASE("Solver: elimination labels again after its labelling threw (#183)") {
     wide_solver->eliminate_arcs(10.5);
     CHECK(wide_solver->eliminated_bucket_arcs() == wide_control->eliminated_bucket_arcs());
 }
+
+// ── Elimination or its reset throwing (#186) ──
+
+namespace {
+
+/// FuseExecutor, with each index of a parallel_for ticking the fuse too.
+struct FuseIndexExecutor : FuseExecutor {
+    void parallel_for(int begin, int end, auto&& f) const {
+        FuseExecutor::parallel_for(begin, end, [&](int i) {
+            fuse->tick();
+            f(i);
+        });
+    }
+};
+
+/// Run `change` on `make()`'s solved graph once for each tick of `fuse` it
+/// makes, throwing at that tick. Returns how many ticks threw.
+template <typename Make, typename Change>
+int check_throwing_changes(Fuse& fuse, Make make, Change change) {
+    fuse.left = 0;
+    const auto expected = cost_and_arcs(make()->solve());
+    REQUIRE(!expected.empty());
+
+    int throws = 0;
+    for (int at = 1;; ++at) {
+        CAPTURE(at);
+        auto bg = make();
+        bg->solve();
+        fuse.left = at;
+        bool threw = false;
+        try {
+            change(*bg, fuse);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        fuse.left = 0;
+        if (!threw) {
+            return throws;  // the change makes fewer ticks than `at`
+        }
+        ++throws;
+
+        CHECK_FALSE(bg->exact_complete());
+        CHECK_FALSE(bg->bounds_cover_gap(-1.0));
+        CHECK_FALSE(bg->bounds_cover_gap(-1.0, true));
+        // At a gap every path exceeds, so a proof would eliminate.
+        const auto eliminated = bg->eliminated_bucket_arcs();
+        const auto fixed = bg->n_fixed_buckets();
+        bg->eliminate_arcs(-1.0);
+        bg->eliminate_arcs_label_based(-1.0);
+        CHECK(bg->fix_buckets(-1.0) == 0);
+        CHECK(bg->eliminated_bucket_arcs() == eliminated);
+        CHECK(bg->n_fixed_buckets() == fixed);
+
+        // Bringing the arcs back may throw in turn.
+        for (int in_solve : {1, 5}) {
+            fuse.left = in_solve;
+            CHECK_THROWS_AS(bg->solve(), std::bad_alloc);
+            CHECK_FALSE(bg->exact_complete());
+        }
+        fuse.left = 0;
+
+        bg->reset_midpoint();  // the first solve's, as the fresh graph has
+        CHECK(cost_and_arcs(bg->solve()) == expected);
+        CHECK(bg->exact_complete());
+        CHECK(bg->bounds_cover_gap(-1.0));
+        CHECK(bg->eliminated_bucket_arcs() == 0);
+        CHECK(bg->n_fixed_buckets() == 0);
+    }
+}
+
+/// Every elimination, and a reset after it, throwing at every tick.
+template <typename Make>
+void check_throwing_eliminations(Fuse& fuse, double gap, Make make) {
+    const auto bound_based = [gap](auto& bg, Fuse&) { bg.eliminate_arcs(gap); };
+    const auto label_based = [gap](auto& bg, Fuse&) { bg.eliminate_arcs_label_based(gap); };
+    // Eliminates and fixes first, which must not use up the fuse.
+    const auto reset = [gap](auto& bg, Fuse& f) {
+        const int at = f.left.exchange(0);
+        bg.eliminate_arcs_label_based(gap);
+        bg.fix_buckets(gap);
+        REQUIRE(bg.eliminated_bucket_arcs() > 0);
+        f.left = at;
+        bg.reset_elimination();
+    };
+    CHECK(check_throwing_changes(fuse, make, bound_based) > 0);
+    CHECK(check_throwing_changes(fuse, make, label_based) > 0);
+    CHECK(check_throwing_changes(fuse, make, reset) > 0);
+}
+
+}  // namespace
+
+TEST_CASE("Elimination and its reset that throw prove nothing until a solve completes (#186)") {
+    LargerGraph g;  // its four paths cost 10, 11, 13 and 13
+    Fuse fuse;
+    using BG = BucketGraph<EmptyPack, FuseIndexExecutor>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        for (double step : {2.0, 5.0}) {
+            CAPTURE(step);
+            check_throwing_eliminations(fuse, 10.5, [&] {
+                auto bg = std::make_unique<BG>(
+                    g.pv, EmptyPack{},
+                    BG::Options{.bucket_steps = {step, 1.0}, .theta = 1e9, .bidirectional = bidir},
+                    FuseIndexExecutor{{&fuse}});
+                bg->build();
+                return bg;
+            });
+        }
+    }
+
+    SymmetricGraph sg;  // its cheapest tour out of the depot and back costs 4
+    check_throwing_eliminations(fuse, 4.5, [&] {
+        auto bg = std::make_unique<BG>(
+            sg.pv, EmptyPack{},
+            BG::Options{
+                .bucket_steps = {2.0, 1.0}, .theta = 1e9, .bidirectional = true, .symmetric = true},
+            FuseIndexExecutor{{&fuse}});
+        bg->build();
+        return bg;
+    });
+}
+
+TEST_CASE("Solver: an elimination or reset that throws leaves no claim (#186)") {
+    LargerGraph g;
+    Fuse fuse;
+    using S = Solver<EmptyPack, FuseExecutor>;
+    for (int change = 0; change < 3; ++change) {
+        CAPTURE(change);
+        S solver(g.pv, EmptyPack{},
+                 {.bucket_steps = {5.0, 1.0}, .bidirectional = true, .theta = 1e9},
+                 FuseExecutor{&fuse});
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        const auto expected = cost_and_arcs(solver.solve());
+        REQUIRE(solver.exact_complete());
+
+        // The dispatches of the last steps, with arcs erased in both directions.
+        auto run = [&] {
+            if (change == 0) {
+                solver.eliminate_arcs(10.5);
+            } else if (change == 1) {
+                solver.eliminate_arcs_label_based(10.5);
+            } else {
+                solver.reset_elimination();
+            }
+        };
+        fuse.left = change < 2 ? 4 : 2;
+        CHECK_THROWS_AS(run(), std::bad_alloc);
+        CHECK_FALSE(solver.exact_complete());
+        // No labelling at the gap on the lost proof's say-so either.
+        const auto eliminated = solver.eliminated_bucket_arcs();
+        solver.eliminate_arcs(-1.0);
+        CHECK(solver.fix_buckets(-1.0) == 0);
+        CHECK(solver.eliminated_bucket_arcs() == eliminated);
+
+        solver.reset_midpoint();
+        CHECK(cost_and_arcs(solver.solve()) == expected);
+        CHECK(solver.exact_complete());
+    }
+}

@@ -1,7 +1,7 @@
-// StdThreadExecutor when threads or memory run out (#181), and a solve when
-// memory does (#183). Its own executable, since it replaces pthread_create and operator new:
-// nothing here uses up the machine's threads or memory. A failure of these tests is often a hang,
-// so they run under a ctest timeout.
+// StdThreadExecutor when threads or memory run out (#181), and a solve (#183),
+// the label pool and elimination (#186) when memory does. Its own executable, since it replaces
+// pthread_create, operator new and aligned_alloc: nothing here uses up the machine's threads or
+// memory. A failure of these tests is often a hang, so they run under a ctest timeout.
 
 #include <atomic>
 #include <bgspprc/bucket_graph.h>
@@ -30,6 +30,10 @@ constexpr int kNoLimit = std::numeric_limits<int>::max();
 // What the next calls on this thread may still do before they fail.
 thread_local int thread_starts_left = kNoLimit;
 thread_local int allocations_left = kNoLimit;
+thread_local int blocks_left = kNoLimit;  // of aligned_alloc
+
+// Blocks this thread has got from aligned_alloc.
+thread_local int blocks_allocated = 0;
 
 // Threads this thread has started.
 thread_local int threads_started = 0;
@@ -65,6 +69,7 @@ using PthreadCreate = int (*)(pthread_t*, const pthread_attr_t*, StartRoutine, v
 // must agree.
 constexpr bool kCreateNoexcept =
     noexcept(::pthread_create(nullptr, nullptr, static_cast<StartRoutine>(nullptr), nullptr));
+constexpr bool kAlignedNoexcept = noexcept(::aligned_alloc(64, 64));
 
 }  // namespace
 
@@ -82,6 +87,15 @@ extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attr, Sta
         ++threads_started;
     }
     return rc;
+}
+
+extern "C" void* aligned_alloc(std::size_t alignment, std::size_t size) noexcept(kAlignedNoexcept) {
+    void* p = nullptr;
+    if (!take(blocks_left) || posix_memalign(&p, alignment, size) != 0) {
+        return nullptr;
+    }
+    ++blocks_allocated;
+    return p;
 }
 
 // Not inlined: GCC would otherwise see free() on memory from operator new and
@@ -112,6 +126,50 @@ int run_batch(detail::ThreadPool& pool, int n) {
     pool.submit(batch, tasks.data(), n);
     pool.wait(batch);
     return ran.load();
+}
+
+/// 1 and 2 share an SCC, whose negative cycle has the completion bounds use
+/// all their scratch.
+struct CycleGraph {
+    int from[6] = {0, 0, 1, 2, 1, 2};
+    int to[6] = {1, 2, 2, 1, 3, 3};
+    double cost[6] = {1.0, 2.0, -5.0, 3.0, 1.0, 1.0};
+    double time_d[6] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    double lb[4] = {0.0, 0.0, 0.0, 0.0};
+    double ub[4] = {10.0, 10.0, 10.0, 10.0};
+    const double* arc_res[1] = {time_d};
+    const double* v_lb[1] = {lb};
+    const double* v_ub[1] = {ub};
+    ProblemView pv;
+
+    CycleGraph() {
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 3;
+        pv.n_arcs = 6;
+        pv.arc_from = from;
+        pv.arc_to = to;
+        pv.arc_base_cost = cost;
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+    }
+    CycleGraph(const CycleGraph&) = delete;  // the view points into it
+    CycleGraph& operator=(const CycleGraph&) = delete;
+};
+
+/// Runs f, and returns whether it threw std::bad_alloc with only `n` left.
+/// Not CHECK_THROWS_AS: doctest may allocate.
+bool runs_out(int& left, int n, const auto& f) {
+    const Limit limit(left, n);
+    try {
+        f();
+    } catch (const std::bad_alloc&) {
+        return true;
+    }
+    return false;
 }
 
 // Pools are leaked, as global_thread_pool's is: the workers of one that has any
@@ -219,37 +277,13 @@ TEST_CASE("ThreadPool submit takes back only its own tasks when the queue cannot
 }
 
 TEST_CASE("A solve that runs out of memory can be solved again (#183)") {
-    // 1 and 2 share an SCC, whose negative cycle has the completion bounds
-    // use all their scratch.
-    int from[] = {0, 0, 1, 2, 1, 2};
-    int to[] = {1, 2, 2, 1, 3, 3};
-    double cost[] = {1.0, 2.0, -5.0, 3.0, 1.0, 1.0};
-    double time_d[] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
-    double lb[] = {0.0, 0.0, 0.0, 0.0};
-    double ub[] = {10.0, 10.0, 10.0, 10.0};
-    const double* arc_res[] = {time_d};
-    const double* v_lb[] = {lb};
-    const double* v_ub[] = {ub};
-    ProblemView pv;
-    pv.n_vertices = 4;
-    pv.source = 0;
-    pv.sink = 3;
-    pv.n_arcs = 6;
-    pv.arc_from = from;
-    pv.arc_to = to;
-    pv.arc_base_cost = cost;
-    pv.n_resources = 1;
-    pv.arc_resource = arc_res;
-    pv.vertex_lb = v_lb;
-    pv.vertex_ub = v_ub;
-    pv.n_main_resources = 1;
-
+    const CycleGraph g;
     using BG = BucketGraph<ResourcePack<>>;
     for (bool bidir : {false, true}) {
         CAPTURE(bidir);
         auto make = [&] {
             auto bg = std::make_unique<BG>(
-                pv, ResourcePack<>{},
+                g.pv, ResourcePack<>{},
                 BG::Options{.bucket_steps = {20.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
             bg->build();
             return bg;
@@ -350,4 +384,140 @@ TEST_CASE("A solve whose refinement runs out of memory leaves no claim (#183)") 
         CHECK(paths[0].reduced_cost == -2.0);
     }
     CHECK(threw_refining > 0);
+}
+
+TEST_CASE("BucketLabelPool throws and leaks nothing when memory runs out (#186)") {
+    BucketLabelPool<ResourcePack<>> pool;
+    pool.resize(1);
+    const auto allocate = [&] { pool.allocate(0); };
+
+    CHECK(runs_out(blocks_left, 0, allocate));
+    CHECK(pool.count() == 0);
+
+    // No room to keep a block: none may have been got, as it would be lost.
+    BucketLabelPool<ResourcePack<>> other;
+    other.resize(1);
+    const int before = blocks_allocated;
+    CHECK(runs_out(allocations_left, 0, [&] { other.allocate(0); }));
+    CHECK(blocks_allocated == before);
+    CHECK(other.count() == 0);
+
+    // Both go on, past their first block.
+    for (int i = 0; i < 100; ++i) {
+        pool.allocate(0);
+        other.allocate(0);
+    }
+    CHECK(pool.count() == 100);
+    CHECK(other.count() == 100);
+    CHECK(blocks_allocated > before + 2);
+}
+
+TEST_CASE("A solve out of label memory throws and can be solved again (#186)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        BG bg(g.pv, ResourcePack<>{},
+              {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+        bg.build();
+        const double best = bg.solve().at(0).reduced_cost;
+        int n = 0;
+        while (runs_out(blocks_left, n, [&] { bg.solve(); })) {
+            CAPTURE(n);
+            CHECK_FALSE(bg.exact_complete());
+            CHECK_FALSE(bg.bounds_cover_gap(-1e9));
+            const auto paths = bg.solve();
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == best);
+            CHECK(bg.exact_complete());
+            ++n;
+        }
+        CHECK(n > 0);
+    }
+}
+
+TEST_CASE("Elimination that runs out of memory proves nothing (#186)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        for (bool label_based : {false, true}) {
+            CAPTURE(bidir);
+            CAPTURE(label_based);
+            auto make = [&] {
+                auto bg = std::make_unique<BG>(
+                    g.pv, ResourcePack<>{},
+                    BG::Options{.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+                bg->build();
+                bg->solve();
+                return bg;
+            };
+            const auto expected = make()->solve();
+            const double gap = expected.at(0).reduced_cost + 0.5;
+            auto eliminate = [&](BG& bg) {
+                label_based ? bg.eliminate_arcs_label_based(gap) : bg.eliminate_arcs(gap);
+            };
+            for (int n = 0;; ++n) {
+                CAPTURE(n);
+                auto bg = make();
+                if (!runs_out(allocations_left, n, [&] { eliminate(*bg); })) {
+                    CHECK(n > 0);
+                    CHECK(bg->exact_complete());
+                    CHECK(bg->eliminated_bucket_arcs() > 0);
+                    break;
+                }
+                CHECK_FALSE(bg->exact_complete());
+                CHECK_FALSE(bg->bounds_cover_gap(-1e9));
+                const auto paths = bg->solve();
+                CHECK(bg->exact_complete());
+                CHECK(bg->eliminated_bucket_arcs() == 0);
+                REQUIRE(paths.size() == expected.size());
+                for (std::size_t i = 0; i < paths.size(); ++i) {
+                    CHECK(paths[i].reduced_cost == expected[i].reduced_cost);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("A reset of a grid left half built leaves it to the next solve (#186)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        auto make = [&] {
+            auto bg = std::make_unique<BG>(
+                g.pv, ResourcePack<>{},
+                BG::Options{.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = bidir});
+            bg->build();
+            return bg;
+        };
+        auto fresh = make();
+        const double best = fresh->solve().at(0).reduced_cost;
+        for (int n = 0;; ++n) {
+            CAPTURE(n);
+            auto bg = make();
+            bg->solve();
+            if (!runs_out(allocations_left, n, [&] { bg->build(); })) {
+                CHECK(n > 0);
+                break;
+            }
+            // The reset indexes the whole grid, so it leaves this one alone.
+            const auto n_arcs = [&bg] {
+                std::size_t n_fw_bw = 0;
+                for (const auto& b : bg->buckets()) {
+                    n_fw_bw += b.bucket_arcs.size() + b.bw_bucket_arcs.size();
+                }
+                return n_fw_bw;
+            };
+            const std::size_t before = n_arcs();
+            bg->reset_elimination();
+            CHECK(n_arcs() == before);
+            CHECK_FALSE(bg->bounds_cover_gap(-1e9));
+            CHECK_FALSE(bg->exact_complete());
+            const auto paths = bg->solve();
+            CHECK(bg->exact_complete());
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == best);
+        }
+    }
 }

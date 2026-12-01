@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <vector>
 
 namespace bgspprc {
@@ -94,7 +95,8 @@ public:
         arenas_.assign(static_cast<std::size_t>(n_buckets), BucketArena{});
     }
 
-    /// Allocate a label from bucket bi's arena.
+    /// Allocate a label from bucket bi's arena. Throws std::bad_alloc, with
+    /// the pool as it was, when a block cannot be allocated.
     Label<Pack>* allocate(int bi) {
         assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));
         auto& arena = arenas_[static_cast<std::size_t>(bi)];
@@ -139,9 +141,14 @@ private:
         std::size_t bytes = ls * kBlockLabels;
         std::size_t alignment = std::max(alignof(Label<Pack>), kCacheLine);
         bytes = (bytes + alignment - 1) & ~(alignment - 1);
+        // Its place first: growing blocks_ may throw, and would leak the block (#186).
+        blocks_.push_back(nullptr);
         auto* block = static_cast<char*>(std::aligned_alloc(alignment, bytes));
-        assert(block);
-        blocks_.push_back(block);
+        if (block == nullptr) {
+            blocks_.pop_back();
+            throw std::bad_alloc();
+        }
+        blocks_.back() = block;
         arena.free_pos = block;
         arena.block_end = block + bytes;
     }

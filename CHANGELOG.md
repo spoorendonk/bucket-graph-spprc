@@ -27,6 +27,7 @@
 ### Fixed
 
 - **`StdThreadExecutor` no longer hangs when a worker thread cannot start** (#181): its pool goes on with the workers that did start, possibly none, where everything runs on the calling thread and `n_threads()` is 1. Before, the failure destroyed the pool under the workers already waiting on it. A dispatch whose task queue cannot grow (`std::bad_alloc`) now takes back the tasks it had queued.
+- **Elimination or label memory running out no longer gives wrong solves or a crash** (#186): when `eliminate_arcs()`, `eliminate_arcs_label_based()` or `reset_elimination()` throws, `exact_complete()` and `bounds_cover_gap()` are false, and the next solve first drops all elimination and fixing. Before, arcs could stay eliminated without their jump arcs, and the next solve miss paths while claiming to be exact. A label block that cannot be allocated throws `std::bad_alloc`; before, a build with `NDEBUG` used the null block.
 - **The CLI reports a read error when built with libc++ too** (#182; macOS): it reads its files with stdio. Before, an error part-way looked like the end of the file there, and an instance missing its last lines could be solved.
 
 ### Documentation
