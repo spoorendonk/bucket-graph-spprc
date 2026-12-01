@@ -609,7 +609,13 @@ def check_files(files: list[Path], tables: dict[str, Callable[[], str]]) -> int:
             if name not in tables:
                 print(f"{path}: no table `{name}` (one of {', '.join(tables)})", file=sys.stderr)
                 return 1
-            shown = [ln for ln in lines[i:end] if ln.strip()]
+            # Blank lines only around the table: one inside it would split
+            # it where Markdown renders it.
+            shown = lines[i:end]
+            while shown and not shown[0].strip():
+                shown = shown[1:]
+            while shown and not shown[-1].strip():
+                shown = shown[:-1]
             want = tables[name]().splitlines()
             if shown != want:
                 stale += 1

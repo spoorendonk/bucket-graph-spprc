@@ -77,15 +77,18 @@ run_test "no path → the same usage on stderr, exit 1" check_usage_on_stderr
 run_test "docs/options.md shows --help verbatim" check_help_doc
 
 # The README's example solve, `$ ./build/bgspprc-solve ARGS` in a console
-# fence, prints the two lines under it, but for the time, from the repo root.
+# fence, prints the result line under it, but for the time, from the repo
+# root. Not the path line: among equal-cost optima, which one is returned may
+# differ between standard libraries and thread timings.
 check_readme_solve() {
   local root args want got
   root="$(dirname "${BASH_SOURCE[0]}")/.."
   args=$(awk 'sub(/^\$ \.\/build\/bgspprc-solve /, "") { print; exit }' "$root/README.md")
-  want=$(awk 'f && n++ < 2 { print } /^\$ \.\/build\/bgspprc-solve / { f = 1 }' "$root/README.md")
+  want=$(awk 'f { print; exit } /^\$ \.\/build\/bgspprc-solve / { f = 1 }' "$root/README.md")
   [ -n "$args" ] && [ -n "$want" ] || return 1
   # shellcheck disable=SC2086  # the README's arguments, split as a shell would
   got=$(cd "$root" && "$SOLVER" $args 2>/dev/null) || return 1
+  got=${got%%$'\n'*}
   diff <(sed -E 's/ +[0-9.]+ms$//' <<<"$want") <(sed -E 's/ +[0-9.]+ms$//' <<<"$got")
 }
 run_test "README's example solve prints what the README shows" check_readme_solve

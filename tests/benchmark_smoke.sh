@@ -2,7 +2,10 @@
 # A seconds-long slice of the benchmark behind the README's results: two
 # spprclib instances (committed under fixtures/spprclib, as the fetched sets
 # are not in a fresh checkout) through run_benchmarks.sh at ng 8 into a
-# temporary CSV, then check_optimal.sh against the committed ng 8 optima.
+# temporary CSV, each cost then checked against the committed ng 8 optimum
+# (check_optimal.sh's rule, cost <= optimal + 0.001; that script needs
+# bash 4, which macOS lacks). RUN_PREFIX is cleared: under a push that holds
+# the machine lock, a prefix taking it again would wait for the push.
 # Usage: benchmark_smoke.sh <bgspprc-solve>
 set -euo pipefail
 
@@ -11,19 +14,22 @@ bench="$here/../benchmarks"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-SOLVE="$1" BGSPPRC_CSV="$tmp/bgspprc.csv" \
-  "$bench/run_benchmarks.sh" --ng 8 --timeout 60 "$here/fixtures/spprclib"
+RUN_PREFIX='' SOLVE="$1" BGSPPRC_CSV="$tmp/bgspprc.csv" \
+  "$bench/run_benchmarks.sh" --ng 8 --timeout 30 "$here/fixtures/spprclib"
 
-rows="$(tail -n +2 "$tmp/bgspprc.csv" | grep -c ',spprclib,8,para_bidir_vec,.*,OK$' || true)"
-if [[ "$rows" -ne 2 ]]; then
-  echo "FAIL: expected 2 OK rows in the CSV, found $rows" >&2
+# Every instance in the fixtures solved (OK) and at its optimum.
+if ! awk -F, -v eps=0.001 '
+  FNR == 1 { next }
+  NR == FNR { opt[$1] = $2; next }
+  {
+    n++
+    if ($9 != "OK" || !($1 in opt) || $5 > opt[$1] + eps) {
+      print "FAIL: " $1 " status=" $9 " cost=" $5 " optimal=" opt[$1]; bad = 1
+    }
+  }
+  END { if (n != 2) { print "FAIL: expected 2 rows, found " n; bad = 1 } exit bad }
+' "$bench/instances/spprclib/optimal-ng8.csv" "$tmp/bgspprc.csv" >&2; then
   cat "$tmp/bgspprc.csv" >&2
-  exit 1
-fi
-
-summary="$("$bench/check_optimal.sh" --csv "$tmp/bgspprc.csv" | tee /dev/stderr | tail -n 1)"
-if [[ "$summary" != "Summary: PASS=2  FAIL=0  SKIP=0  TOTAL=2" ]]; then
-  echo "FAIL: check_optimal.sh: $summary" >&2
   exit 1
 fi
 echo "PASS: benchmark smoke"

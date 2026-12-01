@@ -32,7 +32,7 @@ python3 benchmarks/compute_means.py summary           # the README's results tab
 
 Results live in `benchmarks/bgspprc.csv`, `pathwyse.csv` and
 `pull_algo_runtimes.csv`; the README and `docs/results.md` show them, and
-`benchmarks/README.md` has the full runs (hours: benchmark-labelled, scheduled).
+`benchmarks/README.md` has the full runs, which take hours.
 
 # Project: bucket-graph-spprc
 
@@ -117,7 +117,7 @@ Options `BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` default ON at top-level, O
 - **`Bucket`** (`bucket.h`) — Grid cell: vertex, SCC, resource interval [lb,ub), c_best, bucket arcs, and jump arcs.
 - **`ProblemView`** (`problem_view.h`) — Non-owning view of problem data (vertices, arcs, costs, resource bounds). Caller retains ownership.
 - **`AdjacencyView`** / **`CsrAdjacency`** (`problem_view.h`) — Non-owning CSR topology and its owning builder, from the shared pricer contract (flowty/flowty#58). `Adjacency` (`vector<vector<int>>`) is bgspprc's own and stays as is, but the engine no longer uses it. `BucketGraph` and `Solver` take an optional borrowed `AdjacencyView` after the `ProblemView` (#133): with one they build no CSR and the caller keeps it alive; without one `BucketGraph` builds and owns a `CsrAdjacency`. Both paths read through `detail::EngineAdjacency::view()`, and a borrowed CSR may list a vertex's arcs in any order.
-- **Executors** — `executor.h` is the shared contract text (flowty/flowty#58), kept byte-identical to the reference modulo namespace: the `Executor` concept, `SequentialExecutor`, and `ThreadPoolExecutor`, an 8-byte handle over a caller-owned `ThreadPool`. Don't edit it alone; change the reference and every copy. `StdThreadExecutor` (`executor_thread.h`) uses a process-wide pool, of as many workers as could start, possibly none (#181). A nested dispatch (parallel bidir's `compact_labels` inside `parallel_invoke`) fans out on `StdThreadExecutor` but runs inline on `ThreadPoolExecutor`, so there compaction uses at most 2 threads (#136; README "Executors"). `parallel_sort` lives in `parallel_sort.h`.
+- **Executors** — `executor.h` is the shared contract text (flowty/flowty#58), kept byte-identical to the reference modulo namespace: the `Executor` concept, `SequentialExecutor`, and `ThreadPoolExecutor`, an 8-byte handle over a caller-owned `ThreadPool`. Don't edit it alone; change the reference and every copy. `StdThreadExecutor` (`executor_thread.h`) uses a process-wide pool, of as many workers as could start, possibly none (#181). A nested dispatch (parallel bidir's `compact_labels` inside `parallel_invoke`) fans out on `StdThreadExecutor` but runs inline on `ThreadPoolExecutor`, so there compaction uses at most 2 threads (#136; docs/cpp.md "Executors"). `parallel_sort` lives in `parallel_sort.h`.
 
 ### Resource System
 
@@ -400,7 +400,7 @@ it. Don't suppress a type error or a clang-tidy finding; fix the cause.
 
 ## Reference Papers
 
-See [References](README.md#references) for full citations. Key papers:
+See [References](docs/internals.md#references) for full citations. Key papers:
 - BucketGraph 2021 (Sadykov/Uchoa/Pessoa) — core algorithm
 - Meta-Solver 2026 (Sadykov et al.) — resource interface, ng-path destination marking, across-arc concatenation
 - VRPSolver 2020 (Pessoa et al.) — broader context

@@ -102,7 +102,7 @@ cmake -B build && cmake --build build -j
 ```
 
 Solve a test instance with ng-sets of size 8; the result line gives the best path's reduced
-cost, the line under it its vertices:
+cost, the line under it the vertices of one optimal path:
 
 ```console
 $ ./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc
