@@ -160,7 +160,8 @@ html_baseurl = "https://spoorendonk.dk/bucket-graph-spprc/"
 # The site's identity: an accent colour, and a logo and favicon cut from the
 # landing page's figure. figures/make_bucket_graph.py draws the figure and the
 # logos in these colours, and the favicon in FAVICON_ACCENT, a violet between
-# them; change them there too.
+# them; figures/make_card.py paints the link cards' panel in ACCENT_LIGHT.
+# Change them there too.
 ACCENT_LIGHT = "#6d28d9"
 ACCENT_DARK = "#a78bfa"
 GITHUB_MARK = (
@@ -237,14 +238,17 @@ SUMMARY = (
 )
 
 # Open Graph tags, so that a link to the site shows a card on LinkedIn and
-# elsewhere. The image is a PNG, as they render no SVG;
-# figures/make_bucket_graph.py draws it, and its size is read from its header.
+# elsewhere. The image is a PNG, as they render no SVG; figures/make_card.py
+# draws it, and its size is read from its header.
 CARD = ROOT / "docs" / "figures" / "bucket-graph-card.png"
 CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "bucket-graph-spprc"
 ogp_image = "_static/bucket-graph-card.png"
-ogp_image_alt = "The bucket graph of a small SPPRC, its optimal path highlighted."
+ogp_image_alt = (
+    "bucket-graph-spprc: bucket graph labeling for the shortest path problem with "
+    "resource constraints, beside the bucket graph of a small instance."
+)
 ogp_custom_meta_tags = (
     f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
     f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',

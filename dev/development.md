@@ -104,9 +104,9 @@ tag deploy, or `v0.2.0+ (<commit>)`, the last tag and the short commit, for a
 build from main.
 
 The accent colour is set in `docs/conf.py`. The landing page's figure, the
-link-preview card, the sidebar logos and the favicon in `docs/figures/` are
-drawn from the library's own bucket graph: `bucket_graph.cpp` solves a small
-SPPRC and dumps its buckets, bucket arcs and optimal path, and
+sidebar logos and the favicon in `docs/figures/` are drawn from the library's
+own bucket graph: `bucket_graph.cpp` solves a small SPPRC and dumps its
+buckets, bucket arcs and optimal path, and
 `make_bucket_graph.py` checks the dump against the problem data and draws it:
 
 ```bash
@@ -114,10 +114,16 @@ cmake --build build --target docs_bucket_graph
 python3 docs/figures/make_bucket_graph.py build/docs_bucket_graph
 ```
 
-The script needs Python 3.10 or later, and draws the card, a PNG, with cairosvg
-through `uvx`.
+The script needs Python 3.10 or later. Then `python3 docs/figures/make_card.py`
+draws the link cards from the committed light figure: `bucket-graph-card.png`
+(the 1200×627 Open Graph image that gives a link to the site its preview on
+LinkedIn and elsewhere, which render no SVG) and `github-card.png` (1280×640,
+the repository's social preview, uploaded by hand under Settings → General →
+Social preview). It needs the Inter font, fontconfig's `fc-match`, the cairo
+library (`brew install cairo` on macOS) and `uvx`, which fetches cairosvg.
 The ctest test `docs_figure` (label `docs`) fails when the committed SVGs are
-not what the script draws, so run it after a change that moves the bucket graph.
+not what the script draws, so run it after a change that moves the bucket graph;
+it does not check the cards, so run make_card.py after it too.
 
 ## Rank-1 cut layout
 

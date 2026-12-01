@@ -10,10 +10,8 @@ buckets, bucket arcs and optimal path. This script checks them (see `check`)
 and writes, next to itself, `bucket-graph-light.svg` and `bucket-graph-dark.svg`
 (the landing page's figure, one per Furo colour mode), `logo-light.svg`,
 `logo-dark.svg` and `favicon.svg` (the optimal path's buckets and arcs, cut
-from it), and `bucket-graph-card.png` (the light figure on a white card, the
-image a link to the site shows on LinkedIn and elsewhere, which do not render
-SVG). The PNG needs cairosvg, which `uvx` fetches. The docs build uses the
-committed files and never runs this script; the ctest test `docs_figure` runs
+from it). make_card.py then draws the link cards from the light figure. The
+docs build uses the committed files and never runs this script; the ctest test `docs_figure` runs
 it with `--check`, which writes nothing and fails when a committed SVG is not
 the one it would draw.
 """
@@ -29,8 +27,6 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-CAIROSVG = ["uvx", "--from", "cairosvg==2.9.1", "cairosvg"]
-CARD_SIZE = (1200, 627)  # LinkedIn's 1.91:1
 
 
 @dataclass(frozen=True)
@@ -288,21 +284,6 @@ def draw_figure(g: Graph, pal: Palette) -> str:
     return svg((width, height), (0, 0, width, height), "The bucket graph of a small SPPRC", body)
 
 
-def draw_card(g: Graph, pal: Palette) -> str:
-    """The figure centred on a CARD_SIZE white card, for link previews."""
-    body, width, height = figure_body(g, pal)
-    card_w, card_h = CARD_SIZE
-    scale = min((card_w - 80) / width, (card_h - 60) / height)
-    x, y = (card_w - width * scale) / 2, (card_h - height * scale) / 2
-    body = [
-        f'<rect width="{card_w}" height="{card_h}" fill="#ffffff"/>',
-        f'<g transform="translate({x:.1f} {y:.1f}) scale({scale:.4f})">',
-        *body,
-        "</g>",
-    ]
-    return svg(CARD_SIZE, (0, 0, card_w, card_h), "bucket-graph-spprc", body)
-
-
 def draw_logo(g: Graph, accent: str, bucket: str, size: float, icon: bool) -> str:
     """A stretch of the figure around the path: its buckets and bucket arcs.
 
@@ -356,14 +337,6 @@ def main() -> None:
         if stale:
             sys.exit(f"not what make_bucket_graph.py draws: {', '.join(stale)}; run it again")
         return
-    # The card first: if cairosvg fails, no new SVG is left beside an old card,
-    # which --check does not see.
-    subprocess.run(
-        [*CAIROSVG, "-", "-o", str(HERE / "bucket-graph-card.png")],
-        input=draw_card(g, LIGHT),
-        text=True,
-        check=True,
-    )
     for name, s in svgs.items():
         (HERE / name).write_text(s, encoding="utf-8")
     n_arcs = sum(len(b.arcs) for b in g.buckets)
@@ -371,6 +344,7 @@ def main() -> None:
         f"{len(g.buckets)} buckets, {n_arcs} bucket arcs; "
         f"path {[g.source, *(g.arcs[a].head for a in g.path)]}, cost {g.cost:g}"
     )
+    print("Now run docs/figures/make_card.py: the link cards are drawn from this figure.")
 
 
 if __name__ == "__main__":

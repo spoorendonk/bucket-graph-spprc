@@ -188,8 +188,8 @@ Naming, as enforced by `.clang-tidy`:
 
 ## Python
 
-The Python here is benchmark tooling under `benchmarks/`, `docs/conf.py` and
-`docs/figures/make_bucket_graph.py`, not a packaged project; there is no venv by default. `pyproject.toml` holds
+The Python here is benchmark tooling under `benchmarks/`, `docs/conf.py`,
+`docs/figures/make_bucket_graph.py` and `docs/figures/make_card.py`, not a packaged project; there is no venv by default. `pyproject.toml` holds
 only the `docs` group (Sphinx), which `uv pip install --group docs` adds to
 `.venv`; never `uv sync`, which drops `requirements-dev.txt`'s tools.
 
