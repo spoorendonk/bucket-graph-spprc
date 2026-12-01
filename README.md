@@ -484,7 +484,8 @@ incomplete, or records that are not as many as the file says. A file's failure i
 with its path, and the other files are still solved. A failed write to stdout (a full disk, say) is
 reported on stderr and is status 1 too, whatever was solved: results are missing. Otherwise the
 status is 0, also when a directory holds no instance files. An unknown `--stage` only warns and uses
-`exact`; a malformed `--steps` only warns and uses the defaults.
+`exact`; a malformed `--steps` only warns and uses the defaults. Built with libc++ (macOS), the CLI
+cannot tell a read error from the end of the file, so one may go undetected.
 
 ### Instance formats
 

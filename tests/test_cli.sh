@@ -389,7 +389,7 @@ if [ -w /dev/full ]; then
   check_full_stdout() {
     local rc=0
     "$SOLVER" "$@" >/dev/full 2>"$TMP/err" || rc=$?
-    [ "$rc" -eq 1 ] && [ "$(grep -c "^error: " "$TMP/err")" -eq 1 ]
+    [ "$rc" -eq 1 ] && grep -q "^error: stdout: " "$TMP/err"
   }
   check_full_stdout_conversion() {
     rm -rf "$TMP/conv"

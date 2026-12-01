@@ -1002,14 +1002,13 @@ static int run_main(int argc, char** argv) {
     return failed > 0 ? 1 : 0;
 }
 
-// Whatever escapes (an allocation failure, a reader's or the solver's
-// std::invalid_argument) is reported and exits 1, rather than terminating. So
-// are results stdout did not take: exit would flush them unchecked (#180).
-int main(int argc, char** argv) {
+/// f's status. Whatever escapes it (an allocation failure, a reader's or the
+/// solver's std::invalid_argument) is reported and is status 1, rather than
+/// terminating.
+template <typename F>
+static int guarded(F f) {
     try {
-        const int status = run_main(argc, argv);
-        flush_stdout();
-        return status;
+        return f();
     } catch (const std::exception& e) {
         // Not std::println: it may throw, and nothing may escape main.
         std::fputs("error: ", stderr);
@@ -1019,4 +1018,15 @@ int main(int argc, char** argv) {
         std::fputs("error: unknown exception\n", stderr);
     }
     return 1;
+}
+
+// Results stdout did not take are a failure, however the run ended: exit would
+// flush them unchecked (#180).
+int main(int argc, char** argv) {
+    const int status = guarded([&] { return run_main(argc, argv); });
+    const int flushed = guarded([] {
+        flush_stdout();
+        return 0;
+    });
+    return status != 0 ? status : flushed;
 }
