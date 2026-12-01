@@ -74,14 +74,17 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 | roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
 <!-- compute_means: end -->
 
-Setup: 45 spprclib and 31 Roberti instances, 120 s each; shifted geometric mean (sgm), shift 1 s,
-timeouts at 120 s; ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1); bgspprc's default parallel
-bidirectional build against PathWyse `d53c01b`, patched to the same pure ng-relaxation; v0.2.0's CSVs.
+Setup: 45 spprclib and 31 Roberti instances, 120 s each, on a 16-core desktop (AMD Ryzen 9 3950X,
+32 threads); bgspprc v0.2.0's default parallel bidirectional build on a 32-thread pool, PathWyse 1.0
+(commit `d53c01b`) on one, patched to the same pure ng-relaxation. sgm: shifted geometric mean,
+shift 1 s, timeouts at 120 s; ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1), above 1: bgspprc ahead.
 
 bgspprc is 1.3×–2.35× faster than PathWyse in every cell and solves at least as many instances;
 it is 1.9×–2.4× slower than parallel pull labelling (Petersen & Spoorendonk, 2025) on the
 Solomon RCSPP set. [Results](docs/results.md): that comparison, the mode ablation and the
 commands for every table.
+
+Known issue: v0.2.0 prices at the base costs after a bucket-arc rebuild ([known issues](docs/results.md#known-issues)).
 
 ## Usage
 

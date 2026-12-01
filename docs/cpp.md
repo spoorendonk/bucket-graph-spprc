@@ -31,11 +31,7 @@ target_link_libraries(app PRIVATE bgspprc)
 
 - **Clone or submodule** in your source tree: `add_subdirectory(bucket-graph-spprc)`
   replaces the `FetchContent` lines.
-- **v0.2.0** lacks parts of what this site documents (among them the rank-1
-  cut API) and needs workarounds after cost changes and rebuilds: after a
-  bucket-arc rebuild it prices at the base costs
-  ([CHANGELOG's known issues of 0.2.0](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020)).
-  For what no release has yet, pin `GIT_TAG` to a commit of `main`.
+- **A release's known issues**: [Results](results.md#known-issues).
 - **No optimization flags**: the library passes your target no `-O` or
   `-march`. The repository's CLI and tests build with `-O2`, and
   `-march=native` where the compiler has it; add the same for comparable speed.
@@ -132,7 +128,8 @@ exact solve:
 ## Executors
 
 `Solver` and `BucketGraph` take an executor as their second template argument
-(default `SequentialExecutor`). Results are identical; only speed differs. The
+(default `SequentialExecutor`). An exact solve finds the same optimal cost with
+each, but among equal-cost optima the path returned may differ. The
 parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
 each side's label compaction calls `parallel_for` on the same executor.
 

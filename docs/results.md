@@ -1,21 +1,31 @@
 # Results
 
-Setup: 45 spprclib (`.sppcc`) and 31 Roberti (`.vrp`) instances from
-[cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
-instances from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset),
-each at ng = 8, 16 and 24; 120 s per instance; bgspprc's v0.2.0 CSVs, default
-build (`para_bidir_vec`). sgm is the shifted geometric mean of the times,
-shift 1 s, a timeout counted as 120 s; ratio = (other sgm + 1) / (bgspprc sgm
-+ 1), above 1 bgspprc ahead. A failed or label-capped run is left out.
+- **Instances**: 45 spprclib (`.sppcc`) and 31 Roberti (`.vrp`) from
+  [cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
+  from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset), each at
+  ng = 8, 16 and 24; 120 s per instance.
+- **Machine**: a 16-core desktop (AMD Ryzen 9 3950X, 32 threads, 128 GB).
+  bgspprc runs on a 32-thread pool in every mode, PathWyse on one thread.
+- **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
+  table names the mode.
+- **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
+  timeout counted as 120 s; ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1),
+  above 1: bgspprc ahead. A failed or label-capped run is left out.
 
 ## Known issues
 
+- v0.2.0 prices at the base costs once its bucket arcs are rebuilt: call
+  `update_arc_costs()` again after `build()`, `adapt_bucket_steps()`,
+  `reset_elimination()` and a `solve()` that changes `xi()`.
+- v0.2.0 lacks the rank-1 cut API this site documents; for it, pin `GIT_TAG`
+  to a commit of `main`. The rest:
+  [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
 - The rcspp ng = 8 mode rows cover 37 of 56 instances: `para_bidir_base` has no result for R209–R211 and RC.
 
 ## PathWyse
 
-PathWyse (Salani, Basso and Giuffrida, 2024) at `d53c01b`, with the two
-patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
+PathWyse 1.0 (Salani, Basso and Giuffrida, 2024; commit `d53c01b`) with the
+two patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
 bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
 
 <!-- compute_means: summary -->
@@ -29,27 +39,10 @@ bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
 | roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
 <!-- compute_means: end -->
 
-<!-- compute_means: pathwyse -->
-| set      | ng | solver   | sgm (s) | mean (s) | solved |
-|----------|---:|----------|--------:|---------:|-------:|
-| spprclib |  8 | bgspprc  |   0.917 |    7.238 |  44/45  |
-| spprclib |  8 | pathwyse |   1.522 |   12.133 |  42/45  |
-| spprclib | 16 | bgspprc  |   2.048 |   15.801 |  40/45  |
-| spprclib | 16 | pathwyse |   4.284 |   24.290 |  38/45  |
-| spprclib | 24 | bgspprc  |   5.838 |   26.725 |  38/45  |
-| spprclib | 24 | pathwyse |  10.590 |   42.512 |  31/45  |
-| roberti  |  8 | bgspprc  |   0.551 |    0.911 |  31/31  |
-| roberti  |  8 | pathwyse |   2.330 |    9.999 |  30/31  |
-| roberti  | 16 | bgspprc  |   3.176 |   15.003 |  28/31  |
-| roberti  | 16 | pathwyse |   8.796 |   28.152 |  28/31  |
-| roberti  | 24 | bgspprc  |  14.813 |   44.346 |  23/31  |
-| roberti  | 24 | pathwyse |  26.824 |   62.019 |  19/31  |
-<!-- compute_means: end -->
-
 ## Parallel pull labelling
 
-The `all_s` times of Petersen and Spoorendonk (2025), the 56 Solomon RCSPP
-instances, 120 s.
+The 56 Solomon RCSPP instances, 120 s. The `paper` rows are the `all_s` times
+published by Petersen and Spoorendonk (2025), not rerun here.
 
 <!-- compute_means: rcspp -->
 | ng | solver   | sgm (s) | mean (s) | solved |
@@ -129,9 +122,9 @@ bgspprc per labeling mode: mono, `bidir` (forward and backward in turn) and
 ## Reproduce
 
 ```bash
-# README summary table
+# PathWyse table, as on the README
 python3 benchmarks/compute_means.py summary
-# PathWyse table, per instance with --rows
+# PathWyse mean times too, per instance with --rows
 python3 benchmarks/compute_means.py pathwyse --rows
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
