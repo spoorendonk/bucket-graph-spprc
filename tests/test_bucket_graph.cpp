@@ -3625,6 +3625,28 @@ TEST_CASE("BucketLabelPool block overflow allocates new block") {
     // (We can't easily re-traverse, but the count is correct)
 }
 
+TEST_CASE("BucketLabelPool reuses a released label in its bucket") {
+    using Pack = ResourcePack<>;
+    BucketLabelPool<Pack> pool;
+    pool.resize(2);
+
+    auto* parent = pool.allocate(0);
+    auto* L = pool.allocate(1);
+    L->bucket = 1;
+    L->parent = parent;
+    L->cost = 5.0;
+    pool.release(L);
+    pool.release(nullptr);  // ignored
+
+    CHECK(pool.allocate(0) != L);  // another bucket's arena
+    auto* reused = pool.allocate(1);
+    CHECK(reused == L);
+    CHECK(reused->parent == nullptr);  // freshly constructed
+    CHECK(reused->cost == INF);
+    CHECK(pool.allocate(1) != L);  // taken off the free list
+    CHECK(pool.count() == 5);      // counts allocations, reuse included
+}
+
 TEST_CASE("BucketLabelPool with NgPathResource pack") {
     using Pack = ResourcePack<NgPathResource>;
 

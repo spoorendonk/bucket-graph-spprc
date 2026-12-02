@@ -100,14 +100,34 @@ public:
     Label<Pack>* allocate(int bi) {
         assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));
         auto& arena = arenas_[static_cast<std::size_t>(bi)];
-        if (arena.free_pos >= arena.block_end) [[unlikely]] {
-            allocate_block(arena);
+        Label<Pack>* label = arena.free_list;
+        if (label != nullptr) {
+            arena.free_list = label->parent;  // released labels link through parent
+        } else {
+            if (arena.free_pos >= arena.block_end) [[unlikely]] {
+                allocate_block(arena);
+            }
+            label = reinterpret_cast<Label<Pack>*>(arena.free_pos);
+            arena.free_pos += label_size();
         }
-        auto* label = reinterpret_cast<Label<Pack>*>(arena.free_pos);
         new (label) Label<Pack>{};
-        arena.free_pos += label_size();
         ++count_;
         return label;
+    }
+
+    /// Give back a label that was never inserted into a bucket, so that the
+    /// next allocate() in its bucket reuses it. Nothing may point to it: no
+    /// child has it as parent and no bucket lists it. Without this, every
+    /// label rejected on arrival held its memory until the next resize().
+    /// A null label is ignored.
+    void release(Label<Pack>* label) {
+        if (label == nullptr) {
+            return;
+        }
+        assert(label->bucket >= 0 && label->bucket < static_cast<int>(arenas_.size()));
+        auto& arena = arenas_[static_cast<std::size_t>(label->bucket)];
+        label->parent = arena.free_list;
+        arena.free_list = label;
     }
 
     /// Release all memory and reset state.
@@ -129,6 +149,7 @@ private:
     struct BucketArena {
         char* free_pos = nullptr;
         char* block_end = nullptr;
+        Label<Pack>* free_list = nullptr;  // released labels, linked through parent
     };
 
     static constexpr std::size_t label_size() {

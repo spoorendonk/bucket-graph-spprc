@@ -2681,11 +2681,21 @@ private:
                 // Single label — use existing path.
                 if (try_insert_label(buf[group_start], target_bi, dir, bl, label_count)) {
                     changed = true;
+                } else {
+                    pool_for(dir).release(buf[group_start]);
                 }
             } else {
                 // Multi-label group — fused dominance.
                 batch_try_insert(buf + group_start, group_size, target_bi, dir, bl, label_count,
                                  changed);
+                // batch_try_insert inserts exactly the undominated labels of
+                // an unfixed bucket; the rest were never inserted.
+                const bool fixed = fixed_.test(target_bi);
+                for (int i = group_start; i < group_end; ++i) {
+                    if (fixed || buf[i]->dominated) {
+                        pool_for(dir).release(buf[i]);
+                    }
+                }
             }
 
             group_start = group_end;
@@ -2865,6 +2875,7 @@ private:
                         for (const auto& ba : arcs) {
                             auto* L = extend_label(label, ba, dir);
                             if (!pre_filter(L)) {
+                                pool_for(dir).release(L);
                                 continue;
                             }
                             batch_buf[batch_n++] = L;
@@ -2877,6 +2888,7 @@ private:
                         for (const auto& ja : jarcs) {
                             auto* L = extend_label(label, ja, dir, buckets_[ja.jump_bucket]);
                             if (!pre_filter(L)) {
+                                pool_for(dir).release(L);
                                 continue;
                             }
                             batch_buf[batch_n++] = L;
@@ -2894,11 +2906,14 @@ private:
                         // Original sequential path (unchanged).
                         auto try_insert = [&](Label<Pack>* new_label) {
                             if (!pre_filter(new_label)) {
+                                pool_for(dir).release(new_label);
                                 return;
                             }
                             if (try_insert_label(new_label, new_label->bucket, dir, bl,
                                                  label_count)) {
                                 changed = true;
+                            } else {
+                                pool_for(dir).release(new_label);
                             }
                         };
 
