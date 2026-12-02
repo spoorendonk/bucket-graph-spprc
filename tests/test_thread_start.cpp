@@ -1,5 +1,6 @@
 // StdThreadExecutor when threads or memory run out (#181), and a solve (#183),
-// the label pool and elimination (#186), and a build or bucket fixing (#190) when memory does.
+// the label pool and elimination (#186), and a build or bucket fixing (#190, #192) when memory
+// does.
 // Its own executable, since it replaces
 // pthread_create, operator new and aligned_alloc: nothing here uses up the machine's threads or
 // memory. A failure of these tests is often a hang, so they run under a ctest timeout.
@@ -688,9 +689,92 @@ TEST_CASE("Solver: a build that runs out of memory leaves no claim (#190)") {
             CHECK(solver.exact_complete());
             REQUIRE(!paths.empty());
             CHECK(paths[0].reduced_cost == best);
+            // The steps reported are the grid's: a throw before the grid was
+            // cleared put the halved ones back, so a rebuild changes nothing (#192).
+            const int solved_on = solver.n_buckets();
+            solver.build();
+            CHECK(solver.n_buckets() == solved_on);
         }
         CHECK(threw > 0);
     }
+}
+
+TEST_CASE("A rebuild out of memory before the grid is cleared keeps its request (#192)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    // ξ = 3 on windows of 10: the derived step is 10/3 rounded, 3.3. Halved
+    // by adapt_bucket_steps, it is 1.65 and explicit.
+    const BG::Options opts{.bucket_steps = {0.0, 0.0}, .xi = 3.0, .theta = 1e9};
+    double best = 0.0;
+    int kept = 0;
+    int restored = 0;
+    int threw = 0;
+    for (int n = 0;; ++n) {
+        CAPTURE(n);
+        BG bg(g.pv, ResourcePack<>{}, opts);
+        bg.build();
+        best = bg.solve().at(0).reduced_cost;
+        REQUIRE(bg.bucket_steps()[0] == 3.3);
+        kept = bg.n_buckets();
+        REQUIRE(bg.adapt_bucket_steps(2.0));
+        REQUIRE(bg.bucket_steps()[0] == 1.65);
+        if (!runs_out(allocations_left, n, [&] { bg.build(); })) {
+            CHECK(bg.n_buckets() != kept);
+            break;
+        }
+        ++threw;
+        if (bg.bucket_steps()[0] == 3.3) {
+            // Put back: the kept grid's steps, ξ, and its step derived from
+            // ξ, so doubling ξ derives it again (10/6 rounds to 1.7) rather
+            // than halving 3.3.
+            ++restored;
+            CHECK(bg.xi() == 3.0);
+            CHECK(bg.n_buckets() == kept);
+        }
+        // Either way the request is the grid's once solved: a rebuild keeps it.
+        const auto paths = bg.solve();
+        REQUIRE(!paths.empty());
+        CHECK(paths[0].reduced_cost == best);
+        const int solved_on = bg.n_buckets();
+        bg.build();
+        CHECK(bg.n_buckets() == solved_on);
+        if (solved_on == kept) {
+            bg.double_xi();
+            CHECK(bg.bucket_steps()[0] == 1.7);
+        }
+    }
+    CHECK(threw > 0);
+    CHECK(restored > 0);
+}
+
+TEST_CASE("A rebuild out of memory puts back per-vertex steps without allocating (#192)") {
+    const CycleGraph g;
+    using BG = BucketGraph<ResourcePack<>>;
+    // Kept: per-vertex steps of 2; requested: the uniform step of 1.
+    const BG::Options opts{.bucket_steps = {1.0, 1.0}, .theta = 1e9};
+    int restored = 0;
+    int threw = 0;
+    for (int n = 0;; ++n) {
+        CAPTURE(n);
+        BG bg(g.pv, ResourcePack<>{}, opts);
+        bg.set_vertex_bucket_steps(std::vector<std::array<double, 2>>(4, {2.0, 1.0}));
+        bg.build();
+        const int kept = bg.n_buckets();
+        bg.set_vertex_bucket_steps({});
+        if (!runs_out(allocations_left, n, [&] { bg.build(); })) {
+            CHECK(bg.n_buckets() > kept);
+            break;
+        }
+        ++threw;
+        // The restore ran with no memory left, so it must not allocate.
+        bg.solve();
+        const int solved_on = bg.n_buckets();
+        restored += solved_on == kept ? 1 : 0;
+        bg.build();
+        CHECK(bg.n_buckets() == solved_on);
+    }
+    CHECK(threw > 0);
+    CHECK(restored > 0);
 }
 
 TEST_CASE("A solve without a whole first build builds first (#190)") {

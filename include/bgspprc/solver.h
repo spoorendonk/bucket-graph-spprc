@@ -274,7 +274,8 @@ public:
 
     /// Adaptive bucket step sizes. Returns true if steps changed and the grid
     /// was rebuilt; the rebuild throws as build() does (#161, #190): a
-    /// refusal keeps the old grid and puts the steps back.
+    /// refusal, or a std::bad_alloc before the old grid is cleared, keeps
+    /// that grid and puts the steps back (#192).
     bool adapt_bucket_steps(double threshold = 20.0) {
         bool changed = bg_.adapt_bucket_steps(threshold);
         if (changed) {

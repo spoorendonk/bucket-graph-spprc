@@ -371,9 +371,10 @@ public:
     /// buckets along an axis, at a vertex or in total (#161). That refusal
     /// keeps the grid, and puts the steps and ξ back to those it was built
     /// from (bucket_steps(), xi()), so it still solves and a later rebuild or
-    /// refinement starts from them. Other exceptions (std::bad_alloc) keep
-    /// no such promise: the grid then proves nothing, and one left half built
-    /// is built again by the next solve() first (#183), as is a first one that
+    /// refinement starts from them. Any other throw (std::bad_alloc) before
+    /// the grid is cleared puts them back too (#192), but keeps no other
+    /// promise: the grid then proves nothing, and one left half built is
+    /// built again by the next solve() first (#183), as is a first one that
     /// threw anywhere (#190).
     void build() {
         build_buckets();
@@ -784,7 +785,11 @@ public:
             throw std::invalid_argument(
                 "BucketGraph: set_vertex_bucket_steps needs one step pair per vertex, or none");
         }
-        vertex_bucket_steps_ = std::move(steps);
+        if (steps.empty()) {
+            vertex_bucket_steps_.clear();  // keeps the storage a refused build restores into
+        } else {
+            vertex_bucket_steps_ = std::move(steps);
+        }
     }
 
     /// Compute per-vertex bucket steps from minimum positive inbound arc resource.
@@ -1246,41 +1251,59 @@ private:
         return n_buckets;
     }
 
-    /// The request (steps and ξ) the current grid was built from, restored
-    /// when a rebuild is refused so the request and the grid agree again.
+    /// The request (steps, ξ and which steps follow ξ) the current grid was
+    /// built from, restored when a rebuild throws before it clears the grid,
+    /// so the request and the grid agree again (#161, #192).
     struct BuiltRequest {
         std::array<double, 2> bucket_steps;
         std::vector<std::array<double, 2>> vertex_bucket_steps;
         double xi;
+        std::array<bool, 2> derived_step;
     };
 
+    /// Puts the request back to the kept grid's. Allocates nothing:
+    /// vertex_bucket_steps_ never gives up its storage (set_vertex_bucket_steps
+    /// clears it rather than taking an empty vector's), so it still has room
+    /// for the n_vertices pairs the kept grid may have been built from.
+    void restore_built_request() noexcept {
+        if (!built_request_) {
+            return;  // no grid kept: the first build
+        }
+        opts_.bucket_steps = built_request_->bucket_steps;
+        vertex_bucket_steps_.assign(built_request_->vertex_bucket_steps.begin(),
+                                    built_request_->vertex_bucket_steps.end());
+        xi_ = built_request_->xi;
+        derived_step_ = built_request_->derived_step;
+    }
+
     void build_buckets() {
-        // Sized first, so a grid that cannot be indexed throws before the
-        // current one is cleared, and the request goes back to the one the
-        // kept grid was built from: otherwise each later rebuild, or ξ
-        // doubling or step halving from the refused values, is refused again.
+        // Sized, and all the new grid's request copied, before the current
+        // grid is cleared: a throw up to there (a grid that cannot be
+        // indexed, or std::bad_alloc) keeps the grid, and the request goes
+        // back to the one it was built from (#192). Otherwise the next solve
+        // runs the kept grid while bucket_steps() reports the new request, and
+        // each later rebuild, or ξ doubling or step halving, starts from it.
         std::vector<std::array<int, 2>> n_buckets;
+        std::vector<std::array<double, 2>> steps;
+        BuiltRequest request{};
         try {
             n_buckets = size_grid();
-        } catch (const std::invalid_argument&) {
-            if (built_request_) {
-                opts_.bucket_steps = built_request_->bucket_steps;
-                vertex_bucket_steps_ = built_request_->vertex_bucket_steps;
-                xi_ = built_request_->xi;
+            steps.resize(static_cast<std::size_t>(pv_.n_vertices));
+            for (int v = 0; v < pv_.n_vertices; ++v) {
+                steps[static_cast<std::size_t>(v)] = step_for_vertex(v);
             }
+            request = {opts_.bucket_steps, vertex_bucket_steps_, xi_, derived_step_};
+        } catch (const std::invalid_argument&) {
+            restore_built_request();
             throw;
         } catch (...) {
+            restore_built_request();
             invalidate_proof();
             label_cap_hit_ = false;  // as Solver::rebuild drops it on any throw but a refusal
             throw;
         }
         invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
         label_cap_hit_ = false;  // it reported the old grid's last solve (#190)
-        std::vector<std::array<double, 2>> steps(static_cast<std::size_t>(pv_.n_vertices));
-        for (int v = 0; v < pv_.n_vertices; ++v) {
-            steps[static_cast<std::size_t>(v)] = step_for_vertex(v);
-        }
-        BuiltRequest request{opts_.bucket_steps, vertex_bucket_steps_, xi_};
 
         int n_total = 0;  // size_grid checked it fits
         for (const auto& nb : n_buckets) {

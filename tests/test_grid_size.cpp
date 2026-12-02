@@ -163,6 +163,30 @@ TEST_CASE("A step too fine for its window is refused, the grid kept (#161)") {
     CHECK_THROWS_AS(fine.build(), std::invalid_argument);
 }
 
+TEST_CASE("A refused rebuild puts back which steps follow xi (#192)") {
+    UnitWindowChain g;
+    // ξ = 3 on [0, 1]: the derived step is 1/3 rounded, 0.3.
+    BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.bucket_steps = {0.0, 0.0}, .xi = 3.0});
+    bg.build();
+    REQUIRE(bg.bucket_steps()[0] == 0.3);
+    const int kept = bg.n_buckets();
+
+    // Halving makes the step explicit; the refused build puts it back derived.
+    REQUIRE(bg.adapt_bucket_steps(2.0));
+    REQUIRE(bg.bucket_steps()[0] == 0.15);
+    bg.set_vertex_bucket_steps({{1e-12, 0.0}, {1e-12, 0.0}, {1e-12, 0.0}});
+    CHECK_THROWS_AS(bg.build(), std::invalid_argument);
+    CHECK(bg.bucket_steps()[0] == 0.3);
+    CHECK(bg.xi() == 3.0);
+    CHECK(bg.n_buckets() == kept);
+
+    // So doubling ξ derives the step from ξ = 6 again (1/6 rounds to 0.2),
+    // rather than halving 0.3 as an explicit step.
+    bg.double_xi();
+    CHECK(bg.xi() == 6.0);
+    CHECK(bg.bucket_steps()[0] == 0.2);
+}
+
 TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
     UnitWindowGraph g;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.bucket_steps = {0.25, 0.0}, .theta = 1e9});
