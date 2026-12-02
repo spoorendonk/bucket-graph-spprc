@@ -1,16 +1,40 @@
 # Builds the Sphinx site (docs/) and deploys it to GitHub Pages, served at
-# https://spoorendonk.dk/bucket-graph-spprc/. It runs by hand or on a release
-# tag, never on a push to a branch or a pull request, and only builds and
-# deploys the site, running no tests: the local gate is the CI (#122, shared
-# rule 18's Pages exception). The `github-pages` environment admits `main`
-# and the release tags.
+# https://spoorendonk.dk/bucket-graph-spprc/. It runs by hand, on a release
+# tag, or on a push to main that changes what the site is built from, so the
+# site shows the head of main. It only builds and deploys the site, never runs
+# tests, and never runs on another branch or a pull request: the local gate is
+# the CI (#122, shared rule 18's Pages exception). The `github-pages`
+# environment admits `main` and the release tags.
 name: docs
 
 on:
   workflow_dispatch:
   push:
-    # Release tags only, the ones docs/conf.py names the version from.
+    branches: [main]
+    # Release tags, the ones docs/conf.py names the version from. GitHub
+    # does not apply the path filter below to tag pushes.
     tags: ["v[0-9]*"]
+    # What the site is built from: the pages, the README they include,
+    # CMakeLists.txt (conf.py's fallback version), the C++ headers in
+    # conf.py's CPP_HEADERS, pyproject.toml (the docs group) and this file.
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "CMakeLists.txt"
+      - "include/bgspprc/solver.h"
+      - "include/bgspprc/problem_view.h"
+      - "include/bgspprc/types.h"
+      - "include/bgspprc/resource.h"
+      - "include/bgspprc/resources/standard.h"
+      - "include/bgspprc/resources/side.h"
+      - "include/bgspprc/resources/ng_path.h"
+      - "include/bgspprc/resources/cumulative_cost.h"
+      - "include/bgspprc/resources/pickup_delivery.h"
+      - "include/bgspprc/r1c.h"
+      - "include/bgspprc/executor.h"
+      - "include/bgspprc/executor_thread.h"
+      - "pyproject.toml"
+      - ".github/workflows/docs.yml"
 
 permissions:
   contents: read

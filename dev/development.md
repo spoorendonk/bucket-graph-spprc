@@ -97,9 +97,13 @@ README or files under `docs/` still runs the gate (the `ci-code` block in
 CLAUDE.md).
 
 The `docs` workflow (`.github/workflows/docs.yml`) builds the site and deploys
-it to GitHub Pages. It runs on a release tag (`v` and a digit) or by hand
-(`gh workflow run docs.yml`), never on a push to a branch or a pull request:
-the local gate is the CI. The sidebar and `llms.txt` name the version the site
+it to GitHub Pages. It runs on a release tag (`v` and a digit), by hand
+(`gh workflow run docs.yml`), or on a push to main that changes what the site
+is built from (the workflow's `paths` list: the pages, the README, `CMakeLists.txt`,
+the headers in `CPP_HEADERS` and `pyproject.toml`; a header added to
+`CPP_HEADERS` goes in that list too), so the site shows the head of main. It
+never runs on another branch or a pull request and runs no tests: the local
+gate is the CI. The sidebar and `llms.txt` name the version the site
 was built from, read from `git describe` over the release tags: the tag for a
 tag deploy, or `v0.2.0+ (<commit>)`, the last tag and the short commit, for a
 build from main.
