@@ -1265,9 +1265,9 @@ private:
 
     /// Puts the request back to the grid's: the kept one, or the one a build
     /// that threw past clearing the grid was building. Allocates nothing:
-    /// vertex_bucket_steps_ never gives up its storage (set_vertex_bucket_steps
-    /// clears it rather than taking an empty vector's), so it still has room
-    /// for the n_vertices pairs the grid may have been built from.
+    /// vertex_bucket_steps_'s capacity stays at least what the grid was built
+    /// from (set_vertex_bucket_steps clears it rather than taking an empty
+    /// vector's, and takes only vectors of all n_vertices pairs otherwise).
     void restore_built_request() noexcept {
         if (!built_request_) {
             return;  // no grid kept: the first build

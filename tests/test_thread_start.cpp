@@ -708,6 +708,7 @@ TEST_CASE("A rebuild out of memory before the grid is cleared keeps its request 
     double best = 0.0;
     int kept = 0;
     int restored = 0;
+    int cleared = 0;
     int threw = 0;
     for (int n = 0;; ++n) {
         CAPTURE(n);
@@ -734,6 +735,7 @@ TEST_CASE("A rebuild out of memory before the grid is cleared keeps its request 
             // Thrown past clearing the grid: the request is the halved one,
             // and a second rebuild that throws early puts that back, not the
             // grid before it.
+            ++cleared;
             CHECK(bg.bucket_steps()[0] == 1.65);
             REQUIRE(bg.adapt_bucket_steps(2.0));
             REQUIRE(bg.bucket_steps()[0] == 0.825);
@@ -755,6 +757,7 @@ TEST_CASE("A rebuild out of memory before the grid is cleared keeps its request 
     }
     CHECK(threw > 0);
     CHECK(restored > 0);
+    CHECK(cleared > 0);
 }
 
 TEST_CASE("A rebuild out of memory puts back per-vertex steps without allocating (#192)") {
