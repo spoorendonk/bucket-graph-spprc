@@ -9,8 +9,8 @@
 - **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
   table names the mode.
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
-  timeout counted as 120 s; ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1),
-  above 1: bgspprc ahead. A failed or label-capped run is left out.
+  timeout counted as 120 s; ratio = (slower sgm + 1) / (faster sgm + 1),
+  for PathWyse bgspprc's lead. A failed or label-capped run is left out.
 
 ## Known issues
 
@@ -126,7 +126,7 @@ bgspprc per labeling mode: mono, `bidir` (forward and backward in turn) and
 ```bash
 # PathWyse table, as on the README
 python3 benchmarks/compute_means.py summary
-# PathWyse mean times too, per instance with --rows
+# PathWyse and bgspprc times per instance, as CSV
 python3 benchmarks/compute_means.py pathwyse --rows
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
