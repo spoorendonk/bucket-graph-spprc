@@ -64,23 +64,25 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 ## Results
 
 <!-- compute_means: summary -->
-| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |
-|----------|---:|----------------:|-----------------:|------:|----------------------------:|
-| spprclib |  8 |           0.917 |            1.522 | 1.32× |               44 / 42 of 45 |
-| spprclib | 16 |           2.048 |            4.284 | 1.73× |               40 / 38 of 45 |
-| spprclib | 24 |           5.838 |           10.590 | 1.69× |               38 / 31 of 45 |
-| roberti  |  8 |           0.551 |            2.330 | 2.15× |               31 / 30 of 31 |
-| roberti  | 16 |           3.176 |            8.796 | 2.35× |               28 / 28 of 31 |
-| roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
+| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     | bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |
+|----------|---:|----------------:|-----------------:|-------------------:|-------------------------------:|----------------------------:|
+| spprclib |  8 |       **0.917** |            1.522 |  1.32× (1.16–1.55) |                    31 / 12 / 2 |           **44** / 42 of 45 |
+| spprclib | 16 |       **2.048** |            4.284 |  1.73× (1.45–2.11) |                    34 / 11 / 0 |           **40** / 38 of 45 |
+| spprclib | 24 |       **5.838** |           10.590 |  1.69× (1.41–2.06) |                    29 / 14 / 2 |           **38** / 31 of 45 |
+| roberti  |  8 |       **0.551** |            2.330 |  2.15× (1.58–3.05) |                     28 / 2 / 1 |           **31** / 30 of 31 |
+| roberti  | 16 |       **3.176** |            8.796 |  2.35× (1.91–2.88) |                     28 / 3 / 0 |       **28** / **28** of 31 |
+| roberti  | 24 |      **14.813** |           26.824 |  1.76× (1.43–2.22) |                    19 / 11 / 1 |           **23** / 19 of 31 |
 <!-- compute_means: end -->
 
 Setup: 45 spprclib and 31 Roberti instances, 120 s each, on a 16-core desktop (AMD Ryzen 9 3950X,
 32 threads); bgspprc v0.2.0's default parallel bidirectional build on a 32-thread pool, PathWyse
 0.2.0 on one, patched to the same pure ng-relaxation. sgm: shifted geometric mean,
-shift 1 s, timeouts at 120 s; ratio = (slower sgm + 1) / (faster sgm + 1).
+shift 1 s, timeouts at 120 s; ratio = (slower sgm + 1) / (faster sgm + 1), its 95% CI from
+10,000 paired bootstrap resamples of the instances. Per instance, a solve beats a timeout and
+shifted times within 5% of each other tie. Bold: the better of the two in each row.
 
-bgspprc is 1.3×–2.35× faster than PathWyse in every cell and solves at least as many instances;
-it is 1.9×–2.4× slower than parallel pull labelling on the Solomon RCSPP set, by the times
+bgspprc is 1.3×–2.35× faster than PathWyse in every cell, the CI above 1 in each, and solves
+at least as many instances; it is 1.9×–2.4× slower than parallel pull labelling on the Solomon RCSPP set, by the times
 Petersen & Spoorendonk (2025) published, not rerun here. [Results](docs/results.md): that comparison, the mode ablation and the
 commands for every table.
 

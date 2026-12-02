@@ -13,10 +13,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
+    SEED,
     bg_status,
     check_files,
     classify,
     costs_agree,
+    faster_tied_slower,
     join_pathwyse,
     join_pathwyse11,
     join_rcspp,
@@ -24,7 +26,9 @@ from compute_means import (
     pathwyse11_table,
     pathwyse_table,
     quartiles,
+    ratio_ci,
     rcspp_table,
+    shifted_geomean,
     summary_table,
 )
 
@@ -525,15 +529,87 @@ def _summary_fixture(tmp_path: Path) -> tuple[Path, Path]:
     return bg, pw
 
 
+class TestRatioCi:
+    def test_ratio_is_the_shifted_sgm_ratio_inside_its_interval(self) -> None:
+        pairs = [(1.0, 3.0, True, True), (2.0, 2.0, True, True), (0.5, 4.0, True, True)]
+        ratio, lo, hi = ratio_ci(pairs, 1.0)
+        bg = shifted_geomean([1.0, 2.0, 0.5], 1.0)
+        pw = shifted_geomean([3.0, 2.0, 4.0], 1.0)
+        assert ratio == pytest.approx((pw + 1) / (bg + 1))
+        assert lo < ratio < hi
+        # The interval holds resampled means of the per-instance ratios, so
+        # it lies within the smallest and largest of them.
+        assert lo >= 1.0 - 1e-12
+        assert hi <= 5.0 / 1.5 + 1e-12
+
+    def test_equal_ratios_give_a_point_interval(self) -> None:
+        # Every instance at (o + 1) / (b + 1) = 2: each resample gives 2.
+        pairs = [(0.0, 1.0, True, True), (1.0, 3.0, True, True), (4.0, 9.0, True, True)]
+        assert ratio_ci(pairs, 1.0) == pytest.approx((2.0, 2.0, 2.0))
+
+    def test_seeded_and_reproducible(self) -> None:
+        pairs = [(float(i), float(2 * i + i % 3), True, True) for i in range(20)]
+        assert ratio_ci(pairs, 1.0) == ratio_ci(pairs, 1.0)
+        assert ratio_ci(pairs, 1.0) != ratio_ci(pairs, 1.0, seed=SEED + 1)
+
+    def test_no_pairs_is_an_error(self) -> None:
+        with pytest.raises(ValueError):
+            ratio_ci([], 1.0)
+
+
+class TestFasterTiedSlower:
+    def test_shifted_times_within_five_percent_tie(self) -> None:
+        # Shift 1: 1.0 vs 1.1 is 2.0 vs 2.1, 5% apart, a tie; 1.0 vs 1.2 not.
+        assert faster_tied_slower([(1.0, 1.1, True, True)], 1.0) == (0, 1, 0)
+        assert faster_tied_slower([(1.0, 1.2, True, True)], 1.0) == (1, 0, 0)
+        assert faster_tied_slower([(1.2, 1.0, True, True)], 1.0) == (0, 0, 1)
+
+    def test_a_solve_beats_a_timeout_whatever_the_times(self) -> None:
+        # 119 s solved against the 120 s timeout is within 5%, yet not a tie.
+        assert faster_tied_slower([(119.0, 120.0, True, False)], 1.0) == (1, 0, 0)
+        assert faster_tied_slower([(120.0, 119.0, False, True)], 1.0) == (0, 0, 1)
+
+    def test_two_timeouts_tie(self) -> None:
+        assert faster_tied_slower([(120.0, 120.0, False, False)], 1.0) == (0, 1, 0)
+
+    def test_counts_add_up(self) -> None:
+        pairs = [
+            (1.0, 5.0, True, True),
+            (5.0, 1.0, True, True),
+            (2.0, 2.0, True, True),
+            (120.0, 3.0, False, True),
+        ]
+        assert faster_tied_slower(pairs, 1.0) == (1, 1, 2)
+
+
 class TestSummaryTable:
     def test_row(self, tmp_path: Path) -> None:
         out = summary_table(*_summary_fixture(tmp_path), tl=120.0)
         (row,) = out.splitlines()[2:]
         cells = [c.strip() for c in row.split("|")[1:-1]]
         bg_sgm = math.sqrt(2 * 121) - 1  # 1 s and the 120 s timeout, shift 1
-        assert cells[:4] == ["spprclib", "8", f"{bg_sgm:.3f}", "3.000"]
-        assert cells[4] == f"{4 / (bg_sgm + 1):.2f}×"
-        assert cells[5] == "1 / 2 of 2"
+        # PathWyse's 3 s beats bgspprc's sgm, so it is the bold one.
+        assert cells[:4] == ["spprclib", "8", f"{bg_sgm:.3f}", "**3.000**"]
+        _, lo, hi = ratio_ci([(1.0, 3.0, True, True), (120.0, 3.0, False, True)], 1.0)
+        assert cells[4] == f"{4 / (bg_sgm + 1):.2f}× ({lo:.2f}–{hi:.2f})"
+        # A: bgspprc faster (2 s vs 4 s shifted); B: PathWyse solves, bgspprc not.
+        assert cells[5] == "1 / 0 / 1"
+        assert cells[6] == "1 / **2** of 2"
+
+    def test_ties_bold_both(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            ["A,roberti,16,para_bidir_vec,-1,1,2.000,t,OK"],
+        )
+        pw = _write(tmp_path, "pathwyse.csv", PW_HEADER, ["A,roberti,16,-1,2.000,1000000,t"])
+        (row,) = summary_table(bg, pw).splitlines()[2:]
+        cells = [c.strip() for c in row.split("|")[1:-1]]
+        assert cells[2:4] == ["**2.000**", "**2.000**"]
+        assert cells[4] == "1.00× (1.00–1.00)"
+        assert cells[5] == "0 / 1 / 0"
+        assert cells[6] == "**1** / **1** of 1"
 
 
 class TestCheckFiles:
@@ -553,7 +629,7 @@ class TestCheckFiles:
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         bg, pw = _summary_fixture(tmp_path)
-        doc = self._doc(tmp_path, summary_table(bg, pw).replace("1 / 2 of 2", "2 / 2 of 2"))
+        doc = self._doc(tmp_path, summary_table(bg, pw).replace("1 / **2** of 2", "2 / 2 of 2"))
         assert check_files([doc], {"summary": lambda: summary_table(bg, pw)}) == 1
         err = capsys.readouterr().err
         assert "table `summary` is stale" in err

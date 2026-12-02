@@ -6,7 +6,9 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
 `run_comparison.sh` and `build_comparison_pathwyse.py` used to materialise:
 
   summary    the README's table: per (set, ng), bgspprc's and Pathwyse's sgm
-             from the `pathwyse` join, their ratio and both solved counts.
+             from the `pathwyse` join, their ratio with its paired-bootstrap
+             95% CI, bgspprc's faster / tied / slower instance counts and
+             both solved counts.
   pathwyse   bgspprc.csv (mode=para_bidir_vec, set∈{spprclib,roberti})
              ⋈ pathwyse.csv (PathWyse 0.2.0, patched) on (instance, ng);
              sgm shift = 1 s. Also prints
@@ -49,6 +51,7 @@ import argparse
 import csv
 import difflib
 import math
+import random
 import re
 import statistics
 import sys
@@ -547,10 +550,67 @@ def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float =
     return "\n".join(lines)
 
 
+# The paired comparison (#191), by the method mcfcg's results table uses: the
+# ratio's 95% percentile interval from RESAMPLES paired bootstrap resamples of
+# the instances, seeded so the tables are reproducible, and per instance
+# whether bgspprc is faster, tied or slower.
+RESAMPLES = 10_000
+SEED = 191
+TIE = 1.05  # shifted times within 5% of each other are a tie
+
+# One instance of a paired comparison: (bgspprc time, other time, bgspprc
+# solved, other solved), an unsolved run's time charged at the time limit.
+Pair = tuple[float, float, bool, bool]
+
+
+def ratio_ci(
+    pairs: list[Pair], shift: float, resamples: int = RESAMPLES, seed: int = SEED
+) -> tuple[float, float, float]:
+    """(other sgm + shift) / (bgspprc sgm + shift) over `pairs`, and its 95%
+    paired percentile bootstrap interval, as (ratio, lo, hi).
+
+    The ratio is exp(mean(log((other + shift) / (bgspprc + shift)))), so a
+    resample draws len(pairs) of those per-instance log ratios with
+    replacement, keeping each instance's two times together. Indices come
+    from random() alone, whose sequence for a seed is stable across Python
+    versions."""
+    if not pairs:
+        raise ValueError("no pairs")
+    d = [math.log(o + shift) - math.log(b + shift) for b, o, _, _ in pairs]
+    n = len(d)
+    rng = random.Random(seed)
+    boot = sorted(sum(d[int(rng.random() * n)] for _ in range(n)) for _ in range(resamples))
+    lo = math.exp(boot[int(0.025 * resamples)] / n)
+    hi = math.exp(boot[int(0.975 * resamples) - 1] / n)
+    return math.exp(sum(d) / n), lo, hi
+
+
+def faster_tied_slower(pairs: list[Pair], shift: float) -> tuple[int, int, int]:
+    """Instances where bgspprc is faster, tied, slower. A solved run beats an
+    unsolved one; two solved runs, or two unsolved, compare shifted times,
+    `TIE` apart."""
+    faster = slower = 0
+    for b, o, b_solved, o_solved in pairs:
+        if b_solved != o_solved:
+            faster += b_solved
+            slower += o_solved
+        else:
+            faster += (o + shift) > TIE * (b + shift)
+            slower += (b + shift) > TIE * (o + shift)
+    return faster, len(pairs) - faster - slower, slower
+
+
+def bold_if(text: str, best: bool) -> str:
+    return f"**{text}**" if best else text
+
+
 def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     """The README's table: one row per (set, ng) of `pathwyse_table`'s join,
     bgspprc's and Pathwyse 0.2.0's sgm, the ratio (pw_sgm + shift) / (bg_sgm +
-    shift), above 1 where bgspprc is faster, and the solved counts of both."""
+    shift), above 1 where bgspprc is faster, with its 95% CI (`ratio_ci`), the
+    faster / tied / slower counts (`faster_tied_slower`) and the solved counts
+    of both. In each row the better sgm and solved count are bold, both on a
+    tie: the rows cover different instances, so a column has no best."""
     rows = drop_failed(
         join_pathwyse(bg_path, pw_path),
         ("bgspprc",),
@@ -561,10 +621,10 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
         grouped[(r["set"], r["ng"])].append(r)
 
     lines = [
-        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio "
-        "| solved (bgspprc / PathWyse) |",
-        "|----------|---:|----------------:|-----------------:|------:"
-        "|----------------------------:|",
+        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     "
+        "| bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |",
+        "|----------|---:|----------------:|-----------------:|-------------------:"
+        "|-------------------------------:|----------------------------:|",
     ]
     for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
         for ng in NG_ORDER:
@@ -577,11 +637,32 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
                 ts = [tl if r[col] == "" else float(r[col]) for r in rs]
                 sgm[col] = shifted_geomean(ts, shift)
                 solved[col] = sum(1 for r in rs if r[col] != "")
-            ratio = (sgm["pathwyse_s"] + shift) / (sgm["bgspprc_s"] + shift)
-            counts = f"{solved['bgspprc_s']} / {solved['pathwyse_s']} of {len(rs)}"
+            pairs: list[Pair] = [
+                (
+                    tl if r["bgspprc_s"] == "" else float(r["bgspprc_s"]),
+                    tl if r["pathwyse_s"] == "" else float(r["pathwyse_s"]),
+                    r["bgspprc_s"] != "",
+                    r["pathwyse_s"] != "",
+                )
+                for r in rs
+            ]
+            ratio, lo, hi = ratio_ci(pairs, shift)
+            if not math.isclose(ratio, (sgm["pathwyse_s"] + shift) / (sgm["bgspprc_s"] + shift)):
+                raise ValueError(f"{s} ng{ng}: the paired ratio is not the ratio of the sgms")
+            bg_sgm, pw_sgm = (f"{sgm[c]:.3f}" for c in ("bgspprc_s", "pathwyse_s"))
+            best_sgm = min(float(bg_sgm), float(pw_sgm))
+            bg_n, pw_n = solved["bgspprc_s"], solved["pathwyse_s"]
+            counts = (
+                f"{bold_if(str(bg_n), bg_n >= pw_n)} / "
+                f"{bold_if(str(pw_n), pw_n >= bg_n)} of {len(rs)}"
+            )
+            ci = f"{ratio:.2f}× ({lo:.2f}–{hi:.2f})"
+            fts = " / ".join(str(c) for c in faster_tied_slower(pairs, shift))
             lines.append(
-                f"| {s:<8} | {int(ng):>2} | {sgm['bgspprc_s']:>15.3f} | "
-                f"{sgm['pathwyse_s']:>16.3f} | {ratio:>4.2f}× | {counts:>27} |"
+                f"| {s:<8} | {int(ng):>2} | "
+                f"{bold_if(bg_sgm, float(bg_sgm) == best_sgm):>15} | "
+                f"{bold_if(pw_sgm, float(pw_sgm) == best_sgm):>16} | {ci:>18} | "
+                f"{fts:>30} | {counts:>27} |"
             )
     return "\n".join(lines)
 

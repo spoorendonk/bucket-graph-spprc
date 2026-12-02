@@ -11,6 +11,10 @@
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
   timeout counted as 120 s; ratio = (slower sgm + 1) / (faster sgm + 1),
   for PathWyse bgspprc's lead. A failed or label-capped run is left out.
+- **PathWyse pairs**: the ratio's 95% CI is the percentile interval of
+  10,000 seeded paired bootstrap resamples of the instances. Faster / tied /
+  slower counts instances: a solve beats a timeout, and shifted times within
+  5% of each other tie. Bold marks the better of the two in each row.
 
 ## Known issues
 
@@ -31,14 +35,14 @@ two patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
 bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
 
 <!-- compute_means: summary -->
-| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio | solved (bgspprc / PathWyse) |
-|----------|---:|----------------:|-----------------:|------:|----------------------------:|
-| spprclib |  8 |           0.917 |            1.522 | 1.32× |               44 / 42 of 45 |
-| spprclib | 16 |           2.048 |            4.284 | 1.73× |               40 / 38 of 45 |
-| spprclib | 24 |           5.838 |           10.590 | 1.69× |               38 / 31 of 45 |
-| roberti  |  8 |           0.551 |            2.330 | 2.15× |               31 / 30 of 31 |
-| roberti  | 16 |           3.176 |            8.796 | 2.35× |               28 / 28 of 31 |
-| roberti  | 24 |          14.813 |           26.824 | 1.76× |               23 / 19 of 31 |
+| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     | bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |
+|----------|---:|----------------:|-----------------:|-------------------:|-------------------------------:|----------------------------:|
+| spprclib |  8 |       **0.917** |            1.522 |  1.32× (1.16–1.55) |                    31 / 12 / 2 |           **44** / 42 of 45 |
+| spprclib | 16 |       **2.048** |            4.284 |  1.73× (1.45–2.11) |                    34 / 11 / 0 |           **40** / 38 of 45 |
+| spprclib | 24 |       **5.838** |           10.590 |  1.69× (1.41–2.06) |                    29 / 14 / 2 |           **38** / 31 of 45 |
+| roberti  |  8 |       **0.551** |            2.330 |  2.15× (1.58–3.05) |                     28 / 2 / 1 |           **31** / 30 of 31 |
+| roberti  | 16 |       **3.176** |            8.796 |  2.35× (1.91–2.88) |                     28 / 3 / 0 |       **28** / **28** of 31 |
+| roberti  | 24 |      **14.813** |           26.824 |  1.76× (1.43–2.22) |                    19 / 11 / 1 |           **23** / 19 of 31 |
 <!-- compute_means: end -->
 
 ## Parallel pull labelling
