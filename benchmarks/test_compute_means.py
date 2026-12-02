@@ -559,10 +559,12 @@ class TestRatioCi:
 
 class TestFasterTiedSlower:
     def test_shifted_times_within_five_percent_tie(self) -> None:
-        # Shift 1: 1.0 vs 1.1 is 2.0 vs 2.1, 5% apart, a tie; 1.0 vs 1.2 not.
-        assert faster_tied_slower([(1.0, 1.1, True, True)], 1.0) == (0, 1, 0)
-        assert faster_tied_slower([(1.0, 1.2, True, True)], 1.0) == (1, 0, 0)
-        assert faster_tied_slower([(1.2, 1.0, True, True)], 1.0) == (0, 0, 1)
+        # Shift 1: 1.0 vs 1.09 is 2.0 vs 2.09, inside 5% (2.1), a tie;
+        # 1.0 vs 1.11 is 2.0 vs 2.11, outside it, either way round.
+        assert faster_tied_slower([(1.0, 1.09, True, True)], 1.0) == (0, 1, 0)
+        assert faster_tied_slower([(1.09, 1.0, True, True)], 1.0) == (0, 1, 0)
+        assert faster_tied_slower([(1.0, 1.11, True, True)], 1.0) == (1, 0, 0)
+        assert faster_tied_slower([(1.11, 1.0, True, True)], 1.0) == (0, 0, 1)
 
     def test_a_solve_beats_a_timeout_whatever_the_times(self) -> None:
         # 119 s solved against the 120 s timeout is within 5%, yet not a tie.

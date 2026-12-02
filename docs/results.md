@@ -9,12 +9,15 @@
 - **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
   table names the mode.
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
-  timeout counted as 120 s; ratio = (slower sgm + 1) / (faster sgm + 1),
-  for PathWyse bgspprc's lead. A failed or label-capped run is left out.
-- **PathWyse pairs**: the ratio's 95% CI is the percentile interval of
-  10,000 seeded paired bootstrap resamples of the instances. Faster / tied /
-  slower counts instances: a solve beats a timeout, and shifted times within
-  5% of each other tie. Bold marks the better of the two in each row.
+  timeout counted as 120 s. A failed or label-capped bgspprc run is left
+  out; PathWyse's CSV records no status, so a PathWyse failure counts as a
+  timeout.
+- **PathWyse pairs**: ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1), above
+  1 where bgspprc is faster; its 95% CI is the percentile interval of 10,000
+  seeded paired bootstrap resamples of the instances. Faster / tied / slower
+  counts instances: a solve beats a timeout, and shifted times within 5% of
+  each other tie. Bold marks the better sgm and solved count in each row,
+  both on a tie.
 
 ## Known issues
 
