@@ -21,13 +21,13 @@ benchmarks/
 │       ├── ng16/
 │       └── ng24/
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
-├── pathwyse.csv           unified Pathwyse 1.0 results (run_pathwyse.sh --pathwyse 1.0)
+├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
 │                          rerun below, not committed)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
-├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 1.0), produce its pathwyse.csv
+├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 0.2.0), produce its pathwyse.csv
 ├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
@@ -69,7 +69,7 @@ cmake --build build
 | `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
-| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 1.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
+| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
 | `compute_means.py` | Print the results tables (`summary`, `pathwyse`, `rcspp`, `modes`, `pathwyse11`), or `--check` the pages that show them; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
@@ -137,14 +137,14 @@ python3 benchmarks/compute_means.py rcspp
 
 ### Pathwyse comparison
 
-`run_pathwyse.sh --pathwyse 1.0` runs Pathwyse 1.0 and appends rows to `pathwyse.csv`;
+`run_pathwyse.sh --pathwyse 0.2.0` runs Pathwyse 0.2.0 and appends rows to `pathwyse.csv`;
 `compute_means.py pathwyse` joins it with `bgspprc.csv` in-memory and prints the
 table (plus a bgspprc-vs-Pathwyse cost-agreement tally to stderr).
 
 ```bash
 # Step 1: run Pathwyse on spprclib + roberti at ng 8/16/24
 for ng in 8 16 24; do
-  ./benchmarks/run_pathwyse.sh --pathwyse 1.0 --ng $ng --timeout 120 --append --skip-build \
+  ./benchmarks/run_pathwyse.sh --pathwyse 0.2.0 --ng $ng --timeout 120 --append --skip-build \
     benchmarks/instances/spprclib benchmarks/instances/roberti
 done
 
@@ -170,14 +170,17 @@ Patches for both are checked in under `benchmarks/patches/`:
 bgspprc itself does **not** include 2-cycle elimination — it implements the
 paper's pure-ng relaxation. The patches make Pathwyse match.
 
-`run_pathwyse.sh --pathwyse 1.0` applies both patches automatically as part of the
-build step. The script clones upstream Pathwyse, checks out pinned commit
-[`d53c01b`](https://github.com/pathwyse/pathwyse/commit/d53c01b), applies
+`run_pathwyse.sh --pathwyse 0.2.0` applies both patches automatically as part of the
+build step. The script clones upstream Pathwyse, checks out the
+[0.2.0 release](https://github.com/idea-idsia/pathwyse/releases/tag/0.2.0), applies
 both patches in `benchmarks/patches/`, and builds. No manual step needed:
 
 ```bash
-./benchmarks/run_pathwyse.sh --pathwyse 1.0 --ng 8 ...   # patches applied during build
+./benchmarks/run_pathwyse.sh --pathwyse 0.2.0 --ng 8 ...   # patches applied during build
 ```
+
+`--pathwyse 1.0`, the name this release went by here before, still works as a
+deprecated alias for 0.2.0 and says so on stderr.
 
 Bumping `PATHWYSE_REV` in `run_pathwyse.sh` to a newer upstream commit
 requires regenerating the patches' line numbers (or re-running
@@ -196,11 +199,11 @@ underlying LP optima still match exactly modulo that scaling.
 
 ### PathWyse 1.1.0 comparison
 
-`run_pathwyse.sh` builds the [1.1.0 release](https://github.com/pathwyse/pathwyse/releases/tag/1.1.0)
+`run_pathwyse.sh` builds the [1.1.0 release](https://github.com/idea-idsia/pathwyse/releases/tag/1.1.0)
 (commit `15a7468`) by default, **unpatched**: 1.1.0 makes both parity changes
 settings rather than code.
 
-| 1.0 patch | 1.1.0 setting |
+| 0.2.0 patch | 1.1.0 setting |
 |---|---|
 | `pathwyse-pure-ng.patch` | `algo/two_cycle_elimination = 0` |
 | `pathwyse-skip-terminals-in-buildng.patch` | `algo/default/ng/set_path`: PathWyse reads the ng sets from an n×n 0/1 CSV (row i = N(i)), written by `bgspprc-solve --write-ng DIR --ng K`, so both solvers use bgspprc's own sets, not two constructions that agree |

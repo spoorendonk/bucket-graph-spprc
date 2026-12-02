@@ -70,7 +70,7 @@ def _exe(path: Path, body: str) -> Path:
 
 
 @pytest.mark.parametrize("bash", _bashes())
-@pytest.mark.parametrize("version", ["1.0", "1.1.0"])
+@pytest.mark.parametrize("version", ["0.2.0", "1.0", "1.1.0"])  # 1.0: 0.2.0's old name
 def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -> None:
     pw_dir = tmp_path / "pathwyse"
     (pw_dir / "bin").mkdir(parents=True)
@@ -96,6 +96,7 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
     )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "unbound variable" not in res.stderr
+    assert ("--pathwyse 1.0 is deprecated" in res.stderr) == (version == "1.0")
     with open(out) as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 1
@@ -108,3 +109,5 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
     )
     if version == "1.1.0":
         assert row["status"] == "OK"
+    else:
+        assert "status" not in row  # 0.2.0's columns, under either name

@@ -75,8 +75,8 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 <!-- compute_means: end -->
 
 Setup: 45 spprclib and 31 Roberti instances, 120 s each, on a 16-core desktop (AMD Ryzen 9 3950X,
-32 threads); bgspprc v0.2.0's default parallel bidirectional build on a 32-thread pool, PathWyse 1.0
-(commit `d53c01b`) on one, patched to the same pure ng-relaxation. sgm: shifted geometric mean,
+32 threads); bgspprc v0.2.0's default parallel bidirectional build on a 32-thread pool, PathWyse
+0.2.0 on one, patched to the same pure ng-relaxation. sgm: shifted geometric mean,
 shift 1 s, timeouts at 120 s; ratio = (slower sgm + 1) / (faster sgm + 1).
 
 bgspprc is 1.3×–2.35× faster than PathWyse in every cell and solves at least as many instances;

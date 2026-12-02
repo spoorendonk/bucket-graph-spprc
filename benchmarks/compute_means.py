@@ -8,7 +8,8 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
   summary    the README's table: per (set, ng), bgspprc's and Pathwyse's sgm
              from the `pathwyse` join, their ratio and both solved counts.
   pathwyse   bgspprc.csv (mode=para_bidir_vec, set∈{spprclib,roberti})
-             ⋈ pathwyse.csv on (instance, ng); sgm shift = 1 s. Also prints
+             ⋈ pathwyse.csv (PathWyse 0.2.0, patched) on (instance, ng);
+             sgm shift = 1 s. Also prints
              a bgspprc-vs-Pathwyse cost-agreement summary to stderr.
   rcspp      bgspprc.csv (mode=para_bidir_vec, set∈{ng8,ng16,ng24})
              ⋈ pull_algo_runtimes.csv (`all_s`) on (instance, ng); shift = 1 s.
@@ -465,7 +466,7 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
 
 
 def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
-    """bgspprc para_bidir_vec vs patched Pathwyse on `.sppcc`/`.vrp`, in Plato
+    """bgspprc para_bidir_vec vs patched Pathwyse 0.2.0 on `.sppcc`/`.vrp`, in Plato
     style: one row per (set, ng, solver). Timeouts substitute as `tl` seconds
     (never dropped). Cost equality is checked per row; the bg_leq/bg_gt/bg_zero
     tally is printed to stderr (inspect `--rows` for the per-row costs).
@@ -548,7 +549,7 @@ def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float =
 
 def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     """The README's table: one row per (set, ng) of `pathwyse_table`'s join,
-    bgspprc's and Pathwyse's sgm, the ratio (pw_sgm + shift) / (bg_sgm +
+    bgspprc's and Pathwyse 0.2.0's sgm, the ratio (pw_sgm + shift) / (bg_sgm +
     shift), above 1 where bgspprc is faster, and the solved counts of both."""
     rows = drop_failed(
         join_pathwyse(bg_path, pw_path),
@@ -680,7 +681,7 @@ def main() -> int:
         needed["paper"] = paper
     hint = {
         "bg": "generate it with benchmarks/run_benchmarks.sh",
-        "pw": "generate it with benchmarks/run_pathwyse.sh --pathwyse 1.0",
+        "pw": "generate it with benchmarks/run_pathwyse.sh --pathwyse 0.2.0",
         "bg11": "generate it with BGSPPRC_CSV=<it> benchmarks/run_benchmarks.sh",
         "pw11": "generate it with benchmarks/run_pathwyse.sh",
         "paper": "checked-in reference data — see benchmarks/README.md",

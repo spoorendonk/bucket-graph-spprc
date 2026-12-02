@@ -2,7 +2,7 @@
 # run_pathwyse.sh — Build Pathwyse, convert instances, run Pathwyse, write rows
 # to a CSV. One row per (instance, ng[, algo, parallel]) with cost + runtime.
 #
-# No comparison logic — run `compute_means.py pathwyse` (1.0) or
+# No comparison logic — run `compute_means.py pathwyse` (0.2.0) or
 # `compute_means.py pathwyse11` (1.1.0) to join the rows against bgspprc's
 # in-memory and print the comparison table.
 #
@@ -13,14 +13,15 @@
 #
 # Arguments:
 #   PATH              Instance file or directory of instances.
-#                     Default: benchmarks/instances/rcspp/ng8 (1.0),
+#                     Default: benchmarks/instances/rcspp/ng8 (0.2.0),
 #                     benchmarks/instances/{spprclib,roberti} (1.1.0, which
 #                     takes .sppcc and .vrp only).
-#   --pathwyse V      1.1.0 (default) or 1.0 — the release to build and run.
-#                     1.0 is pinned commit d53c01b with the two parity patches
-#                     in benchmarks/patches/, the paper's comparison; 1.1.0 is
-#                     the release tag, unpatched (see benchmarks/README.md,
-#                     "Pathwyse parity").
+#   --pathwyse V      1.1.0 (default) or 0.2.0 — the release to build and run.
+#                     0.2.0 is the release tag (commit d53c01b) with the two
+#                     parity patches in benchmarks/patches/, the paper's
+#                     comparison; 1.1.0 is the release tag, unpatched (see
+#                     benchmarks/README.md, "Pathwyse parity"). 1.0, the
+#                     name 0.2.0 went by here before, is a deprecated alias.
 #   --algo A          1.1.0 only: PWBucket (default) or PWDefault.
 #   --parallel P      1.1.0 only: 0 (default) runs the forward and backward
 #                     searches in turn, 1 runs them concurrently
@@ -28,19 +29,19 @@
 #   --ng K            ng-neighborhood size (default: 8).
 #   --timeout S       Per-instance Pathwyse timeout in seconds (default: 120).
 #   --skip-build      Skip cloning/building Pathwyse (reuse existing build).
-#   --append          1.0 only: append rows to the existing CSV (skip the
+#   --append          0.2.0 only: append rows to the existing CSV (skip the
 #                     header write + overwrite). 1.1.0 always keeps the CSV
 #                     and replaces only rows of the same (instance, set, ng,
 #                     algo, parallel).
 #
 # Environment:
 #   PATHWYSE_DIR      Path to the Pathwyse checkout (default:
-#                     ./build/pathwyse for 1.0, ./build/pathwyse-1.1.0).
-#   PATHWYSE_CSV      Output CSV (default: benchmarks/pathwyse.csv for 1.0,
+#                     ./build/pathwyse for 0.2.0, ./build/pathwyse-1.1.0).
+#   PATHWYSE_CSV      Output CSV (default: benchmarks/pathwyse.csv for 0.2.0,
 #                     benchmarks/pathwyse-1.1.0/pathwyse.csv for 1.1.0).
 #   PATHWYSE_CONVERTED_DIR
 #                     Where the converted instances go (default:
-#                     benchmarks/instances/pathwyse for 1.0,
+#                     benchmarks/instances/pathwyse for 0.2.0,
 #                     benchmarks/instances/pathwyse-1.1.0 for 1.1.0).
 #   SOLVE             bgspprc-solve, which writes the ng sets 1.1.0 reads
 #                     (default: ./build/bgspprc-solve).
@@ -48,7 +49,7 @@
 #                     (default: none), e.g. RUN_PREFIX="xk lock --" to take a
 #                     shared machine's lock per instance.
 #
-# Output (1.0): benchmarks/pathwyse.csv — CSV with columns:
+# Output (0.2.0): benchmarks/pathwyse.csv — CSV with columns:
 #     instance, set, ng, cost, time_s, cost_scale, timestamp
 # Output (1.1.0): benchmarks/pathwyse-1.1.0/pathwyse.csv — CSV with columns:
 #     instance, set, ng, algo, parallel, status, cost, time_s, cost_scale,
@@ -94,8 +95,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$VERSION" in
-  1.0|1.1.0) ;;
-  *) echo "Error: --pathwyse must be 1.0 or 1.1.0, not $VERSION" >&2; exit 1 ;;
+  0.2.0|1.1.0) ;;
+  1.0)
+    # What 0.2.0 was called here before (#189): commit d53c01b is tag 0.2.0.
+    echo "Note: --pathwyse 1.0 is deprecated, use 0.2.0 (the release it ran all along)" >&2
+    VERSION="0.2.0" ;;
+  *) echo "Error: --pathwyse must be 0.2.0 or 1.1.0, not $VERSION" >&2; exit 1 ;;
 esac
 case "$ALGO" in
   PWBucket|PWDefault) ;;
@@ -105,8 +110,8 @@ case "$PARALLEL" in
   0|1) ;;
   *) echo "Error: --parallel must be 0 or 1, not $PARALLEL" >&2; exit 1 ;;
 esac
-if [[ "$VERSION" == "1.0" && $ALGO_GIVEN -eq 1 ]]; then
-  # 1.0 runs the paper's configuration only: PWDefault, sequential.
+if [[ "$VERSION" == "0.2.0" && $ALGO_GIVEN -eq 1 ]]; then
+  # 0.2.0 runs the paper's configuration only: PWDefault, sequential.
   echo "Error: --algo and --parallel are for --pathwyse 1.1.0" >&2
   exit 1
 fi
@@ -116,7 +121,7 @@ if [[ "$VERSION" == "1.1.0" && "$NG" -le 0 ]]; then
   exit 1
 fi
 if [[ "$VERSION" == "1.1.0" && $APPEND -eq 1 ]]; then
-  echo "Error: --append is for --pathwyse 1.0 (1.1.0 always keeps the CSV)" >&2
+  echo "Error: --append is for --pathwyse 0.2.0 (1.1.0 always keeps the CSV)" >&2
   exit 1
 fi
 
@@ -129,7 +134,7 @@ resolve_timeout_cmd
 # Default paths. 1.1.0 compares on .sppcc/.vrp only: its ng sets come from
 # `bgspprc-solve --write-ng`, which takes no .graph.
 if [[ ${#PATHS[@]} -eq 0 ]]; then
-  if [[ "$VERSION" == "1.0" ]]; then
+  if [[ "$VERSION" == "0.2.0" ]]; then
     PATHS=("$SCRIPTDIR/instances/rcspp/ng${NG}")
   else
     PATHS=("$SCRIPTDIR/instances/spprclib" "$SCRIPTDIR/instances/roberti")
@@ -137,13 +142,13 @@ if [[ ${#PATHS[@]} -eq 0 ]]; then
 fi
 
 # ── Build Pathwyse ──
-# 1.0: pinned upstream commit. The patches in benchmarks/patches/ are
+# 0.2.0: the release tag's commit. The patches in benchmarks/patches/ are
 # line-anchored against this revision.
 # 1.1.0: the release tag's commit, unpatched: two-cycle elimination is off by
 # configuration (`algo/two_cycle_elimination = 0`) and the ng sets are read
 # from bgspprc (`algo/default/ng/set_path`), which replace the two patches.
-if [[ "$VERSION" == "1.0" ]]; then
-  PATHWYSE_REV="d53c01b2c02743ad2def2c5a6f0f2bfebef1d1b1"
+if [[ "$VERSION" == "0.2.0" ]]; then
+  PATHWYSE_REV="d53c01b2c02743ad2def2c5a6f0f2bfebef1d1b1"  # tag 0.2.0
   PATCHES=(
     "$SCRIPTDIR/patches/pathwyse-skip-terminals-in-buildng.patch"
     "$SCRIPTDIR/patches/pathwyse-pure-ng.patch"
@@ -176,7 +181,7 @@ build_pathwyse() {
     rm -rf "$PATHWYSE_DIR"
   fi
   # Full clone (no --depth 1) so we can checkout the pinned revision below.
-  git clone https://github.com/pathwyse/pathwyse.git "$PATHWYSE_DIR"
+  git clone https://github.com/idea-idsia/pathwyse.git "$PATHWYSE_DIR"
 
   echo "Pathwyse: checking out pinned revision $PATHWYSE_REV..."
   git -C "$PATHWYSE_DIR" checkout --detach "$PATHWYSE_REV"
@@ -246,14 +251,14 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 fi
 
 # ── Pathwyse settings file for ng-path ──
-# 1.0 reads every numeric field with std::stoi (truncates at the decimal
+# 0.2.0 reads every numeric field with std::stoi (truncates at the decimal
 # point). convert_to_pathwyse.py pre-multiplies EDGE_COST by a per-extension
 # cost_scale (sppcc=1, vrp=1000, graph=1000) and writes a sidecar `.scales`
 # file; we read it per-instance and divide the reported Obj by cost_scale
 # to recover the true objective.
 # `problem/scaling` is forced to 1.0 (no additional scaling by Pathwyse)
 # since our own pre-scaling already carries all the precision we need.
-write_pathwyse_settings_1_0() {
+write_pathwyse_settings_0_2() {
   local settingsfile="$1" ng_val="$2"
   local ng_mode="off"
   [[ "$ng_val" -gt 0 ]] && ng_mode="standard"
@@ -359,7 +364,7 @@ ng_set_file() {
 }
 
 # ── CSV header ──
-if [[ "$VERSION" == "1.0" ]]; then
+if [[ "$VERSION" == "0.2.0" ]]; then
   HEADER="instance,set,ng,cost,time_s,cost_scale,timestamp"
   if [[ $APPEND -eq 0 ]]; then
     echo "$HEADER" > "$OUT_CSV"
@@ -375,15 +380,15 @@ else
   fi
 fi
 
-# Pathwyse reads pathwyse.set from its working directory. 1.0's settings are
+# Pathwyse reads pathwyse.set from its working directory. 0.2.0's settings are
 # ng-dependent, not instance-dependent, so are written once into the checkout
-# (concurrent 1.0 invocations would race on it). 1.1.0's name the instance's
+# (concurrent 0.2.0 invocations would race on it). 1.1.0's name the instance's
 # ng-set file, so are written per instance, into a run directory of this
 # invocation's own: concurrent invocations waiting on RUN_PREFIX's lock never
 # overwrite each other's settings.
-if [[ "$VERSION" == "1.0" ]]; then
+if [[ "$VERSION" == "0.2.0" ]]; then
   RUN_DIR="$PATHWYSE_DIR"
-  write_pathwyse_settings_1_0 "$RUN_DIR/pathwyse.set" "$NG"
+  write_pathwyse_settings_0_2 "$RUN_DIR/pathwyse.set" "$NG"
 else
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run_pathwyse.XXXXXX")"
   trap 'rm -rf "$RUN_DIR"' EXIT
@@ -434,7 +439,7 @@ for file in "${FILES[@]}"; do
 
   pw_cost_scale="$(read_cost_scale "$pw_file")"
   if [[ "$pw_status" == "OK" && -n "$pw_raw" ]]; then
-    if [[ "$VERSION" == "1.0" ]]; then
+    if [[ "$VERSION" == "0.2.0" ]]; then
       cost_re='Obj:[[:space:]]*(-?[0-9]+)'
       time_re='global time:[[:space:]]*([0-9.eE+-]+)'
     else
@@ -451,7 +456,7 @@ for file in "${FILES[@]}"; do
       pw_time_s="${BASH_REMATCH[1]}"
     fi
   fi
-  # 1.0 keeps its old behaviour (a half-parsed row is written as is). On
+  # 0.2.0 keeps its old behaviour (a half-parsed row is written as is). On
   # 1.1.0 a clean exit without both values, empty output included, is no
   # result, never a timeout.
   if [[ "$VERSION" == "1.1.0" && "$pw_status" == "OK" && ( -z "$pw_cost" || -z "$pw_time_s" ) ]]; then
@@ -468,7 +473,7 @@ for file in "${FILES[@]}"; do
   printf "%-20s  %3d  %10s  %12s  %s  [%d/%d]\n" \
     "$stem" "$NG" "${pw_time_s:--}" "${pw_cost:--}" "$pw_status" "$IDX" "$TOTAL"
 
-  if [[ "$VERSION" == "1.0" ]]; then
+  if [[ "$VERSION" == "0.2.0" ]]; then
     echo "${stem},${set_label},${NG},${pw_cost},${pw_time_s},${pw_cost_scale},${ts}" >> "$OUT_CSV"
   else
     # Replace an earlier row of the same configuration; keep every other.

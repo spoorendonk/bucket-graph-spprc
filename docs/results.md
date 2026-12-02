@@ -26,7 +26,7 @@
 
 ## PathWyse
 
-PathWyse 1.0 (Salani, Basso and Giuffrida, 2024; commit `d53c01b`) with the
+PathWyse 0.2.0 (Salani, Basso and Giuffrida, 2024) with the
 two patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
 bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
 
@@ -137,9 +137,9 @@ python3 benchmarks/compute_means.py --check README.md docs/results.md
 # Rerun bgspprc, every mode, set and ng (hours; fetch the instances once)
 benchmarks/fetch_instances.sh
 benchmarks/regen_all_modes.sh
-# Rerun PathWyse 1.0
+# Rerun PathWyse 0.2.0
 for ng in 8 16 24; do
-  benchmarks/run_pathwyse.sh --pathwyse 1.0 --ng "$ng" --timeout 120 --append \
+  benchmarks/run_pathwyse.sh --pathwyse 0.2.0 --ng "$ng" --timeout 120 --append \
     benchmarks/instances/spprclib benchmarks/instances/roberti
 done
 ```

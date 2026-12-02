@@ -33,7 +33,7 @@ converted `.txt` so downstream scripts can read them back.
 The conversion models the same graph structure as bgspprc's loaders:
     - Source/sink split: depot becomes source (vertex 0), sink is added as last vertex.
     - Arc costs include duals/profits as per bgspprc's instance_io.h.
-    - Ng-neighborhoods are not written: Pathwyse builds them (1.0, algo/default/ng/set_size)
+    - Ng-neighborhoods are not written: Pathwyse builds them (0.2.0, algo/default/ng/set_size)
       or reads bgspprc's (1.1.0, `bgspprc-solve --write-ng`, algo/default/ng/set_path).
 """
 
