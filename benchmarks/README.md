@@ -250,7 +250,7 @@ The tables, their setup and the metric are on the docs site's
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
 shows a table other than the one it generates. After a run that changes a
-CSV, paste the new output of `compute_means.py summary|pathwyse|rcspp|modes`
+CSV, paste the new output of `compute_means.py summary|rcspp|modes`
 between the page's `<!-- compute_means: ... -->` markers.
 
 ## CSV columns

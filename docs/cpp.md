@@ -12,7 +12,7 @@ Headers are under `include/bgspprc/`; `bgspprc.h` includes all but
 
 Header-only: link the target `bgspprc`, which brings the include root
 (`include/`) and C++23. It needs CMake 3.25 and GCC 14, Clang 18 or Apple
-clang 17 on. Fetch a release, `GIT_TAG` pinned to its tag so a build can be
+clang 17 on; the example's `<print>` also needs libstdc++ 14 or libc++ 17. Fetch a release, `GIT_TAG` pinned to its tag so a build can be
 repeated:
 
 ```cmake

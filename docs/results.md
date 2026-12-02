@@ -15,8 +15,10 @@
 ## Known issues
 
 - v0.2.0 prices at the base costs once its bucket arcs are rebuilt: call
-  `update_arc_costs()` again after `build()`, `adapt_bucket_steps()`,
-  `reset_elimination()` and a `solve()` that changes `xi()`.
+  `update_arc_costs()` again after `build()`, `adapt_bucket_steps()` and
+  `reset_elimination()`. After a `solve()` that changed `xi()`, call it and
+  solve again until `xi()` stays put, before using that solve's paths or
+  `exact_complete()`, eliminating, fixing or enumerating.
 - v0.2.0 lacks the rank-1 cut API this site documents; for it, pin `GIT_TAG`
   to a commit of `main`. The rest:
   [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
