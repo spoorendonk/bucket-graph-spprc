@@ -52,7 +52,11 @@ bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
 ## Parallel pull labelling
 
 The 56 Solomon RCSPP instances, 120 s. The `paper` rows are the `all_s` times
-published by Petersen and Spoorendonk (2025), not rerun here.
+published by Petersen and Spoorendonk (2025), not rerun here. The PathWyse
+table has paired statistics (95% CI, faster / tied / slower) because both
+solvers ran on the same machine; this one has none, since against published
+times they would cover the variation across instances but not the difference
+between the two setups, which is in every pair.
 
 <!-- compute_means: rcspp -->
 | ng | solver   | sgm (s) | mean (s) | solved |
