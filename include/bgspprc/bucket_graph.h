@@ -1273,7 +1273,8 @@ private:
             invalidate_proof();
             throw;
         }
-        invalidate_proof();  // not a refusal, so a throw from here keeps no claim (#183)
+        invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
+        label_cap_hit_ = false;  // it reported the old grid's last solve (#190)
         std::vector<std::array<double, 2>> steps(static_cast<std::size_t>(pv_.n_vertices));
         for (int v = 0; v < pv_.n_vertices; ++v) {
             steps[static_cast<std::size_t>(v)] = step_for_vertex(v);
@@ -1290,8 +1291,8 @@ private:
         // Sized for the whole grid before any bucket is added, so the buckets
         // a throw leaves are in it, and is_bucket_fixed() and
         // non_fixed_arc_count() read within it (#190). It throws only before
-        // the first bucket, keeping its old size over no buckets; cleared
-        // first, which allocates nothing, so it then counts none fixed.
+        // the first bucket, so over no buckets, where nothing reads it;
+        // cleared first, which allocates nothing, so it then counts none fixed.
         fixed_.clear();
         fixed_.resize(n_total);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);

@@ -34,7 +34,9 @@ struct Bucket {
 /// Bitmap for fast bucket-fixed queries.  O(1) test, cache-friendly.
 class BucketFixBitmap {
 public:
-    /// All buckets unfixed. A throw (std::bad_alloc) leaves the bitmap as it was.
+    /// All buckets unfixed. A throw (std::bad_alloc) leaves the size and count
+    /// as they were, but the words as they were or (libc++) empty: test()
+    /// nothing until a resize succeeds.
     void resize(int n_buckets) {
         // In size_t: n_buckets + 63 overflows int for a grid near INT_MAX (#161).
         const std::size_t n_words = (static_cast<std::size_t>(n_buckets) + 63) / 64;
