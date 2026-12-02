@@ -9,7 +9,8 @@
 - **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
   table names the mode.
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
-  timeout counted as 120 s. A failed or label-capped bgspprc run is left
+  timeout counted as 120 s; a lead is (slower sgm + 1) / (faster sgm + 1).
+  A failed or label-capped bgspprc run is left
   out; PathWyse's CSV records no status, so a PathWyse failure counts as a
   timeout.
 - **PathWyse pairs**: ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1), above
