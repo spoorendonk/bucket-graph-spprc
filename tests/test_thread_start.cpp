@@ -730,6 +730,16 @@ TEST_CASE("A rebuild out of memory before the grid is cleared keeps its request 
             ++restored;
             CHECK(bg.xi() == 3.0);
             CHECK(bg.n_buckets() == kept);
+        } else {
+            // Thrown past clearing the grid: the request is the halved one,
+            // and a second rebuild that throws early puts that back, not the
+            // grid before it.
+            CHECK(bg.bucket_steps()[0] == 1.65);
+            REQUIRE(bg.adapt_bucket_steps(2.0));
+            REQUIRE(bg.bucket_steps()[0] == 0.825);
+            CHECK(runs_out(allocations_left, 0, [&] { bg.build(); }));
+            CHECK(bg.bucket_steps()[0] == 1.65);
+            CHECK(bg.xi() == 3.0);
         }
         // Either way the request is the grid's once solved: a rebuild keeps it.
         const auto paths = bg.solve();

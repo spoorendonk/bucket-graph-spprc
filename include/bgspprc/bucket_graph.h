@@ -1260,15 +1260,20 @@ private:
         double xi;
         std::array<bool, 2> derived_step;
     };
+    static_assert(std::is_nothrow_move_assignable_v<BuiltRequest> &&
+                  std::is_nothrow_move_constructible_v<BuiltRequest>);  // build_buckets moves it
 
-    /// Puts the request back to the kept grid's. Allocates nothing:
+    /// Puts the request back to the grid's: the kept one, or the one a build
+    /// that threw past clearing the grid was building. Allocates nothing:
     /// vertex_bucket_steps_ never gives up its storage (set_vertex_bucket_steps
     /// clears it rather than taking an empty vector's), so it still has room
-    /// for the n_vertices pairs the kept grid may have been built from.
+    /// for the n_vertices pairs the grid may have been built from.
     void restore_built_request() noexcept {
         if (!built_request_) {
             return;  // no grid kept: the first build
         }
+        assert(vertex_bucket_steps_.capacity() >= built_request_->vertex_bucket_steps.size() &&
+               "the restore must not allocate");
         opts_.bucket_steps = built_request_->bucket_steps;
         vertex_bucket_steps_.assign(built_request_->vertex_bucket_steps.begin(),
                                     built_request_->vertex_bucket_steps.end());
@@ -1311,6 +1316,12 @@ private:
         }
 
         grid_whole_ = false;  // from here a throw leaves no whole grid (#183)
+        // Moves, which cannot throw: from here the request is the one the
+        // grid is being built from, which the next solve builds again after a
+        // throw, and which a rebuild that throws before clearing it restores.
+        vertex_n_buckets_ = std::move(n_buckets);
+        grid_steps_ = std::move(steps);
+        built_request_ = std::move(request);
         buckets_.clear();
         // Sized for the whole grid before any bucket is added, so the buckets
         // a throw leaves are in it, and is_bucket_fixed() and
@@ -1320,9 +1331,6 @@ private:
         fixed_.clear();
         fixed_.resize(n_total);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
-        vertex_n_buckets_ = std::move(n_buckets);
-        grid_steps_ = std::move(steps);
-        built_request_ = std::move(request);
 
         int total = 0;
         for (int v = 0; v < pv_.n_vertices; ++v) {
