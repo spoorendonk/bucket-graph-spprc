@@ -202,8 +202,9 @@ TEST_CASE("Label-based elimination's B-bar sets are sized in size_t (#190)") {
     const int n_words = (1400 * 1000 + 63) / 64;
     const std::optional<std::size_t> words = detail::b_bar_words(100, 1000, n_words);
     REQUIRE(words.has_value());
-    CHECK(words.value() == std::size_t{100} * 1000 * static_cast<std::size_t>(n_words));
-    CHECK(words.value() > static_cast<std::size_t>(kMax));
+    const std::size_t n = words.value_or(0);
+    CHECK(n == std::size_t{100} * 1000 * static_cast<std::size_t>(n_words));
+    CHECK(n > static_cast<std::size_t>(kMax));
 
     CHECK(detail::b_bar_words(0, kMax, kMax) == std::size_t{0});
     CHECK(detail::b_bar_words(kMax, 0, kMax) == std::size_t{0});
