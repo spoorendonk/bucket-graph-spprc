@@ -141,6 +141,11 @@ TEST_CASE("A step too fine for its window is refused, the grid kept (#161)") {
     bg.set_vertex_bucket_steps({{0.5, 0.0}, {0.5, 0.0}, {0.5, 0.0}});
     bg.build();
     CHECK(bg.n_buckets() == 6);
+    // Refused per-vertex steps give way to the kept grid's per-vertex ones.
+    bg.set_vertex_bucket_steps({{1e-12, 0.0}, {1e-12, 0.0}, {1e-12, 0.0}});
+    CHECK_THROWS_AS(bg.build(), std::invalid_argument);
+    bg.build();
+    CHECK(bg.n_buckets() == 6);
     bg.set_vertex_bucket_steps({});
     bg.build();
     CHECK(bg.n_buckets() == 12);

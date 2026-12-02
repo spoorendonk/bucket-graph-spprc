@@ -1257,7 +1257,7 @@ private:
     /// so the request and the grid agree again (#161, #192).
     struct BuiltRequest {
         std::array<double, 2> bucket_steps;
-        std::vector<std::array<double, 2>> vertex_bucket_steps;
+        std::vector<std::array<double, 2>> vertex_bucket_steps;  // empty: the uniform steps
         double xi;
         std::array<bool, 2> derived_step;
     };
@@ -1276,7 +1276,7 @@ private:
         const std::vector<std::array<double, 2>>& vertex_steps =
             built_request_->vertex_bucket_steps;
         assert((vertex_steps.empty() || vertex_bucket_steps_.size() == vertex_steps.size()) &&
-               "the restore must not allocate");
+               "the grid's pairs must fit the kept ones");
         opts_.bucket_steps = built_request_->bucket_steps;
         per_vertex_steps_ = !vertex_steps.empty();
         std::ranges::copy(vertex_steps, vertex_bucket_steps_.begin());
