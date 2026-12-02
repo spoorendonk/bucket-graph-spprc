@@ -1271,6 +1271,7 @@ private:
             throw;
         } catch (...) {
             invalidate_proof();
+            label_cap_hit_ = false;  // as Solver::rebuild drops it on any throw but a refusal
             throw;
         }
         invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
