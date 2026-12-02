@@ -323,7 +323,7 @@ git push --atomic origin HEAD "refs/reviews/$(git rev-parse HEAD)"
 
 The receipt is a ref named by the reviewed commit, `refs/reviews/<sha>`, and it
 travels with the push. wcp's README has a CI step that checks it on every push;
-this repo deliberately has none (#122: no GitHub Actions on push), so pre-push
+this repo deliberately has none (#122: no CI on push; the only workflow on push is the docs deploy, which runs no checks), so pre-push
 is the only check and a `--no-verify` push or an ungated clone gets past it.
 `--atomic` lands the branch and its receipt together or not at all.
 
