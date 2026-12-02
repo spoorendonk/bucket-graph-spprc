@@ -102,7 +102,9 @@ extern "C" void* aligned_alloc(std::size_t alignment, std::size_t size) noexcept
 }
 
 // Not inlined: GCC would otherwise see free() on memory from operator new and
-// warn (-Wmismatched-new-delete).
+// warn (-Wmismatched-new-delete). libc++ declares the parameter `__sz`, a
+// reserved name we cannot match; clang-tidy checks that system declaration.
+// NOLINTNEXTLINE(readability-inconsistent-declaration-parameter-name)
 [[gnu::noinline]] void* operator new(std::size_t size) {
     void* p = take(allocations_left) ? std::malloc(size) : nullptr;
     if (p == nullptr) {
