@@ -672,7 +672,7 @@ public:
     /// step was changed (requiring rebuild).
     bool adapt_bucket_steps(double threshold = 20.0) {
         bool changed = false;
-        if (!vertex_bucket_steps_.empty()) {
+        if (per_vertex_steps_) {
             // Per-vertex mode: halve steps for vertices exceeding threshold
             for (int v = 0; v < pv_.n_vertices; ++v) {
                 for (int r = 0; r < n_main_; ++r) {
@@ -761,9 +761,11 @@ public:
                 opts_.bucket_steps[r] /= f;
             }
         }
-        for (auto& vs : vertex_bucket_steps_) {
-            for (int r = 0; r < n_main_; ++r) {
-                vs[r] /= f;
+        if (per_vertex_steps_) {
+            for (auto& vs : vertex_bucket_steps_) {
+                for (int r = 0; r < n_main_; ++r) {
+                    vs[r] /= f;
+                }
             }
         }
         derive_bucket_steps();
@@ -785,9 +787,8 @@ public:
             throw std::invalid_argument(
                 "BucketGraph: set_vertex_bucket_steps needs one step pair per vertex, or none");
         }
-        if (steps.empty()) {
-            vertex_bucket_steps_.clear();  // keeps the storage a refused build restores into
-        } else {
+        per_vertex_steps_ = !steps.empty();
+        if (per_vertex_steps_) {  // else keeps the pairs a refused build restores into
             vertex_bucket_steps_ = std::move(steps);
         }
     }
@@ -1183,7 +1184,7 @@ private:
     /// The built grid reads grid_steps_ instead: a refused build (#161)
     /// leaves the request changed but the grid as it was.
     const std::array<double, 2>& step_for_vertex(int v) const {
-        if (!vertex_bucket_steps_.empty()) {
+        if (per_vertex_steps_) {
             return vertex_bucket_steps_[v];
         }
         return opts_.bucket_steps;
@@ -1264,19 +1265,21 @@ private:
                   std::is_nothrow_move_constructible_v<BuiltRequest>);  // build_buckets moves it
 
     /// Puts the request back to the grid's: the kept one, or the one a build
-    /// that threw past clearing the grid was building. Allocates nothing:
-    /// vertex_bucket_steps_'s capacity stays at least what the grid was built
-    /// from (set_vertex_bucket_steps clears it rather than taking an empty
-    /// vector's, and takes only vectors of all n_vertices pairs otherwise).
+    /// that threw past clearing the grid was building. Allocates nothing, and
+    /// copies in place so that nothing can throw: once set, vertex_bucket_steps_
+    /// keeps all n_vertices pairs (set_vertex_bucket_steps only clears
+    /// per_vertex_steps_ to go back to the uniform steps).
     void restore_built_request() noexcept {
         if (!built_request_) {
             return;  // no grid kept: the first build
         }
-        assert(vertex_bucket_steps_.capacity() >= built_request_->vertex_bucket_steps.size() &&
+        const std::vector<std::array<double, 2>>& vertex_steps =
+            built_request_->vertex_bucket_steps;
+        assert((vertex_steps.empty() || vertex_bucket_steps_.size() == vertex_steps.size()) &&
                "the restore must not allocate");
         opts_.bucket_steps = built_request_->bucket_steps;
-        vertex_bucket_steps_.assign(built_request_->vertex_bucket_steps.begin(),
-                                    built_request_->vertex_bucket_steps.end());
+        per_vertex_steps_ = !vertex_steps.empty();
+        std::ranges::copy(vertex_steps, vertex_bucket_steps_.begin());
         xi_ = built_request_->xi;
         derived_step_ = built_request_->derived_step;
     }
@@ -1297,7 +1300,10 @@ private:
             for (int v = 0; v < pv_.n_vertices; ++v) {
                 steps[static_cast<std::size_t>(v)] = step_for_vertex(v);
             }
-            request = {opts_.bucket_steps, vertex_bucket_steps_, xi_, derived_step_};
+            request = {opts_.bucket_steps, {}, xi_, derived_step_};
+            if (per_vertex_steps_) {
+                request.vertex_bucket_steps = vertex_bucket_steps_;
+            }
         } catch (const std::invalid_argument&) {
             restore_built_request();
             throw;
@@ -5023,7 +5029,8 @@ private:
     bool arc_costs_dirty_ = true;
 
     std::vector<Bucket> buckets_;
-    std::vector<std::array<double, 2>> vertex_bucket_steps_;  // per-vertex steps (optional)
+    std::vector<std::array<double, 2>> vertex_bucket_steps_;  // in force if per_vertex_steps_
+    bool per_vertex_steps_ = false;                           // else opts_.bucket_steps
     std::vector<std::array<double, 2>> grid_steps_;           // per-vertex steps of the built grid
     std::optional<BuiltRequest> built_request_;               // what grid_steps_ came from
     // False before the first build() is through (#190), while build() replaces
