@@ -193,15 +193,29 @@ GITHUB_MARK = (
     "</svg>"
 )
 GITHUB_URL = "https://github.com/spoorendonk/bucket-graph-spprc"
-# The link back to the repository, whose README links here, at the top of the
-# sidebar on every page. The list is Furo's own (`sidebars` in its theme.conf),
-# with sidebar/github.html added under the logo.
+# The author's other projects, the Code page of spoorendonk.dk, behind an
+# outward arrow: the link leaves this site.
+RELATED_URL = "https://spoorendonk.dk/code/"
+RELATED_ICON = (
+    '<svg fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"'
+    ' stroke-linejoin="round" viewBox="0 0 16 16"><path d="M5 3h8v8M13 3 3 13"></path></svg>'
+)
+# The links back to the repository, whose README links here, and to the other
+# projects, at the top of the sidebar on every page. The list is Furo's own
+# (`sidebars` in its theme.conf), with sidebar/github.html and
+# sidebar/related-work.html added under the logo.
 templates_path = ["_templates"]
-html_context = {"github_url": GITHUB_URL, "github_icon": GITHUB_MARK}
+html_context = {
+    "github_url": GITHUB_URL,
+    "github_icon": GITHUB_MARK,
+    "related_url": RELATED_URL,
+    "related_icon": RELATED_ICON,
+}
 html_sidebars = {
     "**": [
         "sidebar/brand.html",
         "sidebar/github.html",
+        "sidebar/related-work.html",
         "sidebar/search.html",
         "sidebar/scroll-start.html",
         "sidebar/navigation.html",
@@ -221,13 +235,19 @@ html_theme_options = {
     },
     "light_logo": "logo-light.svg",
     "dark_logo": "logo-dark.svg",
-    # The same link in the footer: a phone shows the sidebar only once it is
+    # The same links in the footer: a phone shows the sidebar only once it is
     # opened.
     "footer_icons": [
         {
             "name": "GitHub",
             "url": GITHUB_URL,
             "html": GITHUB_MARK,
+            "class": "",
+        },
+        {
+            "name": "Related work",
+            "url": RELATED_URL,
+            "html": RELATED_ICON,
             "class": "",
         },
     ],
