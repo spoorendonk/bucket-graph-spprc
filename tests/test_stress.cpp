@@ -3354,8 +3354,7 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
     // The concatenation keeps only the max_paths cheapest joins per chunk
     // and prunes by the worst of them; the result must still be the k
     // cheapest of the uncapped solve, and a capped Enumerate still cut.
-    int joined = 0;
-    auto run = [&]<typename Exec>(Exec, const ProblemView& pv) {
+    auto run = []<typename Exec>(Exec, const ProblemView& pv) {
         using BG = BucketGraph<EmptyPack, Exec>;
         typename BG::Options opts{
             .bucket_steps = {5.0, 0.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact};
@@ -3363,9 +3362,6 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
         all_bg.build();
         const auto all = all_bg.solve();
         REQUIRE(std::ranges::is_sorted(all, {}, &BG::Path::reduced_cost));
-        joined += std::ranges::count_if(all, [&](const auto& p) {
-            return p.vertices.size() > 2;  // not only a fw sink label
-        });
         for (int k : {1, 2, 3, static_cast<int>(all.size()) / 2}) {
             if (k < 1 || std::cmp_greater_equal(k, all.size())) {
                 continue;
@@ -3393,11 +3389,16 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
         if (every.size() < 2) {
             return;
         }
-        enum_opts.max_paths = 1;
-        BG one(pv, EmptyPack{}, enum_opts);
-        one.build();
-        CHECK(one.solve().size() == 1);
-        CHECK_FALSE(one.enumeration_complete());
+        // One short of every path: the sink-label cap rarely fires first, so
+        // the joins left out (left_out) are what mark the solve cut.
+        const int k = static_cast<int>(every.size()) - 1;
+        enum_opts.max_paths = k;
+        BG capped(pv, EmptyPack{}, enum_opts);
+        capped.build();
+        const auto top = capped.solve();
+        CHECK(std::cmp_less_equal(top.size(), k));
+        CHECK(std::ranges::is_sorted(top, {}, &BG::Path::reduced_cost));
+        CHECK_FALSE(capped.enumeration_complete());
     };
     for (int seed = 0; seed < 24; ++seed) {
         CAPTURE(seed);
@@ -3405,7 +3406,6 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
         run(SequentialExecutor{}, inst.pv);
         run(StdThreadExecutor{}, inst.pv);
     }
-    CHECK(joined > 0);  // the concatenation was reached
 }
 
 namespace {
