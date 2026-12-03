@@ -3406,6 +3406,45 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
         run(SequentialExecutor{}, inst.pv);
         run(StdThreadExecutor{}, inst.pv);
     }
+
+    // Every path a join: each customer's window opens past the midpoint
+    // ((0 + 60) / 2), so no fw label at a customer is extended and there is no
+    // fw sink label. One chunk (SequentialExecutor) then keeps max_paths joins
+    // and only the joins left out show that Enumerate was cut. k starts at 2:
+    // the bw start label is a sink label, so max_paths = 1 stops the bw
+    // labelling at that cap before any join.
+    using BG = BucketGraph<EmptyPack, SequentialExecutor>;
+    for (int seed = 0; seed < 8; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        for (int v = 1; v < inst.pv.n_vertices - 1; ++v) {
+            inst.lb0[v] = 35.0;
+            inst.ub0[v] = 60.0;
+        }
+        BG::Options opts{.bucket_steps = {5.0, 0.0},
+                         .theta = 1e9,
+                         .bidirectional = true,
+                         .stage = Stage::Enumerate};
+        BG every_bg(inst.pv, EmptyPack{}, opts);
+        every_bg.build();
+        const auto every = every_bg.solve();
+        REQUIRE(every_bg.enumeration_complete());
+        REQUIRE(every.size() > 2);
+        REQUIRE(std::ranges::is_sorted(every, {}, &BG::Path::reduced_cost));
+        for (int k : {2, static_cast<int>(every.size()) - 1, static_cast<int>(every.size())}) {
+            CAPTURE(k);
+            auto capped_opts = opts;
+            capped_opts.max_paths = k;
+            BG capped(inst.pv, EmptyPack{}, capped_opts);
+            capped.build();
+            const auto top = capped.solve();
+            REQUIRE(std::cmp_equal(top.size(), k));
+            for (int i = 0; i < k; ++i) {
+                CHECK(top[i].reduced_cost == doctest::Approx(every[i].reduced_cost));
+            }
+            CHECK(capped.enumeration_complete() == std::cmp_equal(k, every.size()));
+        }
+    }
 }
 
 namespace {
