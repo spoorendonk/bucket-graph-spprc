@@ -100,14 +100,33 @@ public:
     Label<Pack>* allocate(int bi) {
         assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));
         auto& arena = arenas_[static_cast<std::size_t>(bi)];
-        if (arena.free_pos >= arena.block_end) [[unlikely]] {
-            allocate_block(arena);
+        char* slot = arena.free_head;
+        if (slot != nullptr) {
+            std::memcpy(static_cast<void*>(&arena.free_head), slot, sizeof(char*));
+        } else {
+            if (arena.free_pos >= arena.block_end) [[unlikely]] {
+                allocate_block(arena);
+            }
+            slot = arena.free_pos;
+            arena.free_pos += label_size();
         }
-        auto* label = reinterpret_cast<Label<Pack>*>(arena.free_pos);
-        new (label) Label<Pack>{};
-        arena.free_pos += label_size();
+        auto* label = new (slot) Label<Pack>{};
         ++count_;
         return label;
+    }
+
+    /// Give back a label allocated from bucket bi's arena, for its next
+    /// allocate(bi) to reuse. Only for a label nothing points to: one that
+    /// was never inserted, so neither a bucket nor a child label holds it.
+    /// Labeling extends every feasible move and rejects most of them at
+    /// insertion; without this the pool kept them all (#197). count() still
+    /// counts every allocation.
+    void release(int bi, Label<Pack>* label) {
+        assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));
+        auto& arena = arenas_[static_cast<std::size_t>(bi)];
+        auto* slot = reinterpret_cast<char*>(label);
+        std::memcpy(slot, static_cast<const void*>(&arena.free_head), sizeof(char*));
+        arena.free_head = slot;
     }
 
     /// Release all memory and reset state.
@@ -120,6 +139,7 @@ public:
         count_ = 0;
     }
 
+    /// Labels allocated since the last resize() or clear(), released ones included.
     [[nodiscard]] std::size_t count() const { return count_; }
 
 private:
@@ -129,6 +149,7 @@ private:
     struct BucketArena {
         char* free_pos = nullptr;
         char* block_end = nullptr;
+        char* free_head = nullptr;  // released slots, each holding the next one's address
     };
 
     static constexpr std::size_t label_size() {

@@ -3625,6 +3625,48 @@ TEST_CASE("BucketLabelPool block overflow allocates new block") {
     // (We can't easily re-traverse, but the count is correct)
 }
 
+TEST_CASE("BucketLabelPool release gives the slot to the next allocation in its bucket (#197)") {
+    using Pack = ResourcePack<NgPathResource>;
+    BucketLabelPool<Pack> pool;
+    pool.resize(3);
+
+    auto* a = pool.allocate(1);
+    auto* b = pool.allocate(1);
+    auto* other = pool.allocate(2);
+    a->cost = 1.0;
+    b->cost = 2.0;
+    b->vertex = 7;
+    other->cost = 3.0;
+
+    pool.release(1, b);
+    pool.release(1, a);
+    // Last released, first reused; each comes back default-constructed.
+    auto* r1 = pool.allocate(1);
+    CHECK(r1 == a);
+    CHECK(r1->cost == INF);
+    auto* r2 = pool.allocate(1);
+    CHECK(r2 == b);
+    CHECK(r2->vertex == -1);
+    // Another bucket's arena neither gives nor takes released slots.
+    pool.release(1, r2);
+    auto* fresh = pool.allocate(2);
+    CHECK(fresh != r2);
+    CHECK(other->cost == 3.0);
+    CHECK(pool.allocate(1) == r2);
+    CHECK(pool.count() == 7);  // every allocation, reused slots included
+
+    // A slot released many times over stays one slot.
+    for (int i = 0; i < 1000; ++i) {
+        auto* l = pool.allocate(0);
+        pool.release(0, l);
+    }
+    auto* x = pool.allocate(0);
+    auto* y = pool.allocate(0);
+    std::size_t label_sz = (sizeof(Label<Pack>) + 7) & ~std::size_t{7};
+    CHECK(reinterpret_cast<char*>(y) - reinterpret_cast<char*>(x) ==
+          static_cast<std::ptrdiff_t>(label_sz));
+}
+
 TEST_CASE("BucketLabelPool with NgPathResource pack") {
     using Pack = ResourcePack<NgPathResource>;
 

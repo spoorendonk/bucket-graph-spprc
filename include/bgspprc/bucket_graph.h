@@ -1086,6 +1086,12 @@ private:
         return pool_;
     }
 
+    /// Give a freshly extended label that was not inserted back to its pool
+    /// (BucketLabelPool::release): nothing points to it yet (#197).
+    void release_label(Label<Pack>* label, Direction dir) {
+        pool_for(dir).release(label->bucket, label);
+    }
+
     /// Per-direction counter struct for the given direction.
     DirCounters& counters_for(Direction dir) {
         return dir == Direction::Forward ? fw_counters_ : bw_counters_;
@@ -2347,6 +2353,8 @@ private:
     /// Fused dominance pass for a group of labels targeting the same bucket.
     /// Performs intra-batch dominance, then a single pass through existing
     /// labels checking all batch survivors at once (better cache behavior).
+    /// The batch is fresh labels: those it does not insert go back to the
+    /// pool (release_label), so the caller must not read them afterwards.
     void batch_try_insert(Label<Pack>** batch, int batch_size, int target_bi, Direction dir,
                           BucketLabels& bl, int& label_count, bool& changed) {
         assert(opts_.stage == Stage::Exact);
@@ -2354,6 +2362,9 @@ private:
             return;
         }
         if (fixed_.test(target_bi)) {
+            for (int i = 0; i < batch_size; ++i) {
+                release_label(batch[i], dir);
+            }
             return;
         }
 
@@ -2390,6 +2401,9 @@ private:
             ++n_survivors;
         }
         if (n_survivors == 0) {
+            for (int i = 0; i < batch_size; ++i) {
+                release_label(batch[i], dir);
+            }
             return;
         }
 
@@ -2626,20 +2640,10 @@ private:
             }
         }
 
-        // Recompute survivor count.
-        n_survivors = 0;
-        for (int i = 0; i < batch_size; ++i) {
-            if (!batch[i]->dominated) {
-                ++n_survivors;
-            }
-        }
-        if (n_survivors == 0) {
-            return;
-        }
-
         // 4. Insert survivors.
         for (int i = 0; i < batch_size; ++i) {
             if (batch[i]->dominated) {
+                release_label(batch[i], dir);
                 continue;
             }
             insert_sorted(bl, target_bi, batch[i]);
@@ -2681,6 +2685,8 @@ private:
                 // Single label — use existing path.
                 if (try_insert_label(buf[group_start], target_bi, dir, bl, label_count)) {
                     changed = true;
+                } else {
+                    release_label(buf[group_start], dir);
                 }
             } else {
                 // Multi-label group — fused dominance.
@@ -2837,23 +2843,27 @@ private:
                         (arcs.size() + jarcs.size()) >= 4 && opts_.stage == Stage::Exact;
 
                     // Pre-filter lambda shared by both paths: applies midpoint and
-                    // completion-bound pruning on a freshly extended label.
+                    // completion-bound pruning on a freshly extended label, and
+                    // gives one it prunes back to the pool.
                     auto pre_filter = [&](Label<Pack>* new_label) -> bool {
                         if (!new_label) {
                             return false;
                         }
+                        bool keep = true;
                         if (prune_past_mid && new_label->q[0] > mid &&
                             !has_compatible_opposite(new_label, opts_.theta)) {
-                            return false;
-                        }
-                        if (use_completion_prune) {
+                            keep = false;
+                        } else if (use_completion_prune) {
                             int nbi = new_label->bucket;
                             if (completion[nbi] < INF &&
                                 new_label->cost + completion[nbi] >= opts_.theta) {
-                                return false;
+                                keep = false;
                             }
                         }
-                        return true;
+                        if (!keep) {
+                            release_label(new_label, dir);
+                        }
+                        return keep;
                     };
 
                     if (use_batch) {
@@ -2899,6 +2909,8 @@ private:
                             if (try_insert_label(new_label, new_label->bucket, dir, bl,
                                                  label_count)) {
                                 changed = true;
+                            } else {
+                                release_label(new_label, dir);
                             }
                         };
 
@@ -4445,13 +4457,13 @@ private:
         std::vector<PathCandidate> candidates;
         candidates.reserve(1024);
         auto t_concat_start = Clock_::now();
-        collect_concat_candidates(candidates);
+        const std::size_t left_out = collect_concat_candidates(candidates);
         timings_.concatenation = Clock_::now() - t_concat_start;
 
         // Path extraction (sink candidates + sorting + realization)
         auto t_path_start = Clock_::now();
         collect_sink_candidates(candidates, fw_labels_);
-        auto result = select_and_realize(candidates);
+        auto result = select_and_realize(candidates, left_out);
         timings_.path_extraction = Clock_::now() - t_path_start;
 
         return result;
@@ -4495,7 +4507,9 @@ private:
         return true;
     }
 
-    void collect_concat_candidates(std::vector<PathCandidate>& candidates) {
+    /// Appends the joins under theta to candidates and returns how many more
+    /// it left out (see `keep` below), for select_and_realize.
+    std::size_t collect_concat_candidates(std::vector<PathCandidate>& candidates) {
         Symmetry sym = opts_.symmetric ? Symmetry::Symmetric : Symmetry::Asymmetric;
 
         // Across-arc concatenation: for each arc a = (i,j), join fw labels at i
@@ -4513,9 +4527,47 @@ private:
         int n_arcs = pv_.n_arcs;
         int n_chunks = executor_.n_threads();
         std::vector<std::vector<PathCandidate>> chunk_candidates(n_chunks);
+        std::vector<std::size_t> chunk_dropped(n_chunks, 0);
+
+        // With max_paths = K and each path joined once (no multi-jump front,
+        // which needs every copy for select_distinct), select_and_realize
+        // returns only the K cheapest joins: a chunk keeps those in a
+        // max-heap, not every join under theta, which ran to tens of GB at
+        // ng24 on spprclib instances (#197). Outside Enumerate, the heap's
+        // worst cost then prunes the chunk's search as theta does; Enumerate
+        // still visits and counts every join, since one past K marks it cut.
+        const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
+                                 multi_jump_front_[1].load(std::memory_order_relaxed);
+        const std::size_t keep =
+            (opts_.max_paths > 0 && !multi_front) ? static_cast<std::size_t>(opts_.max_paths) : 0;
+        const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
+        auto by_cost = [](const PathCandidate& x, const PathCandidate& y) {
+            return x.reduced_cost < y.reduced_cost;
+        };
 
         executor_.parallel_for_chunked(0, n_arcs, [&](int c_begin, int c_end, int chunk_idx) {
             std::vector<PathCandidate> local;
+            std::size_t dropped = 0;
+            double bound = opts_.theta;  // a join must cost less than this
+            auto emit = [&](const PathCandidate& c) {
+                if (keep == 0 || local.size() < keep) {
+                    local.push_back(c);
+                    if (keep > 0) {
+                        std::ranges::push_heap(local, by_cost);
+                    }
+                } else {
+                    ++dropped;
+                    if (!by_cost(c, local.front())) {
+                        return;
+                    }
+                    std::ranges::pop_heap(local, by_cost);
+                    local.back() = c;
+                    std::ranges::push_heap(local, by_cost);
+                }
+                if (tighten && local.size() == keep) {
+                    bound = std::min(bound, local.front().reduced_cost);
+                }
+            };
             for (int a = c_begin; a < c_end; ++a) {
                 int i = pv_.arc_from[a];
                 int j = pv_.arc_to[a];
@@ -4535,7 +4587,7 @@ private:
 
                 // Arc-level skip: if even the cheapest fw@i + bw@j can't beat theta
                 if (vertex_min_c_best_[i] + vertex_min_bw_c_best_[j] + arc_cost + min_dom_cost_ >=
-                    opts_.theta) {
+                    bound) {
                     continue;
                 }
 
@@ -4546,7 +4598,7 @@ private:
                     // Per-fw-bucket c_best skip
                     if (buckets_[fbi].c_best + arc_cost + vertex_min_bw_c_best_[j] +
                             min_dom_cost_ >=
-                        opts_.theta) {
+                        bound) {
                         continue;
                     }
 
@@ -4554,7 +4606,7 @@ private:
                     for (std::size_t fi = 0; fi < fw_labels_.labels[fbi].size(); ++fi) {
                         // Sorted fw cost break
                         if (fw_costs[fi] + arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_ >=
-                            opts_.theta) {
+                            bound) {
                             break;
                         }
                         const auto* fw = fw_labels_.labels[fbi][fi];
@@ -4586,7 +4638,9 @@ private:
                                 pv_.vertex_lb[r][j] + pv_.vertex_ub[r][j] - fw_after_arc;
 #endif
                         }
-                        const double break_thr = opts_.theta - fw_arc - min_dom_cost_;
+                        // From this fw label's bound: a later, tighter one
+                        // is still checked at emission.
+                        const double break_thr = bound - fw_arc - min_dom_cost_;
 
                         // Unified emission path for any (bw, bw_cost) pair that has
                         // already passed feasibility. Keeps the SIMD per-lane loop
@@ -4611,15 +4665,15 @@ private:
                                 }
                                 total_cost += cc;
                             }
-                            if (total_cost < opts_.theta) {
-                                local.push_back({total_cost, total_real_cost, fw, bw, a});
+                            if (total_cost < bound) {
+                                emit({total_cost, total_real_cost, fw, bw, a});
                             }
                         };
 
                         for (int bbi = bw_start; bbi < bw_end; ++bbi) {
                             // Per-bw-bucket c_best skip (bw_c_best is populated from
                             // mirror c_best in symmetric mode)
-                            if (fw_arc + buckets_[bbi].bw_c_best + min_dom_cost_ >= opts_.theta) {
+                            if (fw_arc + buckets_[bbi].bw_c_best + min_dom_cost_ >= bound) {
                                 continue;
                             }
 
@@ -4737,6 +4791,7 @@ private:
             // Single move into the shared slot — only touches the shared
             // vector header once per chunk, not once per push_back.
             chunk_candidates[chunk_idx] = std::move(local);
+            chunk_dropped[chunk_idx] = dropped;
         });
 
         // Merge per-chunk results into output. Reserve once to avoid
@@ -4750,6 +4805,11 @@ private:
             candidates.insert(candidates.end(), std::make_move_iterator(chunk.begin()),
                               std::make_move_iterator(chunk.end()));
         }
+        std::size_t dropped = 0;
+        for (std::size_t d : chunk_dropped) {
+            dropped += d;
+        }
+        return dropped;
     }
 
     Path realize_path(const PathCandidate& c) {
@@ -4774,18 +4834,24 @@ private:
         return p;
     }
 
-    std::vector<Path> select_and_realize(std::vector<PathCandidate>& candidates) {
+    /// left_out: candidates under theta the collection did not keep, each
+    /// costing no less than the max_paths cheapest kept
+    /// (collect_concat_candidates); they count toward cutting Enumerate.
+    std::vector<Path> select_and_realize(std::vector<PathCandidate>& candidates,
+                                         std::size_t left_out = 0) {
         auto cmp = [](const PathCandidate& a, const PathCandidate& b) {
             return a.reduced_cost < b.reduced_cost;
         };
 
         if (multi_jump_front_[0].load(std::memory_order_relaxed) ||
             multi_jump_front_[1].load(std::memory_order_relaxed)) {
+            assert(left_out == 0);
             return select_distinct(candidates, cmp);
         }
 
         int limit = static_cast<int>(candidates.size());
-        if (opts_.max_paths > 0 && limit > opts_.max_paths) {
+        if (opts_.max_paths > 0 &&
+            candidates.size() + left_out > static_cast<std::size_t>(opts_.max_paths)) {
             limit = opts_.max_paths;
             std::partial_sort(candidates.begin(), candidates.begin() + limit, candidates.end(),
                               cmp);

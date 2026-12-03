@@ -3350,6 +3350,64 @@ TEST_CASE("Completion bounds stay lower bounds in a negative bucket cycle (#115)
     }
 }
 
+TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
+    // The concatenation keeps only the max_paths cheapest joins per chunk
+    // and prunes by the worst of them; the result must still be the k
+    // cheapest of the uncapped solve, and a capped Enumerate still cut.
+    int joined = 0;
+    auto run = [&]<typename Exec>(Exec, const ProblemView& pv) {
+        using BG = BucketGraph<EmptyPack, Exec>;
+        typename BG::Options opts{
+            .bucket_steps = {5.0, 0.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact};
+        BG all_bg(pv, EmptyPack{}, opts);
+        all_bg.build();
+        const auto all = all_bg.solve();
+        REQUIRE(std::ranges::is_sorted(all, {}, &BG::Path::reduced_cost));
+        joined += std::ranges::count_if(all, [&](const auto& p) {
+            return p.vertices.size() > 2;  // not only a fw sink label
+        });
+        for (int k : {1, 2, 3, static_cast<int>(all.size()) / 2}) {
+            if (k < 1 || std::cmp_greater_equal(k, all.size())) {
+                continue;
+            }
+            CAPTURE(k);
+            auto capped_opts = opts;
+            capped_opts.max_paths = k;
+            BG capped(pv, EmptyPack{}, capped_opts);
+            capped.build();
+            const auto best = capped.solve();
+            REQUIRE(std::cmp_equal(best.size(), k));
+            for (int i = 0; i < k; ++i) {
+                CHECK(best[i].reduced_cost == doctest::Approx(all[i].reduced_cost));
+                const auto walk = capped.cost_of(best[i].arcs);
+                REQUIRE(walk.has_value());
+                CHECK(walk->reduced_cost == doctest::Approx(best[i].reduced_cost));
+            }
+        }
+
+        auto enum_opts = opts;
+        enum_opts.stage = Stage::Enumerate;
+        BG every_bg(pv, EmptyPack{}, enum_opts);
+        every_bg.build();
+        const auto every = every_bg.solve();
+        if (every.size() < 2) {
+            return;
+        }
+        enum_opts.max_paths = 1;
+        BG one(pv, EmptyPack{}, enum_opts);
+        one.build();
+        CHECK(one.solve().size() == 1);
+        CHECK_FALSE(one.enumeration_complete());
+    };
+    for (int seed = 0; seed < 24; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        run(SequentialExecutor{}, inst.pv);
+        run(StdThreadExecutor{}, inst.pv);
+    }
+    CHECK(joined > 0);  // the concatenation was reached
+}
+
 namespace {
 
 /// The #115 cycle 0 -> 1 <-> 2 -> 3 plus an arc 0 -> 2 (arc 4) costing 1000,
