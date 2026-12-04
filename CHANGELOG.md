@@ -26,6 +26,11 @@
 - **`--auto-steps` overrides `--steps` on `.graph`** too, where it did nothing, and a `--steps` with both steps negative is there the same as giving none, as `0,0` was (#176).
 - **`--write-ng` writes at most 31 entries per set** (#176), the sets a solve keeps, rather than all K.
 - **New CLI defaults** (#219, timed on #211): `bgspprc-solve` derives `.sppcc` and `.vrp` bucket steps from ξ = 100 buckets per vertex (`--xi 100`) where it took steps 10,1, and fixes the bidirectional midpoint at 0.55 of the first main resource's range (`--mid-frac 0.55`) for every input type, where it started in the middle and moved between exact solves. At ng = 24 the two take bgspprc's sgm time to 0.49× on spprclib and 0.38× on Roberti, and solve 4 more instances; at ng = 8 they are within 7%. Costs are unchanged; among equal-cost optima another path may be returned. `--steps 10,1` and `--mid-frac 0` (newly accepted: the library's moving middle; `--mono` takes it too) give the old defaults back. A step given as `nan` counts as none, as 0 does: `.sppcc`/`.vrp` took 10,1 for it, `.graph` the steps 20,50 instead of per-vertex steps. The library's defaults (`Options::xi` = 25, `Options::mid_frac` = 0) are unchanged.
+- **`NgPathData::ArcInfo` holds two `ArcRemap`s** (#216), `fw` and `bw`, each a check mask (0 for no check) and a from-bit → to-bit table under a mask of the bits that survive the arc. It replaces `fw_check_bit`, `fw_shift_pairs` and `fw_n_pairs` and their `bw_` forms, so code reading those fields no longer compiles; `NgPathView` and `NgPathResource` are unchanged. A neighbor list that repeats an entry so often that the old list ran past 32 pairs no longer loses the remap of its vertex's own bit.
+
+### Performance
+
+- **The ng remap visits only the state's set bits** (#216), through the arc's bit table, where it tested every pair with a branch that mispredicted. States are unchanged. Its share of a profile at `--xi 100 --ng 24` fell from 11-18% to 5-8%.
 
 ### Fixed
 

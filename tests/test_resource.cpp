@@ -351,20 +351,31 @@ static std::pair<uint32_t, double> reference_ng_extend(const NgPathData& ng, uin
     return {out, 0.0};
 }
 
-TEST_CASE("NgPathResource: remap matches bit_map on random 31-neighbor sets") {
-    // Full-size ng sets (31 neighbors and the self bit fill all 32 bits),
-    // random ones, so most arcs share some neighbors and differ in order.
+TEST_CASE("NgPathResource: remap matches bit_map on random ng sets") {
+    // Random sets of every size up to full (31 neighbors and the self bit
+    // fill all 32 bits), so self bits sit at different positions and most
+    // arcs share some neighbors in another order. v is often in its own set
+    // (a self-loop is then forbidden), and NgPathData cuts the longest lists
+    // to kMaxNgNeighbors.
     constexpr int kN = 40;
+    constexpr std::array<int, 6> kSizes = {0, 1, 3, 17, kMaxNgNeighbors, kMaxNgNeighbors + 4};
     std::mt19937 rng(216);
     std::vector<std::vector<int>> neighbors(kN);
     for (int v = 0; v < kN; ++v) {
         std::vector<int> others(kN);
         std::ranges::iota(others, 0);
         std::ranges::shuffle(others, rng);
-        // v is often in its own set (a self-loop is then forbidden); the
-        // longer lists are cut to kMaxNgNeighbors by NgPathData
-        const int take = v % 2 == 0 ? kMaxNgNeighbors : kMaxNgNeighbors + 4;
-        others.resize(take);
+        others.resize(kSizes[v % kSizes.size()]);
+        // Every third list also repeats an entry and holds ids out of range,
+        // which NgPathData skips.
+        if (v % 3 == 0 && !others.empty()) {
+            const auto at = [&] {
+                return others.begin() + static_cast<std::ptrdiff_t>(rng() % (others.size() + 1));
+            };
+            others.insert(at(), others[rng() % others.size()]);
+            others.insert(at(), -1);
+            others.insert(at(), kN);
+        }
         neighbors[v] = others;
     }
     std::vector<int> from;
@@ -470,7 +481,7 @@ TEST_CASE("NgPathResource: visit outside ng-set is allowed") {
     REQUIRE(c1 == 0.0);
     auto [s1, ignored_cost] = ng.extend_to_vertex(Direction::Forward, s1_arc, 1);
 
-    // Arc 3: 1→3. v3 not in v1's ng-set → check_bit = -1 → no block.
+    // Arc 3: 1→3. v3 not in v1's ng-set → check_mask = 0 → no block.
     int8_t v3_in_v1 = ng.bit_map[1 * 5 + 3];
     CHECK(v3_in_v1 == -1);  // v3 NOT in v1's ng-set
 
@@ -536,7 +547,7 @@ TEST_CASE("NgPathResource: backward revisit detection") {
     CHECK((sb2 & (1ULL << v2_in_v1)) != 0);
 
     // Try backward on arc 8 (from=2, to=1): at v1, go to v2 (revisit!).
-    // bw_check_bit for arc 8 = bit_map[to=1][from=2] = v2 in v1's set.
+    // bw.check_mask for arc 8 is the bit bit_map[to=1][from=2] = v2 in v1's set.
     // v2 is mapped → should be infeasible.
     auto [sb3, cb3] = ng.extend_along_arc(Direction::Backward, sb2, 8);
     CHECK(cb3 == INF);  // infeasible: revisiting v2
@@ -701,7 +712,7 @@ TEST_CASE("NgPathResource: across-arc extend detects j visited in fw") {
     REQUIRE(v2_in_v1 >= 0);
     uint64_t fw_with_v2 = (1ULL << ng.self_bit_[1]) | (1ULL << v2_in_v1);
 
-    // Extend through arc 2 (1→2): check_bit for v2 in v1's set → v2 is set → INF
+    // Extend through arc 2 (1→2): check_mask has v2 in v1's set → v2 is set → INF
     auto [ext, ec] = ng.extend_along_arc(Direction::Forward, fw_with_v2, 2);
     CHECK(ec == INF);
 }
@@ -933,8 +944,8 @@ TEST_CASE("NgPathResource: multi-hop backward tracks all visited vertices") {
     // v2's self bit set
     CHECK((s2 & (1ULL << ng.self_bit_[2])) != 0);
 
-    // Arc 8: 2→1. Backward: v2→v1. But wait — bw_check_bit for arc 8 is
-    // bit_map[to=1][from=2] = bit of v2 in v1's ng-set.
+    // Arc 8: 2→1. Backward: v2→v1. But wait — bw.check_mask for arc 8 is
+    // the bit bit_map[to=1][from=2], that of v2 in v1's ng-set.
     // v2 ∈ N(v2) is at v2's ordering. But we need v2 at the CURRENT label's
     // vertex (v2). bw for arc 8: label is at to=1? No — backward on arc 8
     // (from=2, to=1) means label at to=1, extending to from=2. That's v1→v2, not
@@ -957,7 +968,7 @@ TEST_CASE("NgPathResource: multi-hop backward tracks all visited vertices") {
     CHECK((s3 & (1ULL << ng.self_bit_[1])) != 0);
 
     // Now try to revisit v2: backward on arc 8 (from=2, to=1) = v1→v2.
-    // bw_check_bit = bit_map[1*5+2] = v2 in v1's ng-set. v2 is marked →
+    // bw.check_mask is the bit bit_map[1*5+2] = v2 in v1's ng-set. v2 is marked →
     // infeasible.
     auto [s4, c4] = ng.extend_along_arc(Direction::Backward, s3, 8);
     CHECK(c4 == INF);
@@ -1039,7 +1050,7 @@ TEST_CASE("NgPathResource: self-loop blocked when v is in own ng-set") {
     auto [s, _] = ng.extend_to_vertex(Direction::Forward, 0ULL, 1);
     CHECK(s == ((1ULL << 3) | (1ULL << 1)));  // self bit + neighbor-self bit
 
-    // Self-loop arc (index 1): fw_check_bit = bit_map[1*3+1] = 1, which is set
+    // Self-loop arc (index 1): fw.check_mask is bit bit_map[1*3+1] = 1, which is set
     auto [s2, c] = ng.extend_along_arc(Direction::Forward, s, 1);
     CHECK(c == INF);
 }
@@ -1057,7 +1068,7 @@ TEST_CASE("NgPathResource: self-loop allowed when v not in own ng-set") {
     auto [s, _] = ng.extend_to_vertex(Direction::Forward, 0ULL, 1);
     CHECK(s == (1ULL << 2));  // only self bit
 
-    // Self-loop arc (index 1): fw_check_bit = -1 → no check → pass
+    // Self-loop arc (index 1): fw.check_mask = 0 → no check → pass
     auto [s2, c] = ng.extend_along_arc(Direction::Forward, s, 1);
     CHECK(c == 0.0);
 }
@@ -1072,7 +1083,7 @@ TEST_CASE("NgPathResource: backward self-loop blocked when v is in own ng-set") 
     auto [s, _] = ng.extend_to_vertex(Direction::Backward, 0ULL, 1);
     CHECK(s == ((1ULL << 3) | (1ULL << 1)));
 
-    // bw_check_bit for self-loop arc 1→1 = bit_map[1*3+1] = 1, which is set
+    // bw.check_mask for self-loop arc 1→1 is bit bit_map[1*3+1] = 1, which is set
     auto [s2, c] = ng.extend_along_arc(Direction::Backward, s, 1);
     CHECK(c == INF);
 }
@@ -1102,7 +1113,7 @@ TEST_CASE(
     auto ng = make_ng5();
 
     // Arc 4 (from=1, to=4). Backward: label at v4, extending to v1.
-    // bw_check_bit = bit_map[4*5+1] → v1 ∉ N(v4) → -1 → no check
+    // bit_map[4*5+1] = -1: v1 ∉ N(v4), so bw.check_mask = 0 → no check
     CHECK(ng.bit_map[4 * 5 + 1] == -1);
 
     auto [s0, _] = ng.extend_to_vertex(Direction::Backward, 0ULL, 4);
