@@ -755,6 +755,27 @@ class TestClaims:
             f"{slower:.2f}× slower than PathWyse in every cell and solves fewer instances in 1 of 1"
         )
 
+    def test_pathwyse_mixed_has_one_and_per_clause(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            [
+                "A,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK",
+                "Q,roberti,8,para_bidir_vec,-1,1,2.000,t,OK",
+            ],
+        )
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW_HEADER,
+            ["A,spprclib,8,-1,3.000,1000000,t", "Q,roberti,8,-1,2.000,1000000,t"],
+        )
+        assert pathwyse_claim(bg, pw) == (
+            "faster than PathWyse in 1 of 2 cells and tied in 1,"
+            " and solves at least as many instances in each"
+        )
+
     def test_speed_mixed_counts_each_way_as_printed(self) -> None:
         # 1.004 prints as 1.00×: a tie, as 1 / 0.996 is.
         leads = [1.004, 2.0, 0.5, 0.996]
@@ -762,8 +783,13 @@ class TestClaims:
             "faster than X in 1 of 4 cells, slower in 1 and tied in 2"
         )
         assert speed_claim([2.0, 0.5], "X", "at", "ng", "ng") == (
-            "faster than X at 1 of 2 ng, slower at 1"
+            "faster than X at 1 of 2 ng and slower at 1"
         )
+        # The larger side leads; a side with no cells is left out.
+        assert speed_claim([0.5, 0.5, 1.0], "X", "in", "cell", "cells") == (
+            "slower than X in 2 of 3 cells and tied in 1"
+        )
+        assert speed_claim([1.0, 1.0], "X", "in", "cell", "cells") == "tied with X in every cell"
 
     def test_pull(self, tmp_path: Path) -> None:
         bg = _write(
@@ -777,7 +803,8 @@ class TestClaims:
         )
         # bgspprc's lead: ng 8, (1 + 1) / (3 + 1) = 0.5; ng 16, (1 + 1) / (0 + 1) = 2.
         assert (
-            pull_claim(bg, paper) == "faster than parallel pull labelling at 1 of 2 ng, slower at 1"
+            pull_claim(bg, paper)
+            == "faster than parallel pull labelling at 1 of 2 ng and slower at 1"
         )
         slow = _write(
             tmp_path, "slow.csv", BG_STATUS_HEADER, ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK"]
@@ -880,6 +907,30 @@ class TestInlineAndWrite:
         assert check_files([doc], self.TABLES) == 1
         assert check_files([doc], self.TABLES, write=True) == 1
         assert "neither a block" in capsys.readouterr().err
+
+    def test_block_without_its_end_fails_before_the_next_mark(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        doc = tmp_path / "doc.md"
+        text = (
+            "<!-- compute_means: t -->\n| old |\nProse.\n"
+            "<!-- compute_means: t -->\n| a |\n| b |\n<!-- compute_means: end -->\n"
+        )
+        doc.write_text(text)
+        assert check_files([doc], self.TABLES) == 1
+        assert check_files([doc], self.TABLES, write=True) == 1
+        assert doc.read_text() == text
+        assert "has no `<!-- compute_means: end -->` before the next mark" in (
+            capsys.readouterr().err
+        )
+
+    def test_write_writes_no_file_when_one_is_broken(self, tmp_path: Path) -> None:
+        stale = tmp_path / "stale.md"
+        stale.write_text("<!-- compute_means: c -->1×<!-- compute_means: end -->\n")
+        broken = tmp_path / "broken.md"
+        broken.write_text("<!-- compute_means: c -->1×\n")
+        assert check_files([stale, broken], self.TABLES, write=True) == 1
+        assert stale.read_text() == "<!-- compute_means: c -->1×<!-- compute_means: end -->\n"
 
     def test_check_and_write_take_no_table(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sys, "argv", ["compute_means.py", "summary", "--write", "README.md"])

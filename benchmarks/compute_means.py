@@ -746,8 +746,18 @@ def speed_claim(leads: list[float], other: str, prep: str, unit: str, units: str
     if len(slower) == n:
         return f"{ratio_range(slower)} slower than {other} {prep} every {unit}"
     tied = n - len(faster) - len(slower)
-    claim = f"faster than {other} {prep} {len(faster)} of {n} {units}, slower {prep} {len(slower)}"
-    return claim + (f" and tied {prep} {tied}" if tied else "")
+    if tied == n:
+        return f"tied with {other} {prep} every {unit}"
+    # Lead with the larger side; leave out a side with no cells.
+    sides = [("faster", len(faster)), ("slower", len(slower))]
+    if len(slower) > len(faster):
+        sides.reverse()
+    (word, k), *rest = [*sides, ("tied", tied)]
+    claim = f"{word} than {other} {prep} {k} of {n} {units}"
+    more = [f"{w} {prep} {c}" for w, c in rest if c]
+    return claim + "".join(
+        f"{' and' if j == len(more) - 1 else ','} {m}" for j, m in enumerate(more)
+    )
 
 
 def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
@@ -759,9 +769,11 @@ def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
         raise ValueError("no PathWyse cells")
     speed = speed_claim([c.ratio for c in cells], "PathWyse", "in", "cell", "cells")
     fewer = sum(1 for c in cells if c.bg_solved < c.pw_solved)
+    # A comma only where the speed part has its own "and".
+    joint = ", and" if " and " in speed else " and"
     if not fewer:
-        return f"{speed} and solves at least as many instances in each"
-    return f"{speed} and solves fewer instances in {fewer} of {len(cells)}"
+        return f"{speed}{joint} solves at least as many instances in each"
+    return f"{speed}{joint} solves fewer instances in {fewer} of {len(cells)}"
 
 
 def rcspp_cells(
@@ -926,6 +938,10 @@ def regenerate(
         end = next((j for j in range(i, len(lines)) if lines[j].strip() == MARK_END), None)
         if end is None:
             raise MarkError(f"{path}: `{name}` has no `{MARK_END}`")
+        # A mark inside the body: this block's end is missing, and the end
+        # found is a later mark's.
+        if any("<!-- compute_means" in b for b in lines[i:end]):
+            raise MarkError(f"{path}: `{name}` has no `{MARK_END}` before the next mark")
         want = make(name).splitlines()
         # Blank lines only around the table: one inside it would split it
         # where Markdown renders it.
@@ -950,8 +966,8 @@ def check_files(
     """0 if every mark in `files` (`regenerate`) shows what `tables` gives
     now, else 1, with a report on stderr per stale mark; with `write`, the
     stale files are rewritten and 0 returned. A file that marks nothing, or a
-    mark without its end or naming nothing in `tables`, is 1."""
-    stale = 0
+    broken mark (`MarkError`), is 1, and then no file is written."""
+    stale: list[tuple[Path, list[str]]] = []
     for path in files:
         try:
             lines, out, marked = regenerate(path, tables)
@@ -962,11 +978,13 @@ def check_files(
             print(f"{path}: marks no table", file=sys.stderr)
             return 1
         if out != lines:
-            stale += 1
-            if write:
-                path.write_text("\n".join(out) + "\n")
-                print(f"{path}: rewritten", file=sys.stderr)
-    return 1 if stale and not write else 0
+            stale.append((path, out))
+    if not write:
+        return 1 if stale else 0
+    for path, out in stale:
+        path.write_text("\n".join(out) + "\n")
+        print(f"{path}: rewritten", file=sys.stderr)
+    return 0
 
 
 def dump_rows(rows: list[Row], columns: list[str]) -> None:
