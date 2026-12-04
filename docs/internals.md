@@ -135,7 +135,9 @@ A forward label's resource at $v$ counts the arc into $v$ and a backward
 label's does not, so at one $\mu$ the backward search extends suffixes one
 arc further. An opt-in rule makes the two stop alike: a backward label at $v$
 is past $\mu$ when its resource, less $\min_{(u,v)} d_{uv}$, is below $\mu$.
-Every path is still joined once, at the same cost (#220).
+Every path is still joined once, so the best cost is the same (#220). The
+rule needs non-negative consumptions: if a labelled arc consumes a negative
+amount, the offset is 0 everywhere and nothing changes.
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.

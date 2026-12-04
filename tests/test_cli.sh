@@ -565,12 +565,13 @@ run_test "--mid-frac 0 --mono → optimal" \
 # ── --bw-mid-offset (#220) ──
 
 # Same cost, fewer bw labels: bw stops one demand earlier at the midpoint.
+# fw may shrink too, as sequential bidir prunes fw labels against bw costs.
 check_bw_mid_offset() {
   local fw0 bw0 fw1 bw1
   check_threads "Sequential  threads=1  bidir=sequential" --threads 1 --bw-mid-offset || return 1
   read -r fw0 bw0 <<<"$(nondom_fw_bw)"
   read -r fw1 bw1 <<<"$(nondom_fw_bw --bw-mid-offset)"
-  [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -eq "$fw0" ] && [ "$bw1" -lt "$bw0" ]
+  [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -le "$fw0" ] && [ "$bw1" -lt "$bw0" ]
 }
 run_test "--bw-mid-offset → same cost, fewer bw labels" check_bw_mid_offset
 run_test "--bw-mid-offset --threads 2 → optimal" \
