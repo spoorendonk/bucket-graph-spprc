@@ -24,10 +24,11 @@ namespace bgspprc {
 /// (max 31 neighbors, covers ng=8/16/24).
 ///
 /// Destination marking (Meta-Solver 2026 §4.2.2):
-///   init_state()       → 0 (BucketGraph calls extend_to_vertex to mark
-///   source/sink) extend_along_arc(fw, s, a) → extendAlongArc: check forbidden,
-///   remap bits, do NOT mark extend_to_vertex(fw, s, v) → extendToVertex: set
-///   v's self bit
+///   - `init_state()` → 0 (BucketGraph calls extend_to_vertex to mark
+///     source/sink)
+///   - `extend_along_arc(fw, s, a)` → extendAlongArc: check forbidden, remap
+///     bits, do NOT mark
+///   - `extend_to_vertex(fw, s, v)` → extendToVertex: set v's self bit
 ///
 /// When extending arc i→j forward:
 ///   1. Check: is j forbidden? (j ∈ N(i) and j's bit set in i's state)
