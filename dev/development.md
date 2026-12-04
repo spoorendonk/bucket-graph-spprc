@@ -62,8 +62,9 @@ The local gate is the three blocks under `## Build & Test` in
 clean, build (Ninja when installed) and the full ctest suite. The `pre-push`
 hook in `.githooks/` runs them in a fresh worktree of the pushed commit, after
 checking for a review receipt; configuring the build once points
-`core.hooksPath` at `.githooks` (`-DBGSPPRC_INSTALL_GIT_HOOKS=OFF` opts out;
-a project that embeds bgspprc never has its hooks set). CLAUDE.md also covers the compilers, the lint
+`core.hooksPath` at `.githooks` (`-DBGSPPRC_INSTALL_GIT_HOOKS=OFF` opts
+out; configure never writes the `core.hooksPath` of a project that embeds
+bgspprc). CLAUDE.md also covers the compilers, the lint
 tests (label `lint`), the Python tools in `.venv`
 (`uv venv && uv pip install -r requirements-dev.txt`) and the review receipt.
 
