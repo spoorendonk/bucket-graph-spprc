@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -30,8 +31,8 @@ namespace bgspprc {
 ///
 /// When extending arc i→j forward:
 ///   1. Check: is j forbidden? (j ∈ N(i) and j's bit set in i's state)
-///   2. Remap: transform bits from i's ordering to j's ordering via shift_pairs
-///      (includes self-bit-to-neighbor mapping as an extra shift pair)
+///   2. Remap: transform bits from i's ordering to j's ordering through the
+///      arc's bit table (the self bit maps to i's position in N(j), if any)
 ///   3. Do NOT mark j — that's done by extend_to_vertex.
 ///
 /// Concatenation correctness: across-arc (i,j) extends fw@i through arc (no
@@ -46,17 +47,24 @@ inline constexpr int kMaxNgNeighbors = 31;
 /// Derived ng-path data: local bit maps and per-arc transforms. Owns its
 /// arrays; borrowed by `NgPathView`.
 struct NgPathData {
+    /// One direction of an arc, from the label's vertex u to the vertex v it
+    /// extends to: the ng check and the remap from u's bit order to v's.
+    struct ArcRemap {
+        uint32_t check_mask = 0;  // v's bit in u's order, 0 if v ∉ N(u)
+        uint32_t from_mask = 0;   // u's bits that have a position in v's order
+        /// to_bit[b]: v's bit for u's bit b, read only for b in from_mask.
+        std::array<int8_t, kMaxNgNeighbors + 1> to_bit{};
+
+        void add(int8_t from_bit, int8_t to) {
+            to_bit[from_bit] = to;
+            from_mask |= uint32_t{1} << from_bit;
+        }
+    };
+
     /// Per-arc precomputed transform data for both directions.
     struct ArcInfo {
-        // Forward: extending from→to
-        int8_t fw_check_bit;  // bit pos of to in from's ng-set (-1 if not neighbor)
-        std::array<std::pair<int8_t, int8_t>, 32> fw_shift_pairs;
-        int fw_n_pairs;
-
-        // Backward: extending to→from (traversing arc in reverse)
-        int8_t bw_check_bit;  // bit pos of from in to's ng-set (-1 if not neighbor)
-        std::array<std::pair<int8_t, int8_t>, 32> bw_shift_pairs;
-        int bw_n_pairs;
+        ArcRemap fw;  // extending from→to
+        ArcRemap bw;  // extending to→from (traversing the arc in reverse)
     };
 
     int n_vertices_;
@@ -105,53 +113,39 @@ struct NgPathData {
             int to = arc_to[a];
             auto& ai = arc_info[a];
 
-            // === Forward: extending from→to ===
-            // check: is 'to' in 'from's ng-set?
-            ai.fw_check_bit = bit_map[static_cast<size_t>(from) * n_vertices + to];
+            ai.fw = make_remap(from, to);  // extending from→to
+            ai.bw = make_remap(to, from);  // extending to→from (reverse traversal)
+        }
+    }
 
-            // shift: remap from 'from's ordering to 'to's ordering
-            ai.fw_n_pairs = 0;
-            for (int w : neighbors_[from]) {
-                if (w < 0 || w >= n_vertices) {
-                    continue;
-                }
-                int8_t from_pos = bit_map[static_cast<size_t>(from) * n_vertices + w];
-                int8_t to_pos = bit_map[static_cast<size_t>(to) * n_vertices + w];
-                if (from_pos >= 0 && to_pos >= 0 && ai.fw_n_pairs < 32) {
-                    ai.fw_shift_pairs[ai.fw_n_pairs++] = {from_pos, to_pos};
-                }
+private:
+    /// The remap for extending a label at u to v.
+    [[nodiscard]] ArcRemap make_remap(int u, int v) const {
+        const auto pos = [&](int of, int w) {
+            return bit_map[static_cast<size_t>(of) * n_vertices_ + w];
+        };
+        ArcRemap r;
+        // check: is v in u's ng-set?
+        if (int8_t check = pos(u, v); check >= 0) {
+            r.check_mask = uint32_t{1} << check;
+        }
+        // each of u's neighbors in v's ng-set keeps its visited bit
+        for (int w : neighbors_[u]) {
+            if (w < 0 || w >= n_vertices_) {
+                continue;
             }
-
-            // Self-bit shift pair: from's self bit → from's position in to's ordering
-            // This maps "I was at from" to "from is visited" in to's bit layout
-            int8_t from_pos_in_to = bit_map[static_cast<size_t>(to) * n_vertices + from];
-            if (from_pos_in_to >= 0 && ai.fw_n_pairs < 32) {
-                ai.fw_shift_pairs[ai.fw_n_pairs++] = {self_bit_[from], from_pos_in_to};
-            }
-
-            // === Backward: extending to→from (reverse traversal) ===
-            // check: is 'from' in 'to's ng-set?
-            ai.bw_check_bit = bit_map[static_cast<size_t>(to) * n_vertices + from];
-
-            // shift: remap from 'to's ordering to 'from's ordering
-            ai.bw_n_pairs = 0;
-            for (int w : neighbors_[to]) {
-                if (w < 0 || w >= n_vertices) {
-                    continue;
-                }
-                int8_t to_pos = bit_map[static_cast<size_t>(to) * n_vertices + w];
-                int8_t from_pos = bit_map[static_cast<size_t>(from) * n_vertices + w];
-                if (to_pos >= 0 && from_pos >= 0 && ai.bw_n_pairs < 32) {
-                    ai.bw_shift_pairs[ai.bw_n_pairs++] = {to_pos, from_pos};
-                }
-            }
-
-            // Self-bit shift pair: to's self bit → to's position in from's ordering
-            int8_t to_pos_in_from = bit_map[static_cast<size_t>(from) * n_vertices + to];
-            if (to_pos_in_from >= 0 && ai.bw_n_pairs < 32) {
-                ai.bw_shift_pairs[ai.bw_n_pairs++] = {self_bit_[to], to_pos_in_from};
+            int8_t from_pos = pos(u, w);
+            int8_t to_pos = pos(v, w);
+            if (from_pos >= 0 && to_pos >= 0) {
+                r.add(from_pos, to_pos);
             }
         }
+        // u's self bit → u's position in v's ordering: "I was at u" becomes
+        // "u is visited" in v's bit layout
+        if (int8_t u_in_v = pos(v, u); u_in_v >= 0) {
+            r.add(self_bit_[u], u_in_v);
+        }
+        return r;
     }
 };
 
@@ -179,38 +173,21 @@ public:
     /// extend_to_vertex.
     [[nodiscard]] std::pair<State, double> extend_along_arc(Direction dir, State s,
                                                             int arc_id) const {
+        // Forward: arc from→to, label at from, extending to to. Backward: the
+        // arc traversed as to→from, label at to, extending to from.
         const auto& ai = data_->arc_info[arc_id];
+        const NgPathData::ArcRemap& r = dir == Direction::Forward ? ai.fw : ai.bw;
 
-        if (dir == Direction::Forward) {
-            // Forward: arc from→to, label at from, extending to to
-            // Check: is 'to' forbidden? (to ∈ N(from) and to's bit set in from's
-            // state)
-            if (ai.fw_check_bit >= 0 && (s & (uint32_t{1} << ai.fw_check_bit))) {
-                return {0U, INF};
-            }
-
-            uint32_t new_s = 0;
-            for (int i = 0; i < ai.fw_n_pairs; ++i) {
-                auto [fp, tp] = ai.fw_shift_pairs[i];
-                if (s & (uint32_t{1} << fp)) {
-                    new_s |= (uint32_t{1} << tp);
-                }
-            }
-            return {new_s, 0.0};
-        }
-
-        // Backward: arc from→to traversed as to→from, label at to, extending
-        // to from
-        if (ai.bw_check_bit >= 0 && (s & (uint32_t{1} << ai.bw_check_bit))) {
+        // Is the target forbidden? (in the label vertex's ng-set, bit set)
+        if (s & r.check_mask) {
             return {0U, INF};
         }
 
+        // Remap only the set bits that survive the arc: a test per table
+        // entry mispredicts, as the state bits are as good as random (#216).
         uint32_t new_s = 0;
-        for (int i = 0; i < ai.bw_n_pairs; ++i) {
-            auto [fp, tp] = ai.bw_shift_pairs[i];
-            if (s & (uint32_t{1} << fp)) {
-                new_s |= (uint32_t{1} << tp);
-            }
+        for (uint32_t b = s & r.from_mask; b != 0; b &= b - 1) {
+            new_s |= uint32_t{1} << r.to_bit[std::countr_zero(b)];
         }
         return {new_s, 0.0};
     }

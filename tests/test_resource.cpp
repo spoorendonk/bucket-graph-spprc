@@ -304,7 +304,7 @@ TEST_CASE("NgPathResource: extend_to_vertex sets self bit") {
 }
 
 TEST_CASE(
-    "NgPathResource: forward extend remaps via shift_pairs including "
+    "NgPathResource: forward extend remaps via the bit table including "
     "self-bit") {
     auto ng = make_ng5();
 
@@ -312,8 +312,8 @@ TEST_CASE(
     auto [s0, _] = ng.extend_to_vertex(Direction::Forward, 0ULL, 0);
     // s0 = 1<<3 (v0's self bit)
 
-    // Extend arc 0: 0→1. The self-bit shift pair maps
-    // (self_bit_[0]=3, bit_map[1*5+0]=1) → bit 1 at v1.
+    // Extend arc 0: 0→1. The bit table maps v0's self bit
+    // (self_bit_[0]=3) to bit_map[1*5+0]=1 at v1.
     // This replaces the old mark_mask.
     auto [s1, c1] = ng.extend_along_arc(Direction::Forward, s0, 0);
     CHECK(c1 == 0.0);
@@ -327,6 +327,72 @@ TEST_CASE(
     // But v1's self bit should NOT be set either (extend doesn't mark
     // destination)
     CHECK((s1 & (1ULL << ng.self_bit_[1])) == 0);
+}
+
+// The remap read straight off bit_map, one candidate vertex at a time: the
+// label at u extends to v, and each vertex visited in u's order that is in
+// N(v) is visited in v's order, u itself through u's self bit.
+static std::pair<uint32_t, double> reference_ng_extend(const NgPathData& ng, uint32_t s, int u,
+                                                       int v) {
+    const int n = ng.n_vertices_;
+    const auto pos = [&](int of, int w) { return ng.bit_map[static_cast<size_t>(of) * n + w]; };
+    if (pos(u, v) >= 0 && (s >> pos(u, v) & 1U) != 0) {
+        return {0U, INF};
+    }
+    uint32_t out = 0;
+    for (int w = 0; w < n; ++w) {
+        if (pos(u, w) >= 0 && pos(v, w) >= 0 && (s >> pos(u, w) & 1U) != 0) {
+            out |= uint32_t{1} << pos(v, w);
+        }
+    }
+    if (pos(v, u) >= 0 && (s >> ng.self_bit_[u] & 1U) != 0) {
+        out |= uint32_t{1} << pos(v, u);
+    }
+    return {out, 0.0};
+}
+
+TEST_CASE("NgPathResource: remap matches bit_map on random 31-neighbor sets") {
+    // Full-size ng sets (31 neighbors and the self bit fill all 32 bits),
+    // random ones, so most arcs share some neighbors and differ in order.
+    constexpr int kN = 40;
+    std::mt19937 rng(216);
+    std::vector<std::vector<int>> neighbors(kN);
+    for (int v = 0; v < kN; ++v) {
+        std::vector<int> others(kN);
+        std::ranges::iota(others, 0);
+        std::ranges::shuffle(others, rng);
+        // v is often in its own set (a self-loop is then forbidden); the
+        // longer lists are cut to kMaxNgNeighbors by NgPathData
+        const int take = v % 2 == 0 ? kMaxNgNeighbors : kMaxNgNeighbors + 4;
+        others.resize(take);
+        neighbors[v] = others;
+    }
+    std::vector<int> from;
+    std::vector<int> to;
+    for (int u = 0; u < kN; ++u) {
+        for (int v = 0; v < kN; ++v) {
+            from.push_back(u);
+            to.push_back(v);
+        }
+    }
+    const int n_arcs = static_cast<int>(from.size());
+    const NgPathResource ng(kN, n_arcs, from.data(), to.data(), neighbors);
+
+    std::uniform_int_distribution<uint32_t> bits;
+    for (int a = 0; a < n_arcs; ++a) {
+        for (int k = 0; k < 8; ++k) {
+            // Dense states, and sparse ones, which mostly pass the check as
+            // most extensions do.
+            uint32_t s = bits(rng);
+            if (k % 2 == 1) {
+                s &= bits(rng) & bits(rng);
+            }
+            CHECK(ng.extend_along_arc(Direction::Forward, s, a) ==
+                  reference_ng_extend(ng, s, from[a], to[a]));
+            CHECK(ng.extend_along_arc(Direction::Backward, s, a) ==
+                  reference_ng_extend(ng, s, to[a], from[a]));
+        }
+    }
 }
 
 TEST_CASE("NgPathResource: extend + extend_to_vertex compose correctly") {
