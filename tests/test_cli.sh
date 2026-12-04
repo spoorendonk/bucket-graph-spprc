@@ -562,6 +562,22 @@ run_test "--mid-frac 0.6 with --mono → exit 1" \
 run_test "--mid-frac 0 --mono → optimal" \
   check_threads "ThreadPool  threads=2  bidir=off" --threads 2 --mono --mid-frac 0
 
+# ── --bw-mid-offset (#220) ──
+
+# Same cost, fewer bw labels: bw stops one demand earlier at the midpoint.
+check_bw_mid_offset() {
+  local fw0 bw0 fw1 bw1
+  check_threads "Sequential  threads=1  bidir=sequential" --threads 1 --bw-mid-offset || return 1
+  read -r fw0 bw0 <<<"$(nondom_fw_bw)"
+  read -r fw1 bw1 <<<"$(nondom_fw_bw --bw-mid-offset)"
+  [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -eq "$fw0" ] && [ "$bw1" -lt "$bw0" ]
+}
+run_test "--bw-mid-offset → same cost, fewer bw labels" check_bw_mid_offset
+run_test "--bw-mid-offset --threads 2 → optimal" \
+  check_threads "ThreadPool  threads=2  bidir=parallel" --threads 2 --bw-mid-offset
+run_test "--bw-mid-offset with --mono → exit 1" \
+  expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --bw-mid-offset "$FIXTURES/tiny.sppg"
+
 # ── CLI defaults (#219) ──
 
 # One sequential solve's stdout, deterministic but for the time: the result,

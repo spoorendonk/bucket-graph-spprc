@@ -49,6 +49,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | CLI: fixed at 0.55 of the range; library: the middle, moved between exact solves | `--mid-frac`; `Options::mid_frac` |
+| [Backward midpoint offset](#bidirectional-labeling-and-concatenation) | off | `--bw-mid-offset`; `Options::bw_mid_offset` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
@@ -130,6 +131,11 @@ $\mu$ starts in the middle of the resource's range and, outside symmetric
 mode, moves between exact solves to shorten the direction that held more
 labels; a fraction in (0, 1) fixes it instead (not in symmetric mode, whose
 join needs the middle).
+A forward label's resource at $v$ counts the arc into $v$ and a backward
+label's does not, so at one $\mu$ the backward search extends suffixes one
+arc further. An opt-in rule makes the two stop alike: a backward label at $v$
+is past $\mu$ when its resource, less $\min_{(u,v)} d_{uv}$, is below $\mu$.
+Every path is still joined once, at the same cost (#220).
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.

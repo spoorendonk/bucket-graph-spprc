@@ -58,6 +58,7 @@ struct Options {
     int max_scc_labels = 0;       // > 0: label cap per SCC, else the Solver default
     double mid_frac = kMidFrac;   // in (0, 1): fixed bidir midpoint; 0: the Solver default
     bool mid_frac_given = false;  // --mid-frac was passed
+    bool bw_mid_offset = false;   // symmetric stopping rule at the midpoint (#220)
     bool stats = false;           // print solve statistics
     bool csv = false;             // machine-readable CSV output
     bool timing = false;          // print phase timing breakdown
@@ -112,6 +113,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .max_paths = opts.max_paths,
         .shared_join_bound = opts.shared_join_bound,
         .mid_frac = opts.bidir ? opts.mid_frac : 0.0,  // mono has no midpoint
+        .bw_mid_offset = opts.bw_mid_offset,
     };
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
@@ -840,6 +842,9 @@ Options:
                   main resource's range, or with 0 start it in the middle and
                   move it between exact solves, the default up to v0.2.0
                   (default: 0.55); F > 0 not with --mono
+  --bw-mid-offset  Stop bw labels at the midpoint as fw ones are: less the
+                  least consumption of an arc into their vertex (default:
+                  off); same costs; not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -958,6 +963,8 @@ static int run_main(int argc, char** argv) {
                 return 1;
             }
             opts.mid_frac_given = true;
+        } else if (std::strcmp(argv[i], "--bw-mid-offset") == 0) {
+            opts.bw_mid_offset = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             opts.stats = true;
         } else if (std::strcmp(argv[i], "--csv") == 0) {
@@ -994,6 +1001,11 @@ static int run_main(int argc, char** argv) {
 
     if (opts.mid_frac > 0 && opts.mid_frac_given && !opts.bidir) {
         std::println(stderr, "--mid-frac sets the bidir midpoint: drop --mono");
+        return 1;
+    }
+
+    if (opts.bw_mid_offset && !opts.bidir) {
+        std::println(stderr, "--bw-mid-offset sets the bidir midpoint test: drop --mono");
         return 1;
     }
 

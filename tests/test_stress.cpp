@@ -12,6 +12,7 @@
 #include <cmath>
 #include <doctest/doctest.h>
 #include <limits>
+#include <memory>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -2785,6 +2786,108 @@ TEST_CASE("mid_frac outside (0, 1) is refused (#209)") {
     const double max_ub = std::ranges::max(inst.ub0);
     REQUIRE(min_lb == 7.0);
     CHECK(solver.midpoint() == min_lb + 0.25 * (max_ub - min_lb));
+}
+
+TEST_CASE("bw_mid_offset keeps every path and the mono best, with fewer bw labels (#220)") {
+    // The offset stops bw labels earlier, by the least q[0] consumption of
+    // an arc into their vertex. Enumerate must still return exactly mono's
+    // paths (each joined once), and repeated exact solves with elimination
+    // and fixing between them the mono best, at the moving midpoint and at
+    // fixed ones, sequential and parallel bidir. On some instance it must
+    // keep fewer bw labels, or the test would not show the rule applied.
+    auto enum_paths = [&]<typename Exec>(Exec exec, const ProblemView& pv, int n_main, bool bidir,
+                                         bool offset) {
+        BucketGraph<EmptyPack, Exec> bg(pv, EmptyPack{},
+                                        {.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                         .theta = 5.0,
+                                         .bidirectional = bidir,
+                                         .stage = Stage::Enumerate,
+                                         .bw_mid_offset = offset},
+                                        std::move(exec));
+        bg.build();
+        std::vector<std::vector<int>> v;
+        for (const auto& p : bg.solve()) {
+            v.push_back(p.vertices);
+        }
+        CHECK(bg.enumeration_complete());
+        std::ranges::sort(v);
+        return v;
+    };
+    bool fewer_bw = false;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 200; ++seed) {
+            CAPTURE(n_main);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, n_main);
+            const auto mono = enum_paths(SequentialExecutor{}, inst.pv, n_main, false, false);
+            CHECK(enum_paths(SequentialExecutor{}, inst.pv, n_main, true, true) == mono);
+            CHECK(enum_paths(StdThreadExecutor{}, inst.pv, n_main, true, true) == mono);
+
+            const std::array<double, 2> steps = {2.0, n_main == 2 ? 2.0 : 0.0};
+            BucketGraph<EmptyPack> mono_bg(inst.pv, EmptyPack{}, {.bucket_steps = steps});
+            mono_bg.build();
+            const double best = best_reduced_cost(mono_bg.solve());
+            auto run = [&]<typename Exec>(Exec exec, double frac, bool parallel_bidir) {
+                CAPTURE(frac);
+                CAPTURE(parallel_bidir);
+                auto make = [&](bool offset) {
+                    return std::make_unique<BucketGraph<EmptyPack, Exec>>(
+                        inst.pv, EmptyPack{},
+                        typename BucketGraph<EmptyPack, Exec>::Options{
+                            .bucket_steps = steps,
+                            .bidirectional = true,
+                            .parallel_bidir = parallel_bidir,
+                            .mid_frac = frac,
+                            .bw_mid_offset = offset},
+                        exec);
+                };
+                auto off = make(false);
+                auto on = make(true);
+                off->build();
+                on->build();
+                for (int k = 0; k < 4; ++k) {
+                    CAPTURE(k);
+                    const double got = best_reduced_cost(on->solve());
+                    off->solve();
+                    if (best >= INF) {
+                        CHECK(got >= INF);
+                    } else {
+                        CHECK(got == doctest::Approx(best));
+                    }
+                    if (k == 0 && on->non_dominated_labels(Direction::Backward) <
+                                      off->non_dominated_labels(Direction::Backward)) {
+                        fewer_bw = true;
+                    }
+                    on->eliminate_arcs_label_based(-1e-6);
+                    on->fix_buckets(-1e-6);
+                    off->eliminate_arcs_label_based(-1e-6);
+                    off->fix_buckets(-1e-6);
+                }
+            };
+            for (double frac : {0.0, 0.3, 0.7}) {
+                run(SequentialExecutor{}, frac, false);
+            }
+            if (seed % 5 == 0) {
+                run(StdThreadExecutor{}, 0.0, true);
+            }
+        }
+    }
+    CHECK(fewer_bw);
+}
+
+TEST_CASE("bw_mid_offset does nothing in mono mode (#220)") {
+    for (int seed = 0; seed < 50; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        auto counts = [&](bool offset) {
+            BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{},
+                                      {.bucket_steps = {2.0, 0.0}, .bw_mid_offset = offset});
+            bg.build();
+            const double best = best_reduced_cost(bg.solve());
+            return std::pair{best, bg.non_dominated_labels(Direction::Forward)};
+        };
+        CHECK(counts(true) == counts(false));
+    }
 }
 
 TEST_CASE("Bidir arc elimination keeps the arcs of an improving path (#111)") {

@@ -60,6 +60,12 @@ public:
         /// --mono instead). Anything else, or a nonzero value
         /// in symmetric mode, throws std::invalid_argument.
         double mid_frac = 0.0;
+        /// Symmetric stopping rule at the bidirectional midpoint (#220): a
+        /// backward label at v stops where its q[0], less the least q[0]
+        /// consumption of an arc into v, falls below the midpoint, as a
+        /// forward label's q[0] at v already counts the arc into v. Same
+        /// paths and costs; asymmetric bidirectional only.
+        bool bw_mid_offset = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -416,6 +422,7 @@ private:
             .max_scc_labels = o.max_scc_labels,
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
+            .bw_mid_offset = o.bw_mid_offset,
         };
     }
 

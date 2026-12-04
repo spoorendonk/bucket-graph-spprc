@@ -311,6 +311,14 @@ public:
         // value in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb)
         // for every solve; mono ignores it, and symmetric mode refuses it.
         double mid_frac = 0.0;
+        // Symmetric stopping rule at the bidir midpoint (#220). A fw label's
+        // q[0] at v includes the arc into v, a bw label's does not, so at
+        // one midpoint bw extends suffixes one arc longer than fw extends
+        // prefixes. On, a bw label at v counts as past the midpoint when
+        // q[0] minus the least q[0] consumption of an arc into v is below
+        // it. Same paths and costs; off by default. Asymmetric bidir only:
+        // mono and symmetric mode ignore it.
+        bool bw_mid_offset = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -383,6 +391,45 @@ private:
         for (int r = 0; r < n_main_; ++r) {
             main_nondisposable_[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
         }
+        init_bw_mid_offset();
+    }
+
+    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v, at
+    /// least 0, when Options::bw_mid_offset is on in asymmetric bidir, and
+    /// 0 everywhere otherwise, so the bw midpoint test is then unchanged.
+    ///
+    /// Still exact (#220). A path's fw labels f and bw labels b satisfy
+    /// f_k <= b_k, and f_k >= f_{k-1} + d(k-1,k) >= f_{k-1} + off_k. The join
+    /// takes the path at the arc (i, i+1) out of its first fw label past the
+    /// midpoint, f_i > mid, and needs the bw label at i+1, made when each
+    /// bw label at k > i+1 was extended: b_k - off_k >= f_k - off_k >=
+    /// f_{k-1} >= f_i > mid. Likewise a bw label with q[0] >= mid has a
+    /// parent at u with q[0] - off_u >= mid, which was extended, so the bw
+    /// labels and bw_c_best at or above the midpoint stay complete.
+    void init_bw_mid_offset() {
+        bw_mid_offset_.assign(pv_.n_vertices, 0.0);
+        if (!opts_.bw_mid_offset || !opts_.bidirectional || opts_.symmetric) {
+            return;
+        }
+        std::vector<double> least(pv_.n_vertices, INF);
+        for (int a = 0; a < pv_.n_arcs; ++a) {
+            if (pv_.arc_from[a] == pv_.sink) {
+                continue;  // never labelled outside symmetric mode (#124)
+            }
+            const int v = pv_.arc_to[a];
+            least[v] = std::min(least[v], pv_.arc_resource[0][a]);
+        }
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            if (least[v] < INF) {
+                bw_mid_offset_[v] = std::max(0.0, least[v]);
+            }
+        }
+    }
+
+    /// Whether labeling leaves `label` unextended at the bidir midpoint.
+    [[nodiscard]] bool past_mid(const Label<Pack>* label, Direction dir, double mid) const {
+        return dir == Direction::Forward ? label->q[0] > mid
+                                         : label->q[0] - bw_mid_offset_[label->vertex] < mid;
     }
 
 public:
@@ -2734,9 +2781,7 @@ private:
                 continue;
             }
             for (const auto* label : bl.labels[bi]) {
-                const bool past_mid =
-                    (dir == Direction::Forward) ? label->q[0] > mid : label->q[0] < mid;
-                if (!label->extended && !label->dominated && !past_mid) {
+                if (!label->extended && !label->dominated && !past_mid(label, dir, mid)) {
                     return true;
                 }
             }
@@ -2807,10 +2852,7 @@ private:
                     // per label (relaxed load has no barrier overhead). Reused by
                     // pre_filter lambda below.
                     double mid = midpoint_.load(std::memory_order_relaxed);
-                    if (dir == Direction::Forward && label->q[0] > mid) {
-                        continue;
-                    }
-                    if (dir == Direction::Backward && label->q[0] < mid) {
+                    if (past_mid(label, dir, mid)) {
                         continue;
                     }
 
@@ -5391,7 +5433,8 @@ private:
     int bw_labels_pruned_ = 0;
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
-    double labelled_mid_ = INF;  // midpoint the last bidir solve labelled with
+    std::vector<double> bw_mid_offset_;  // per vertex, see init_bw_mid_offset()
+    double labelled_mid_ = INF;          // midpoint the last bidir solve labelled with
 
     // Cached resource bounds for post-solve midpoint adjustment.
     double resource_min_lb_ = 0.0;

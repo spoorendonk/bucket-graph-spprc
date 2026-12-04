@@ -49,6 +49,9 @@ Options:
                   main resource's range, or with 0 start it in the middle and
                   move it between exact solves, the default up to v0.2.0
                   (default: 0.55); F > 0 not with --mono
+  --bw-mid-offset  Stop bw labels at the midpoint as fw ones are: less the
+                  least consumption of an arc into their vertex (default:
+                  off); same costs; not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
