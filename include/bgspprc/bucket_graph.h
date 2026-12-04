@@ -1385,33 +1385,38 @@ private:
     }
 
     int vertex_bucket_index(int vertex, const std::array<double, 2>& q) const {
-        int start = vertex_bucket_start_[vertex];
         const auto& nb = vertex_n_buckets_[vertex];
-        const std::array<double, 2>& vstep = grid_steps_[vertex];  // the grid's, not the request
-
         std::array<int, 2> k = {0, 0};
         for (int r = 0; r < n_main_; ++r) {
-            const double lb = pv_.vertex_lb[r][vertex];
-            // Clamped to [0, nb − 1] in double, before the cast: a q far
-            // outside the window (or NaN) has no int offset (#161).
-            const double t = (q[r] - lb) / vstep[r];
-            const int last = nb[r] - 1;
-            if (!(t < static_cast<double>(last))) {
-                k[r] = last;
-            } else if (t > 0.0) {
-                k[r] = static_cast<int>(t);
-            } else {
-                k[r] = 0;
-            }
-            // offset / step can round up across a bucket edge (187 / 1.1 gives
-            // 170, yet 170 · 1.1 > 187): keep q at or above the lb that
-            // build_buckets computes, which the bucket arc tests start from.
-            if (k[r] > 0 && lb + k[r] * vstep[r] > q[r]) {
-                --k[r];
-            }
+            k[r] = bucket_axis_offset(vertex, r, q[r]);
         }
+        return vertex_bucket_start_[vertex] + k[0] * nb[1] + k[1];
+    }
 
-        return start + k[0] * nb[1] + k[1];
+    /// The offset along main resource r of the bucket of vertex that holds
+    /// q[r]. Nondecreasing in q (the join's bucket range relies on it): every
+    /// label is placed by it, so a label with q[r] >= x is in a bucket at an
+    /// offset >= bucket_axis_offset(vertex, r, x).
+    int bucket_axis_offset(int vertex, int r, double q) const {
+        const double lb = pv_.vertex_lb[r][vertex];
+        const double step = grid_steps_[vertex][r];  // the grid's, not the request
+        // Clamped to [0, nb − 1] in double, before the cast: a q far
+        // outside the window (or NaN) has no int offset (#161).
+        const double t = (q - lb) / step;
+        const int last = vertex_n_buckets_[vertex][r] - 1;
+        int k = 0;
+        if (!(t < static_cast<double>(last))) {
+            k = last;
+        } else if (t > 0.0) {
+            k = static_cast<int>(t);
+        }
+        // offset / step can round up across a bucket edge (187 / 1.1 gives
+        // 170, yet 170 · 1.1 > 187): keep q at or above the lb that
+        // build_buckets computes, which the bucket arc tests start from.
+        if (k > 0 && lb + k * step > q) {
+            --k;
+        }
+        return k;
     }
 
     std::pair<int, int> vertex_bucket_range(int vertex) const {
@@ -4545,6 +4550,17 @@ private:
             return x.reduced_cost < y.reduced_cost;
         };
 
+        // The least bw_c_best from each bucket to its vertex's last (#207).
+        std::vector<double> bw_c_best_suffix(buckets_.size());
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            auto [start, end] = vertex_bucket_range(v);
+            double least = INF;
+            for (int bi = end - 1; bi >= start; --bi) {
+                least = std::min(least, buckets_[bi].bw_c_best);
+                bw_c_best_suffix[bi] = least;
+            }
+        }
+
         executor_.parallel_for_chunked(0, n_arcs, [&](int c_begin, int c_end, int chunk_idx) {
             std::vector<PathCandidate> local;
             std::size_t dropped = 0;
@@ -4592,7 +4608,8 @@ private:
                 }
 
                 auto [fw_start, fw_end] = vertex_bucket_range(i);
-                auto [bw_start, bw_end] = vertex_bucket_range(j);
+                const int bw_start = vertex_bucket_start_[j];
+                const std::array<int, 2> bw_nb = vertex_n_buckets_[j];
 
                 for (int fbi = fw_start; fbi < fw_end; ++fbi) {
                     // Per-fw-bucket c_best skip
@@ -4626,17 +4643,32 @@ private:
                         // must satisfy q_bw >= q_thr_forward[r], which rearranges to
                         // bw->q[r] <= q_thr_mirror[r] = lb + ub - q_thr_forward[r].
                         double q_thr_forward[2] = {0.0, 0.0};
-#ifdef BGSPPRC_HAS_SIMD
                         double q_thr_mirror[2] = {0.0, 0.0};
-#endif
+                        // The bw buckets of j that can hold a feasible bw
+                        // label, as offsets [k_lo, k_hi] per axis (#207):
+                        // asymmetric, those holding a q >= q_thr_forward −
+                        // EPS; symmetric, a raw q <= q_thr_mirror + EPS.
+                        // Padded past the feasibility tests below, whose
+                        // rounding they need not match: a bucket left out
+                        // holds no label those tests pass, so the joins and
+                        // their order are as without the range.
+                        std::array<int, 2> k_lo = {0, 0};
+                        std::array<int, 2> k_hi = {bw_nb[0] - 1, bw_nb[1] - 1};
                         for (int r = 0; r < n_main_; ++r) {
+                            const double lb_j = pv_.vertex_lb[r][j];
+                            const double ub_j = pv_.vertex_ub[r][j];
                             double fw_after_arc = fw->q[r] + pv_.arc_resource[r][a];
-                            fw_after_arc = std::max(fw_after_arc, pv_.vertex_lb[r][j]);
+                            fw_after_arc = std::max(fw_after_arc, lb_j);
                             q_thr_forward[r] = fw_after_arc;
-#ifdef BGSPPRC_HAS_SIMD
-                            q_thr_mirror[r] =
-                                pv_.vertex_lb[r][j] + pv_.vertex_ub[r][j] - fw_after_arc;
-#endif
+                            q_thr_mirror[r] = lb_j + ub_j - fw_after_arc;
+                            const double pad =
+                                2.0 * EPS +
+                                1e-12 * (std::abs(lb_j) + std::abs(ub_j) + std::abs(fw_after_arc));
+                            if (opts_.symmetric) {
+                                k_hi[r] = bucket_axis_offset(j, r, q_thr_mirror[r] + pad);
+                            } else {
+                                k_lo[r] = bucket_axis_offset(j, r, fw_after_arc - pad);
+                            }
                         }
                         // From this fw label's bound: a later, tighter one
                         // is still checked at emission.
@@ -4670,119 +4702,132 @@ private:
                             }
                         };
 
-                        for (int bbi = bw_start; bbi < bw_end; ++bbi) {
-                            // Per-bw-bucket c_best skip (bw_c_best is populated from
-                            // mirror c_best in symmetric mode)
-                            if (fw_arc + buckets_[bbi].bw_c_best + min_dom_cost_ >= bound) {
-                                continue;
-                            }
-
-                            auto& bw_costs =
-                                opts_.symmetric ? fw_labels_.costs[bbi] : bw_labels_.costs[bbi];
-#ifdef BGSPPRC_HAS_SIMD
-                            auto& bw_q0 = opts_.symmetric ? fw_labels_.q0[bbi] : bw_labels_.q0[bbi];
-                            auto& bw_q1 = opts_.symmetric ? fw_labels_.q1[bbi] : bw_labels_.q1[bbi];
-#endif
-                            auto& bw_labels =
-                                opts_.symmetric ? fw_labels_.labels[bbi] : bw_labels_.labels[bbi];
-                            const std::size_t n_bw = bw_labels.size();
-
-                            std::size_t li = 0;
-#ifdef BGSPPRC_HAS_SIMD
-                            namespace stdx = std::experimental;
-                            using simd_d = stdx::native_simd<double>;
-                            constexpr std::size_t W = simd_d::size();
-
-                            const simd_d break_vec(break_thr);
-                            const simd_d q0_thr_fw(q_thr_forward[0] - EPS);
-                            const simd_d q0_thr_mr(q_thr_mirror[0] + EPS);
-                            const simd_d q1_thr_fw(q_thr_forward[1] - EPS);
-                            const simd_d q1_thr_mr(q_thr_mirror[1] + EPS);
-
-                            for (; li + W <= n_bw; li += W) {
-                                // Prefetch label pointers for this chunk.
-                                for (std::size_t pf = 0; pf < W; ++pf) {
-                                    BGSPPRC_PREFETCH_R(bw_labels[li + pf]);
-                                }
-
-                                simd_d cost_vec(bw_costs.data() + li, stdx::element_aligned);
-                                // Sorted-cost break: if every lane already exceeds break_thr,
-                                // the rest of the bucket cannot succeed either. Falling
-                                // through to the scalar tail will re-detect this on its
-                                // first iteration and break, so no flag is needed.
-                                auto cost_mask = cost_vec < break_vec;
-                                if (!stdx::any_of(cost_mask)) {
+                        // Buckets in increasing index, so bw_c_best_suffix
+                        // bounds every bucket still to visit: once it fails
+                        // the bw_c_best skip below, so does each of them.
+                        bool rest_skipped = false;
+                        for (int k0 = k_lo[0]; k0 <= k_hi[0] && !rest_skipped; ++k0) {
+                            const int row = bw_start + k0 * bw_nb[1];
+                            for (int bbi = row + k_lo[1]; bbi <= row + k_hi[1]; ++bbi) {
+                                if (fw_arc + bw_c_best_suffix[bbi] + min_dom_cost_ >= bound) {
+                                    rest_skipped = true;
                                     break;
                                 }
-
-                                auto mask = cost_mask;
-                                if (n_main_ >= 1) {
-                                    simd_d q0_vec(bw_q0.data() + li, stdx::element_aligned);
-                                    if (opts_.symmetric) {
-                                        mask = mask & (q0_vec <= q0_thr_mr);
-                                    } else {
-                                        mask = mask & (q0_vec >= q0_thr_fw);
-                                    }
-                                    if (!stdx::any_of(mask)) {
-                                        continue;
-                                    }
-                                }
-                                if (n_main_ >= 2) {
-                                    simd_d q1_vec(bw_q1.data() + li, stdx::element_aligned);
-                                    if (opts_.symmetric) {
-                                        mask = mask & (q1_vec <= q1_thr_mr);
-                                    } else {
-                                        mask = mask & (q1_vec >= q1_thr_fw);
-                                    }
-                                    if (!stdx::any_of(mask)) {
-                                        continue;
-                                    }
+                                // Per-bw-bucket c_best skip (bw_c_best is populated from
+                                // mirror c_best in symmetric mode)
+                                if (fw_arc + buckets_[bbi].bw_c_best + min_dom_cost_ >= bound) {
+                                    continue;
                                 }
 
-                                for (std::size_t k = 0; k < W; ++k) {
-                                    if (!mask[k]) {
-                                        continue;
+                                auto& bw_costs =
+                                    opts_.symmetric ? fw_labels_.costs[bbi] : bw_labels_.costs[bbi];
+#ifdef BGSPPRC_HAS_SIMD
+                                auto& bw_q0 =
+                                    opts_.symmetric ? fw_labels_.q0[bbi] : bw_labels_.q0[bbi];
+                                auto& bw_q1 =
+                                    opts_.symmetric ? fw_labels_.q1[bbi] : bw_labels_.q1[bbi];
+#endif
+                                auto& bw_labels = opts_.symmetric ? fw_labels_.labels[bbi]
+                                                                  : bw_labels_.labels[bbi];
+                                const std::size_t n_bw = bw_labels.size();
+
+                                std::size_t li = 0;
+#ifdef BGSPPRC_HAS_SIMD
+                                namespace stdx = std::experimental;
+                                using simd_d = stdx::native_simd<double>;
+                                constexpr std::size_t W = simd_d::size();
+
+                                const simd_d break_vec(break_thr);
+                                const simd_d q0_thr_fw(q_thr_forward[0] - EPS);
+                                const simd_d q0_thr_mr(q_thr_mirror[0] + EPS);
+                                const simd_d q1_thr_fw(q_thr_forward[1] - EPS);
+                                const simd_d q1_thr_mr(q_thr_mirror[1] + EPS);
+
+                                for (; li + W <= n_bw; li += W) {
+                                    // Prefetch label pointers for this chunk.
+                                    for (std::size_t pf = 0; pf < W; ++pf) {
+                                        BGSPPRC_PREFETCH_R(bw_labels[li + pf]);
                                     }
-                                    const auto* bw = bw_labels[li + k];
+
+                                    simd_d cost_vec(bw_costs.data() + li, stdx::element_aligned);
+                                    // Sorted-cost break: if every lane already exceeds break_thr,
+                                    // the rest of the bucket cannot succeed either. Falling
+                                    // through to the scalar tail will re-detect this on its
+                                    // first iteration and break, so no flag is needed.
+                                    auto cost_mask = cost_vec < break_vec;
+                                    if (!stdx::any_of(cost_mask)) {
+                                        break;
+                                    }
+
+                                    auto mask = cost_mask;
+                                    if (n_main_ >= 1) {
+                                        simd_d q0_vec(bw_q0.data() + li, stdx::element_aligned);
+                                        if (opts_.symmetric) {
+                                            mask = mask & (q0_vec <= q0_thr_mr);
+                                        } else {
+                                            mask = mask & (q0_vec >= q0_thr_fw);
+                                        }
+                                        if (!stdx::any_of(mask)) {
+                                            continue;
+                                        }
+                                    }
+                                    if (n_main_ >= 2) {
+                                        simd_d q1_vec(bw_q1.data() + li, stdx::element_aligned);
+                                        if (opts_.symmetric) {
+                                            mask = mask & (q1_vec <= q1_thr_mr);
+                                        } else {
+                                            mask = mask & (q1_vec >= q1_thr_fw);
+                                        }
+                                        if (!stdx::any_of(mask)) {
+                                            continue;
+                                        }
+                                    }
+
+                                    for (std::size_t k = 0; k < W; ++k) {
+                                        if (!mask[k]) {
+                                            continue;
+                                        }
+                                        const auto* bw = bw_labels[li + k];
+                                        if (bw->dominated) {
+                                            continue;
+                                        }
+                                        try_emit_concat(bw, bw_costs[li + k]);
+                                    }
+                                }
+#endif
+
+                                for (; li < n_bw; ++li) {
+                                    // Prefetch next bw label while processing current one
+                                    if (li + 1 < n_bw) {
+                                        BGSPPRC_PREFETCH_R(bw_labels[li + 1]);
+                                    }
+                                    // Sorted bw cost break
+                                    if (bw_costs[li] >= break_thr) {
+                                        break;
+                                    }
+
+                                    const auto* bw = bw_labels[li];
                                     if (bw->dominated) {
                                         continue;
                                     }
-                                    try_emit_concat(bw, bw_costs[li + k]);
-                                }
-                            }
-#endif
 
-                            for (; li < n_bw; ++li) {
-                                // Prefetch next bw label while processing current one
-                                if (li + 1 < n_bw) {
-                                    BGSPPRC_PREFETCH_R(bw_labels[li + 1]);
-                                }
-                                // Sorted bw cost break
-                                if (bw_costs[li] >= break_thr) {
-                                    break;
-                                }
-
-                                const auto* bw = bw_labels[li];
-                                if (bw->dominated) {
-                                    continue;
-                                }
-
-                                bool feasible = true;
-                                for (int r = 0; r < n_main_; ++r) {
-                                    double q_bw =
-                                        opts_.symmetric
-                                            ? (pv_.vertex_lb[r][j] + pv_.vertex_ub[r][j] - bw->q[r])
-                                            : bw->q[r];
-                                    if (q_thr_forward[r] > q_bw + EPS) {
-                                        feasible = false;
-                                        break;
+                                    bool feasible = true;
+                                    for (int r = 0; r < n_main_; ++r) {
+                                        double q_bw = opts_.symmetric
+                                                          ? (pv_.vertex_lb[r][j] +
+                                                             pv_.vertex_ub[r][j] - bw->q[r])
+                                                          : bw->q[r];
+                                        if (q_thr_forward[r] > q_bw + EPS) {
+                                            feasible = false;
+                                            break;
+                                        }
                                     }
-                                }
-                                if (!feasible) {
-                                    continue;
-                                }
+                                    if (!feasible) {
+                                        continue;
+                                    }
 
-                                try_emit_concat(bw, bw_costs[li]);
+                                    try_emit_concat(bw, bw_costs[li]);
+                                }
                             }
                         }
                     }
