@@ -464,7 +464,8 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
                 stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
             for m, (sgm, mean, solved_cell) in zip(modes, best_cells(stats), strict=True):
                 lines.append(
-                    f"| {s:<9} | {int(ng):>2} | {m:<16} | {sgm:>10} | {mean:>10} | {solved_cell:>9} |"
+                    f"| {s:<9} | {int(ng):>2} | {m:<16} | "
+                    f"{sgm:>10} | {mean:>10} | {solved_cell:>9} |"
                 )
     return "\n".join(lines)
 
