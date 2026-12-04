@@ -306,6 +306,11 @@ public:
         // in Stage::Enumerate, with a one-thread executor, or on a 2D grid
         // with a multi-jump front (where the join keeps every join).
         bool shared_join_bound = false;
+        // Bidir midpoint on q[0] (#209). 0 = off: the middle of the range,
+        // moved between exact solves by adjust_midpoint (asymmetric only). A
+        // value in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb)
+        // for every solve; mono ignores it, and symmetric mode refuses it.
+        double mid_frac = 0.0;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -343,6 +348,15 @@ private:
         // source that is also the sink (#126).
         if (opts_.symmetric && pv_.source != pv_.sink) {
             throw std::invalid_argument("BucketGraph: symmetric mode needs source == sink");
+        }
+        // Written to refuse NaN too.
+        if (!(opts_.mid_frac == 0.0 || (opts_.mid_frac > 0.0 && opts_.mid_frac < 1.0))) {
+            throw std::invalid_argument("BucketGraph: mid_frac must be 0 (off) or in (0, 1)");
+        }
+        // Symmetric mode joins fw labels with mirrored fw labels, which covers
+        // every tour only with the midpoint in the middle of the range.
+        if (opts_.symmetric && opts_.mid_frac != 0.0) {
+            throw std::invalid_argument("BucketGraph: mid_frac needs asymmetric mode");
         }
         if (opts_.symmetric) {
             opts_.bidirectional = true;
@@ -4198,13 +4212,20 @@ private:
                 resource_min_lb_ = std::min(resource_min_lb_, pv_.vertex_lb[0][v]);
                 resource_max_ub_ = std::max(resource_max_ub_, pv_.vertex_ub[0][v]);
             }
-            midpoint_.store((resource_min_lb_ + resource_max_ub_) / 2.0, std::memory_order_relaxed);
+            const double mid =
+                opts_.mid_frac > 0.0
+                    ? resource_min_lb_ + opts_.mid_frac * (resource_max_ub_ - resource_min_lb_)
+                    : (resource_min_lb_ + resource_max_ub_) / 2.0;
+            midpoint_.store(mid, std::memory_order_relaxed);
             midpoint_initialized_ = true;
         }
         return midpoint_.load(std::memory_order_relaxed);
     }
 
     void adjust_midpoint() {
+        if (opts_.mid_frac > 0.0) {
+            return;  // fixed by the caller (#209)
+        }
         int fw_lc = fw_counters_.label_count;
         int bw_lc = bw_counters_.label_count;
         if (fw_lc == 0 && bw_lc == 0) {

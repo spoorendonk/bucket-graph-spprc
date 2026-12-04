@@ -49,6 +49,7 @@ struct Options {
     double theta = NAN;           // NAN = use Solver default (-1e-6)
     int max_paths = 1;            // 0 = all, 1 = best only, N = top N
     int max_scc_labels = 0;       // > 0: label cap per SCC, else the Solver default
+    double mid_frac = 0;          // in (0, 1): fixed bidir midpoint, else the Solver default
     bool stats = false;           // print solve statistics
     bool csv = false;             // machine-readable CSV output
     bool timing = false;          // print phase timing breakdown
@@ -102,6 +103,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
         .shared_join_bound = opts.shared_join_bound,
+        .mid_frac = opts.mid_frac,
     };
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
@@ -813,6 +815,9 @@ Options:
                   each by its own); not with --max-paths 0, --mono or one
                   thread; which of equal-cost paths are returned may then
                   vary
+  --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
+                  main resource's range (default: the middle, moved between
+                  exact solves); not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -923,6 +928,12 @@ static int run_main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
             opts.shared_join_bound = true;
+        } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.mid_frac) || !(opts.mid_frac > 0) ||
+                !(opts.mid_frac < 1)) {
+                std::println(stderr, "Invalid mid-frac: {} (expected a number in (0, 1))", argv[i]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             opts.stats = true;
         } else if (std::strcmp(argv[i], "--csv") == 0) {
@@ -954,6 +965,11 @@ static int run_main(int argc, char** argv) {
 
     if (opts.xi > 0 && (opts.step1 > 0 || opts.step2 > 0 || opts.auto_steps)) {
         std::println(stderr, "--xi derives the steps: drop --steps and --auto-steps");
+        return 1;
+    }
+
+    if (opts.mid_frac > 0 && !opts.bidir) {
+        std::println(stderr, "--mid-frac sets the bidir midpoint: drop --mono");
         return 1;
     }
 

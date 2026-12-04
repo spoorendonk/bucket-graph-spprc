@@ -11,6 +11,7 @@
 #include <bgspprc/solver.h>
 #include <cmath>
 #include <doctest/doctest.h>
+#include <limits>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -2697,6 +2698,93 @@ TEST_CASE("Bidir finds the mono best at the default theta on random instances") 
             }
         }
     }
+}
+
+TEST_CASE("A fixed mid_frac keeps the mono best and its midpoint over solves (#209)") {
+    // The midpoint stays at min lb + frac * (max ub - min lb) over repeated
+    // exact solves, sequential and parallel bidir alike, and the best path is
+    // the mono one. Off (0), the same solves move it on some seed, so a
+    // midpoint left in place is the knob's doing.
+    bool default_moved = false;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 300; ++seed) {
+            CAPTURE(n_main);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, n_main);
+            const double min_lb = std::ranges::min(inst.lb0);
+            const double max_ub = std::ranges::max(inst.ub0);
+            const std::array<double, 2> steps = {2.0, n_main == 2 ? 2.0 : 0.0};
+            BucketGraph<EmptyPack> mono_bg(inst.pv, EmptyPack{}, {.bucket_steps = steps});
+            mono_bg.build();
+            const double mono = best_reduced_cost(mono_bg.solve());
+
+            auto run = [&]<typename Exec>(Exec exec, double frac) {
+                CAPTURE(frac);
+                BucketGraph<EmptyPack, Exec> bg(
+                    inst.pv, EmptyPack{},
+                    {.bucket_steps = steps, .bidirectional = true, .mid_frac = frac},
+                    std::move(exec));
+                bg.build();
+                const double want =
+                    frac > 0.0 ? min_lb + frac * (max_ub - min_lb) : (min_lb + max_ub) / 2.0;
+                for (int solve = 0; solve < 3; ++solve) {
+                    CAPTURE(solve);
+                    const double best = best_reduced_cost(bg.solve());
+                    if (mono >= INF) {
+                        CHECK(best >= INF);
+                    } else {
+                        CHECK(best == doctest::Approx(mono));
+                    }
+                    if (frac > 0.0) {
+                        CHECK(bg.midpoint() == want);
+                    } else if (bg.midpoint() != want) {
+                        default_moved = true;
+                    }
+                }
+            };
+            for (double frac : {0.0, 0.1, 0.3, 0.7, 0.9}) {
+                run(SequentialExecutor{}, frac);
+            }
+            if (seed % 10 == 0) {
+                run(StdThreadExecutor{}, 0.6);
+            }
+        }
+    }
+    CHECK(default_moved);
+}
+
+TEST_CASE("mid_frac outside (0, 1) is refused (#209)") {
+    RandomTwInstance inst(1, 1);
+    for (double bad : {-0.5, 1.0, 1.5, std::numeric_limits<double>::quiet_NaN(), INF}) {
+        CAPTURE(bad);
+        CHECK_THROWS_AS(
+            BucketGraph<EmptyPack>(inst.pv, EmptyPack{}, {.bidirectional = true, .mid_frac = bad}),
+            std::invalid_argument);
+        CHECK_THROWS_AS(Solver<EmptyPack>(inst.pv, EmptyPack{}, {.mid_frac = bad}),
+                        std::invalid_argument);
+    }
+    // Symmetric mode mirrors fw labels for bw, which needs the middle.
+    RandomTwInstance depot(1, 1);
+    depot.pv.sink = depot.pv.source;
+    CHECK_THROWS_AS(
+        BucketGraph<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true, .mid_frac = 0.3}),
+        std::invalid_argument);
+    CHECK_NOTHROW(BucketGraph<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true}));
+
+    // Windows shifted off 0, so the formula's min lb term counts.
+    for (auto* w : {&inst.lb0, &inst.ub0}) {
+        for (double& x : *w) {
+            x += 7.0;
+        }
+    }
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bucket_steps = {2.0, 0.0}, .mid_frac = 0.25});
+    solver.set_stage(Stage::Exact);
+    solver.build();
+    solver.solve();
+    const double min_lb = std::ranges::min(inst.lb0);
+    const double max_ub = std::ranges::max(inst.ub0);
+    REQUIRE(min_lb == 7.0);
+    CHECK(solver.midpoint() == min_lb + 0.25 * (max_ub - min_lb));
 }
 
 TEST_CASE("Bidir arc elimination keeps the arcs of an improving path (#111)") {

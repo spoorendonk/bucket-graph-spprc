@@ -527,6 +527,38 @@ for bad in 0 -1 x 1.5 99999999999; do
     expect_exit_and_output 1 "Invalid threads" "$SOLVER" --threads "$bad" "$FIXTURES/tiny.sppg"
 done
 
+# ── Midpoint fraction (#209) ──
+
+# A fixed midpoint either side of the middle solves the README's instance to
+# the same optimum, parallel and sequential bidir alike.
+for frac in 0.3 0.6; do
+  run_test "--mid-frac $frac → optimal" \
+    check_threads "ThreadPool  threads=2  bidir=parallel" --threads 2 --mid-frac "$frac"
+  run_test "--mid-frac $frac --threads 1 → optimal" \
+    check_threads "Sequential  threads=1  bidir=sequential" --threads 1 --mid-frac "$frac"
+done
+
+# The knob reaches the solve: sequential bidir at 0.6 labels more forward and
+# fewer backward than at the default middle.
+nondom_fw_bw() {
+  "$SOLVER" --stats --ng 8 --threads 1 "$@" "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1 |
+    grep -o -E 'n_non_dominated_(fw|bw)=[0-9]+' | cut -d= -f2 | tr '\n' ' '
+}
+check_mid_frac_moves_labels() {
+  local fw0 bw0 fw1 bw1
+  read -r fw0 bw0 <<<"$(nondom_fw_bw)"
+  read -r fw1 bw1 <<<"$(nondom_fw_bw --mid-frac 0.6)"
+  [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -gt "$fw0" ] && [ "$bw1" -lt "$bw0" ]
+}
+run_test "--mid-frac 0.6 → more fw labels, fewer bw" check_mid_frac_moves_labels
+
+for bad in 0 1 -0.5 1.5 nan x 0.5x; do
+  run_test "--mid-frac $bad → exit 1" \
+    expect_exit_and_output 1 "Invalid mid-frac" "$SOLVER" --mid-frac "$bad" "$FIXTURES/tiny.sppg"
+done
+run_test "--mid-frac with --mono → exit 1" \
+  expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --mid-frac 0.6 "$FIXTURES/tiny.sppg"
+
 # ── Summary ──
 
 echo ""

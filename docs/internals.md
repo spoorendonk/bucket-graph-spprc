@@ -48,6 +48,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
+| [Midpoint](#bidirectional-labeling-and-concatenation) | the middle, moved between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
@@ -125,6 +126,10 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 
 Forward labels are extended up to a midpoint $\mu$ of the first main resource,
 backward labels down to it, in turn or at once with a parallel executor.
+$\mu$ starts in the middle of the resource's range and, outside symmetric
+mode, moves between exact solves to shorten the direction that held more
+labels; a fraction in (0, 1) fixes it instead (not in symmetric mode, whose
+join needs the middle).
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.

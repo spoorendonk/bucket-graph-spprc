@@ -43,6 +43,9 @@ Options:
                   each by its own); not with --max-paths 0, --mono or one
                   thread; which of equal-cost paths are returned may then
                   vary
+  --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
+                  main resource's range (default: the middle, moved between
+                  exact solves); not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

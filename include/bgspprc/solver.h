@@ -52,6 +52,14 @@ public:
         /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
         /// (the default SequentialExecutor), or where a 2D grid's join keeps every join.
         bool shared_join_bound = false;
+        /// Bidirectional midpoint on the first main resource (#209). 0 = off:
+        /// the middle of its range, moved between exact solves to balance
+        /// the forward and backward labels (not in symmetric mode). A value
+        /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
+        /// every solve; mono ignores it (the CLI refuses --mid-frac with
+        /// --mono instead). Anything else, or a nonzero value
+        /// in symmetric mode, throws std::invalid_argument.
+        double mid_frac = 0.0;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -407,6 +415,7 @@ private:
             .max_enum_labels = o.max_enum_labels,
             .max_scc_labels = o.max_scc_labels,
             .shared_join_bound = o.shared_join_bound,
+            .mid_frac = o.mid_frac,
         };
     }
 
