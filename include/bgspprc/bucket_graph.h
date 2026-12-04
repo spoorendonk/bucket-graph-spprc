@@ -2120,6 +2120,15 @@ private:
 
         std::size_t i = 0;
         for (; i + W <= n; i += W) {
+            // Without the ng test nearly every lane the cost and q filters
+            // pass is read: prefetch the chunk now, so those filters hide the
+            // latency. With it, only the lanes it keeps are (below).
+            if (!check_ng) {
+                for (std::size_t pf = 0; pf < W; ++pf) {
+                    BGSPPRC_PREFETCH_R(bucket[i + pf]);
+                }
+            }
+
             // Direct SIMD load from contiguous cost array — no gather needed
             simd_d cost_vec(bucket_costs.data() + i, stdx::element_aligned);
             auto mask = (cost_vec + min_dom_cost_) <= threshold;
@@ -2157,19 +2166,19 @@ private:
 
             // ng subset test from SoA, W lanes at once: an existing label can
             // dominate only if its ng set is a subset of the new label's. It
-            // rejects nearly every lane the cost and q filters pass (#212).
+            // rejects nearly every lane the cost and q filters pass (#212),
+            // so only the lanes it keeps are prefetched, not the chunk.
             if constexpr (has_ng_) {
                 if (check_ng) {
                     simd_u ng_vec(ng_data + i, stdx::element_aligned);
                     lanes &= lane_bits((ng_vec & simd_u(~new_ng)) == simd_u(0));
+                    for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
+                        BGSPPRC_PREFETCH_R(bucket[i + std::countr_zero(pf)]);
+                    }
                 }
             }
 
-            // Only the lanes past every SoA filter are dereferenced: prefetch
-            // those (not the whole chunk), then visit them in lane order.
-            for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
-                BGSPPRC_PREFETCH_R(bucket[i + std::countr_zero(pf)]);
-            }
+            // Visit the lanes past every SoA filter, in lane order.
             for (; lanes != 0; lanes &= lanes - 1) {
                 auto* existing = bucket[i + std::countr_zero(lanes)];
                 if (existing->dominated) {
@@ -2182,11 +2191,14 @@ private:
             }
         }
 
-        // Tail of fewer than W labels. No prefetch: the ng test rejects
-        // nearly every label, so prefetching ahead pulls in labels never read.
+        // Tail of fewer than W labels. Prefetch ahead only without the ng
+        // test: with it, nearly every label prefetched would never be read.
         for (; i < n; ++i) {
             if (bucket_costs[i] + min_dom_cost_ > threshold) {
                 break;
+            }
+            if (!check_ng && i + 1 < n) {
+                BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
             if (check_ng && (ng_data[i] & ~new_ng)) {
                 continue;
