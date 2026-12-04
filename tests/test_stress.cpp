@@ -2875,6 +2875,43 @@ TEST_CASE("bw_mid_offset keeps every path and the mono best, with fewer bw label
     CHECK(fewer_bw);
 }
 
+TEST_CASE("bw_mid_offset does nothing where a consumption is negative (#220)") {
+    // s -> a -> b -> c -> t, windows [0, 20] but c's [0, 14], midpoint 10.
+    // f_a = 11 is past it, so the path is joined at (a, b) and needs a bw
+    // label at b. With an offset of 8 at c, its bw label (14 - 8 < 10) would
+    // stop, and the one path would be lost: the -5 arc breaks the argument.
+    int from[] = {0, 1, 2, 3};
+    int to[] = {1, 2, 3, 4};
+    double cost[] = {-5.0, 1.0, 1.0, 1.0};
+    double q[] = {11.0, -5.0, 8.0, 0.0};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {20.0, 20.0, 20.0, 14.0, 20.0};
+    const double* arc_res[] = {q};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+    ProblemView pv;
+    pv.n_vertices = 5;
+    pv.source = 0;
+    pv.sink = 4;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+    for (bool offset : {false, true}) {
+        CAPTURE(offset);
+        BucketGraph<EmptyPack> bg(
+            pv, EmptyPack{},
+            {.bucket_steps = {1.0, 0.0}, .bidirectional = true, .bw_mid_offset = offset});
+        bg.build();
+        CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
+    }
+}
+
 TEST_CASE("bw_mid_offset does nothing in mono mode (#220)") {
     for (int seed = 0; seed < 50; ++seed) {
         CAPTURE(seed);

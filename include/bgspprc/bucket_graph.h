@@ -316,8 +316,9 @@ public:
         // one midpoint bw extends suffixes one arc longer than fw extends
         // prefixes. On, a bw label at v counts as past the midpoint when
         // q[0] minus the least q[0] consumption of an arc into v is below
-        // it. Same paths and costs; off by default. Asymmetric bidir only:
-        // mono and symmetric mode ignore it.
+        // it. The same best cost; which of the paths come back may differ.
+        // Off by default. Asymmetric bidir only (mono and symmetric mode
+        // ignore it), and only where no arc's q[0] consumption is negative.
         bool bw_mid_offset = false;
     };
 
@@ -394,9 +395,10 @@ private:
         init_bw_mid_offset();
     }
 
-    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v, at
-    /// least 0, when Options::bw_mid_offset is on in asymmetric bidir, and
-    /// 0 everywhere otherwise, so the bw midpoint test is then unchanged.
+    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v, when
+    /// Options::bw_mid_offset is on in asymmetric bidir and no labelled arc
+    /// consumes a negative q[0], and 0 everywhere otherwise, so the bw
+    /// midpoint test is then unchanged.
     ///
     /// Still exact (#220). A path's fw labels f and bw labels b satisfy
     /// f_k <= b_k, and f_k >= f_{k-1} + d(k-1,k) >= f_{k-1} + off_k. The join
@@ -416,12 +418,18 @@ private:
             if (pv_.arc_from[a] == pv_.sink) {
                 continue;  // never labelled outside symmetric mode (#124)
             }
+            const double d = pv_.arc_resource[0][a];
+            // The argument needs f non-decreasing along every path: one
+            // negative consumption anywhere and the offset is left at 0.
+            if (!(d >= 0.0)) {
+                return;
+            }
             const int v = pv_.arc_to[a];
-            least[v] = std::min(least[v], pv_.arc_resource[0][a]);
+            least[v] = std::min(least[v], d);
         }
         for (int v = 0; v < pv_.n_vertices; ++v) {
             if (least[v] < INF) {
-                bw_mid_offset_[v] = std::max(0.0, least[v]);
+                bw_mid_offset_[v] = least[v];
             }
         }
     }
@@ -5405,11 +5413,11 @@ private:
             if (!L || fixed_.test(L->bucket)) {
                 continue;
             }
-            const bool past_mid = L->q[0] > mid;
-            if (node.saved || past_mid) {
+            const bool beyond = past_mid(L, Direction::Forward, mid);
+            if (node.saved || beyond) {
                 try_insert_label(L, L->bucket, Direction::Forward, bl, label_count);
             }
-            if (!past_mid) {
+            if (!beyond) {
                 reached[i] = L;
             }
         }

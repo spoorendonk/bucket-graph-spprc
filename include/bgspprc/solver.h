@@ -63,8 +63,10 @@ public:
         /// Symmetric stopping rule at the bidirectional midpoint (#220): a
         /// backward label at v stops where its q[0], less the least q[0]
         /// consumption of an arc into v, falls below the midpoint, as a
-        /// forward label's q[0] at v already counts the arc into v. Same
-        /// paths and costs; asymmetric bidirectional only.
+        /// forward label's q[0] at v already counts the arc into v. The same
+        /// best cost; which of the paths come back may differ. Asymmetric
+        /// bidirectional only, and only where no arc's q[0] consumption is
+        /// negative (otherwise it does nothing).
         bool bw_mid_offset = false;
     };
 
