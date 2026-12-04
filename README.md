@@ -22,23 +22,26 @@ Constraints (SPPRC) and vehicle routing variants. Paper: [arXiv:2606.30847](http
 
 ## Problem
 
-Given a directed graph $G = (V, A)$ with source $s$, sink $t$, reduced arc costs $\bar c_a$
-and a set $\mathcal R$ of resources, the resource constrained shortest path problem (RCSP) is
+Given a directed graph $G = (V, A)$ with source $s$, sink $t$, reduced arc costs $\bar c_a$,
+a set $\mathcal S$ of standard resources and a set $\mathcal R$ of other resources, the
+resource constrained shortest path problem (RCSP) is
 
 $$
-\min_{P \in \mathcal P} \ \bar c(P) = \sum_{a \in P} \bar c_a + \sum_{R \in \mathcal R} R(P),
+\begin{aligned}
+\min \quad & \sum_{k=1}^{n} \bar c_{a_k} + \sum_{R \in \mathcal R} R(P) \\
+\text{s.t.} \quad
+& t^r_0 = l^r_{v_0} && \forall r \in \mathcal S \\
+& t^r_k = \max\lbrace l^r_{v_k},\ t^r_{k-1} + q^r_{a_k} \rbrace && \forall r \in \mathcal S,\ k = 1, \dots, n \\
+& t^r_k \le u^r_{v_k} && \forall r \in \mathcal S,\ k = 0, \dots, n \\
+& P = (v_0, a_1, v_1, \dots, a_n, v_n) \in \mathcal P
+\end{aligned}
 $$
 
-over the $s$–$t$ paths $\mathcal P$, not necessarily elementary. A resource $R$ maps a path to
-$\mathbb R \cup \lbrace \infty \rbrace$, and $R(P) = \infty$ implies $R(P') = \infty$ for every
-extension $P'$ of $P$ (Sadykov et al., 2026, §2). A standard resource $r$ (time, load) consumes
-$q^r_a$ per arc, has a window $[l^r_v, u^r_v]$ per vertex, and along $P = (v_0, a_1, v_1, \dots, a_n, v_n)$ accumulates
-
-$$
-t^r_0 = l^r_{v_0}, \qquad t^r_k = \max\lbrace l^r_{v_k},\ t^r_{k-1} + q^r_{a_k} \rbrace, \quad k = 1, \dots, n,
-$$
-
-with $R(P) = 0$ if $t^r_k \le u^r_{v_k}$ for every $k$, else $\infty$.
+over the $s$–$t$ paths $\mathcal P$ ($v_0 = s$, $v_n = t$), not necessarily elementary. A
+standard resource $r$ (time, load) consumes $q^r_a$ per arc and has a window $[l^r_v, u^r_v]$
+per vertex. Any other resource $R$ maps a path to $\mathbb R \cup \lbrace \infty \rbrace$, and
+$R(P) = \infty$ implies $R(P') = \infty$ for every extension $P'$ of $P$ (Sadykov et al., 2026,
+§2).
 
 - **Main resources**: one or two standard resources.
 - **ng-paths** (feasibility): a path may not return to a vertex while it is in the path's ng-memory.
