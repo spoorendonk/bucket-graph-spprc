@@ -4559,7 +4559,12 @@ private:
         // beyond them, whichever chunk finds it; only ties at B may come out
         // differently.
         const bool share = tighten && opts_.shared_join_bound && n_chunks > 1;
-        alignas(64) std::atomic<double> shared_bound{opts_.theta};
+        // A cache line of its own: a CAS must not evict the stack data the
+        // chunks read beside it.
+        struct alignas(64) SharedBound {
+            std::atomic<double> v;
+        } shared{.v{opts_.theta}};
+        std::atomic<double>& shared_bound = shared.v;
         auto by_cost = [](const PathCandidate& x, const PathCandidate& y) {
             return x.reduced_cost < y.reduced_cost;
         };

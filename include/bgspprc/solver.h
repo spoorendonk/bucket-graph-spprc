@@ -49,8 +49,8 @@ public:
         /// With max_paths set, the join's arc chunks prune by one shared
         /// bound rather than each by its own (#210); which of equal-cost
         /// paths are returned may then differ from run to run. No effect in
-        /// mono mode, in enumerate(), with a one-thread executor (the default
-        /// SequentialExecutor), or where a 2D grid's join keeps every join.
+        /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
+        /// (the default SequentialExecutor), or where a 2D grid's join keeps every join.
         bool shared_join_bound = false;
     };
 

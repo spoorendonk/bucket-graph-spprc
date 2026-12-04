@@ -810,9 +810,9 @@ Options:
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
-                  each by its own); needs --max-paths N > 0, bidir and two
-                  or more threads; which of equal-cost paths are returned
-                  may then vary
+                  each by its own); not with --max-paths 0, --mono or one
+                  thread; which of equal-cost paths are returned may then
+                  vary
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
