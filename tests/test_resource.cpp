@@ -366,18 +366,22 @@ TEST_CASE("NgPathResource: remap matches bit_map on random ng sets") {
         std::ranges::iota(others, 0);
         std::ranges::shuffle(others, rng);
         others.resize(kSizes[v % kSizes.size()]);
-        // Every third list also repeats an entry and holds ids out of range,
-        // which NgPathData skips.
-        if (v % 3 == 0 && !others.empty()) {
-            const auto at = [&] {
-                return others.begin() + static_cast<std::ptrdiff_t>(rng() % (others.size() + 1));
-            };
-            others.insert(at(), others[rng() % others.size()]);
-            others.insert(at(), -1);
-            others.insert(at(), kN);
+        // Every other round of sizes, the lists also repeat an entry and hold
+        // ids out of range, which NgPathData skips. Draws are taken one per
+        // statement, so every compiler builds the same lists.
+        if ((v / kSizes.size()) % 2 == 0 && !others.empty()) {
+            for (const int extra : {-1, kN, -2}) {
+                const size_t at = rng() % (others.size() + 1);
+                const int id = extra == -2 ? others[rng() % others.size()] : extra;
+                others.insert(others.begin() + static_cast<std::ptrdiff_t>(at), id);
+            }
         }
         neighbors[v] = others;
     }
+    // One list repeats a neighbor of the arc's target 40 times: before #216
+    // its arcs ran past 32 shift pairs, and the remap of its self bit was cut.
+    neighbors[0].assign(40, 1);
+    neighbors[2] = {1, 0};
     std::vector<int> from;
     std::vector<int> to;
     for (int u = 0; u < kN; ++u) {
@@ -388,6 +392,11 @@ TEST_CASE("NgPathResource: remap matches bit_map on random ng sets") {
     }
     const int n_arcs = static_cast<int>(from.size());
     const NgPathResource ng(kN, n_arcs, from.data(), to.data(), neighbors);
+
+    // Arc 0→2 (index 2) carries 0's self bit (31) to 0's place in N(2).
+    CHECK(ng.self_bit_[0] == kMaxNgNeighbors);
+    CHECK(ng.extend_along_arc(Direction::Forward, uint32_t{1} << kMaxNgNeighbors, 2) ==
+          std::pair<uint32_t, double>{uint32_t{1} << 1, 0.0});
 
     std::uniform_int_distribution<uint32_t> bits;
     for (int a = 0; a < n_arcs; ++a) {
