@@ -809,9 +809,10 @@ Options:
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
-  --shared-join-bound  With --max-paths N > 0, prune the parallel join's
-                  chunks by one shared bound (default: each by its own);
-                  which of equal-cost paths are returned may then vary
+  --shared-join-bound  Prune the join's chunks by one shared bound (default:
+                  each by its own); needs --max-paths N > 0, bidir and two
+                  or more threads; which of equal-cost paths are returned
+                  may then vary
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

@@ -154,12 +154,14 @@ label $L_b$ at $w$, so every path is joined exactly once.
 After an exact solve, $\mu$ moves 5% of the way toward the end of the side that
 made more than 1.2 times the other side's labels.
 
-The arcs are split into chunks, one per thread. With `max_paths` set to $K$
-(and outside enumeration), a chunk keeps only its $K$ cheapest joins and, once
-it has $K$, prunes by the costliest of them in place of $\theta$. With the
-shared join bound on, the chunks also prune by the least of those bounds over
-all chunks: the cheapest $K$ paths cost the same, but which of equal-cost ones
-are returned may vary from run to run, so it is off by default.
+The arcs are split into chunks, one per thread. With `max_paths` set to $K$, a
+chunk keeps only its $K$ cheapest joins, unless a 2D bucket has two jump arcs
+for one arc (then it keeps every join, to return each path once). Outside
+enumeration, a chunk that has $K$ also prunes by the costliest of them in place
+of $\theta$. With the shared join bound on and more than one thread, the
+chunks prune by the least of those bounds over all chunks as well: the
+cheapest $K$ paths cost the same, but which of equal-cost ones are returned
+may vary from run to run, so it is off by default.
 
 ## Completion bounds, fixing and elimination
 

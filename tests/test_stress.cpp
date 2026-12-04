@@ -3354,11 +3354,11 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
     // The concatenation keeps only the max_paths cheapest joins per chunk
     // and prunes by the worst of them; the result must still be the k
     // cheapest of the uncapped solve, and a capped Enumerate still cut.
-    auto run = []<typename Exec>(Exec, const ProblemView& pv) {
+    auto run = []<typename Exec>(Exec exec, const ProblemView& pv) {
         using BG = BucketGraph<EmptyPack, Exec>;
         typename BG::Options opts{
             .bucket_steps = {5.0, 0.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact};
-        BG all_bg(pv, EmptyPack{}, opts);
+        BG all_bg(pv, EmptyPack{}, opts, exec);
         all_bg.build();
         const auto all = all_bg.solve();
         REQUIRE(std::ranges::is_sorted(all, {}, &BG::Path::reduced_cost));
@@ -3373,7 +3373,7 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
                 auto capped_opts = opts;
                 capped_opts.max_paths = k;
                 capped_opts.shared_join_bound = shared;
-                BG capped(pv, EmptyPack{}, capped_opts);
+                BG capped(pv, EmptyPack{}, capped_opts, exec);
                 capped.build();
                 const auto best = capped.solve();
                 REQUIRE(std::cmp_equal(best.size(), k));
@@ -3388,7 +3388,7 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
 
         auto enum_opts = opts;
         enum_opts.stage = Stage::Enumerate;
-        BG every_bg(pv, EmptyPack{}, enum_opts);
+        BG every_bg(pv, EmptyPack{}, enum_opts, exec);
         every_bg.build();
         const auto every = every_bg.solve();
         if (every.size() < 2) {
@@ -3396,13 +3396,13 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
         }
         // One short of every path: the sink-label cap rarely fires first, so
         // the joins left out (left_out) are what mark the solve cut. The
-        // shared join bound leaves Enumerate as it is.
+        // shared join bound is ignored in Enumerate: on, the solve is still cut.
         const int k = static_cast<int>(every.size()) - 1;
         enum_opts.max_paths = k;
         for (bool shared : {false, true}) {
             CAPTURE(shared);
             enum_opts.shared_join_bound = shared;
-            BG capped(pv, EmptyPack{}, enum_opts);
+            BG capped(pv, EmptyPack{}, enum_opts, exec);
             capped.build();
             const auto top = capped.solve();
             CHECK(std::cmp_less_equal(top.size(), k));
@@ -3410,11 +3410,15 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
             CHECK_FALSE(capped.enumeration_complete());
         }
     };
+    // A pool of 4 makes 4 join chunks on any host, so the shared join bound
+    // is exercised even where StdThreadExecutor has one thread.
+    ThreadPool pool(4);
     for (int seed = 0; seed < 24; ++seed) {
         CAPTURE(seed);
         RandomTwInstance inst(seed, 1);
         run(SequentialExecutor{}, inst.pv);
         run(StdThreadExecutor{}, inst.pv);
+        run(ThreadPoolExecutor(pool), inst.pv);
     }
 
     // Every path a join: each customer's window opens past the midpoint

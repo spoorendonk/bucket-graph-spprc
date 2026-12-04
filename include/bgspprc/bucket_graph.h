@@ -302,7 +302,9 @@ public:
         // With max_paths set, the join's arc chunks prune by one shared bound,
         // the least of their max_paths-th cheapest joins, rather than each by
         // its own (#210). Same best cost and path count; which of equal-cost
-        // joins are kept may differ from run to run. Not in Stage::Enumerate.
+        // joins are kept may differ from run to run. No effect in mono mode,
+        // in Stage::Enumerate, with a one-thread executor, or on a 2D grid
+        // with a multi-jump front (where the join keeps every join).
         bool shared_join_bound = false;
     };
 
@@ -4696,8 +4698,9 @@ private:
                             }
                         }
                         // From this fw label's bound: a later, tighter one
-                        // is still checked at emission.
-                        const double break_thr = bound - fw_arc - min_dom_cost_;
+                        // is still checked at emission. A shared bound is
+                        // read again at each bw bucket.
+                        double break_thr = bound - fw_arc - min_dom_cost_;
 
                         // Unified emission path for any (bw, bw_cost) pair that has
                         // already passed feasibility. Keeps the SIMD per-lane loop
@@ -4734,6 +4737,9 @@ private:
                         for (int k0 = k_lo[0]; k0 <= k_hi[0] && !rest_skipped; ++k0) {
                             const int row = bw_start + k0 * bw_nb[1];
                             for (int bbi = row + k_lo[1]; bbi <= row + k_hi[1]; ++bbi) {
+                                if (share) {
+                                    break_thr = cur_bound() - fw_arc - min_dom_cost_;
+                                }
                                 if (fw_arc + bw_c_best_suffix[bbi] + min_dom_cost_ >= bound) {
                                     rest_skipped = true;
                                     break;
