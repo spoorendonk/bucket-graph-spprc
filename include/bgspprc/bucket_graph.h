@@ -355,7 +355,7 @@ private:
         }
         // Written to refuse NaN too.
         if (!(opts_.mid_frac == 0.0 || (opts_.mid_frac > 0.0 && opts_.mid_frac < 1.0))) {
-            throw std::invalid_argument("BucketGraph: mid_frac must be 0 (off) or in (0, 1)");
+            throw std::invalid_argument("BucketGraph: mid_frac must be 0 (moving) or in (0, 1)");
         }
         // Symmetric mode joins fw labels with mirrored fw labels, which covers
         // every tour only with the midpoint in the middle of the range: it
@@ -5441,7 +5441,7 @@ private:
     DirCounters fw_counters_;
     DirCounters bw_counters_;
 
-    // Adaptive midpoint for bidirectional labeling
+    // Bidirectional midpoint, adaptive with mid_frac 0
     int bw_labels_pruned_ = 0;
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;

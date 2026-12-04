@@ -214,7 +214,7 @@ public:
         labelled_gap_ = NEG_INF;
     }
 
-    /// Adaptive midpoint control for bidirectional labeling.
+    /// Midpoint control for bidirectional labeling (adaptive with mid_frac 0).
     void reset_midpoint() { bg_.reset_midpoint(); }
     [[nodiscard]] double midpoint() const { return bg_.midpoint(); }
 

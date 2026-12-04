@@ -66,8 +66,8 @@ Its CMake options, by default:
 
 ## Bucket steps
 
-A step left at 0 is derived from `.xi`, the buckets per vertex (default 25,
-doubled when dominance gets expensive; [Method](internals.md#bucket-graph)).
+A step left at 0 is derived from `.xi`, the buckets per vertex (default 100,
+25 up to v0.2.0; doubled when dominance gets expensive; [Method](internals.md#bucket-graph)).
 To fix them: `.bucket_steps = {10.0, 1.0}` in the options.
 
 ## What an empty result proves

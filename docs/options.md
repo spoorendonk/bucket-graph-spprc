@@ -32,8 +32,9 @@ Options:
                   10,1 is their default up to v0.2.0; per-vertex steps for
                   graph, or 20,50 beside one given; the xi rule for sppg)
   --xi X          Derive steps from xi = X buckets per vertex, about
-                  sqrt(X) per main resource on a 2D grid (default: 100;
-                  25 up to v0.2.0); not with --steps or --auto-steps
+                  sqrt(X) per main resource on a 2D grid (default: 100
+                  where --steps takes the xi rule); not with --steps or
+                  --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)

@@ -3074,8 +3074,9 @@ TEST_CASE("Bidir elimination and fixing keep the mono best on random instances (
         for (int n_main = 1; n_main <= 2; ++n_main) {
             for (int seed = 0; seed < 300; ++seed) {
                 RandomTwInstance inst(seed, n_main);
+                // mid_frac 0: the midpoint that moves (#224 made 0.5 the default).
                 typename BucketGraph<EmptyPack, Exec>::Options opts{
-                    .bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0}};
+                    .bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0}, .mid_frac = 0.0};
                 BucketGraph<EmptyPack, Exec> mono(inst.pv, EmptyPack{}, opts);
                 mono.build();
                 const double best = best_reduced_cost(mono.solve());
@@ -4235,7 +4236,8 @@ TEST_CASE("bounds_cover_gap: the theta a solve pruned against bounds the gap (#1
                                             {.bucket_steps = {2.0, 0.0},
                                              .theta = theta,
                                              .bidirectional = true,
-                                             .parallel_bidir = parallel_bidir});
+                                             .parallel_bidir = parallel_bidir,
+                                             .mid_frac = 0.0});  // a midpoint that moves
     };
     auto solve = [](auto& bg) {
         bg.build();
