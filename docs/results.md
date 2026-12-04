@@ -26,7 +26,9 @@
 
 - v0.2.0 prices at the base costs once its bucket arcs are rebuilt; the workaround and the other issues: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
 - v0.2.0 lacks the rank-1 cut API this site documents: pin `GIT_TAG` to a commit of `main`.
-- The rcspp ng = 8 mode rows cover 37 of 56 instances: `para_bidir_base` has no result for R209–R211 and RC.
+  <!-- compute_means: coverage -->
+- The rcspp ng = 8 mode rows cover 37 of 56 instances: `para_bidir_base` has no result for R209–R211, RC101–RC108 and RC201–RC208.
+  <!-- compute_means: end -->
 
 ## PathWyse
 
@@ -143,8 +145,10 @@ python3 benchmarks/compute_means.py pathwyse --rows
 python3 benchmarks/compute_means.py rcspp
 # Modes and SIMD table
 python3 benchmarks/compute_means.py modes
-# Check every marked table on the README and this page
+# Check every marked table and claim on the README and this page
 python3 benchmarks/compute_means.py --check README.md docs/results.md
+# Rewrite them from the CSVs after a rerun
+python3 benchmarks/compute_means.py --write README.md docs/results.md
 # Rerun bgspprc, every mode, set and ng (hours; fetch the instances once)
 benchmarks/fetch_instances.sh
 benchmarks/regen_all_modes.sh

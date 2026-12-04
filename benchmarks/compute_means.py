@@ -34,6 +34,7 @@ printed as github-flavored markdown, as README.md and docs/results.md show it.
 Usage:
     python3 benchmarks/compute_means.py [summary|pathwyse|pathwyse11|rcspp|modes|all] [--rows]
     python3 benchmarks/compute_means.py --check FILE...
+    python3 benchmarks/compute_means.py --write FILE...
 
 Defaults to `all`. `--rows` dumps the per-row joined data as CSV (the
 spot-check replacement for the former comparison_*.csv files) instead of the
@@ -41,8 +42,13 @@ aggregate tables; it applies to the `pathwyse` and `rcspp` joins.
 
 `--check` regenerates every table a FILE marks, between a line
 `<!-- compute_means: TABLE -->` and the next `<!-- compute_means: end -->`,
-and fails, with a diff, where the file shows something else. ctest runs it on
-README.md and docs/results.md.
+and every claim it marks inside a line of prose, between
+`<!-- compute_means: CLAIM -->` and `<!-- compute_means: end -->`, and fails,
+with a diff, where the file shows something else; `--write` rewrites them
+instead. Besides the tables above: `coverage` (the known-issue lines on
+instances a failed run cuts from the modes table), `pathwyse-claim` and
+`pull-claim` (the README's ranges against PathWyse and pull labelling). ctest
+runs `--check` on README.md and docs/results.md.
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent
 
@@ -87,6 +94,8 @@ BG_MODE = "para_bidir_vec"
 # own comparison axis (vs Petersen & Spoorendonk 2025 — the rcspp table).
 INCLUDED_SETS = {"spprclib", "roberti"}
 RCSPP_NG_GROUPS = (8, 16, 24)
+# The rcspp join's time columns: bgspprc's, then the paper's `all_s`.
+RCSPP_COLUMNS = ("bgspprc_s", "paper_all_s")
 TIMEOUT = 120.0
 # Row statuses that are results: a solve, or a timeout (scored as unsolved at
 # the time limit). ERROR(rc) and UNPARSED rows are failed runs, not timeouts:
@@ -538,34 +547,15 @@ def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float =
 
 def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     """bgspprc para_bidir_vec vs Petersen & Spoorendonk 2025 paper runtimes per
-    ng, Plato-style. `TL` cells substitute as `tl` seconds. Failed bgspprc
-    runs are left out (`drop_failed`)."""
-    rows = drop_failed(
-        join_rcspp(bg_path, paper_path),
-        ("bgspprc",),
-        lambda r: f"{r['instance']} ng{r['ng']}",
-    )
-
-    def to_s(v: str) -> float:
-        return tl if v == "TL" else float(v)
-
-    grouped: dict[str, list[Row]] = defaultdict(list)
-    for r in rows:
-        grouped[r["ng"]].append(r)
-
+    ng (`rcspp_cells`), Plato-style."""
     lines = [
         "| ng | solver   |    sgm (s) |   mean (s) |    solved |",
         "|---:|----------|-----------:|-----------:|----------:|",
     ]
-    solvers = (("bgspprc", "bgspprc_s"), ("paper", "paper_all_s"))
-    for ng in sorted(grouped, key=int):
-        rs = grouped[ng]
-        stats = []
-        for _, col in solvers:
-            ts = [to_s(r[col]) for r in rs]
-            solved = sum(1 for r in rs if r[col] != "TL")
-            stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
-        for (solver, _), (sgm, mean, solved_cell) in zip(solvers, best_cells(stats), strict=True):
+    for ng, stats in rcspp_cells(bg_path, paper_path, shift, tl):
+        for solver, (sgm, mean, solved_cell) in zip(
+            ("bgspprc", "paper"), best_cells(stats), strict=True
+        ):
             lines.append(
                 f"| {int(ng):>2} | {solver:<8} | {sgm:>10} | {mean:>10} | {solved_cell:>9} |"
             )
@@ -626,13 +616,29 @@ def bold_if(text: str, best: bool) -> str:
     return f"**{text}**" if best else text
 
 
-def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
-    """The README's table: one row per (set, ng) of `pathwyse_table`'s join,
-    bgspprc's and Pathwyse 0.2.0's sgm, the ratio (pw_sgm + shift) / (bg_sgm +
-    shift), above 1 where bgspprc is faster, with its 95% CI (`ratio_ci`), the
-    faster / tied / slower counts (`faster_tied_slower`) and the solved counts
-    of both. In each row the better sgm and solved count are bold, both on a
-    tie: the rows cover different instances, so a column has no best."""
+class SummaryCell(NamedTuple):
+    """One (set, ng) of the PathWyse comparison, as `summary_table` shows it."""
+
+    set: str
+    ng: str
+    bg_sgm: float
+    pw_sgm: float
+    ratio: float  # (pw_sgm + shift) / (bg_sgm + shift): above 1, bgspprc faster
+    lo: float
+    hi: float
+    faster_tied_slower: tuple[int, int, int]
+    bg_solved: int
+    pw_solved: int
+    instances: int
+
+
+def summary_cells(
+    bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT
+) -> list[SummaryCell]:
+    """Per (set, ng) of `pathwyse_table`'s join: bgspprc's and Pathwyse 0.2.0's
+    sgm, the ratio (pw_sgm + shift) / (bg_sgm + shift), above 1 where bgspprc
+    is faster, with its 95% CI (`ratio_ci`), the faster / tied / slower counts
+    (`faster_tied_slower`) and the solved counts of both."""
     rows = drop_failed(
         join_pathwyse(bg_path, pw_path),
         ("bgspprc",),
@@ -642,12 +648,7 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
     for r in rows:
         grouped[(r["set"], r["ng"])].append(r)
 
-    lines = [
-        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     "
-        "| bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |",
-        "|----------|---:|----------------:|-----------------:|-------------------:"
-        "|-------------------------------:|----------------------------:|",
-    ]
+    cells = []
     for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
         for ng in NG_ORDER:
             rs = grouped.get((s, ng), [])
@@ -671,69 +672,279 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
             ratio, lo, hi = ratio_ci(pairs, shift)
             if not math.isclose(ratio, (sgm["pathwyse_s"] + shift) / (sgm["bgspprc_s"] + shift)):
                 raise ValueError(f"{s} ng{ng}: the paired ratio is not the ratio of the sgms")
-            bg_sgm, pw_sgm = (f"{sgm[c]:.3f}" for c in ("bgspprc_s", "pathwyse_s"))
-            best_sgm = min(float(bg_sgm), float(pw_sgm))
-            bg_n, pw_n = solved["bgspprc_s"], solved["pathwyse_s"]
-            counts = (
-                f"{bold_if(str(bg_n), bg_n >= pw_n)} / "
-                f"{bold_if(str(pw_n), pw_n >= bg_n)} of {len(rs)}"
+            cells.append(
+                SummaryCell(
+                    s,
+                    ng,
+                    sgm["bgspprc_s"],
+                    sgm["pathwyse_s"],
+                    ratio,
+                    lo,
+                    hi,
+                    faster_tied_slower(pairs, shift),
+                    solved["bgspprc_s"],
+                    solved["pathwyse_s"],
+                    len(rs),
+                )
             )
-            ci = f"{ratio:.2f}× ({lo:.2f}–{hi:.2f})"
-            fts = " / ".join(str(c) for c in faster_tied_slower(pairs, shift))
+    return cells
+
+
+def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
+    """The README's table: one row per `summary_cells` cell. In each row the
+    better sgm and solved count are bold, both on a tie: the rows cover
+    different instances, so a column has no best."""
+    lines = [
+        "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     "
+        "| bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |",
+        "|----------|---:|----------------:|-----------------:|-------------------:"
+        "|-------------------------------:|----------------------------:|",
+    ]
+    for c in summary_cells(bg_path, pw_path, shift, tl):
+        bg_sgm, pw_sgm = f"{c.bg_sgm:.3f}", f"{c.pw_sgm:.3f}"
+        best_sgm = min(float(bg_sgm), float(pw_sgm))
+        bg_n, pw_n = c.bg_solved, c.pw_solved
+        counts = (
+            f"{bold_if(str(bg_n), bg_n >= pw_n)} / "
+            f"{bold_if(str(pw_n), pw_n >= bg_n)} of {c.instances}"
+        )
+        ci = f"{c.ratio:.2f}× ({c.lo:.2f}–{c.hi:.2f})"
+        fts = " / ".join(str(n) for n in c.faster_tied_slower)
+        lines.append(
+            f"| {c.set:<8} | {int(c.ng):>2} | "
+            f"{bold_if(bg_sgm, float(bg_sgm) == best_sgm):>15} | "
+            f"{bold_if(pw_sgm, float(pw_sgm) == best_sgm):>16} | {ci:>18} | "
+            f"{fts:>30} | {counts:>27} |"
+        )
+    return "\n".join(lines)
+
+
+# The prose claims (#195): a number that is the claim itself is written by the
+# script too, between inline markers (`check_files`), worded so that it stays
+# true whatever the rows say.
+
+
+def ratio_range(ratios: list[float]) -> str:
+    """The ratios' range as the tables print them (two decimals), e.g.
+    `1.32×–2.35×`, or one value when they print alike."""
+    lo, hi = f"{min(ratios):.2f}×", f"{max(ratios):.2f}×"
+    return lo if lo == hi else f"{lo}–{hi}"
+
+
+def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
+    """The README's claim against PathWyse, after "bgspprc is": where its sgm
+    is faster and where it solves at least as many, over the summary's
+    cells."""
+    cells = summary_cells(bg_path, pw_path)
+    if not cells:
+        raise ValueError("no PathWyse cells")
+    n = len(cells)
+    ratios = [c.ratio for c in cells]
+    faster = sum(1 for c in cells if round(c.ratio, 2) > 1)
+    if faster == n:
+        speed = f"{ratio_range(ratios)} faster than PathWyse in every cell"
+    else:
+        speed = f"faster than PathWyse in {faster} of {n} cells ({ratio_range(ratios)})"
+    as_many = sum(1 for c in cells if c.bg_solved >= c.pw_solved)
+    where = "each" if as_many == n else f"{as_many} of {n}"
+    return f"{speed} and solves at least as many instances in {where}"
+
+
+def rcspp_cells(
+    bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float = TIMEOUT
+) -> list[tuple[str, list[tuple[float, float, int, int]]]]:
+    """Per ng of the rcspp join, the (sgm, mean, solved, instances) of bgspprc
+    and of the paper's `all_s` times, in that order. `TL` cells substitute as
+    `tl` seconds. Failed bgspprc runs are left out (`drop_failed`)."""
+    rows = drop_failed(
+        join_rcspp(bg_path, paper_path),
+        ("bgspprc",),
+        lambda r: f"{r['instance']} ng{r['ng']}",
+    )
+
+    def to_s(v: str) -> float:
+        return tl if v == "TL" else float(v)
+
+    grouped: dict[str, list[Row]] = defaultdict(list)
+    for r in rows:
+        grouped[r["ng"]].append(r)
+
+    cells = []
+    for ng in sorted(grouped, key=int):
+        rs = grouped[ng]
+        stats = []
+        for col in RCSPP_COLUMNS:
+            ts = [to_s(r[col]) for r in rs]
+            solved = sum(1 for r in rs if r[col] != "TL")
+            stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
+        cells.append((ng, stats))
+    return cells
+
+
+def pull_claim(bg_path: Path, paper_path: Path, shift: float = 1.0) -> str:
+    """The README's claim against parallel pull labelling, after "it is":
+    (bgspprc sgm + shift) / (paper sgm + shift) per ng of the rcspp table,
+    above 1 where the paper's times are faster."""
+    cells = rcspp_cells(bg_path, paper_path, shift)
+    if not cells:
+        raise ValueError("no rcspp cells")
+    n = len(cells)
+    ratios = [(bg[0] + shift) / (paper[0] + shift) for _, (bg, paper) in cells]
+    slower = sum(1 for r in ratios if round(r, 2) > 1)
+    if slower == n:
+        return f"{ratio_range(ratios)} slower than parallel pull labelling at every ng"
+    return f"slower than parallel pull labelling at {slower} of {n} ng ({ratio_range(ratios)})"
+
+
+def instance_ranges(names: list[str]) -> str:
+    """Instance names with runs of consecutive numbers under one prefix
+    shortened, e.g. `R209–R211, RC101–RC108 and RC201–RC208`."""
+
+    def key(name: str) -> tuple[str, int, str]:
+        m = re.fullmatch(r"(.*?)(\d+)", name)
+        return (m[1], int(m[2]), name) if m else (name, -1, name)
+
+    runs: list[list[str]] = []
+    prev: tuple[str, int, str] | None = None
+    for k in sorted(map(key, set(names))):
+        if prev and prev[1] >= 0 and k[0] == prev[0] and k[1] == prev[1] + 1:
+            runs[-1].append(k[2])
+        else:
+            runs.append([k[2]])
+        prev = k
+    parts = [r[0] if len(r) == 1 else f"{r[0]}–{r[-1]}" for r in runs]
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def coverage_lines(csv_path: Path) -> str:
+    """docs/results.md's known issue per (set, ng) of the modes table that a
+    failed run cuts: its instances leave every mode of that (set, ng)
+    (`modes_table`), so the line says how many are left and which mode had no
+    result for which. No line when every run has a result."""
+    with open(csv_path) as f:
+        rows = list(csv.DictReader(f))
+    instances: dict[tuple[str, str], set[str]] = defaultdict(set)
+    failed: dict[tuple[str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for r in rows:
+        key = (SET_DISPLAY.get(r["set"], r["set"]), r["ng"])
+        instances[key].add(r["instance"])
+        if bg_status(r) not in RESULT_STATUSES:
+            failed[key][r["mode"]].append(r["instance"])
+    lines = []
+    for s in SET_ORDER:
+        for ng in NG_ORDER:
+            by_mode = failed.get((s, ng))
+            if not by_mode:
+                continue
+            total = len(instances[(s, ng)])
+            cut = {i for names in by_mode.values() for i in names}
+            rank = {m: i for i, m in enumerate(MODE_ORDER)}
+            modes = sorted(by_mode, key=lambda m: (rank.get(m, len(rank)), m))
+            what = "; ".join(
+                f"`{m}` has no result for {instance_ranges(by_mode[m])}" for m in modes
+            )
             lines.append(
-                f"| {s:<8} | {int(ng):>2} | "
-                f"{bold_if(bg_sgm, float(bg_sgm) == best_sgm):>15} | "
-                f"{bold_if(pw_sgm, float(pw_sgm) == best_sgm):>16} | {ci:>18} | "
-                f"{fts:>30} | {counts:>27} |"
+                f"- The {s} ng = {ng} mode rows cover {total - len(cut)} of {total} "
+                f"instances: {what}."
             )
     return "\n".join(lines)
 
 
 MARK = re.compile(r"<!-- compute_means: (\S+) -->")
 MARK_END = "<!-- compute_means: end -->"
+# A claim inside a line of prose: its opening mark, the text, the end mark.
+INLINE = re.compile(r"<!-- compute_means: (\S+) -->(.*?)<!-- compute_means: end -->")
 
 
-def check_files(files: list[Path], tables: dict[str, Callable[[], str]]) -> int:
-    """0 if every table marked in `files` (see the module doc) is what
-    `tables` gives now, else 1, with a diff on stderr per stale table. A file
-    that marks no table, or a mark without its end or naming no table, is 1."""
+class MarkError(Exception):
+    """A marked file that cannot be read: a mark without its end, or naming
+    nothing the script makes."""
+
+
+def regenerate(
+    path: Path, tables: dict[str, Callable[[], str]]
+) -> tuple[list[str], list[str], int]:
+    """`path`'s lines, the same lines with every mark's content generated anew,
+    and the number of marks; a report on stderr per stale mark.
+
+    A block mark is a line of its own: `<!-- compute_means: NAME -->`, the
+    content, then a line `<!-- compute_means: end -->`; blank lines around the
+    content are kept. An inline mark wraps a claim inside one line:
+    `<!-- compute_means: NAME -->text<!-- compute_means: end -->`."""
+
+    def make(name: str) -> str:
+        if name not in tables:
+            raise MarkError(f"{path}: no table `{name}` (one of {', '.join(tables)})")
+        return tables[name]()
+
+    lines = path.read_text().splitlines()
+    out: list[str] = []
+    marked = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        m = MARK.fullmatch(line.strip())
+        if not m or m[1] == "end":
+
+            def inline(c: re.Match[str]) -> str:
+                want = make(c[1])
+                if c[2] != want:
+                    print(
+                        f"{path}: claim `{c[1]}` is stale:\n-{c[2]}\n+{want}",
+                        file=sys.stderr,
+                    )
+                return f"<!-- compute_means: {c[1]} -->{want}{MARK_END}"
+
+            new, n = INLINE.subn(inline, line)
+            marked += n
+            out.append(new)
+            continue
+        name = m[1]
+        end = next((j for j in range(i, len(lines)) if lines[j].strip() == MARK_END), None)
+        if end is None:
+            raise MarkError(f"{path}: `{name}` has no `{MARK_END}`")
+        want = make(name).splitlines()
+        # Blank lines only around the table: one inside it would split it
+        # where Markdown renders it.
+        body = lines[i:end]
+        lead = next((k for k, b in enumerate(body) if b.strip()), len(body))
+        trail = next((k for k, b in enumerate(reversed(body)) if b.strip()), 0)
+        shown = body[lead : len(body) - trail]
+        if shown != want:
+            print(f"{path}: table `{name}` is stale:", file=sys.stderr)
+            diff = difflib.unified_diff(shown, want, "shown", "generated", lineterm="")
+            sys.stderr.writelines(d + "\n" for d in diff)
+            body = body[:lead] + want + body[len(body) - trail :] if shown else want
+        out += [line, *body, lines[end]]
+        marked += 1
+        i = end + 1
+    return lines, out, marked
+
+
+def check_files(
+    files: list[Path], tables: dict[str, Callable[[], str]], write: bool = False
+) -> int:
+    """0 if every mark in `files` (`regenerate`) shows what `tables` gives
+    now, else 1, with a report on stderr per stale mark; with `write`, the
+    stale files are rewritten and 0 returned. A file that marks nothing, or a
+    mark without its end or naming nothing in `tables`, is 1."""
     stale = 0
     for path in files:
-        lines = path.read_text().splitlines()
-        marked = 0
-        i = 0
-        while i < len(lines):
-            m = MARK.fullmatch(lines[i].strip())
-            i += 1
-            if not m or m[1] == "end":
-                continue
-            name = m[1]
-            end = next((j for j in range(i, len(lines)) if lines[j].strip() == MARK_END), None)
-            if end is None:
-                print(f"{path}: `{name}` has no `{MARK_END}`", file=sys.stderr)
-                return 1
-            if name not in tables:
-                print(f"{path}: no table `{name}` (one of {', '.join(tables)})", file=sys.stderr)
-                return 1
-            # Blank lines only around the table: one inside it would split
-            # it where Markdown renders it.
-            shown = lines[i:end]
-            while shown and not shown[0].strip():
-                shown = shown[1:]
-            while shown and not shown[-1].strip():
-                shown = shown[:-1]
-            want = tables[name]().splitlines()
-            if shown != want:
-                stale += 1
-                print(f"{path}: table `{name}` is stale:", file=sys.stderr)
-                diff = difflib.unified_diff(shown, want, "shown", "generated", lineterm="")
-                sys.stderr.writelines(d + "\n" for d in diff)
-            marked += 1
-            i = end + 1
+        try:
+            lines, out, marked = regenerate(path, tables)
+        except MarkError as e:
+            print(e, file=sys.stderr)
+            return 1
         if marked == 0:
             print(f"{path}: marks no table", file=sys.stderr)
             return 1
-    return 1 if stale else 0
+        if out != lines:
+            stale += 1
+            if write:
+                path.write_text("\n".join(out) + "\n")
+                print(f"{path}: rewritten", file=sys.stderr)
+    return 1 if stale and not write else 0
 
 
 def dump_rows(rows: list[Row], columns: list[str]) -> None:
@@ -751,11 +962,18 @@ def main() -> int:
         default="all",
         choices=["summary", "pathwyse", "pathwyse11", "rcspp", "modes", "all"],
     )
-    ap.add_argument(
+    pages_mode = ap.add_mutually_exclusive_group()
+    pages_mode.add_argument(
         "--check",
         nargs="+",
         metavar="FILE",
-        help="fail where a FILE shows a table other than the one generated",
+        help="fail where a FILE shows a table or claim other than the one generated",
+    )
+    pages_mode.add_argument(
+        "--write",
+        nargs="+",
+        metavar="FILE",
+        help="rewrite every table and claim a FILE marks from the CSVs",
     )
     ap.add_argument("--bg", default=str(ROOT / "bgspprc.csv"))
     ap.add_argument("--pw", default=str(ROOT / "pathwyse.csv"))
@@ -774,7 +992,8 @@ def main() -> int:
     # Validate the inputs the chosen table actually reads, with a hint on how to
     # generate each one — beats a raw FileNotFoundError traceback.
     needed = {"bg": bg}
-    if args.check:
+    pages = args.check or args.write
+    if pages:
         needed.update(pw=pw, paper=paper)
     elif args.table == "pathwyse11":
         needed = {"bg11": bg11, "pw11": pw11}
@@ -795,15 +1014,19 @@ def main() -> int:
             print(f"error: {p} not found ({hint[k]})", file=sys.stderr)
         return 1
 
-    if args.check:
+    if pages:
         return check_files(
-            [Path(f) for f in args.check],
+            [Path(f) for f in pages],
             {
                 "summary": lambda: summary_table(bg, pw),
                 "pathwyse": lambda: pathwyse_table(bg, pw),
                 "rcspp": lambda: rcspp_table(bg, paper),
                 "modes": lambda: modes_table(bg),
+                "coverage": lambda: coverage_lines(bg),
+                "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
+                "pull-claim": lambda: pull_claim(bg, paper),
             },
+            write=bool(args.write),
         )
 
     if args.rows:

@@ -82,9 +82,9 @@ Setup: 45 spprclib and 31 Roberti instances, 120 s each, AMD Ryzen 9 3950X; bgsp
 32 threads, PathWyse 0.2.0 on one, patched to the same ng-relaxation; ratio above 1: bgspprc
 faster ([metrics](docs/results.md)).
 
-bgspprc is 1.3×–2.35× faster than PathWyse in every cell and solves at least as many instances;
-it is 1.9×–2.4× slower than parallel pull labelling on the Solomon RCSPP set, by the times
-Petersen & Spoorendonk (2025) published, not rerun here.
+bgspprc is <!-- compute_means: pathwyse-claim -->1.32×–2.35× faster than PathWyse in every cell and solves at least as many instances in each<!-- compute_means: end -->;
+it is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
+on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, not rerun here.
 [Results](docs/results.md): that comparison, the mode ablation and the commands for every table.
 
 Known issue: v0.2.0 prices at the base costs after a bucket-arc rebuild ([known issues](docs/results.md#known-issues)).

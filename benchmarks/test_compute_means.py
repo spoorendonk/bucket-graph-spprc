@@ -7,7 +7,9 @@ of every published README number.
 
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -19,15 +21,20 @@ from compute_means import (
     check_files,
     classify,
     costs_agree,
+    coverage_lines,
     faster_tied_slower,
+    instance_ranges,
     join_pathwyse,
     join_pathwyse11,
     join_rcspp,
     modes_table,
     pathwyse11_table,
+    pathwyse_claim,
     pathwyse_table,
+    pull_claim,
     quartiles,
     ratio_ci,
+    ratio_range,
     rcspp_table,
     shifted_geomean,
     summary_table,
@@ -706,3 +713,120 @@ class TestCheckFiles:
         assert "marks no table" in err
         assert "no table `bogus`" in err
         assert "has no `<!-- compute_means: end -->`" in err
+
+
+class TestClaims:
+    """The prose claims (#195): worded from the rows, true whatever they say."""
+
+    def test_ratio_range_as_printed(self) -> None:
+        assert ratio_range([2.349, 1.3201, 1.9]) == "1.32×–2.35×"
+        assert ratio_range([1.001, 0.999]) == "1.00×"
+
+    def test_pathwyse_every_cell(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            [
+                "A,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK",
+                "Q,roberti,8,para_bidir_vec,-1,1,0.000,t,OK",
+            ],
+        )
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW_HEADER,
+            ["A,spprclib,8,-1,3.000,1000000,t", "Q,roberti,8,-1,2.000,1000000,t"],
+        )
+        # (3 + 1) / (1 + 1) = 2 and (2 + 1) / (0 + 1) = 3; the join keys on
+        # (instance, ng), so the sets use different names.
+        assert pathwyse_claim(bg, pw) == (
+            "2.00×–3.00× faster than PathWyse in every cell"
+            " and solves at least as many instances in each"
+        )
+
+    def test_pathwyse_mixed(self, tmp_path: Path) -> None:
+        # _summary_fixture: bgspprc's timeout makes PathWyse faster and
+        # solve more.
+        ratio = 4 / math.sqrt(2 * 121)  # (3 + 1) / bgspprc's shifted sgm
+        assert pathwyse_claim(*_summary_fixture(tmp_path)) == (
+            f"faster than PathWyse in 0 of 1 cells ({ratio:.2f}×)"
+            " and solves at least as many instances in 0 of 1"
+        )
+
+    def test_pull(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK", "A,ng16,16,para_bidir_vec,-1,1,0.000,t,OK"],
+        )
+        paper = _write(
+            tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "A,16,0,0,0,0,1.000"]
+        )
+        # ng 8: (3 + 1) / (1 + 1) = 2; ng 16: (0 + 1) / (1 + 1) = 0.5.
+        assert pull_claim(bg, paper) == (
+            "slower than parallel pull labelling at 1 of 2 ng (0.50×–2.00×)"
+        )
+
+    def test_instance_ranges(self) -> None:
+        names = ["RC102", "R209", "RC101", "R211", "R210", "RC201", "X", "C5", "C7"]
+        assert instance_ranges(names) == "C5, C7, R209–R211, RC101–RC102, RC201 and X"
+        assert instance_ranges(["A1"]) == "A1"
+
+    def test_coverage(self, tmp_path: Path) -> None:
+        rows = [
+            f"{i},ng8,8,{m},-1,1,1.000,t,OK"
+            for i in ("R1", "R2", "R3", "R4")
+            for m in ("mono_base", "para_bidir_base")
+        ]
+        bg = _write(tmp_path, "ok.csv", BG_STATUS_HEADER, rows)
+        assert coverage_lines(bg) == ""
+        failed = [
+            r.replace("1.000,t,OK", ",t,ERROR(127)")
+            if r.startswith(("R2,", "R3,")) and "para" in r
+            else r
+            for r in rows
+        ]
+        bg = _write(tmp_path, "failed.csv", BG_STATUS_HEADER, failed)
+        assert coverage_lines(bg) == (
+            "- The rcspp ng = 8 mode rows cover 2 of 4 instances:"
+            " `para_bidir_base` has no result for R2–R3."
+        )
+
+
+class TestInlineAndWrite:
+    TABLES: ClassVar[dict[str, Callable[[], str]]] = {
+        "t": lambda: "| a |\n| b |",
+        "c": lambda: "2.00×",
+    }
+
+    def test_inline_claim(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        doc = tmp_path / "doc.md"
+        doc.write_text("It is <!-- compute_means: c -->2.00×<!-- compute_means: end --> faster.\n")
+        assert check_files([doc], self.TABLES) == 0
+        doc.write_text("It is <!-- compute_means: c -->1.9×<!-- compute_means: end --> faster.\n")
+        assert check_files([doc], self.TABLES) == 1
+        assert "claim `c` is stale:\n-1.9×\n+2.00×" in capsys.readouterr().err
+
+    def test_write_rewrites_tables_and_claims_and_keeps_the_rest(self, tmp_path: Path) -> None:
+        doc = tmp_path / "doc.md"
+        doc.write_text(
+            "Intro, <!-- compute_means: c -->1×<!-- compute_means: end -->.\n\n"
+            "<!-- compute_means: t -->\n\n| old |\n\n<!-- compute_means: end -->\n"
+            "- item\n  <!-- compute_means: t -->\n  <!-- compute_means: end -->\nOutro.\n"
+        )
+        assert check_files([doc], self.TABLES, write=True) == 0
+        assert doc.read_text() == (
+            "Intro, <!-- compute_means: c -->2.00×<!-- compute_means: end -->.\n\n"
+            "<!-- compute_means: t -->\n\n| a |\n| b |\n\n<!-- compute_means: end -->\n"
+            "- item\n  <!-- compute_means: t -->\n| a |\n| b |\n"
+            "  <!-- compute_means: end -->\nOutro.\n"
+        )
+        assert check_files([doc], self.TABLES) == 0
+
+    def test_write_empties_a_block(self, tmp_path: Path) -> None:
+        doc = tmp_path / "doc.md"
+        doc.write_text("<!-- compute_means: e -->\n- gone\n<!-- compute_means: end -->\n")
+        assert check_files([doc], {"e": lambda: ""}, write=True) == 0
+        assert doc.read_text() == "<!-- compute_means: e -->\n<!-- compute_means: end -->\n"

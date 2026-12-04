@@ -28,7 +28,7 @@ benchmarks/
 ├── fetch_instances.sh     download all instance sets
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
 ├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 0.2.0), produce its pathwyse.csv
-├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check)
+├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check, --write)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── solver_output.sh       sourced by the scripts that run the solver: spots a capped solve
@@ -70,7 +70,7 @@ cmake --build build
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`summary`, `pathwyse`, `rcspp`, `modes`, `pathwyse11`), or `--check` the pages that show them; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`summary`, `pathwyse`, `rcspp`, `modes`, `pathwyse11`), or `--check` or `--write` the pages that show them and their claims; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 
@@ -252,9 +252,12 @@ The tables, their setup and the metric are on the docs site's
 (`docs/results.md`), with the README's summary. `compute_means.py` prints
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
-shows a table other than the one it generates. After a run that changes a
-CSV, paste the new output of `compute_means.py summary|rcspp|modes`
-between the page's `<!-- compute_means: ... -->` markers.
+shows a table or claim other than the one it generates. The claims are the
+prose numbers (the README's ranges against PathWyse and pull labelling, the
+coverage line under known issues), each between inline
+`<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` markers.
+After a run that changes a CSV, `compute_means.py --write README.md
+docs/results.md` rewrites every marked table and claim.
 
 ## CSV columns
 
