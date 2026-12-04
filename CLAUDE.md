@@ -109,8 +109,9 @@ benchmarks/run_benchmarks.sh
 
 Options `BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` default ON at top-level, OFF as submodule.
 
-A version bump changes `project(VERSION)`, `CITATION.cff`'s `version` and the
-FetchContent `GIT_TAG` in `docs/cpp.md` together: the `version_sync` test
+A version bump changes `project(VERSION)`, `CITATION.cff`'s `version`, the
+FetchContent `GIT_TAG` in `docs/cpp.md` and the README software BibTeX's
+`version` together: the `version_sync` test
 (`cmake/check_versions.cmake`) fails otherwise.
 
 ## Architecture

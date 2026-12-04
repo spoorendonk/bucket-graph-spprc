@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
     SEED,
+    best_cells,
     bg_status,
     check_files,
     classify,
@@ -388,11 +389,12 @@ class TestBgStatus:
 
 
 def _solved(table: str, *key: str) -> str:
-    """The `solved` cell of the table row whose leading cells are `key`."""
+    """The `solved` cell of the table row whose leading cells are `key`, bold
+    or not."""
     for ln in table.splitlines()[2:]:
         cells = [c.strip() for c in ln.split("|")[1:-1]]
         if tuple(cells[: len(key)]) == key:
-            return cells[-1]
+            return cells[-1].replace("**", "")
     raise AssertionError(f"no row {key} in\n{table}")
 
 
@@ -612,6 +614,56 @@ class TestSummaryTable:
         assert cells[4] == "1.00× (1.00–1.00)"
         assert cells[5] == "0 / 1 / 0"
         assert cells[6] == "**1** / **1** of 1"
+
+
+def _cells(table: str) -> list[list[str]]:
+    return [[c.strip() for c in ln.split("|")[1:-1]] for ln in table.splitlines()[2:]]
+
+
+class TestBestCells:
+    def test_best_of_each_column_bold(self) -> None:
+        cells = best_cells([(1.0, 9.0, 3, 4), (2.0, 5.0, 4, 4)])
+        assert cells == [("**1.000**", "9.000", "3/4"), ("2.000", "**5.000**", "**4/4**")]
+
+    def test_ties_as_printed_bold_all(self) -> None:
+        cells = best_cells([(1.0001, 2.0, 4, 4), (1.0004, 2.0, 4, 4)])
+        assert cells == [("**1.000**", "**2.000**", "**4/4**")] * 2
+
+    def test_rcspp_bold_per_ng(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            ["A,ng8,8,para_bidir_vec,-1,1,2.000,t,OK", "B,ng8,8,para_bidir_vec,-1,1,1.000,t,OK"],
+        )
+        paper = _write(
+            tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "B,8,0,0,0,0,130.000"]
+        )
+        rows = _cells(rcspp_table(bg, paper))
+        # bgspprc: 2 s and 1 s; paper: 1 s and a time past the limit, at 120 s.
+        assert rows == [
+            ["8", "bgspprc", f"**{math.sqrt(6) - 1:.3f}**", "**1.500**", "**2/2**"],
+            ["8", "paper", f"{math.sqrt(2 * 121) - 1:.3f}", "60.500", "1/2"],
+        ]
+
+    def test_modes_bold_per_set_and_ng(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            [
+                "A,spprclib,8,mono_base,-1,1,3.000,t,OK",
+                "A,spprclib,8,mono_vec,-1,1,1.000,t,OK",
+                "A,spprclib,16,mono_base,-1,1,5.000,t,OK",
+            ],
+        )
+        rows = _cells(modes_table(bg))
+        assert rows == [
+            ["spprclib", "8", "mono_base", "3.000", "3.000", "**1/1**"],
+            ["spprclib", "8", "mono_vec", "**1.000**", "**1.000**", "**1/1**"],
+            # alone in its set and ng, so best in every column
+            ["spprclib", "16", "mono_base", "**5.000**", "**5.000**", "**1/1**"],
+        ]
 
 
 class TestCheckFiles:

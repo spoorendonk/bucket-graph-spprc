@@ -448,24 +448,44 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
         grouped[(s, r["ng"], r["mode"])].append(r)
 
     lines = [
-        "| set       | ng | mode             | sgm (s) | mean (s) | solved |",
-        "|-----------|---:|------------------|--------:|---------:|-------:|",
+        "| set       | ng | mode             |    sgm (s) |   mean (s) |    solved |",
+        "|-----------|---:|------------------|-----------:|-----------:|----------:|",
     ]
     for s in SET_ORDER:
         for ng in NG_ORDER:
-            for m in MODE_ORDER:
-                rs = grouped.get((s, ng, m), [])
-                if not rs:
-                    continue
+            modes = [m for m in MODE_ORDER if grouped.get((s, ng, m))]
+            if not modes:
+                continue
+            stats = []
+            for m in modes:
+                rs = grouped[(s, ng, m)]
                 ts = [tl if r["cost"] == "" else float(r["time_s"]) for r in rs]
                 solved = sum(1 for r in rs if r["cost"] != "")
+                stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
+            for m, (sgm, mean, solved_cell) in zip(modes, best_cells(stats), strict=True):
                 lines.append(
-                    f"| {s:<9} | {int(ng):>2} | {m:<16} | "
-                    f"{shifted_geomean(ts, shift):>7.3f} | "
-                    f"{arithmetic_mean(ts):>8.3f} | "
-                    f"{solved:>3}/{len(rs):<3} |"
+                    f"| {s:<9} | {int(ng):>2} | {m:<16} | {sgm:>10} | {mean:>10} | {solved_cell:>9} |"
                 )
     return "\n".join(lines)
+
+
+def best_cells(stats: list[tuple[float, float, int, int]]) -> list[tuple[str, str, str]]:
+    """The sgm, mean and solved cells of rows compared with each other, from
+    (sgm, mean, solved, instances) each: the best value of each column bold,
+    every row that has it on a tie (as printed)."""
+    sgms = [f"{sgm:.3f}" for sgm, _, _, _ in stats]
+    means = [f"{mean:.3f}" for _, mean, _, _ in stats]
+    best_sgm = min(float(x) for x in sgms)
+    best_mean = min(float(x) for x in means)
+    best_solved = max(solved for _, _, solved, _ in stats)
+    return [
+        (
+            bold_if(sgm, float(sgm) == best_sgm),
+            bold_if(mean, float(mean) == best_mean),
+            bold_if(f"{solved}/{n}", solved == best_solved),
+        )
+        for sgm, mean, (_, _, solved, n) in zip(sgms, means, stats, strict=True)
+    ]
 
 
 def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
@@ -533,19 +553,20 @@ def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float =
         grouped[r["ng"]].append(r)
 
     lines = [
-        "| ng | solver   | sgm (s) | mean (s) | solved |",
-        "|---:|----------|--------:|---------:|-------:|",
+        "| ng | solver   |    sgm (s) |   mean (s) |    solved |",
+        "|---:|----------|-----------:|-----------:|----------:|",
     ]
+    solvers = (("bgspprc", "bgspprc_s"), ("paper", "paper_all_s"))
     for ng in sorted(grouped, key=int):
         rs = grouped[ng]
-        for solver, col in (("bgspprc", "bgspprc_s"), ("paper", "paper_all_s")):
+        stats = []
+        for _, col in solvers:
             ts = [to_s(r[col]) for r in rs]
             solved = sum(1 for r in rs if r[col] != "TL")
+            stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
+        for (solver, _), (sgm, mean, solved_cell) in zip(solvers, best_cells(stats), strict=True):
             lines.append(
-                f"| {int(ng):>2} | {solver:<8} | "
-                f"{shifted_geomean(ts, shift):>7.3f} | "
-                f"{arithmetic_mean(ts):>8.3f} | "
-                f"{solved:>3}/{len(rs):<3} |"
+                f"| {int(ng):>2} | {solver:<8} | {sgm:>10} | {mean:>10} | {solved_cell:>9} |"
             )
     return "\n".join(lines)
 

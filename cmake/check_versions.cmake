@@ -1,6 +1,6 @@
 # The version_sync ctest test (CMakeLists.txt): CMake's project(VERSION) is
-# the one source of bgspprc's version, and CITATION.cff and docs/cpp.md's
-# FetchContent tag each say the same. A tag names a release only once it is
+# the one source of bgspprc's version, and CITATION.cff, docs/cpp.md's
+# FetchContent tag and the README's software BibTeX each say the same. A tag names a release only once it is
 # pushed, so bump them together at a release.
 #
 # Usage: cmake -DVERSION=<PROJECT_VERSION> -DSOURCE_DIR=<repository root>
@@ -26,6 +26,7 @@ endfunction()
 
 check_version(CITATION.cff "version" "^version: \"([^\"]*)\"$")
 check_version(docs/cpp.md "FetchContent tag" "^ +GIT_TAG +v([^ )]*)\\)$")
+check_version(README.md "software BibTeX version" "^  version += {([^}]*)},$")
 
 if(mismatches)
     message(FATAL_ERROR "CMakeLists.txt's project(VERSION) is ${VERSION}, "

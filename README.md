@@ -74,14 +74,7 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 | roberti  | 24 |      **14.813** |           26.824 |  1.76× (1.43–2.22) |                    19 / 11 / 1 |           **23** / 19 of 31 |
 <!-- compute_means: end -->
 
-Setup: 45 spprclib and 31 Roberti instances, 120 s each, on a 16-core desktop (AMD Ryzen 9 3950X,
-32 threads); bgspprc v0.2.0's default parallel bidirectional build on a 32-thread pool, PathWyse
-0.2.0 on one, patched to the same pure ng-relaxation. sgm: shifted geometric mean,
-shift 1 s, timeouts at 120 s; a lead is (slower sgm + 1) / (faster sgm + 1), and the table's
-ratio (PathWyse sgm + 1) / (bgspprc sgm + 1), above 1 where bgspprc is faster, its 95% CI from
-10,000 paired bootstrap resamples of the instances. Faster / tied / slower counts instances: a
-solve beats a timeout, and shifted times within 5% of each other tie. Bold: the better sgm and
-solved count in each row, both on a tie.
+Setup: 45 spprclib and 31 Roberti instances, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.2.0 on 32 threads, PathWyse 0.2.0 on one, patched to the same ng-relaxation; ratio above 1: bgspprc faster ([metrics](docs/results.md)).
 
 bgspprc is 1.3×–2.35× faster than PathWyse in every cell and solves at least as many instances;
 it is 1.9×–2.4× slower than parallel pull labelling on the Solomon RCSPP set, by the times
@@ -123,15 +116,16 @@ The paper, and the software by its concept DOI (the latest release):
   url           = {https://arxiv.org/abs/2606.30847}
 }
 @software{spoorendonk2026bgspprcsoftware,
-  title  = {bucket-graph-spprc: a header-only C++ bucket graph labeling library for the SPPRC},
-  author = {Spoorendonk, Simon},
-  year   = {2026},
-  doi    = {10.5281/zenodo.20819208},
-  url    = {https://doi.org/10.5281/zenodo.20819208}
+  title   = {bucket-graph-spprc: a header-only C++ bucket graph labeling library for the SPPRC},
+  author  = {Spoorendonk, Simon},
+  year    = {2026},
+  version = {0.2.0},
+  doi     = {10.5281/zenodo.20819208},
+  url     = {https://doi.org/10.5281/zenodo.20819208}
 }
 ```
 
-To pin the code and tables, cite a version DOI: v0.2.0 is [10.5281/zenodo.24137027](https://doi.org/10.5281/zenodo.24137027).
+The concept DOI resolves to the latest release; its Zenodo page lists each version's own DOI.
 GitHub's *Cite this repository* reads `CITATION.cff`.
 
 ## License
