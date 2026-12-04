@@ -42,14 +42,13 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 
 | Feature | Default | Options (CLI; library) |
 |---|---|---|
-| [Bucket steps](#bucket-graph) | ξ = 25 buckets per vertex; the CLI's per format in `--help` | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
+| [Bucket steps](#bucket-graph) | ξ = 100 buckets per vertex, about √ξ per main resource on a 2D grid; `.graph` takes per-vertex steps in the CLI (`--help`) | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
-| [Midpoint](#bidirectional-labeling-and-concatenation) | CLI: fixed at 0.55 of the range; library: the middle, moved between exact solves | `--mid-frac`; `Options::mid_frac` |
-| [Backward midpoint offset](#bidirectional-labeling-and-concatenation) | off | `--bw-mid-offset`; `Options::bw_mid_offset` |
+| [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
@@ -64,7 +63,8 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 The main resources' window at each vertex is cut into buckets of width
 $\Delta_r$; a label lands in bucket $b(L) = (v, \lfloor (q_r - l^r_v) /
 \Delta_r \rfloor_r)$. A step left at 0 is the range over $\xi^{1/n}$, with
-$n$ the number of main resources, rounded to 0.1 [1, §6.3].
+$n$ the number of main resources, rounded to 0.1 [1, §6.3]; $\xi = 100$ by
+default (25 up to v0.2.0), so about 10 × 10 buckets per vertex on a 2D grid.
 
 - A *bucket arc* joins bucket $b$ of $v$ to the buckets of $w$ that a label of
   $b$ can reach along $(v, w)$.
@@ -127,17 +127,18 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 
 Forward labels are extended up to a midpoint $\mu$ of the first main resource,
 backward labels down to it, in turn or at once with a parallel executor.
-$\mu$ starts in the middle of the resource's range and, outside symmetric
+$\mu$ is fixed at a fraction of the resource's range, the middle (0.5) by
+default; with the fraction 0 it starts in the middle and, outside symmetric
 mode, moves between exact solves to shorten the direction that held more
-labels; a fraction in (0, 1) fixes it instead (not in symmetric mode, whose
-join needs the middle).
+labels. Symmetric mode, whose join needs the middle, always takes it.
 A forward label's resource at $v$ counts the arc into $v$ and a backward
-label's does not, so at one $\mu$ the backward search extends suffixes one
-arc further. An opt-in rule makes the two stop alike: a backward label at $v$
-is past $\mu$ when its resource, less $\min_{(u,v)} d_{uv}$, is below $\mu$.
-Every path is still joined once, so the best cost is the same (#220). The
-rule needs non-negative consumptions: if a labelled arc consumes a negative
-amount, the offset is 0 everywhere and nothing changes.
+label's does not, so at one $\mu$ the backward search would extend suffixes
+one arc further. So the two stop alike (#220; the only rule since #224): a
+backward label at $v$ is past $\mu$ when its resource, less
+$\min_{(u,v)} d_{uv}$, is below $\mu$. Every path is still joined once, so
+the search stays exact. The rule needs non-negative consumptions: if a
+labelled arc consumes a negative amount, the offset is 0 everywhere and a
+backward label stops at $\mu$ itself.
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.
@@ -164,8 +165,8 @@ label $L_b$ at $w$, so every path is joined exactly once.
 \end{algorithm}
 ```
 
-After an exact solve, $\mu$ moves 5% of the way toward the end of the side that
-made more than 1.2 times the other side's labels.
+With the fraction 0, after an exact solve $\mu$ moves 5% of the way toward
+the end of the side that made more than 1.2 times the other side's labels.
 
 The arcs are split into chunks, one per thread. With `max_paths` set to $K$, a
 chunk keeps only its $K$ cheapest joins, unless a 2D bucket has two jump arcs

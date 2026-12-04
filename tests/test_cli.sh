@@ -562,24 +562,11 @@ run_test "--mid-frac 0.6 with --mono → exit 1" \
 run_test "--mid-frac 0 --mono → optimal" \
   check_threads "ThreadPool  threads=2  bidir=off" --threads 2 --mono --mid-frac 0
 
-# ── --bw-mid-offset (#220) ──
+# The old bw stopping rule is gone (#224).
+run_test "--no-bw-mid-offset → exit 1" \
+  expect_exit_and_output 1 "Unknown option" "$SOLVER" --no-bw-mid-offset "$FIXTURES/tiny.sppg"
 
-# Same cost, fewer bw labels: bw stops one demand earlier at the midpoint.
-# fw may shrink too, as sequential bidir prunes fw labels against bw costs.
-check_bw_mid_offset() {
-  local fw0 bw0 fw1 bw1
-  check_threads "Sequential  threads=1  bidir=sequential" --threads 1 --bw-mid-offset || return 1
-  read -r fw0 bw0 <<<"$(nondom_fw_bw)"
-  read -r fw1 bw1 <<<"$(nondom_fw_bw --bw-mid-offset)"
-  [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -le "$fw0" ] && [ "$bw1" -lt "$bw0" ]
-}
-run_test "--bw-mid-offset → same cost, fewer bw labels" check_bw_mid_offset
-run_test "--bw-mid-offset --threads 2 → optimal" \
-  check_threads "ThreadPool  threads=2  bidir=parallel" --threads 2 --bw-mid-offset
-run_test "--bw-mid-offset with --mono → exit 1" \
-  expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --bw-mid-offset "$FIXTURES/tiny.sppg"
-
-# ── CLI defaults (#219) ──
+# ── Defaults (#219, #224): the library's, which the CLI passes on ──
 
 # One sequential solve's stdout, deterministic but for the time: the result,
 # the path and the --stats counts.
@@ -601,21 +588,26 @@ compare_solves() {
 check_same() { compare_solves same "$@"; }
 check_differs() { compare_solves differs "$@"; }
 
-# .sppcc and .vrp default to --xi 100 (B-n45 and tiny.vrp tell it from
-# --steps 10,1), every type's bidir to --mid-frac 0.55 (B-n45, and B-n45
-# written as .sppg, tell it from --mid-frac 0; .graph takes the same
-# make_solver_opts, and no fixture of it tells them apart).
+# .sppcc, .vrp and .sppg take the library's xi rule at xi = 100 (B-n45 and
+# tiny.vrp tell it from --steps 10,1, B-n45 written as .sppg from --xi 25),
+# and every type's bidir the library's midpoint 0.5 (B-n45 and its .sppg
+# tell it from --mid-frac 0.55; .graph takes the same make_solver_opts, and
+# no fixture of it tells them apart). A single solve does not tell 0.5 from the moving
+# middle (--mid-frac 0), which starts there.
 B45="$FIXTURES/spprclib/B-n45-k6-54.sppcc"
 B45G="$TMP/sppg/B-n45-k6-54.sppg"
 mkdir -p "$TMP/sppg"
 "$SOLVER" --write-sppg "$TMP/sppg" "$B45" >/dev/null 2>&1 || true
 for f in "$B45" "$FIXTURES/tiny.vrp"; do
-  run_test "${f##*/}: default = --xi 100 --mid-frac 0.55" check_same "$f" "--ng 8" --xi 100 --mid-frac 0.55
+  run_test "${f##*/}: default = --xi 100 --mid-frac 0.5" \
+    check_same "$f" "--ng 8" --xi 100 --mid-frac 0.5
   run_test "${f##*/}: --steps 10,1 ≠ default" check_differs "$f" "--ng 8" --steps 10,1
 done
+run_test "${B45G##*/}: default = --xi 100" check_same "$B45G" "--ng 8" --xi 100
+run_test "${B45G##*/}: --xi 25 ≠ default" check_differs "$B45G" "--ng 8" --xi 25
 for f in "$B45" "$B45G"; do
-  run_test "${f##*/}: default = --mid-frac 0.55" check_same "$f" "--ng 8" --mid-frac 0.55
-  run_test "${f##*/}: --mid-frac 0 ≠ default" check_differs "$f" "--ng 8" --mid-frac 0
+  run_test "${f##*/}: default = --mid-frac 0.5" check_same "$f" "--ng 8" --mid-frac 0.5
+  run_test "${f##*/}: --mid-frac 0.55 ≠ default" check_differs "$f" "--ng 8" --mid-frac 0.55
 done
 # One step alone keeps the other at its old default; a step not above 0, or
 # nan, counts as none.
@@ -624,16 +616,19 @@ for s in 0,0 -1,0 nan,nan; do
   run_test "--steps $s = default" check_same "$B45" "--ng 8" --steps "$s"
 done
 
-# The new defaults find the cost the old ones (--steps 10,1 --mid-frac 0) do,
-# on instances with a path.
+# The defaults find the cost the old ones do, on instances with a path: the
+# CLI's up to v0.2.0 (--steps 10,1, the moving middle), the library's (the
+# same at xi 25), and #219's (--xi 100 --mid-frac 0.55).
 cost_of() {
   "$SOLVER" --threads 1 "$@" 2>/dev/null | grep -o -E 'cost=-[0-9.]+'
 }
 check_cost_unchanged() {
-  local a b
+  local a old
   a=$(cost_of "$@") || return 1
-  b=$(cost_of --steps 10,1 --mid-frac 0 "$@") || return 1
-  [ "$a" = "$b" ]
+  for old in "--steps 10,1 --mid-frac 0" "--xi 25 --mid-frac 0" "--xi 100 --mid-frac 0.55"; do
+    # shellcheck disable=SC2086  # old is a list of flags
+    [ "$a" = "$(cost_of $old "$@")" ] || return 1
+  done
 }
 for f in B-n45-k6-54 B-n50-k8-40; do
   for ng in 0 8; do

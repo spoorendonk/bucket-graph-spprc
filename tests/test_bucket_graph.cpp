@@ -2863,9 +2863,13 @@ TEST_CASE("Midpoint adjusts on forward-heavy imbalance") {
     pv.vertex_ub = v_ub;
     pv.n_main_resources = 1;
 
-    BucketGraph<EmptyPack> bg(
-        pv, EmptyPack{},
-        {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    // mid_frac 0: the midpoint that moves (a fixed one is the default, #224).
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.bucket_steps = {1.0, 1.0},
+                               .theta = 1e9,
+                               .bidirectional = true,
+                               .stage = Stage::Exact,
+                               .mid_frac = 0.0});
     bg.build();
 
     bg.solve();
@@ -3384,14 +3388,14 @@ TEST_CASE("Non-fixed arc count") {
 TEST_CASE("Default 1D bucket step is the horizon over xi") {
     LargerGraph g;  // horizon [0, 20]
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.theta = 1e9});
-    CHECK(bg.xi() == doctest::Approx(25.0));
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.8));
+    CHECK(bg.xi() == doctest::Approx(100.0));  // the default since #224
+    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.2));
     bg.build();
-    CHECK(bg.n_buckets() == 6 * 25);
+    CHECK(bg.n_buckets() == 6 * 100);
 
     bg.double_xi();
-    CHECK(bg.xi() == doctest::Approx(50.0));
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.4));
+    CHECK(bg.xi() == doctest::Approx(200.0));
+    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.1));
 }
 
 TEST_CASE("Default bucket step below 0.05 is kept unrounded") {
@@ -3406,7 +3410,7 @@ TEST_CASE("Doubling xi shrinks a derived step that rounding would keep") {
     SimpleGraph g;
     const double* v_ub[1] = {tw_ub};
     g.pv.vertex_ub = v_ub;
-    BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.theta = 1e9});
+    BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.xi = 25.0, .theta = 1e9});
     CHECK(bg.bucket_steps()[0] == doctest::Approx(0.1));
     bg.double_xi();
     CHECK(bg.bucket_steps()[0] == doctest::Approx(0.05));
@@ -3484,12 +3488,12 @@ struct TwoResourceGraph {
 TEST_CASE("Default 2D bucket steps are W and the horizon over sqrt(xi)") {
     TwoResourceGraph g;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.theta = 1e9});
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(40.0));   // 200 / 5
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(221.8));  // 1109 / 5
+    CHECK(bg.bucket_steps()[0] == doctest::Approx(20.0));   // 200 / √100
+    CHECK(bg.bucket_steps()[1] == doctest::Approx(110.9));  // 1109 / √100
 
-    bg.double_xi();                                         // ξ = 50
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(28.3));   // 200 / √50
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(156.8));  // 1109 / √50
+    bg.double_xi();                                        // ξ = 200
+    CHECK(bg.bucket_steps()[0] == doctest::Approx(14.1));  // 200 / √200
+    CHECK(bg.bucket_steps()[1] == doctest::Approx(78.4));  // 1109 / √200
 
     bg.build();
     auto paths = bg.solve();
@@ -3505,11 +3509,11 @@ TEST_CASE("Doubling xi divides explicit 2D steps by sqrt(2)") {
     TwoResourceGraph g;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.bucket_steps = {10.0, 0.0}, .theta = 1e9});
     CHECK(bg.bucket_steps()[0] == doctest::Approx(10.0));   // explicit, kept
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(221.8));  // derived
+    CHECK(bg.bucket_steps()[1] == doctest::Approx(110.9));  // derived
 
     bg.double_xi();
     CHECK(bg.bucket_steps()[0] == doctest::Approx(10.0 / std::numbers::sqrt2));
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(156.8));
+    CHECK(bg.bucket_steps()[1] == doctest::Approx(78.4));
 }
 
 TEST_CASE("Doubling xi halves an explicit 1D step") {

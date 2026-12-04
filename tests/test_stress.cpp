@@ -2764,13 +2764,19 @@ TEST_CASE("mid_frac outside (0, 1) is refused (#209)") {
         CHECK_THROWS_AS(Solver<EmptyPack>(inst.pv, EmptyPack{}, {.mid_frac = bad}),
                         std::invalid_argument);
     }
-    // Symmetric mode mirrors fw labels for bw, which needs the middle.
+    // Symmetric mode mirrors fw labels for bw, which needs the middle: it
+    // takes 0 and 0.5 (the default, #224), both the middle, and no other.
     RandomTwInstance depot(1, 1);
     depot.pv.sink = depot.pv.source;
     CHECK_THROWS_AS(
         BucketGraph<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true, .mid_frac = 0.3}),
         std::invalid_argument);
+    CHECK_THROWS_AS(Solver<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true, .mid_frac = 0.7}),
+                    std::invalid_argument);
     CHECK_NOTHROW(BucketGraph<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true}));
+    CHECK_NOTHROW(Solver<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true}));
+    CHECK_NOTHROW(
+        BucketGraph<EmptyPack>(depot.pv, EmptyPack{}, {.symmetric = true, .mid_frac = 0.0}));
 
     // Windows shifted off 0, so the formula's min lb term counts.
     for (auto* w : {&inst.lb0, &inst.ub0}) {
@@ -2788,21 +2794,54 @@ TEST_CASE("mid_frac outside (0, 1) is refused (#209)") {
     CHECK(solver.midpoint() == min_lb + 0.25 * (max_ub - min_lb));
 }
 
-TEST_CASE("bw_mid_offset keeps every path and the mono best, with fewer bw labels (#220)") {
-    // The offset stops bw labels earlier, by the least q[0] consumption of
-    // an arc into their vertex. Enumerate must still return exactly mono's
+TEST_CASE("Options default to xi 100 and a fixed middle midpoint (#224)") {
+    using BgOptions = BucketGraph<EmptyPack>::Options;
+    using SolverOptions = Solver<EmptyPack>::Options;
+    CHECK(BgOptions{}.xi == 100.0);
+    CHECK(SolverOptions{}.xi == 100.0);
+    CHECK(BgOptions{}.mid_frac == 0.5);
+    CHECK(SolverOptions{}.mid_frac == 0.5);
+
+    // The default midpoint stays in the middle over exact solves, where the
+    // old default (0) moves it on some seed; both start there.
+    bool old_moved = false;
+    for (int seed = 0; seed < 100; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        const double middle = (std::ranges::min(inst.lb0) + std::ranges::max(inst.ub0)) / 2.0;
+        Solver<EmptyPack> fixed(inst.pv, EmptyPack{}, {.bucket_steps = {2.0, 0.0}});
+        Solver<EmptyPack> moving(inst.pv, EmptyPack{}, {.bucket_steps = {2.0, 0.0}, .mid_frac = 0});
+        for (auto* s : {&fixed, &moving}) {
+            s->set_stage(Stage::Exact);
+            s->build();
+        }
+        for (int k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            const double before = moving.midpoint();
+            CHECK(best_reduced_cost(fixed.solve()) ==
+                  doctest::Approx(best_reduced_cost(moving.solve())).epsilon(1e-9));
+            CHECK(fixed.midpoint() == doctest::Approx(middle));
+            if (k == 0) {
+                CHECK(before == 0.0);  // not yet set
+            }
+            old_moved = old_moved || moving.midpoint() != doctest::Approx(middle);
+        }
+    }
+    CHECK(old_moved);
+}
+
+TEST_CASE("The bw midpoint offset keeps every path and the mono best (#220, #224)") {
+    // bw labels stop at the midpoint less the least q[0] consumption of an
+    // arc into their vertex. Enumerate must still return exactly mono's
     // paths (each joined once), and repeated exact solves with elimination
     // and fixing between them the mono best, at the moving midpoint and at
-    // fixed ones, sequential and parallel bidir. On some instance it must
-    // keep fewer bw labels, or the test would not show the rule applied.
-    auto enum_paths = [&]<typename Exec>(Exec exec, const ProblemView& pv, int n_main, bool bidir,
-                                         bool offset) {
+    // fixed ones, sequential and parallel bidir.
+    auto enum_paths = [&]<typename Exec>(Exec exec, const ProblemView& pv, int n_main, bool bidir) {
         BucketGraph<EmptyPack, Exec> bg(pv, EmptyPack{},
                                         {.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
                                          .theta = 5.0,
                                          .bidirectional = bidir,
-                                         .stage = Stage::Enumerate,
-                                         .bw_mid_offset = offset},
+                                         .stage = Stage::Enumerate},
                                         std::move(exec));
         bg.build();
         std::vector<std::vector<int>> v;
@@ -2813,15 +2852,14 @@ TEST_CASE("bw_mid_offset keeps every path and the mono best, with fewer bw label
         std::ranges::sort(v);
         return v;
     };
-    bool fewer_bw = false;
     for (int n_main = 1; n_main <= 2; ++n_main) {
         for (int seed = 0; seed < 200; ++seed) {
             CAPTURE(n_main);
             CAPTURE(seed);
             RandomTwInstance inst(seed, n_main);
-            const auto mono = enum_paths(SequentialExecutor{}, inst.pv, n_main, false, false);
-            CHECK(enum_paths(SequentialExecutor{}, inst.pv, n_main, true, true) == mono);
-            CHECK(enum_paths(StdThreadExecutor{}, inst.pv, n_main, true, true) == mono);
+            const auto mono = enum_paths(SequentialExecutor{}, inst.pv, n_main, false);
+            CHECK(enum_paths(SequentialExecutor{}, inst.pv, n_main, true) == mono);
+            CHECK(enum_paths(StdThreadExecutor{}, inst.pv, n_main, true) == mono);
 
             const std::array<double, 2> steps = {2.0, n_main == 2 ? 2.0 : 0.0};
             BucketGraph<EmptyPack> mono_bg(inst.pv, EmptyPack{}, {.bucket_steps = steps});
@@ -2830,52 +2868,37 @@ TEST_CASE("bw_mid_offset keeps every path and the mono best, with fewer bw label
             auto run = [&]<typename Exec>(Exec exec, double frac, bool parallel_bidir) {
                 CAPTURE(frac);
                 CAPTURE(parallel_bidir);
-                auto make = [&](bool offset) {
-                    return std::make_unique<BucketGraph<EmptyPack, Exec>>(
-                        inst.pv, EmptyPack{},
-                        typename BucketGraph<EmptyPack, Exec>::Options{
-                            .bucket_steps = steps,
-                            .bidirectional = true,
-                            .parallel_bidir = parallel_bidir,
-                            .mid_frac = frac,
-                            .bw_mid_offset = offset},
-                        exec);
-                };
-                auto off = make(false);
-                auto on = make(true);
-                off->build();
-                on->build();
+                BucketGraph<EmptyPack, Exec> bg(inst.pv, EmptyPack{},
+                                                {.bucket_steps = steps,
+                                                 .bidirectional = true,
+                                                 .parallel_bidir = parallel_bidir,
+                                                 .mid_frac = frac},
+                                                exec);
+                bg.build();
                 for (int k = 0; k < 4; ++k) {
                     CAPTURE(k);
-                    const double got = best_reduced_cost(on->solve());
-                    off->solve();
+                    const double got = best_reduced_cost(bg.solve());
                     if (best >= INF) {
                         CHECK(got >= INF);
                     } else {
                         CHECK(got == doctest::Approx(best));
                     }
-                    if (k == 0 && on->non_dominated_labels(Direction::Backward) <
-                                      off->non_dominated_labels(Direction::Backward)) {
-                        fewer_bw = true;
-                    }
-                    on->eliminate_arcs_label_based(-1e-6);
-                    on->fix_buckets(-1e-6);
-                    off->eliminate_arcs_label_based(-1e-6);
-                    off->fix_buckets(-1e-6);
+                    bg.eliminate_arcs_label_based(-1e-6);
+                    bg.fix_buckets(-1e-6);
                 }
             };
-            for (double frac : {0.0, 0.3, 0.7}) {
+            for (double frac : {0.0, 0.3, 0.5, 0.7}) {
                 run(SequentialExecutor{}, frac, false);
             }
             if (seed % 5 == 0) {
                 run(StdThreadExecutor{}, 0.0, true);
+                run(StdThreadExecutor{}, 0.5, true);
             }
         }
     }
-    CHECK(fewer_bw);
 }
 
-TEST_CASE("bw_mid_offset does nothing where a consumption is negative (#220)") {
+TEST_CASE("The bw midpoint offset is zero where a consumption is negative (#220)") {
     // s -> a -> b -> c -> t, windows [0, 20] but c's [0, 14], midpoint 10.
     // f_a = 11 is past it, so the path is joined at (a, b) and needs a bw
     // label at b. With an offset of 8 at c, its bw label (14 - 8 < 10) would
@@ -2902,29 +2925,9 @@ TEST_CASE("bw_mid_offset does nothing where a consumption is negative (#220)") {
     pv.vertex_lb = v_lb;
     pv.vertex_ub = v_ub;
     pv.n_main_resources = 1;
-    for (bool offset : {false, true}) {
-        CAPTURE(offset);
-        BucketGraph<EmptyPack> bg(
-            pv, EmptyPack{},
-            {.bucket_steps = {1.0, 0.0}, .bidirectional = true, .bw_mid_offset = offset});
-        bg.build();
-        CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
-    }
-}
-
-TEST_CASE("bw_mid_offset does nothing in mono mode (#220)") {
-    for (int seed = 0; seed < 50; ++seed) {
-        CAPTURE(seed);
-        RandomTwInstance inst(seed, 1);
-        auto counts = [&](bool offset) {
-            BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{},
-                                      {.bucket_steps = {2.0, 0.0}, .bw_mid_offset = offset});
-            bg.build();
-            const double best = best_reduced_cost(bg.solve());
-            return std::pair{best, bg.non_dominated_labels(Direction::Forward)};
-        };
-        CHECK(counts(true) == counts(false));
-    }
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .bidirectional = true});
+    bg.build();
+    CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
 }
 
 TEST_CASE("Bidir arc elimination keeps the arcs of an improving path (#111)") {

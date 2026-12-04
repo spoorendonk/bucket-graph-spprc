@@ -287,7 +287,9 @@ public:
     struct Options {
         // A step <= 0 is derived from xi by the BG2021 §6.3 rule (derive_bucket_steps).
         std::array<double, 2> bucket_steps = {0.0, 0.0};
-        double xi = 25.0;   // BG2021 §6.3: initial maximum number of buckets per vertex
+        // BG2021 §6.3: initial maximum number of buckets per vertex; 25 up to
+        // v0.2.0 (#224). On a 2D grid, about √ξ per main resource.
+        double xi = 100.0;
         int max_paths = 0;  // 0 = unlimited
         double theta = -1e-6;
         bool bidirectional = false;
@@ -306,20 +308,13 @@ public:
         // in Stage::Enumerate, with a one-thread executor, or on a 2D grid
         // with a multi-jump front (where the join keeps every join).
         bool shared_join_bound = false;
-        // Bidir midpoint on q[0] (#209). 0 = off: the middle of the range,
-        // moved between exact solves by adjust_midpoint (asymmetric only). A
-        // value in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb)
-        // for every solve; mono ignores it, and symmetric mode refuses it.
-        double mid_frac = 0.0;
-        // Symmetric stopping rule at the bidir midpoint (#220). A fw label's
-        // q[0] at v includes the arc into v, a bw label's does not, so at
-        // one midpoint bw extends suffixes one arc longer than fw extends
-        // prefixes. On, a bw label at v counts as past the midpoint when
-        // q[0] minus the least q[0] consumption of an arc into v is below
-        // it. The same best cost; which of the paths come back may differ.
-        // Off by default. Asymmetric bidir only (mono and symmetric mode
-        // ignore it), and only where no arc's q[0] consumption is negative.
-        bool bw_mid_offset = false;
+        // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
+        // min lb + mid_frac * (max ub - min lb) for every solve; the default
+        // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
+        // the middle and moves it between exact solves (adjust_midpoint,
+        // asymmetric only). Mono ignores it; symmetric mode always takes the
+        // middle and refuses any value but 0 and 0.5.
+        double mid_frac = 0.5;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -363,9 +358,10 @@ private:
             throw std::invalid_argument("BucketGraph: mid_frac must be 0 (off) or in (0, 1)");
         }
         // Symmetric mode joins fw labels with mirrored fw labels, which covers
-        // every tour only with the midpoint in the middle of the range.
-        if (opts_.symmetric && opts_.mid_frac != 0.0) {
-            throw std::invalid_argument("BucketGraph: mid_frac needs asymmetric mode");
+        // every tour only with the midpoint in the middle of the range: it
+        // takes 0 and 0.5 (the default), both the middle, and refuses others.
+        if (opts_.symmetric && opts_.mid_frac != 0.0 && opts_.mid_frac != 0.5) {
+            throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
         if (opts_.symmetric) {
             opts_.bidirectional = true;
@@ -395,12 +391,18 @@ private:
         init_bw_mid_offset();
     }
 
-    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v, when
-    /// Options::bw_mid_offset is on in asymmetric bidir and no labelled arc
-    /// consumes a negative q[0], and 0 everywhere otherwise, so the bw
-    /// midpoint test is then unchanged.
+    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v in
+    /// asymmetric bidir where no labelled arc consumes a negative q[0], and 0
+    /// everywhere otherwise.
     ///
-    /// Still exact (#220). A path's fw labels f and bw labels b satisfy
+    /// The symmetric stopping rule at the bidir midpoint (#220; the only one
+    /// since #224). A fw label's q[0] at v includes the arc into v, a bw
+    /// label's does not, so with one midpoint test bw would extend suffixes
+    /// one arc longer than fw extends prefixes. A bw label at v instead
+    /// counts as past the midpoint when q[0] minus bw_mid_offset_[v] is below
+    /// it.
+    ///
+    /// Exact. A path's fw labels f and bw labels b satisfy
     /// f_k <= b_k, and f_k >= f_{k-1} + d(k-1,k) >= f_{k-1} + off_k. The join
     /// takes the path at the arc (i, i+1) out of its first fw label past the
     /// midpoint, f_i > mid, and needs the bw label at i+1, made when each
@@ -410,7 +412,7 @@ private:
     /// labels and bw_c_best at or above the midpoint stay complete.
     void init_bw_mid_offset() {
         bw_mid_offset_.assign(pv_.n_vertices, 0.0);
-        if (!opts_.bw_mid_offset || !opts_.bidirectional || opts_.symmetric) {
+        if (!opts_.bidirectional || opts_.symmetric) {
             return;
         }
         std::vector<double> least(pv_.n_vertices, INF);
@@ -4262,8 +4264,10 @@ private:
                 resource_min_lb_ = std::min(resource_min_lb_, pv_.vertex_lb[0][v]);
                 resource_max_ub_ = std::max(resource_max_ub_, pv_.vertex_ub[0][v]);
             }
+            // Symmetric mode's middle is exactly the 0 one, whatever rounding
+            // min lb + 0.5 * (max ub - min lb) would do.
             const double mid =
-                opts_.mid_frac > 0.0
+                opts_.mid_frac > 0.0 && !opts_.symmetric
                     ? resource_min_lb_ + opts_.mid_frac * (resource_max_ub_ - resource_min_lb_)
                     : (resource_min_lb_ + resource_max_ub_) / 2.0;
             midpoint_.store(mid, std::memory_order_relaxed);

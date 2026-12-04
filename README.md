@@ -53,7 +53,7 @@ rows above.
 Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadykov et al.
 (2026); new here is an open, header-only implementation whose resources compose at compile time.
 
-1. **Buckets**: each vertex's main-resource window is cut into about ξ = 25 buckets, ξ
+1. **Buckets**: each vertex's main-resource window is cut into about ξ = 100 buckets, ξ
    doubled when dominance gets expensive; bucket and jump arcs join them.
 2. **Labeling**, forward or bidirectional to a midpoint, one strongly connected component
    at a time; a new label is checked for dominance (SIMD) against its bucket and those below.
@@ -81,8 +81,8 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 Setup: 45 spprclib and 31 Roberti instances, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.2.0 on
 32 threads, PathWyse 0.2.0 on one, patched to the same ng-relaxation; ratio above 1: bgspprc
 faster ([metrics](docs/results.md)).
-The CLI's defaults have since moved from steps 10,1 and a moving midpoint to `--xi 100` and `--mid-frac 0.55`, which at ng = 24
-take 0.49× (spprclib) and 0.38× (Roberti) of the old defaults' sgm time at one commit, and within 7% at ng = 8 ([#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326)).
+The defaults have since moved to ξ = 100 buckets per vertex, a midpoint fixed in the middle and a symmetric backward stopping rule, in the library and so in the CLI
+([#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326), [#224](https://github.com/spoorendonk/bucket-graph-spprc/issues/224#issuecomment-7425023925)).
 
 bgspprc is <!-- compute_means: pathwyse-claim -->1.32×–2.35× faster than PathWyse in every cell and solves at least as many instances in each<!-- compute_means: end -->;
 it is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->

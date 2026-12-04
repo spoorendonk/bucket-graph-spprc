@@ -26,8 +26,9 @@ public:
         /// Bucket widths of the one or two main resources; a step <= 0 is
         /// derived from xi (BG2021 §6.3).
         std::array<double, 2> bucket_steps = {0.0, 0.0};
-        /// BG2021 §6.3: initial maximum number of buckets per vertex.
-        double xi = 25.0;
+        /// BG2021 §6.3: initial maximum number of buckets per vertex (25 up
+        /// to v0.2.0, #224). On a 2D grid, about √ξ per main resource.
+        double xi = 100.0;
         /// Label forward and backward and join, rather than forward only.
         bool bidirectional = true;
         /// Use the forward labels as the backward ones; needs source == sink.
@@ -52,22 +53,15 @@ public:
         /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
         /// (the default SequentialExecutor), or where a 2D grid's join keeps every join.
         bool shared_join_bound = false;
-        /// Bidirectional midpoint on the first main resource (#209). 0 = off:
-        /// the middle of its range, moved between exact solves to balance
-        /// the forward and backward labels (not in symmetric mode). A value
+        /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
-        /// every solve; mono ignores it (the CLI refuses --mid-frac with
-        /// --mono instead). Anything else, or a nonzero value
-        /// in symmetric mode, throws std::invalid_argument.
-        double mid_frac = 0.0;
-        /// Symmetric stopping rule at the bidirectional midpoint (#220): a
-        /// backward label at v stops where its q[0], less the least q[0]
-        /// consumption of an arc into v, falls below the midpoint, as a
-        /// forward label's q[0] at v already counts the arc into v. The same
-        /// best cost; which of the paths come back may differ. Asymmetric
-        /// bidirectional only, and only where no arc's q[0] consumption is
-        /// negative (otherwise it does nothing).
-        bool bw_mid_offset = false;
+        /// every solve; the default 0.5 is the middle of the range (#224).
+        /// 0, the default up to v0.2.0, starts it in the middle and moves it
+        /// between exact solves to balance the forward and backward labels.
+        /// Mono ignores it (the CLI refuses --mid-frac with --mono instead),
+        /// and symmetric mode always takes the middle. Anything else, or a
+        /// value but 0 and 0.5 in symmetric mode, throws std::invalid_argument.
+        double mid_frac = 0.5;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -424,7 +418,6 @@ private:
             .max_scc_labels = o.max_scc_labels,
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
-            .bw_mid_offset = o.bw_mid_offset,
         };
     }
 

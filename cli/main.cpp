@@ -6,6 +6,7 @@
 #include "version.h"
 
 #include <algorithm>
+#include <array>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
@@ -36,37 +37,30 @@ using NgPack = ResourcePack<NgPathResource>;
 
 // ── Options & Result ──
 
-// The CLI's own defaults (#219, timed on #211): .sppcc and .vrp take the xi
-// rule at xi = 100 rather than steps 10,1, and bidir fixes its midpoint at
-// 0.55 of the first main resource's range rather than the library's moving
-// middle. --steps 10,1 and --mid-frac 0 give the old behaviour back.
-constexpr double kSppccXi = 100.0;
-constexpr double kMidFrac = 0.55;
-
+// The CLI has no defaults of its own for xi, the midpoint and the bw offset
+// (#224): it passes what is given and leaves the rest to Solver::Options.
 struct Options {
     bool bidir = true;
     Stage stage = Stage::Exact;
-    int ng = -1;                  // -1 = use file default, 0 = disable ng-path
-    int ng_metric = -1;           // -1 = auto: cost everywhere (parity with Pathwyse)
-                                  //  0 = cost, 1 = distance
-    double step1 = 0, step2 = 0;  // 0 = per-type default
-    double xi = 0;                // > 0: library ξ rule instead of steps
-    bool auto_steps = false;      // use per-vertex auto-computed steps
-    bool no_jump_arcs = false;    // disable jump arcs (for ablation studies)
-    double theta = NAN;           // NAN = use Solver default (-1e-6)
-    int max_paths = 1;            // 0 = all, 1 = best only, N = top N
-    int max_scc_labels = 0;       // > 0: label cap per SCC, else the Solver default
-    double mid_frac = kMidFrac;   // in (0, 1): fixed bidir midpoint; 0: the Solver default
-    bool mid_frac_given = false;  // --mid-frac was passed
-    bool bw_mid_offset = false;   // symmetric stopping rule at the midpoint (#220)
-    bool stats = false;           // print solve statistics
-    bool csv = false;             // machine-readable CSV output
-    bool timing = false;          // print phase timing breakdown
-    bool parallel = true;         // use parallel executor (StdThreadExecutor)
-    bool parallel_bidir = true;   // concurrent fw/bw labeling (requires parallel)
-    int threads = 0;              // > 0: at most this many threads, the caller's included
-    std::string write_sppg_dir;   // non-empty: convert to .sppg instead of solving
-    std::string write_ng_dir;     // non-empty: write the --ng K sets instead of solving
+    int ng = -1;                     // -1 = use file default, 0 = disable ng-path
+    int ng_metric = -1;              // -1 = auto: cost everywhere (parity with Pathwyse)
+                                     //  0 = cost, 1 = distance
+    double step1 = 0, step2 = 0;     // 0 = per-type default
+    double xi = 0;                   // > 0: --xi X; 0: the Solver default
+    bool auto_steps = false;         // use per-vertex auto-computed steps
+    bool no_jump_arcs = false;       // disable jump arcs (for ablation studies)
+    double theta = NAN;              // NAN = use Solver default (-1e-6)
+    int max_paths = 1;               // 0 = all, 1 = best only, N = top N
+    int max_scc_labels = 0;          // > 0: label cap per SCC, else the Solver default
+    std::optional<double> mid_frac;  // --mid-frac F; none: the Solver default
+    bool stats = false;              // print solve statistics
+    bool csv = false;                // machine-readable CSV output
+    bool timing = false;             // print phase timing breakdown
+    bool parallel = true;            // use parallel executor (StdThreadExecutor)
+    bool parallel_bidir = true;      // concurrent fw/bw labeling (requires parallel)
+    int threads = 0;                 // > 0: at most this many threads, the caller's included
+    std::string write_sppg_dir;      // non-empty: convert to .sppg instead of solving
+    std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
 };
@@ -112,9 +106,10 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
         .shared_join_bound = opts.shared_join_bound,
-        .mid_frac = opts.bidir ? opts.mid_frac : 0.0,  // mono has no midpoint
-        .bw_mid_offset = opts.bw_mid_offset,
     };
+    if (opts.mid_frac) {
+        so.mid_frac = *opts.mid_frac;
+    }
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
     }
@@ -149,24 +144,23 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.label_state_bytes = Solver<P, Exec>::label_state_size();
 }
 
-/// .sppcc and .vrp options: the xi rule at kSppccXi unless a step, --xi or
-/// --auto-steps was given (a step not above 0 is none, as a malformed --steps is).
-static Options with_sppcc_steps(Options opts) {
-    if (opts.xi == 0 && !(opts.step1 > 0) && !(opts.step2 > 0) && !opts.auto_steps) {
-        opts.xi = kSppccXi;
+/// .sppcc and .vrp steps: none (the Solver's xi rule) unless a step or
+/// --auto-steps was given, and then 10 or 1 for one not given (a step not
+/// above 0 is none, as a malformed --steps is).
+static std::array<double, 2> sppcc_steps(const Options& opts) {
+    if (!(opts.step1 > 0) && !(opts.step2 > 0) && !opts.auto_steps) {
+        return {0.0, 0.0};
     }
-    return opts;
+    return {opts.step1 > 0 ? opts.step1 : 10.0, opts.step2 > 0 ? opts.step2 : 1.0};
 }
 
 // ── Per-type runners ──
 
 template <Executor Exec>
-static Result run_sppcc(const std::string& path, const Options& given, Exec executor = {}) {
-    const Options opts = with_sppcc_steps(given);
+static Result run_sppcc(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_sppcc(path);
 
-    double s1 = opts.step1 > 0 ? opts.step1 : 10.0;
-    double s2 = opts.step2 > 0 ? opts.step2 : 1.0;
+    const auto [s1, s2] = sppcc_steps(opts);
 
     Result r;
     r.name = fs::path(path).stem().string();
@@ -237,12 +231,10 @@ static Result run_sppcc(const std::string& path, const Options& given, Exec exec
 }
 
 template <Executor Exec>
-static Result run_vrp(const std::string& path, const Options& given, Exec executor = {}) {
-    const Options opts = with_sppcc_steps(given);
+static Result run_vrp(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_roberti_vrp(path);
 
-    double s1 = opts.step1 > 0 ? opts.step1 : 10.0;
-    double s2 = opts.step2 > 0 ? opts.step2 : 1.0;
+    const auto [s1, s2] = sppcc_steps(opts);
 
     Result r;
     r.name = fs::path(path).stem().string();
@@ -821,12 +813,12 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule, xi = 100, for sppcc/vrp, or 10,1 beside one given,
-                  so --steps 10,1 is their default up to v0.2.0; per-vertex
-                  steps for graph, or 20,50 beside one given; the xi rule,
-                  xi = 25, for sppg)
-  --xi X          Derive steps from xi = X buckets per vertex;
-                  not with --steps or --auto-steps
+                  rule for sppcc/vrp, or 10,1 beside one given, so --steps
+                  10,1 is their default up to v0.2.0; per-vertex steps for
+                  graph, or 20,50 beside one given; the xi rule for sppg)
+  --xi X          Derive steps from xi = X buckets per vertex, about
+                  sqrt(X) per main resource on a 2D grid (default: 100;
+                  25 up to v0.2.0); not with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
@@ -839,12 +831,9 @@ Options:
                   thread; which of equal-cost paths are returned may then
                   vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
-                  main resource's range, or with 0 start it in the middle and
-                  move it between exact solves, the default up to v0.2.0
-                  (default: 0.55); F > 0 not with --mono
-  --bw-mid-offset  Stop bw labels at the midpoint as fw ones are: less the
-                  least consumption of an arc into their vertex (default:
-                  off); same costs; not with --mono
+                  main resource's range (default: 0.5), or with 0 start it
+                  in the middle and move it between exact solves, the
+                  default up to v0.2.0; F > 0 not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -956,15 +945,13 @@ static int run_main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
             opts.shared_join_bound = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
-            if (!parse_number(argv[++i], opts.mid_frac) || !(opts.mid_frac >= 0) ||
-                !(opts.mid_frac < 1)) {
+            double frac = 0;
+            if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {
                 std::println(stderr, "Invalid mid-frac: {} (expected 0 or a number in (0, 1))",
                              argv[i]);
                 return 1;
             }
-            opts.mid_frac_given = true;
-        } else if (std::strcmp(argv[i], "--bw-mid-offset") == 0) {
-            opts.bw_mid_offset = true;
+            opts.mid_frac = frac;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             opts.stats = true;
         } else if (std::strcmp(argv[i], "--csv") == 0) {
@@ -999,13 +986,8 @@ static int run_main(int argc, char** argv) {
         return 1;
     }
 
-    if (opts.mid_frac > 0 && opts.mid_frac_given && !opts.bidir) {
+    if (opts.mid_frac.value_or(0) > 0 && !opts.bidir) {
         std::println(stderr, "--mid-frac sets the bidir midpoint: drop --mono");
-        return 1;
-    }
-
-    if (opts.bw_mid_offset && !opts.bidir) {
-        std::println(stderr, "--bw-mid-offset sets the bidir midpoint test: drop --mono");
         return 1;
     }
 

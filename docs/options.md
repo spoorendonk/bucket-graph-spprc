@@ -28,12 +28,12 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule, xi = 100, for sppcc/vrp, or 10,1 beside one given,
-                  so --steps 10,1 is their default up to v0.2.0; per-vertex
-                  steps for graph, or 20,50 beside one given; the xi rule,
-                  xi = 25, for sppg)
-  --xi X          Derive steps from xi = X buckets per vertex;
-                  not with --steps or --auto-steps
+                  rule for sppcc/vrp, or 10,1 beside one given, so --steps
+                  10,1 is their default up to v0.2.0; per-vertex steps for
+                  graph, or 20,50 beside one given; the xi rule for sppg)
+  --xi X          Derive steps from xi = X buckets per vertex, about
+                  sqrt(X) per main resource on a 2D grid (default: 100;
+                  25 up to v0.2.0); not with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
@@ -46,12 +46,9 @@ Options:
                   thread; which of equal-cost paths are returned may then
                   vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
-                  main resource's range, or with 0 start it in the middle and
-                  move it between exact solves, the default up to v0.2.0
-                  (default: 0.55); F > 0 not with --mono
-  --bw-mid-offset  Stop bw labels at the midpoint as fw ones are: less the
-                  least consumption of an arc into their vertex (default:
-                  off); same costs; not with --mono
+                  main resource's range (default: 0.5), or with 0 start it
+                  in the middle and move it between exact solves, the
+                  default up to v0.2.0; F > 0 not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

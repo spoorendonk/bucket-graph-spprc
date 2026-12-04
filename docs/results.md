@@ -8,9 +8,11 @@
   bgspprc runs on a 32-thread pool in every mode, PathWyse on one thread.
 - **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
   table names the mode, at v0.2.0's CLI defaults (steps 10,1 for `.sppcc` and
-  `.vrp`, a moving midpoint). The CLI's current `--xi 100` and
-  `--mid-frac 0.55` were timed against them in
-  [#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326).
+  `.vrp`, a moving midpoint). The current defaults (ξ = 100, the midpoint
+  fixed in the middle, a symmetric backward stopping rule) were compared
+  with them in
+  [#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326)
+  and [#224](https://github.com/spoorendonk/bucket-graph-spprc/issues/224#issuecomment-7425023925).
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
   timeout counted as 120 s; mean, their arithmetic mean; a lead is
   (slower sgm + 1) / (faster sgm + 1). A failed or label-capped bgspprc run
