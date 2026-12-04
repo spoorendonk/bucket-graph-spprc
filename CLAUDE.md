@@ -111,8 +111,8 @@ Options `BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` default ON at top-level, O
 
 A version bump changes `project(VERSION)`, `CITATION.cff`'s `version`, the
 FetchContent `GIT_TAG` in `docs/cpp.md` and the README software BibTeX's
-`version` together: the `version_sync` test
-(`cmake/check_versions.cmake`) fails otherwise.
+`version` together: the `version_sync` test (`cmake/check_versions.cmake`)
+fails otherwise.
 
 ## Architecture
 

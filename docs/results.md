@@ -12,9 +12,10 @@
   timeout counted as 120 s; mean, their arithmetic mean; a lead is
   (slower sgm + 1) / (faster sgm + 1). A failed or label-capped bgspprc run
   is left out; PathWyse's CSV records no status, so a PathWyse failure counts
-  as a timeout. Bold marks the best sgm, mean and solved count among the rows
-  compared (a row of the PathWyse table, an ng of the pull labelling table, a
-  set and ng of the modes table), all of them on a tie.
+  as a timeout. Bold marks the better sgm and solved count in each row of
+  the PathWyse table, and the best sgm, mean and solved count per ng of the
+  pull labelling table and per set and ng of the modes table; all of them on
+  a tie.
 - **PathWyse pairs**: ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1), above
   1 where bgspprc is faster; its 95% CI is the percentile interval of 10,000
   seeded paired bootstrap resamples of the instances. Faster / tied / slower
@@ -50,9 +51,11 @@ The 56 Solomon RCSPP instances, 120 s. The `paper` rows are quoted: they
 summarize the per-instance `all_s` times (parallel, bidirectional and
 vectorised pull labelling) published by
 [Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397), §6, on
-the same machine with 32 threads and a 120 s limit; not rerun here. Unlike
-the PathWyse table, this one has no paired statistics (95% CI, faster / tied /
-slower): the paper's times come from separate runs, not paired with these.
+the same machine with 32 threads and a 120 s limit, but from other code, a
+build and a date of their own; not rerun here. Unlike the PathWyse table,
+this one has no paired statistics (95% CI, faster / tied / slower): that
+difference between the setups is in every pair, and a CI over the instances
+does not cover it.
 
 <!-- compute_means: rcspp -->
 | ng | solver   |    sgm (s) |   mean (s) |    solved |
