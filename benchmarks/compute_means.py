@@ -40,15 +40,16 @@ Defaults to `all`. `--rows` dumps the per-row joined data as CSV (the
 spot-check replacement for the former comparison_*.csv files) instead of the
 aggregate tables; it applies to the `pathwyse` and `rcspp` joins.
 
-`--check` regenerates every table a FILE marks, between a line
-`<!-- compute_means: TABLE -->` and the next `<!-- compute_means: end -->`,
+`--check` regenerates every block a FILE marks, between a line
+`<!-- compute_means: NAME -->` and the next `<!-- compute_means: end -->`,
 and every claim it marks inside a line of prose, between
-`<!-- compute_means: CLAIM -->` and `<!-- compute_means: end -->`, and fails,
-with a diff, where the file shows something else; `--write` rewrites them
-instead. Besides the tables above: `coverage` (the known-issue lines on
-instances a failed run cuts from the modes table), `pathwyse-claim` and
-`pull-claim` (the README's ranges against PathWyse and pull labelling). ctest
-runs `--check` on README.md and docs/results.md.
+`<!-- compute_means: NAME -->` and `<!-- compute_means: end -->` on that line,
+and fails, with a diff, where the file shows something else; `--write`
+rewrites them instead. A broken mark fails both. Besides the tables above, a
+block `coverage` (the known-issue lines on instances a failed run cuts, empty
+when none is) and the claims `pathwyse-claim` and `pull-claim` (the README's
+ranges against PathWyse and pull labelling). ctest runs `--check` on
+README.md and docs/results.md.
 """
 
 from __future__ import annotations
@@ -720,8 +721,8 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
 
 
 # The prose claims (#195): a number that is the claim itself is written by the
-# script too, between inline markers (`check_files`), worded so that it stays
-# true whatever the rows say.
+# script too, between marks (`regenerate`), worded so that it stays true
+# whatever the rows say.
 
 
 def ratio_range(ratios: list[float]) -> str:
@@ -731,23 +732,36 @@ def ratio_range(ratios: list[float]) -> str:
     return lo if lo == hi else f"{lo}–{hi}"
 
 
+def speed_claim(leads: list[float], other: str, prep: str, unit: str, units: str) -> str:
+    """Whether bgspprc is faster than `other`, from its lead per cell:
+    (other sgm + shift) / (bgspprc sgm + shift), above 1 where bgspprc is
+    faster. Faster or slower everywhere, by how much (`ratio_range`, always
+    above 1); else in how many cells each way, as the tables print them (two
+    decimals, so 1.00× ties)."""
+    n = len(leads)
+    faster = [x for x in leads if round(x, 2) > 1]
+    slower = [1 / x for x in leads if round(1 / x, 2) > 1]
+    if len(faster) == n:
+        return f"{ratio_range(faster)} faster than {other} {prep} every {unit}"
+    if len(slower) == n:
+        return f"{ratio_range(slower)} slower than {other} {prep} every {unit}"
+    tied = n - len(faster) - len(slower)
+    claim = f"faster than {other} {prep} {len(faster)} of {n} {units}, slower {prep} {len(slower)}"
+    return claim + (f" and tied {prep} {tied}" if tied else "")
+
+
 def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
-    """The README's claim against PathWyse, after "bgspprc is": where its sgm
-    is faster and where it solves at least as many, over the summary's
+    """The README's claim against PathWyse, after "bgspprc is": how its sgm
+    compares (`speed_claim`) and where it solves fewer, over the summary's
     cells."""
     cells = summary_cells(bg_path, pw_path)
     if not cells:
         raise ValueError("no PathWyse cells")
-    n = len(cells)
-    ratios = [c.ratio for c in cells]
-    faster = sum(1 for c in cells if round(c.ratio, 2) > 1)
-    if faster == n:
-        speed = f"{ratio_range(ratios)} faster than PathWyse in every cell"
-    else:
-        speed = f"faster than PathWyse in {faster} of {n} cells ({ratio_range(ratios)})"
-    as_many = sum(1 for c in cells if c.bg_solved >= c.pw_solved)
-    where = "each" if as_many == n else f"{as_many} of {n}"
-    return f"{speed} and solves at least as many instances in {where}"
+    speed = speed_claim([c.ratio for c in cells], "PathWyse", "in", "cell", "cells")
+    fewer = sum(1 for c in cells if c.bg_solved < c.pw_solved)
+    if not fewer:
+        return f"{speed} and solves at least as many instances in each"
+    return f"{speed} and solves fewer instances in {fewer} of {len(cells)}"
 
 
 def rcspp_cells(
@@ -782,18 +796,14 @@ def rcspp_cells(
 
 
 def pull_claim(bg_path: Path, paper_path: Path, shift: float = 1.0) -> str:
-    """The README's claim against parallel pull labelling, after "it is":
-    (bgspprc sgm + shift) / (paper sgm + shift) per ng of the rcspp table,
-    above 1 where the paper's times are faster."""
+    """The README's claim against parallel pull labelling, after "it is": how
+    bgspprc's sgm compares with the paper's per ng of the rcspp table
+    (`speed_claim`)."""
     cells = rcspp_cells(bg_path, paper_path, shift)
     if not cells:
         raise ValueError("no rcspp cells")
-    n = len(cells)
-    ratios = [(bg[0] + shift) / (paper[0] + shift) for _, (bg, paper) in cells]
-    slower = sum(1 for r in ratios if round(r, 2) > 1)
-    if slower == n:
-        return f"{ratio_range(ratios)} slower than parallel pull labelling at every ng"
-    return f"slower than parallel pull labelling at {slower} of {n} ng ({ratio_range(ratios)})"
+    leads = [(paper[0] + shift) / (bg[0] + shift) for _, (bg, paper) in cells]
+    return speed_claim(leads, "parallel pull labelling", "at", "ng", "ng")
 
 
 def instance_ranges(names: list[str]) -> str:
@@ -820,7 +830,9 @@ def coverage_lines(csv_path: Path) -> str:
     """docs/results.md's known issue per (set, ng) of the modes table that a
     failed run cuts: its instances leave every mode of that (set, ng)
     (`modes_table`), so the line says how many are left and which mode had no
-    result for which. No line when every run has a result."""
+    result for which. A failed `BG_MODE` run also leaves the PathWyse or the
+    pull labelling table (`drop_failed`), and the line says so. No line when
+    every run has a result."""
     with open(csv_path) as f:
         rows = list(csv.DictReader(f))
     instances: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -840,8 +852,11 @@ def coverage_lines(csv_path: Path) -> str:
             cut = {i for names in by_mode.values() for i in names}
             rank = {m: i for i, m in enumerate(MODE_ORDER)}
             modes = sorted(by_mode, key=lambda m: (rank.get(m, len(rank)), m))
+            table = "pull labelling" if s == "rcspp" else "PathWyse"
             what = "; ".join(
-                f"`{m}` has no result for {instance_ranges(by_mode[m])}" for m in modes
+                f"`{m}`{f', which the {table} table uses too,' if m == BG_MODE else ''}"
+                f" has no result for {instance_ranges(by_mode[m])}"
+                for m in modes
             )
             lines.append(
                 f"- The {s} ng = {ng} mode rows cover {total - len(cut)} of {total} "
@@ -897,6 +912,13 @@ def regenerate(
                 return f"<!-- compute_means: {c[1]} -->{want}{MARK_END}"
 
             new, n = INLINE.subn(inline, line)
+            # Any other mark here is broken: an inline claim split over two
+            # lines, an end missing or mistyped, an end with no opening.
+            if "<!-- compute_means" in INLINE.sub("", line):
+                raise MarkError(
+                    f"{path}:{i}: a mark that is neither a block (marks on lines of"
+                    " their own) nor an inline claim (both marks on one line)"
+                )
             marked += n
             out.append(new)
             continue
@@ -959,7 +981,6 @@ def main() -> int:
     ap.add_argument(
         "table",
         nargs="?",
-        default="all",
         choices=["summary", "pathwyse", "pathwyse11", "rcspp", "modes", "all"],
     )
     pages_mode = ap.add_mutually_exclusive_group()
@@ -986,13 +1007,16 @@ def main() -> int:
         help="dump per-row joined data as CSV instead of aggregate tables",
     )
     args = ap.parse_args()
+    pages = args.check or args.write
+    if pages and (args.table or args.rows):
+        ap.error("--check and --write take no table and no --rows: they do every mark")
+    args.table = args.table or "all"
     bg, pw, paper = Path(args.bg), Path(args.pw), Path(args.paper)
     bg11, pw11 = Path(args.bg11), Path(args.pw11)
 
     # Validate the inputs the chosen table actually reads, with a hint on how to
     # generate each one — beats a raw FileNotFoundError traceback.
     needed = {"bg": bg}
-    pages = args.check or args.write
     if pages:
         needed.update(pw=pw, paper=paper)
     elif args.table == "pathwyse11":

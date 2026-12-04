@@ -27,6 +27,7 @@ from compute_means import (
     join_pathwyse,
     join_pathwyse11,
     join_rcspp,
+    main,
     modes_table,
     pathwyse11_table,
     pathwyse_claim,
@@ -37,6 +38,7 @@ from compute_means import (
     ratio_range,
     rcspp_table,
     shifted_geomean,
+    speed_claim,
     summary_table,
 )
 
@@ -745,13 +747,22 @@ class TestClaims:
             " and solves at least as many instances in each"
         )
 
-    def test_pathwyse_mixed(self, tmp_path: Path) -> None:
+    def test_pathwyse_slower(self, tmp_path: Path) -> None:
         # _summary_fixture: bgspprc's timeout makes PathWyse faster and
         # solve more.
-        ratio = 4 / math.sqrt(2 * 121)  # (3 + 1) / bgspprc's shifted sgm
+        slower = math.sqrt(2 * 121) / 4  # bgspprc's shifted sgm / (3 + 1)
         assert pathwyse_claim(*_summary_fixture(tmp_path)) == (
-            f"faster than PathWyse in 0 of 1 cells ({ratio:.2f}×)"
-            " and solves at least as many instances in 0 of 1"
+            f"{slower:.2f}× slower than PathWyse in every cell and solves fewer instances in 1 of 1"
+        )
+
+    def test_speed_mixed_counts_each_way_as_printed(self) -> None:
+        # 1.004 prints as 1.00×: a tie, as 1 / 0.996 is.
+        leads = [1.004, 2.0, 0.5, 0.996]
+        assert speed_claim(leads, "X", "in", "cell", "cells") == (
+            "faster than X in 1 of 4 cells, slower in 1 and tied in 2"
+        )
+        assert speed_claim([2.0, 0.5], "X", "at", "ng", "ng") == (
+            "faster than X at 1 of 2 ng, slower at 1"
         )
 
     def test_pull(self, tmp_path: Path) -> None:
@@ -764,10 +775,14 @@ class TestClaims:
         paper = _write(
             tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "A,16,0,0,0,0,1.000"]
         )
-        # ng 8: (3 + 1) / (1 + 1) = 2; ng 16: (0 + 1) / (1 + 1) = 0.5.
-        assert pull_claim(bg, paper) == (
-            "slower than parallel pull labelling at 1 of 2 ng (0.50×–2.00×)"
+        # bgspprc's lead: ng 8, (1 + 1) / (3 + 1) = 0.5; ng 16, (1 + 1) / (0 + 1) = 2.
+        assert (
+            pull_claim(bg, paper) == "faster than parallel pull labelling at 1 of 2 ng, slower at 1"
         )
+        slow = _write(
+            tmp_path, "slow.csv", BG_STATUS_HEADER, ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK"]
+        )
+        assert pull_claim(slow, paper) == "2.00× slower than parallel pull labelling at every ng"
 
     def test_instance_ranges(self) -> None:
         names = ["RC102", "R209", "RC101", "R211", "R210", "RC201", "X", "C5", "C7"]
@@ -792,6 +807,24 @@ class TestClaims:
         assert coverage_lines(bg) == (
             "- The rcspp ng = 8 mode rows cover 2 of 4 instances:"
             " `para_bidir_base` has no result for R2–R3."
+        )
+
+    def test_coverage_names_the_other_table_for_the_default_mode(self, tmp_path: Path) -> None:
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            [
+                "A,spprclib,8,mono_base,,,,t,ERROR(1)",
+                "A,spprclib,8,para_bidir_vec,,,,t,ERROR(1)",
+                "B,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK",
+                "C,spprclib,8,para_bidir_vec,,,,t,UNPARSED",
+            ],
+        )
+        assert coverage_lines(bg) == (
+            "- The spprclib ng = 8 mode rows cover 1 of 3 instances:"
+            " `mono_base` has no result for A; `para_bidir_vec`, which the PathWyse"
+            " table uses too, has no result for A and C."
         )
 
 
@@ -824,6 +857,35 @@ class TestInlineAndWrite:
             "  <!-- compute_means: end -->\nOutro.\n"
         )
         assert check_files([doc], self.TABLES) == 0
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # an inline claim split over two lines
+            "It is <!-- compute_means: c -->1.9×\nfaster<!-- compute_means: end -->.\n",
+            # an opening mark with no end
+            "It is <!-- compute_means: c -->1.9× faster.\n",
+            # a mistyped end
+            "It is <!-- compute_means: c -->1.9×<!-- compute_means:end --> faster.\n",
+            # an end with no opening
+            "| a |\n<!-- compute_means: end -->\n",
+        ],
+    )
+    def test_broken_mark_fails(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+    ) -> None:
+        doc = tmp_path / "doc.md"
+        # A good mark first, so the file does not just mark nothing.
+        doc.write_text("<!-- compute_means: c -->2.00×<!-- compute_means: end -->\n" + text)
+        assert check_files([doc], self.TABLES) == 1
+        assert check_files([doc], self.TABLES, write=True) == 1
+        assert "neither a block" in capsys.readouterr().err
+
+    def test_check_and_write_take_no_table(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(sys, "argv", ["compute_means.py", "summary", "--write", "README.md"])
+        with pytest.raises(SystemExit) as e:
+            main()
+        assert e.value.code == 2
 
     def test_write_empties_a_block(self, tmp_path: Path) -> None:
         doc = tmp_path / "doc.md"

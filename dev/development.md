@@ -178,10 +178,10 @@ repository does not hold) and joins them in memory; there are no committed
 `--rows` dumps the per-row joins for spot-checking, and `--check` fails where
 a page's marked table or claim differs from what it generates now; `--write`
 rewrites them. A claim is a number from runs inside prose (the README's ranges
-against PathWyse and pull labelling, the results page's coverage line), worded
-by the script so that it stays true whatever the rows say, between inline
-markers on one line: put no other number from runs in prose, but point at the
-table. A materialized join CSV would go stale against `bgspprc.csv`.
+against PathWyse and pull labelling), worded by the script so that it stays
+true whatever the rows say, between inline marks on one line; the results
+page's coverage lines are a block mark like a table's, empty when every run
+has a result. Put no other number from runs in prose: point at the table. A materialized join CSV would go stale against `bgspprc.csv`.
 
 `bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
 directory). Canonicalize to a single `rcspp` bucket before grouping by set

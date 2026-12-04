@@ -253,9 +253,9 @@ The tables, their setup and the metric are on the docs site's
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
 shows a table or claim other than the one it generates. The claims are the
-prose numbers (the README's ranges against PathWyse and pull labelling, the
-coverage line under known issues), each between inline
-`<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` markers.
+README's ranges against PathWyse and pull labelling, each between inline
+`<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` marks on one
+line; the coverage lines under known issues are a block mark, like a table.
 After a run that changes a CSV, `compute_means.py --write README.md
 docs/results.md` rewrites every marked table and claim.
 
