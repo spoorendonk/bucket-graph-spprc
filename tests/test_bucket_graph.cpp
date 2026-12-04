@@ -2885,9 +2885,12 @@ TEST_CASE("Midpoint adjusts on forward-heavy imbalance") {
 
 TEST_CASE("Midpoint resets on build") {
     LargerGraph g;
-    BucketGraph<EmptyPack> bg(
-        g.pv, EmptyPack{},
-        {.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                              {.bucket_steps = {5.0, 1.0},
+                               .theta = 1e9,
+                               .bidirectional = true,
+                               .stage = Stage::Exact,
+                               .mid_frac = 0.0});
     bg.build();
     bg.solve();
     double mid1 = bg.midpoint();
@@ -2907,7 +2910,8 @@ TEST_CASE("No midpoint adjustment in heuristic/enumerate stages") {
                               {.bucket_steps = {5.0, 1.0},
                                .theta = 1e9,
                                .bidirectional = true,
-                               .stage = Stage::Heuristic1});
+                               .stage = Stage::Heuristic1,
+                               .mid_frac = 0.0});
     bg.build();
     bg.solve();
     double mid_h1 = bg.midpoint();
@@ -2924,9 +2928,12 @@ TEST_CASE("Bidirectional correctness preserved with adaptive midpoint") {
     mono.build();
     auto mono_paths = mono.solve();
 
-    BucketGraph<EmptyPack> bidir(
-        g.pv, EmptyPack{},
-        {.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack> bidir(g.pv, EmptyPack{},
+                                 {.bucket_steps = {5.0, 1.0},
+                                  .theta = 1e9,
+                                  .bidirectional = true,
+                                  .stage = Stage::Exact,
+                                  .mid_frac = 0.0});
     bidir.build();
     // Solve multiple times to let midpoint adapt
     auto bidir_paths = bidir.solve();
@@ -3856,16 +3863,22 @@ TEST_CASE("Dynamic midpoint: parallel bidir finds correct result") {
     pv.n_main_resources = 1;
 
     // Sequential bidir for reference
-    BucketGraph<EmptyPack> seq(
-        pv, EmptyPack{},
-        {.bucket_steps = {2.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack> seq(pv, EmptyPack{},
+                               {.bucket_steps = {2.0, 1.0},
+                                .theta = 1e9,
+                                .bidirectional = true,
+                                .stage = Stage::Exact,
+                                .mid_frac = 0.0});
     seq.build();
     auto seq_paths = seq.solve();
 
     // Parallel bidir — should trigger dynamic midpoint adjustment
-    BucketGraph<EmptyPack, StdThreadExecutor> par(
-        pv, EmptyPack{},
-        {.bucket_steps = {2.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack, StdThreadExecutor> par(pv, EmptyPack{},
+                                                  {.bucket_steps = {2.0, 1.0},
+                                                   .theta = 1e9,
+                                                   .bidirectional = true,
+                                                   .stage = Stage::Exact,
+                                                   .mid_frac = 0.0});
     par.build();
     auto par_paths = par.solve();
 
@@ -3917,9 +3930,12 @@ TEST_CASE("Dynamic midpoint: midpoint adjusts under imbalance") {
     pv.n_main_resources = 1;
 
     // Sequential bidir solve to get initial midpoint, then adjust
-    BucketGraph<EmptyPack> bg(
-        pv, EmptyPack{},
-        {.bucket_steps = {2.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.bucket_steps = {2.0, 1.0},
+                               .theta = 1e9,
+                               .bidirectional = true,
+                               .stage = Stage::Exact,
+                               .mid_frac = 0.0});
     bg.build();
 
     (void)bg.midpoint();  // ensure accessor works before solve
@@ -4012,9 +4028,12 @@ TEST_CASE("Dynamic midpoint: parallel bidir smoke test") {
     pv.vertex_ub = v_ub;
     pv.n_main_resources = 1;
 
-    BucketGraph<EmptyPack, StdThreadExecutor> bg(
-        pv, EmptyPack{},
-        {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = true, .stage = Stage::Exact});
+    BucketGraph<EmptyPack, StdThreadExecutor> bg(pv, EmptyPack{},
+                                                 {.bucket_steps = {1.0, 1.0},
+                                                  .theta = 1e9,
+                                                  .bidirectional = true,
+                                                  .stage = Stage::Exact,
+                                                  .mid_frac = 0.0});
     bg.build();
 
     auto paths = bg.solve();

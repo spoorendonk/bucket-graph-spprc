@@ -417,8 +417,8 @@ private:
         }
         std::vector<double> least(pv_.n_vertices, INF);
         for (int a = 0; a < pv_.n_arcs; ++a) {
-            if (pv_.arc_from[a] == pv_.sink) {
-                continue;  // never labelled outside symmetric mode (#124)
+            if (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source) {
+                continue;  // never labelled outside symmetric mode (#124, #125)
             }
             const double d = pv_.arc_resource[0][a];
             // The argument needs f non-decreasing along every path: one
@@ -5242,7 +5242,7 @@ private:
     // The depot when the source is also the sink (#110), else -1: read by
     // dominates() on every call, so kept here rather than behind pv_ (#130).
     int shared_depot_ = -1;
-    double xi_ = 25.0;                                   // current ξ (BG2021 §6.3)
+    double xi_ = 100.0;                                  // current ξ (BG2021 §6.3)
     std::array<bool, 2> derived_step_ = {false, false};  // step r follows ξ
     std::array<bool, 2> main_nondisposable_ = {false, false};
 

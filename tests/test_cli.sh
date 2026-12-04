@@ -563,8 +563,8 @@ run_test "--mid-frac 0 --mono → optimal" \
   check_threads "ThreadPool  threads=2  bidir=off" --threads 2 --mono --mid-frac 0
 
 # The old bw stopping rule is gone (#224).
-run_test "--no-bw-mid-offset → exit 1" \
-  expect_exit_and_output 1 "Unknown option" "$SOLVER" --no-bw-mid-offset "$FIXTURES/tiny.sppg"
+run_test "--bw-mid-offset → exit 1" \
+  expect_exit_and_output 1 "Unknown option" "$SOLVER" --bw-mid-offset "$FIXTURES/tiny.sppg"
 
 # ── Defaults (#219, #224): the library's, which the CLI passes on ──
 

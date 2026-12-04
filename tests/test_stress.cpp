@@ -2930,6 +2930,83 @@ TEST_CASE("The bw midpoint offset is zero where a consumption is negative (#220)
     CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
 }
 
+TEST_CASE("The bw midpoint offset stops bw labels earlier (#220, #224)") {
+    // The same instance three ways: as it is; with an arc of negative q[0]
+    // consumption between two vertices no path reaches, which leaves the
+    // offset at 0 (the bw labels stop at the midpoint itself); and with such
+    // an arc into the source instead, which is never labelled (#125) and so
+    // leaves the offset on. All solve to one cost; the offset keeps fewer bw
+    // labels on some instance, and the arc into the source changes nothing.
+    bool fewer_bw = false;
+    for (int seed = 0; seed < 50; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        const int n = inst.pv.n_vertices;
+        const int m = inst.pv.n_arcs;
+        // Arc m: n -> n + 1, arc m + 1: 1 -> source, both of q[0] -1.
+        inst.from_v.insert(inst.from_v.end(), {n, 1});
+        inst.to_v.insert(inst.to_v.end(), {n + 1, 0});
+        inst.cost_v.insert(inst.cost_v.end(), {0.0, 0.0});
+        inst.time_v.insert(inst.time_v.end(), {-1.0, -1.0});
+        inst.load_v.insert(inst.load_v.end(), {0.0, 0.0});
+        const double q1_ub = inst.ub1[0];
+        inst.lb0.insert(inst.lb0.end(), {0.0, 0.0});
+        inst.ub0.insert(inst.ub0.end(), {60.0, 60.0});
+        inst.lb1.insert(inst.lb1.end(), {0.0, 0.0});
+        inst.ub1.insert(inst.ub1.end(), {q1_ub, q1_ub});
+        inst.arc_res = {inst.time_v.data(), inst.load_v.data()};
+        inst.v_lb = {inst.lb0.data(), inst.lb1.data()};
+        inst.v_ub = {inst.ub0.data(), inst.ub1.data()};
+        inst.pv.arc_resource = inst.arc_res.data();
+        inst.pv.vertex_lb = inst.v_lb.data();
+        inst.pv.vertex_ub = inst.v_ub.data();
+
+        // Solves the instance's own m arcs plus the arcs `extra` of the two
+        // added above, over the first n_vertices vertices.
+        auto run = [&](int n_vertices, std::span<const int> extra) {
+            std::vector<int> from(inst.from_v.begin(), inst.from_v.begin() + m);
+            std::vector<int> to(inst.to_v.begin(), inst.to_v.begin() + m);
+            std::vector<double> cost(inst.cost_v.begin(), inst.cost_v.begin() + m);
+            std::vector<double> time(inst.time_v.begin(), inst.time_v.begin() + m);
+            std::vector<double> load(inst.load_v.begin(), inst.load_v.begin() + m);
+            for (int a : extra) {
+                from.push_back(inst.from_v[a]);
+                to.push_back(inst.to_v[a]);
+                cost.push_back(inst.cost_v[a]);
+                time.push_back(inst.time_v[a]);
+                load.push_back(inst.load_v[a]);
+            }
+            const std::array<const double*, 2> res = {time.data(), load.data()};
+            ProblemView pv = inst.pv;
+            pv.n_vertices = n_vertices;
+            pv.n_arcs = static_cast<int>(from.size());
+            pv.arc_from = from.data();
+            pv.arc_to = to.data();
+            pv.arc_base_cost = cost.data();
+            pv.arc_resource = res.data();
+            BucketGraph<EmptyPack> bg(
+                pv, EmptyPack{},
+                {.bucket_steps = {2.0, 0.0}, .bidirectional = true, .parallel_bidir = false});
+            bg.build();
+            return std::pair{best_reduced_cost(bg.solve()),
+                             bg.non_dominated_labels(Direction::Backward)};
+        };
+        const auto on = run(n, {});
+        const std::array<int, 1> unreachable = {m};
+        const auto off = run(n + 2, unreachable);
+        const std::array<int, 1> into_source = {m + 1};
+        const auto source_arc = run(n, into_source);
+        if (on.first >= INF) {
+            CHECK(off.first >= INF);
+        } else {
+            CHECK(off.first == doctest::Approx(on.first));
+        }
+        CHECK(source_arc == on);
+        fewer_bw = fewer_bw || on.second < off.second;
+    }
+    CHECK(fewer_bw);
+}
+
 TEST_CASE("Bidir arc elimination keeps the arcs of an improving path (#111)") {
     // Chain 0 -> 1 -> 2 -> 3 -> 4, windows [0, 10] (midpoint 5): the first
     // arc takes 5.5, so the fw labels at 2 and 3 lie past the midpoint and
