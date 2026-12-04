@@ -30,18 +30,19 @@ $$
 \begin{aligned}
 \min \quad & \sum_{k=1}^{n} \bar c_{a_k} + \sum_{R \in \mathcal R} R(P) \\
 \text{s.t.} \quad
-& t^r_0 = l^r_{v_0} && \forall r \in \mathcal S \\
-& t^r_k = \max\lbrace l^r_{v_k},\ t^r_{k-1} + q^r_{a_k} \rbrace && \forall r \in \mathcal S,\ k = 1, \dots, n \\
-& t^r_k \le u^r_{v_k} && \forall r \in \mathcal S,\ k = 0, \dots, n \\
+& \tau^r_0 = l^r_{v_0} && \forall r \in \mathcal S \\
+& \tau^r_k = \max\lbrace l^r_{v_k},\ \tau^r_{k-1} + q^r_{a_k} \rbrace && \forall r \in \mathcal S,\ k = 1, \dots, n \\
+& \tau^r_k \le u^r_{v_k} && \forall r \in \mathcal S,\ k = 0, \dots, n \\
 & P = (v_0, a_1, v_1, \dots, a_n, v_n) \in \mathcal P
 \end{aligned}
 $$
 
 over the $s$–$t$ paths $\mathcal P$ ($v_0 = s$, $v_n = t$), not necessarily elementary. A
 standard resource $r$ (time, load) consumes $q^r_a$ per arc and has a window $[l^r_v, u^r_v]$
-per vertex. Any other resource $R$ maps a path to $\mathbb R \cup \lbrace \infty \rbrace$, and
+per vertex. A resource $R$ maps a path to $\mathbb R \cup \lbrace \infty \rbrace$, and
 $R(P) = \infty$ implies $R(P') = \infty$ for every extension $P'$ of $P$ (Sadykov et al., 2026,
-§2).
+§2); a standard resource is one too, $0$ within its windows and $\infty$ outside, set out as
+rows above.
 
 - **Main resources**: one or two standard resources.
 - **ng-paths** (feasibility): a path may not return to a vertex while it is in the path's ng-memory.
