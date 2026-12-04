@@ -299,6 +299,11 @@ public:
         // Labels one SCC may hold outside enumeration. A solve that reaches it
         // stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
+        // With max_paths set, the join's arc chunks prune by one shared bound,
+        // the least of their max_paths-th cheapest joins, rather than each by
+        // its own (#210). Same best cost and path count; which of equal-cost
+        // joins are kept may differ from run to run. Not in Stage::Enumerate.
+        bool shared_join_bound = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -4546,6 +4551,13 @@ private:
         const std::size_t keep =
             (opts_.max_paths > 0 && !multi_front) ? static_cast<std::size_t>(opts_.max_paths) : 0;
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
+        // Opt-in (#210): the chunks also prune by the least of their heaps'
+        // worst costs. A chunk whose heap is full at cost B holds max_paths
+        // joins costing B or less, so a join costing B or more is not needed
+        // beyond them, whichever chunk finds it; only ties at B may come out
+        // differently.
+        const bool share = tighten && opts_.shared_join_bound && n_chunks > 1;
+        alignas(64) std::atomic<double> shared_bound{opts_.theta};
         auto by_cost = [](const PathCandidate& x, const PathCandidate& y) {
             return x.reduced_cost < y.reduced_cost;
         };
@@ -4565,6 +4577,13 @@ private:
             std::vector<PathCandidate> local;
             std::size_t dropped = 0;
             double bound = opts_.theta;  // a join must cost less than this
+            // The bound, first lowered to the shared one when that is on.
+            auto cur_bound = [&] {
+                if (share) {
+                    bound = std::min(bound, shared_bound.load(std::memory_order_relaxed));
+                }
+                return bound;
+            };
             auto emit = [&](const PathCandidate& c) {
                 if (keep == 0 || local.size() < keep) {
                     local.push_back(c);
@@ -4580,8 +4599,14 @@ private:
                     local.back() = c;
                     std::ranges::push_heap(local, by_cost);
                 }
-                if (tighten && local.size() == keep) {
-                    bound = std::min(bound, local.front().reduced_cost);
+                if (tighten && local.size() == keep && local.front().reduced_cost < bound) {
+                    bound = local.front().reduced_cost;
+                    if (share) {
+                        double cur = shared_bound.load(std::memory_order_relaxed);
+                        while (bound < cur && !shared_bound.compare_exchange_weak(
+                                                  cur, bound, std::memory_order_relaxed)) {
+                        }
+                    }
                 }
             };
             for (int a = c_begin; a < c_end; ++a) {
@@ -4603,7 +4628,7 @@ private:
 
                 // Arc-level skip: if even the cheapest fw@i + bw@j can't beat theta
                 if (vertex_min_c_best_[i] + vertex_min_bw_c_best_[j] + arc_cost + min_dom_cost_ >=
-                    bound) {
+                    cur_bound()) {
                     continue;
                 }
 
@@ -4615,7 +4640,7 @@ private:
                     // Per-fw-bucket c_best skip
                     if (buckets_[fbi].c_best + arc_cost + vertex_min_bw_c_best_[j] +
                             min_dom_cost_ >=
-                        bound) {
+                        cur_bound()) {
                         continue;
                     }
 
@@ -4623,7 +4648,7 @@ private:
                     for (std::size_t fi = 0; fi < fw_labels_.labels[fbi].size(); ++fi) {
                         // Sorted fw cost break
                         if (fw_costs[fi] + arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_ >=
-                            bound) {
+                            cur_bound()) {
                             break;
                         }
                         const auto* fw = fw_labels_.labels[fbi][fi];

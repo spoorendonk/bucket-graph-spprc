@@ -47,6 +47,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
+| [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
@@ -152,6 +153,13 @@ label $L_b$ at $w$, so every path is joined exactly once.
 
 After an exact solve, $\mu$ moves 5% of the way toward the end of the side that
 made more than 1.2 times the other side's labels.
+
+The arcs are split into chunks, one per thread. With `max_paths` set to $K$
+(and outside enumeration), a chunk keeps only its $K$ cheapest joins and, once
+it has $K$, prunes by the costliest of them in place of $\theta$. With the
+shared join bound on, the chunks also prune by the least of those bounds over
+all chunks: the cheapest $K$ paths cost the same, but which of equal-cost ones
+are returned may vary from run to run, so it is off by default.
 
 ## Completion bounds, fixing and elimination
 

@@ -46,6 +46,10 @@ public:
         /// Labels one SCC may hold outside enumeration. A solve that reaches it
         /// stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
+        /// With max_paths set, the join's arc chunks prune by one shared
+        /// bound rather than each by its own (#210); which of equal-cost
+        /// paths are returned may then differ from run to run.
+        bool shared_join_bound = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -400,6 +404,7 @@ private:
             .stage = Stage::Exact,
             .max_enum_labels = o.max_enum_labels,
             .max_scc_labels = o.max_scc_labels,
+            .shared_join_bound = o.shared_join_bound,
         };
     }
 

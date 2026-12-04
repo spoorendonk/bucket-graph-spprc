@@ -57,6 +57,8 @@ struct Options {
     int threads = 0;              // > 0: at most this many threads, the caller's included
     std::string write_sppg_dir;   // non-empty: convert to .sppg instead of solving
     std::string write_ng_dir;     // non-empty: write the --ng K sets instead of solving
+    // The join's chunks prune by one shared bound (#210).
+    bool shared_join_bound = false;
 };
 
 struct Result {
@@ -99,6 +101,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .no_jump_arcs = opts.no_jump_arcs,
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
+        .shared_join_bound = opts.shared_join_bound,
     };
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
@@ -806,6 +809,9 @@ Options:
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
+  --shared-join-bound  With --max-paths N > 0, prune the parallel join's
+                  chunks by one shared bound (default: each by its own);
+                  which of equal-cost paths are returned may then vary
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -914,6 +920,8 @@ static int run_main(int argc, char** argv) {
                              argv[i]);
                 return 1;
             }
+        } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
+            opts.shared_join_bound = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
             opts.stats = true;
         } else if (std::strcmp(argv[i], "--csv") == 0) {

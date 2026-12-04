@@ -3367,17 +3367,22 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
                 continue;
             }
             CAPTURE(k);
-            auto capped_opts = opts;
-            capped_opts.max_paths = k;
-            BG capped(pv, EmptyPack{}, capped_opts);
-            capped.build();
-            const auto best = capped.solve();
-            REQUIRE(std::cmp_equal(best.size(), k));
-            for (int i = 0; i < k; ++i) {
-                CHECK(best[i].reduced_cost == doctest::Approx(all[i].reduced_cost));
-                const auto walk = capped.cost_of(best[i].arcs);
-                REQUIRE(walk.has_value());
-                CHECK(walk->reduced_cost == doctest::Approx(best[i].reduced_cost));
+            // The shared join bound (#210) keeps the same k cheapest costs.
+            for (bool shared : {false, true}) {
+                CAPTURE(shared);
+                auto capped_opts = opts;
+                capped_opts.max_paths = k;
+                capped_opts.shared_join_bound = shared;
+                BG capped(pv, EmptyPack{}, capped_opts);
+                capped.build();
+                const auto best = capped.solve();
+                REQUIRE(std::cmp_equal(best.size(), k));
+                for (int i = 0; i < k; ++i) {
+                    CHECK(best[i].reduced_cost == doctest::Approx(all[i].reduced_cost));
+                    const auto walk = capped.cost_of(best[i].arcs);
+                    REQUIRE(walk.has_value());
+                    CHECK(walk->reduced_cost == doctest::Approx(best[i].reduced_cost));
+                }
             }
         }
 
@@ -3390,15 +3395,20 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
             return;
         }
         // One short of every path: the sink-label cap rarely fires first, so
-        // the joins left out (left_out) are what mark the solve cut.
+        // the joins left out (left_out) are what mark the solve cut. The
+        // shared join bound leaves Enumerate as it is.
         const int k = static_cast<int>(every.size()) - 1;
         enum_opts.max_paths = k;
-        BG capped(pv, EmptyPack{}, enum_opts);
-        capped.build();
-        const auto top = capped.solve();
-        CHECK(std::cmp_less_equal(top.size(), k));
-        CHECK(std::ranges::is_sorted(top, {}, &BG::Path::reduced_cost));
-        CHECK_FALSE(capped.enumeration_complete());
+        for (bool shared : {false, true}) {
+            CAPTURE(shared);
+            enum_opts.shared_join_bound = shared;
+            BG capped(pv, EmptyPack{}, enum_opts);
+            capped.build();
+            const auto top = capped.solve();
+            CHECK(std::cmp_less_equal(top.size(), k));
+            CHECK(std::ranges::is_sorted(top, {}, &BG::Path::reduced_cost));
+            CHECK_FALSE(capped.enumeration_complete());
+        }
     };
     for (int seed = 0; seed < 24; ++seed) {
         CAPTURE(seed);
