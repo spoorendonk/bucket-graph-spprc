@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -2079,10 +2080,23 @@ private:
     }
 
 #ifdef BGSPPRC_HAS_SIMD
+    /// Bit j set iff lane j of `m` is set. A plain lane loop: GCC turns it
+    /// into a few vector ops, and it needs no non-standard mask cast.
+    template <typename Mask>
+    static uint32_t lane_bits(const Mask& m) {
+        static_assert(Mask::size() <= 32);
+        uint32_t bits = 0;
+        for (std::size_t j = 0; j < Mask::size(); ++j) {
+            bits |= static_cast<uint32_t>(m[j]) << j;
+        }
+        return bits;
+    }
+
     bool dominated_in_bucket_simd(const Label<Pack>* L, int bi, Direction dir,
                                   const BucketLabels& bl) const {
         namespace stdx = std::experimental;
         using simd_d = stdx::native_simd<double>;
+        using simd_u = stdx::rebind_simd_t<uint32_t, simd_d>;
         constexpr std::size_t W = simd_d::size();
 
         auto& bucket = bl.labels[bi];
@@ -2106,13 +2120,6 @@ private:
 
         std::size_t i = 0;
         for (; i + W <= n; i += W) {
-            // Prefetch label pointers for this chunk before SIMD filtering.
-            // The ~20 cycles of SIMD cost/q0/q1 filtering hide the prefetch
-            // latency, so labels are warm when we dereference in the scalar tail.
-            for (std::size_t pf = 0; pf < W; ++pf) {
-                BGSPPRC_PREFETCH_R(bucket[i + pf]);
-            }
-
             // Direct SIMD load from contiguous cost array — no gather needed
             simd_d cost_vec(bucket_costs.data() + i, stdx::element_aligned);
             auto mask = (cost_vec + min_dom_cost_) <= threshold;
@@ -2146,15 +2153,25 @@ private:
                 }
             }
 
-            for (std::size_t j = 0; j < W; ++j) {
-                if (!mask[j]) {
-                    continue;
+            uint32_t lanes = lane_bits(mask);
+
+            // ng subset test from SoA, W lanes at once: an existing label can
+            // dominate only if its ng set is a subset of the new label's. It
+            // rejects nearly every lane the cost and q filters pass (#212).
+            if constexpr (has_ng_) {
+                if (check_ng) {
+                    simd_u ng_vec(ng_data + i, stdx::element_aligned);
+                    lanes &= lane_bits((ng_vec & simd_u(~new_ng)) == simd_u(0));
                 }
-                // Scalar ng subset check from SoA — avoids chasing label pointer
-                if (check_ng && (ng_data[i + j] & ~new_ng)) {
-                    continue;
-                }
-                auto* existing = bucket[i + j];
+            }
+
+            // Only the lanes past every SoA filter are dereferenced: prefetch
+            // those (not the whole chunk), then visit them in lane order.
+            for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
+                BGSPPRC_PREFETCH_R(bucket[i + std::countr_zero(pf)]);
+            }
+            for (; lanes != 0; lanes &= lanes - 1) {
+                auto* existing = bucket[i + std::countr_zero(lanes)];
                 if (existing->dominated) {
                     continue;
                 }
@@ -2165,13 +2182,11 @@ private:
             }
         }
 
+        // Tail of fewer than W labels. No prefetch: the ng test rejects
+        // nearly every label, so prefetching ahead pulls in labels never read.
         for (; i < n; ++i) {
             if (bucket_costs[i] + min_dom_cost_ > threshold) {
                 break;
-            }
-            // Prefetch next label while processing current SoA filters
-            if (i + 1 < n) {
-                BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
             if (check_ng && (ng_data[i] & ~new_ng)) {
                 continue;
