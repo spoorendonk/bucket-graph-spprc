@@ -66,7 +66,7 @@ cmake --build build
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
 | `fetch_instances.sh` | Download all instance sets | — | `instances/` |
-| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--timeout S` | `bgspprc.csv` |
+| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |

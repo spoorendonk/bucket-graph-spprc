@@ -46,6 +46,10 @@ Options:
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)
+  --threads N     Use at most N threads, the calling one included (default:
+                  one per CPU); N = 1 is --no-parallel, and N >= 2 runs
+                  on a pool of N - 1 workers, where parallel bidir compacts
+                  labels on at most 2
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving

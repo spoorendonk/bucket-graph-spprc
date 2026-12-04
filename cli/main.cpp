@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -53,6 +54,7 @@ struct Options {
     bool timing = false;          // print phase timing breakdown
     bool parallel = true;         // use parallel executor (StdThreadExecutor)
     bool parallel_bidir = true;   // concurrent fw/bw labeling (requires parallel)
+    int threads = 0;              // > 0: at most this many threads, the caller's included
     std::string write_sppg_dir;   // non-empty: convert to .sppg instead of solving
     std::string write_ng_dir;     // non-empty: write the --ng K sets instead of solving
 };
@@ -756,7 +758,11 @@ static int run_path_with(const std::string& path, const Options& opts, Exec exec
     return failed;
 }
 
-static int run_path(const std::string& path, const Options& opts) {
+/// pool, when given, is the --threads N pool: every solve dispatches on it.
+static int run_path(const std::string& path, const Options& opts, ThreadPool* pool) {
+    if (pool != nullptr) {
+        return run_path_with(path, opts, ThreadPoolExecutor{*pool});
+    }
     if (opts.parallel) {
         return run_path_with(path, opts, StdThreadExecutor{});
     }
@@ -807,6 +813,10 @@ Options:
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)
+  --threads N     Use at most N threads, the calling one included (default:
+                  one per CPU); N = 1 is --no-parallel, and N >= 2 runs
+                  on a pool of N - 1 workers, where parallel bidir compacts
+                  labels on at most 2
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving)";
@@ -916,6 +926,11 @@ static int run_main(int argc, char** argv) {
             opts.parallel = false;
         } else if (std::strcmp(argv[i], "--no-parallel-bidir") == 0) {
             opts.parallel_bidir = false;
+        } else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.threads) || opts.threads <= 0) {
+                std::println(stderr, "Invalid threads: {} (expected a positive integer)", argv[i]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--write-sppg") == 0 && i + 1 < argc) {
             opts.write_sppg_dir = argv[++i];
         } else if (std::strcmp(argv[i], "--write-ng") == 0 && i + 1 < argc) {
@@ -940,6 +955,15 @@ static int run_main(int argc, char** argv) {
 
     std::println(stderr, "bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
 
+    if (opts.threads > 1 && !opts.parallel) {
+        std::println(stderr, "--threads {} runs in parallel: drop --no-parallel", opts.threads);
+        return 1;
+    }
+    if (opts.threads == 1) {  // one thread is the sequential executor
+        opts.parallel = false;
+        opts.parallel_bidir = false;
+    }
+
     // Validate: parallel_bidir without parallel executor is meaningless.
     if (!opts.parallel && opts.parallel_bidir) {
         std::println(stderr,
@@ -948,14 +972,30 @@ static int run_main(int argc, char** argv) {
         opts.parallel_bidir = false;
     }
 
+    // The --threads N pool, for every solve of the run. Its workers start here,
+    // so a thread that cannot start fails the run before any solve.
+    std::optional<ThreadPool> pool;
+    if (opts.threads > 1) {
+        pool.emplace(opts.threads);
+    }
+
     // Log effective configuration when --stats is set.
     if (opts.stats) {
-        const char* exec_name = opts.parallel ? "StdThread" : "Sequential";
+        const char* exec_name = "Sequential";
+        int n_threads = 1;
+        if (pool) {
+            exec_name = "ThreadPool";
+            n_threads = pool->n_threads();
+        } else if (opts.parallel) {
+            exec_name = "StdThread";
+            n_threads = StdThreadExecutor{}.n_threads();
+        }
         const char* bidir_mode = "off";
         if (opts.bidir) {
             bidir_mode = opts.parallel && opts.parallel_bidir ? "parallel" : "sequential";
         }
-        std::println(stderr, "bgspprc: executor={}  bidir={}", exec_name, bidir_mode);
+        std::println(stderr, "bgspprc: executor={}  threads={}  bidir={}", exec_name, n_threads,
+                     bidir_mode);
     }
 
     if (!opts.write_sppg_dir.empty() && !fs::is_directory(opts.write_sppg_dir)) {
@@ -983,7 +1023,7 @@ static int run_main(int argc, char** argv) {
     }
     int failed = 0;
     for (auto& p : paths) {
-        failed += run_path(p, opts);
+        failed += run_path(p, opts, pool ? &*pool : nullptr);
     }
     return failed > 0 ? 1 : 0;
 }

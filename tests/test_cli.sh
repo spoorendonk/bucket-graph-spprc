@@ -502,6 +502,31 @@ for bad in 0 -1 x 1.5 99999999999; do
     expect_exit_and_output 1 "Invalid max-scc-labels" "$SOLVER" --max-scc-labels "$bad" "$FIXTURES/tiny.sppg"
 done
 
+# ── Threads (#204) ──
+
+# --stats names the executor and its thread count; every count solves the
+# README's instance to the same optimum.
+check_threads() {
+  local want="$1" out
+  shift
+  out=$("$SOLVER" --stats --ng 8 "$@" "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1) || return 1
+  grep -q "bgspprc: executor=$want" <<<"$out" && grep -q "cost=-135225.000  paths=1" <<<"$out"
+}
+run_test "default → StdThread, optimal" check_threads "StdThread  threads=[0-9]*  bidir=parallel"
+run_test "--threads 1 → Sequential, optimal" check_threads "Sequential  threads=1  bidir=sequential" --threads 1
+run_test "--threads 2 → a pool of 2, optimal" check_threads "ThreadPool  threads=2  bidir=parallel" --threads 2
+run_test "--threads 3 --mono → a pool of 3, optimal" check_threads "ThreadPool  threads=3  bidir=off" --threads 3 --mono
+run_test "--threads 2 --no-parallel-bidir → optimal" \
+  check_threads "ThreadPool  threads=2  bidir=sequential" --threads 2 --no-parallel-bidir
+
+run_test "--threads 2 --no-parallel → exit 1" \
+  expect_exit_and_output 1 "drop --no-parallel" "$SOLVER" --threads 2 --no-parallel "$FIXTURES/tiny.sppg"
+
+for bad in 0 -1 x 1.5 99999999999; do
+  run_test "--threads $bad → exit 1" \
+    expect_exit_and_output 1 "Invalid threads" "$SOLVER" --threads "$bad" "$FIXTURES/tiny.sppg"
+done
+
 # ── Summary ──
 
 echo ""

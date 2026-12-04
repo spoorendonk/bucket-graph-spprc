@@ -25,6 +25,9 @@
 #                    para_bidir_base  → bgspprc-solve-nosimd (defaults)
 #                    para_bidir_vec   → bgspprc-solve        (defaults)
 #   --max-paths N  Pass --max-paths N to solver.
+#   --threads N    Pass --threads N to solver (at most N threads), and record
+#                  the rows under mode M-tN (e.g. para_bidir_vec-t2), apart
+#                  from M's rows on every thread (default: one per CPU).
 #   --timeout S    Per-instance timeout in seconds (default: 120).
 #
 # Environment:
@@ -39,7 +42,7 @@
 # Output:
 #   benchmarks/bgspprc.csv — CSV with columns:
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status
-#   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
+#   mode is M, or M-tN with --threads N. status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
 #   (it exited cleanly without a result line) or CAPPED (the label cap cut the
 #   solve, so its result is not exact); cost, paths and time_s are empty
 #   unless it is OK. Existing rows for the same (instance, set, ng,
@@ -76,6 +79,8 @@ read -r -a RUN_PREFIX_ARR <<<"${RUN_PREFIX:-}"
 # ── Args ──
 NG_FLAG=()
 MAX_PATHS_FLAG=()
+THREADS_FLAG=()
+THREADS=""
 TIMEOUT=120
 MODE="para_bidir_vec"
 PATHS=()
@@ -85,6 +90,7 @@ while [[ $# -gt 0 ]]; do
     --ng)        NG_FLAG=(--ng "$2"); shift 2 ;;
     --mode)      MODE="$2"; shift 2 ;;
     --max-paths) MAX_PATHS_FLAG=(--max-paths "$2"); shift 2 ;;
+    --threads)   THREADS="$2"; THREADS_FLAG=(--threads "$2"); shift 2 ;;
     --timeout)   TIMEOUT="$2"; shift 2 ;;
     -h|--help)   usage ;;
     *)           PATHS+=("$1"); shift ;;
@@ -108,6 +114,16 @@ case "$MODE" in
     exit 1
     ;;
 esac
+
+# The CSV's mode: M on every thread, M-tN under --threads N.
+ROW_MODE="$MODE"
+if [[ -n "$THREADS" ]]; then
+  if [[ ! "$THREADS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid --threads: $THREADS (expected a positive integer)" >&2
+    exit 1
+  fi
+  ROW_MODE="${MODE}-t${THREADS}"
+fi
 
 if [[ ! -x "$SOLVE_BIN" ]]; then
   echo "Solver binary not found or not executable: $SOLVE_BIN" >&2
@@ -225,7 +241,8 @@ for file in "${FILES[@]}"; do
   status="OK"
   if output=$(${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
-    ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} "$file" 2>&1); then
+    ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
+    "$file" 2>&1); then
     :
   else
     rc=$?
@@ -280,13 +297,13 @@ for file in "${FILES[@]}"; do
   # Deduplicate: remove existing rows for this instance+set+ng+mode
   if [[ -f "$CSV" ]]; then
     tmp="$(mktemp)"
-    awk -F, -v inst="$stem" -v s="$set_name" -v n="$ng_val" -v m="$MODE" \
+    awk -F, -v inst="$stem" -v s="$set_name" -v n="$ng_val" -v m="$ROW_MODE" \
       'NR==1 || !($1==inst && $2==s && $3==n && $4==m)' "$CSV" > "$tmp"
     mv "$tmp" "$CSV"
   fi
 
   # Append result (even for failures, with empty fields and their status)
-  echo "${stem},${set_name},${ng_val},${MODE},${cost},${paths},${time_s},${TIMESTAMP},${status}" >> "$CSV"
+  echo "${stem},${set_name},${ng_val},${ROW_MODE},${cost},${paths},${time_s},${TIMESTAMP},${status}" >> "$CSV"
 done
 
 echo

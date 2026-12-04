@@ -59,7 +59,8 @@ def main() -> int:
             unsolved += 1
             continue
         consistent = len(solved) < 2 or max(solved.values()) - min(solved.values()) <= args.eps
-        full = len(solved) == len(MODES)
+        # Every mode solved; a --threads row (mode M-tN) is checked, not counted.
+        full = all(m in solved for m in MODES)
         if consistent and full:
             full_ok += 1
         elif consistent:
