@@ -63,14 +63,12 @@ Its CMake options, by default:
 | `BGSPPRC_BUILD_TESTS` | ON | OFF | build the tests; configure downloads doctest |
 | `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
-| `BGSPPRC_INSTALL_GIT_HOOKS` | ON | (ignored) | set this clone's `core.hooksPath` to `.githooks` |
 
 ## Bucket steps
 
-- Default (Sadykov et al., 2021, §6.3): a step left at 0 is the main
-  resource's range over ξ^(1/n), with n main resources and ξ = 25 buckets per
-  vertex, doubled when dominance gets expensive.
-- To fix them: `.bucket_steps = {10.0, 1.0}` in the options.
+A step left at 0 is derived from ξ, the buckets per vertex
+([Method](internals.md#bucket-graph)). To fix them:
+`.bucket_steps = {10.0, 1.0}` in the options.
 
 ## What an empty result proves
 

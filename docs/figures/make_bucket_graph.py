@@ -42,7 +42,11 @@ class Palette:
 
 LIGHT = Palette("#6d28d9", "#ffffff", "#374151", "#9ca3af", "#ede9fe")
 DARK = Palette("#a78bfa", "#1e1b2e", "#d1d5db", "#6b7280", "#2e2a45")
-FAVICON_ACCENT = "#8b5cf6"
+# The favicon's path and other buckets, for 16 px on light and dark tabs:
+# every cell is at least 3:1 against white (the old #c4b5fd was 1.85:1), the
+# other buckets 5:1 against a dark tab, and the path 2.3:1 against them.
+FAVICON_ACCENT = "#6d28d9"
+FAVICON_BUCKET = "#9d7cf8"
 
 
 @dataclass(frozen=True)
@@ -318,7 +322,7 @@ def drawings(g: Graph) -> dict[str, str]:
     for mode, pal in (("light", LIGHT), ("dark", DARK)):
         out[f"bucket-graph-{mode}.svg"] = draw_figure(g, pal)
         out[f"logo-{mode}.svg"] = draw_logo(g, pal.accent, pal.bucket, 128.0, icon=False)
-    out["favicon.svg"] = draw_logo(g, FAVICON_ACCENT, "#c4b5fd", 64.0, icon=True)
+    out["favicon.svg"] = draw_logo(g, FAVICON_ACCENT, FAVICON_BUCKET, 64.0, icon=True)
     return out
 
 

@@ -149,8 +149,9 @@ python3 benchmarks/compute_means.py modes
 python3 benchmarks/compute_means.py --check README.md docs/results.md
 # Rewrite them from the CSVs after a rerun
 python3 benchmarks/compute_means.py --write README.md docs/results.md
-# Rerun bgspprc, every mode, set and ng (hours; fetch the instances once)
+# Fetch the benchmark instances (once)
 benchmarks/fetch_instances.sh
+# Rerun bgspprc, every mode, set and ng (hours)
 benchmarks/regen_all_modes.sh
 # Rerun PathWyse 0.2.0
 for ng in 8 16 24; do

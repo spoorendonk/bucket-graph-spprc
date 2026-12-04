@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="164.0 140.0 268.0 268.0" role="img">
 <title>bucket-graph-spprc</title>
-<rect x="170.0" y="336.0" width="40.0" height="36.0" rx="5" fill="#8b5cf6"/>
-<rect x="170.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<rect x="170.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<rect x="278.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#8b5cf6"/>
-<rect x="278.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<rect x="278.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<rect x="386.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<rect x="386.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#8b5cf6"/>
-<rect x="386.0" y="176.0" width="40.0" height="36.0" rx="5" fill="#c4b5fd"/>
-<path d="M210.0,354.0 C244.0,354.0 244.0,314.0 278.0,314.0 M318.0,314.0 C352.0,314.0 352.0,234.0 386.0,234.0" fill="none" stroke="#8b5cf6" stroke-width="36"/>
+<rect x="170.0" y="336.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="170.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<rect x="170.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<rect x="278.0" y="296.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="278.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<rect x="278.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<rect x="386.0" y="256.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<rect x="386.0" y="216.0" width="40.0" height="36.0" rx="5" fill="#6d28d9"/>
+<rect x="386.0" y="176.0" width="40.0" height="36.0" rx="5" fill="#9d7cf8"/>
+<path d="M210.0,354.0 C244.0,354.0 244.0,314.0 278.0,314.0 M318.0,314.0 C352.0,314.0 352.0,234.0 386.0,234.0" fill="none" stroke="#6d28d9" stroke-width="36"/>
 </svg>

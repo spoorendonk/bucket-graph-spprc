@@ -1,8 +1,11 @@
 # Method
 
-The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], with
-the resource interface of the bucket graph meta-solver [2], for the problem the
-README states. The algorithms show each method's core and leave out guards,
+The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], the
+pricing engine of VRPSolver [4], with the resource interface of the bucket
+graph meta-solver [2], for the problem the README states; the paper [8]
+describes this implementation. BALDES [7] is another implementation of bucket
+graph labeling, and [Results](results.md) compares this one with PathWyse [6]
+and parallel pull labelling [5]. The algorithms show each method's core and leave out guards,
 tolerances, caps and bookkeeping, which are in the source.
 
 ## Labels and their extension
