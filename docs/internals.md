@@ -48,7 +48,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
-| [Midpoint](#bidirectional-labeling-and-concatenation) | the middle, moved between exact solves | `--mid-frac`; `Options::mid_frac` |
+| [Midpoint](#bidirectional-labeling-and-concatenation) | CLI: fixed at 0.55 of the range; library: the middle, moved between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |

@@ -27,9 +27,11 @@ Options:
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
-                  malformed S1,S2 warns and takes both (default: 10,1
-                  for sppcc/vrp; per-vertex steps for graph, or 20,50 beside
-                  one given; the xi rule, xi = 25, for sppg)
+                  malformed S1,S2 warns and takes both (default: the xi
+                  rule, xi = 100, for sppcc/vrp, or 10,1 beside one given,
+                  so --steps 10,1 is their default up to v0.2.0; per-vertex
+                  steps for graph, or 20,50 beside one given; the xi rule,
+                  xi = 25, for sppg)
   --xi X          Derive steps from xi = X buckets per vertex;
                   not with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
@@ -44,8 +46,9 @@ Options:
                   thread; which of equal-cost paths are returned may then
                   vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
-                  main resource's range (default: the middle, moved between
-                  exact solves); not with --mono
+                  main resource's range, or with 0 start it in the middle and
+                  move it between exact solves, the default up to v0.2.0
+                  (default: 0.55); F > 0 not with --mono
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

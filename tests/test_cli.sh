@@ -529,9 +529,9 @@ done
 
 # ── Midpoint fraction (#209) ──
 
-# A fixed midpoint either side of the middle solves the README's instance to
-# the same optimum, parallel and sequential bidir alike.
-for frac in 0.3 0.6; do
+# A fixed midpoint either side of the middle, or the moving middle (0), solves
+# the README's instance to the same optimum, parallel and sequential bidir alike.
+for frac in 0.3 0.6 0; do
   run_test "--mid-frac $frac → optimal" \
     check_threads "ThreadPool  threads=2  bidir=parallel" --threads 2 --mid-frac "$frac"
   run_test "--mid-frac $frac --threads 1 → optimal" \
@@ -539,25 +539,91 @@ for frac in 0.3 0.6; do
 done
 
 # The knob reaches the solve: sequential bidir at 0.6 labels more forward and
-# fewer backward than at the default middle.
+# fewer backward than at the moving middle.
 nondom_fw_bw() {
   "$SOLVER" --stats --ng 8 --threads 1 "$@" "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1 |
     grep -o -E 'n_non_dominated_(fw|bw)=[0-9]+' | cut -d= -f2 | tr '\n' ' '
 }
 check_mid_frac_moves_labels() {
   local fw0 bw0 fw1 bw1
-  read -r fw0 bw0 <<<"$(nondom_fw_bw)"
+  read -r fw0 bw0 <<<"$(nondom_fw_bw --mid-frac 0)"
   read -r fw1 bw1 <<<"$(nondom_fw_bw --mid-frac 0.6)"
   [ -n "$fw0" ] && [ -n "$fw1" ] && [ "$fw1" -gt "$fw0" ] && [ "$bw1" -lt "$bw0" ]
 }
 run_test "--mid-frac 0.6 → more fw labels, fewer bw" check_mid_frac_moves_labels
 
-for bad in 0 1 -0.5 1.5 nan x 0.5x; do
+for bad in 1 -0.5 1.5 nan x 0.5x; do
   run_test "--mid-frac $bad → exit 1" \
     expect_exit_and_output 1 "Invalid mid-frac" "$SOLVER" --mid-frac "$bad" "$FIXTURES/tiny.sppg"
 done
-run_test "--mid-frac with --mono → exit 1" \
+run_test "--mid-frac 0.6 with --mono → exit 1" \
   expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --mid-frac 0.6 "$FIXTURES/tiny.sppg"
+# 0 is the old default, which --mono takes too (#219).
+run_test "--mid-frac 0 --mono → optimal" \
+  check_threads "ThreadPool  threads=2  bidir=off" --threads 2 --mono --mid-frac 0
+
+# ── CLI defaults (#219) ──
+
+# One sequential solve's stdout, deterministic but for the time: the result,
+# the path and the --stats counts.
+solve_out() {
+  "$SOLVER" --stats --threads 1 "$@" 2>/dev/null | sed -E 's/ +[0-9.]+ms$//'
+}
+# Compare the solve of FILE with no flags but ARGS and the one with FLAGS too,
+# both of which must print: compare_solves same|differs FILE "ARGS" FLAGS...
+compare_solves() {
+  local want="$1" file="$2" args="$3" a b
+  shift 3
+  # shellcheck disable=SC2086  # ARGS is a list of flags
+  a=$(solve_out $args "$file") || return 1
+  # shellcheck disable=SC2086
+  b=$(solve_out $args "$@" "$file") || return 1
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$want" = same ]; then [ "$a" = "$b" ]; else [ "$a" != "$b" ]; fi
+}
+check_same() { compare_solves same "$@"; }
+check_differs() { compare_solves differs "$@"; }
+
+# .sppcc and .vrp default to --xi 100 (B-n45 and tiny.vrp tell it from
+# --steps 10,1), every type's bidir to --mid-frac 0.55 (B-n45, and B-n45
+# written as .sppg, tell it from --mid-frac 0; .graph takes the same
+# make_solver_opts, and no fixture of it tells them apart).
+B45="$FIXTURES/spprclib/B-n45-k6-54.sppcc"
+B45G="$TMP/sppg/B-n45-k6-54.sppg"
+mkdir -p "$TMP/sppg"
+"$SOLVER" --write-sppg "$TMP/sppg" "$B45" >/dev/null 2>&1 || true
+for f in "$B45" "$FIXTURES/tiny.vrp"; do
+  run_test "${f##*/}: default = --xi 100 --mid-frac 0.55" check_same "$f" "--ng 8" --xi 100 --mid-frac 0.55
+  run_test "${f##*/}: --steps 10,1 ≠ default" check_differs "$f" "--ng 8" --steps 10,1
+done
+for f in "$B45" "$B45G"; do
+  run_test "${f##*/}: default = --mid-frac 0.55" check_same "$f" "--ng 8" --mid-frac 0.55
+  run_test "${f##*/}: --mid-frac 0 ≠ default" check_differs "$f" "--ng 8" --mid-frac 0
+done
+# One step alone keeps the other at its old default; a step not above 0, or
+# nan, counts as none.
+run_test "--steps 10,0 = --steps 10,1" check_same "$B45" "--ng 8 --steps 10,1" --steps 10,0
+for s in 0,0 -1,0 nan,nan; do
+  run_test "--steps $s = default" check_same "$B45" "--ng 8" --steps "$s"
+done
+
+# The new defaults find the cost the old ones (--steps 10,1 --mid-frac 0) do,
+# on instances with a path.
+cost_of() {
+  "$SOLVER" --threads 1 "$@" 2>/dev/null | grep -o -E 'cost=-[0-9.]+'
+}
+check_cost_unchanged() {
+  local a b
+  a=$(cost_of "$@") || return 1
+  b=$(cost_of --steps 10,1 --mid-frac 0 "$@") || return 1
+  [ "$a" = "$b" ]
+}
+for f in B-n45-k6-54 B-n50-k8-40; do
+  for ng in 0 8; do
+    run_test "$f --ng $ng: cost as at the old defaults" \
+      check_cost_unchanged --ng "$ng" "$FIXTURES/spprclib/$f.sppcc"
+  done
+done
 
 # ── Summary ──
 

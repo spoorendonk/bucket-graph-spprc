@@ -81,6 +81,8 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 Setup: 45 spprclib and 31 Roberti instances, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.2.0 on
 32 threads, PathWyse 0.2.0 on one, patched to the same ng-relaxation; ratio above 1: bgspprc
 faster ([metrics](docs/results.md)).
+The CLI's defaults have since moved from steps 10,1 and a moving midpoint to `--xi 100` and `--mid-frac 0.55`, which at ng = 24
+take 0.49× (spprclib) and 0.38× (Roberti) of the old defaults' sgm time at one commit, and within 7% at ng = 8 ([#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326)).
 
 bgspprc is <!-- compute_means: pathwyse-claim -->1.32×–2.35× faster than PathWyse in every cell and solves at least as many instances in each<!-- compute_means: end -->;
 it is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
@@ -101,7 +103,7 @@ Solve with ng-sets of size 8: `cost=` is the best reduced cost, the next line on
 ```console
 $ ./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc
 B-n45-k6-54                     sppcc  n=46    arcs=1980    theta=-1e-06  cost=-135225.000  paths=1    54.4ms
-  0 17 24 17 36 17 24 17 36 10 36 17 24 17 36 17 24 45
+  0 24 17 36 17 24 17 36 10 36 17 24 17 36 17 24 17 45
 ```
 
 More: [quick reference](docs/quickref.md) (every command), [options](docs/options.md) (and instance formats), [results](docs/results.md), [method](docs/internals.md), [C++ reference](docs/cpp.md) (CMake, an example, the API).
