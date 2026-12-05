@@ -20,8 +20,6 @@ struct Bucket {
     std::array<double, 2> lb = {0.0, 0.0};
     std::array<double, 2> ub = {0.0, 0.0};
 
-    // c_best is BucketGraph's, by bucket index (#218).
-
     std::vector<BucketArc> bucket_arcs;     // forward bucket arcs
     std::vector<BucketArc> bw_bucket_arcs;  // backward bucket arcs
     std::vector<JumpArc> jump_arcs;         // forward jump arcs

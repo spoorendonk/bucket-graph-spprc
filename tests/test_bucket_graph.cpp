@@ -1215,6 +1215,29 @@ TEST_CASE("Completion bounds: sink has zero completion") {
     bg.reset_elimination();
 }
 
+TEST_CASE("c_best by bucket: least label cost in a bucket or one below it (#218)") {
+    SimpleGraph g;
+    BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                              {.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = false});
+    bg.build();
+    REQUIRE(bg.n_buckets() == 8);  // [0, 5) and [5, 10] at each vertex
+    for (int i = 0; i < bg.n_buckets(); ++i) {
+        CHECK(bg.c_best(i) == INF);
+        CHECK(bg.bw_c_best(i) == INF);
+    }
+    auto paths = bg.solve();
+    REQUIRE(!paths.empty());
+    for (int i = 0; i < bg.n_buckets(); ++i) {
+        const Bucket& b = bg.bucket(i);
+        // Labels: source 0 at t 0; 1 at t 1 (cost 1); 2 at t 2 (cost 2); the
+        // sink at t 2 (cost 4) and t 3 (cost 3). All in the first buckets,
+        // and a second bucket takes its first's bound.
+        const double want[4] = {0.0, 1.0, 2.0, 3.0};
+        CHECK(bg.c_best(i) == want[b.vertex]);
+        CHECK(bg.bw_c_best(i) == INF);  // mono labels no bw
+    }
+}
+
 // ── NgPathResource with BucketGraph ──
 
 TEST_CASE("NgPathResource: prevents revisiting in BucketGraph") {

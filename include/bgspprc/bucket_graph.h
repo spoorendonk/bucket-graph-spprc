@@ -735,6 +735,11 @@ public:
     int n_buckets() const { return static_cast<int>(buckets_.size()); }
     const Bucket& bucket(int i) const { return buckets_[i]; }
     const std::vector<Bucket>& buckets() const { return buckets_; }
+    /// The last solve's least fw (bw) label cost in bucket i or a bucket
+    /// below (above) it at its vertex; INF before a solve. Was `Bucket::c_best`
+    /// (`bw_c_best`) up to #218.
+    double c_best(int i) const { return c_best_[i]; }
+    double bw_c_best(int i) const { return bw_c_best_[i]; }
 
     void set_stage(Stage s) { opts_.stage = s; }
     void set_theta(double t) { opts_.theta = t; }
@@ -2514,9 +2519,9 @@ private:
             new_ng = label_ng_bits(L);
         }
         const double threshold = L->cost + EPS;
-        const std::vector<double>& c_best = dir == Direction::Forward ? c_best_ : bw_c_best_;
+        const std::vector<double>& best = dir == Direction::Forward ? c_best_ : bw_c_best_;
         return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
-            if (c_best[other] + min_dom_cost_ > threshold) {
+            if (best[other] + min_dom_cost_ > threshold) {
                 return false;
             }
             return dominated_in_bucket(L, other, dir, bl, new_ng);
