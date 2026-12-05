@@ -78,7 +78,7 @@ concept NgKey = requires { NgKeyTraits<Key>::kWords; };
 // Detect an ng resource: compress_state(State, int) returns an ng key.
 template <typename R>
 concept HasCompressState = requires(const R& r, R::State s, int v) {
-    { r.compress_state(s, v) } -> NgKey;
+    requires NgKey<std::remove_cvref_t<decltype(r.compress_state(s, v))>>;
 };
 
 // Find the index of the first resource with compress_state in a ResourcePack.

@@ -158,8 +158,9 @@ endif()
 # on the local remap for an instance of more than 64·W vertices.
 set(BGSPPRC_NG_WORDS 0 CACHE STRING
     "Words of the CLI's global ng set; 0 keeps the local remap")
-if(NOT BGSPPRC_NG_WORDS MATCHES "^[0-9]$")
-    message(FATAL_ERROR "BGSPPRC_NG_WORDS must be 0 to 9, not '${BGSPPRC_NG_WORDS}'")
+if(NOT BGSPPRC_NG_WORDS MATCHES "^(0|[1-9][0-9]?)$")
+    message(FATAL_ERROR "BGSPPRC_NG_WORDS must be a whole number from 0 to 99, "
+                        "not '${BGSPPRC_NG_WORDS}'")
 endif()
 
 if(BGSPPRC_BUILD_CLI)
@@ -305,6 +306,10 @@ if(BGSPPRC_BUILD_TESTS)
                 $<TARGET_FILE:bgspprc-solve-ng2>
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         set_tests_properties(cli_integration_ng2 PROPERTIES TIMEOUT 30)
+        add_test(NAME cli_ng_fallback
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_ng_fallback.sh
+                $<TARGET_FILE:bgspprc-solve> $<TARGET_FILE:bgspprc-solve-ng2>)
+        set_tests_properties(cli_ng_fallback PROPERTIES TIMEOUT 60)
 
         # Two committed spprclib instances through the benchmark harness, so
         # the scripts behind the published tables keep working.

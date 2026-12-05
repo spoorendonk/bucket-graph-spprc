@@ -45,6 +45,16 @@ constexpr std::size_t kNgWords = BGSPPRC_NG_WORDS;
 /// kNgWords as an NgSetData argument, which needs one word at least.
 constexpr std::size_t kNgSetWords = kNgWords > 0 ? kNgWords : 1;
 
+/// The banner of --version and of every run: a build on the global ng set
+/// says so, since with ng sets past 31 entries its costs differ.
+static std::string version_line() {
+    std::string s = std::format("bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
+    if constexpr (kNgWords > 0) {
+        s += std::format(" [ng set: {} words]", kNgWords);
+    }
+    return s;
+}
+
 // ── Options & Result ──
 
 // The CLI has no defaults of its own for xi, the midpoint and the bw offset
@@ -810,7 +820,7 @@ static int run_main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0) {
-            std::println("bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
+            std::println("{}", version_line());
             return 0;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
@@ -930,7 +940,7 @@ static int run_main(int argc, char** argv) {
         return 1;
     }
 
-    std::println(stderr, "bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
+    std::println(stderr, "{}", version_line());
 
     if (opts.threads > 1 && !opts.parallel) {
         std::println(stderr, "--threads {} runs in parallel: drop --no-parallel", opts.threads);
