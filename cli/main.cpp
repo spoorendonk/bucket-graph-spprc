@@ -713,12 +713,13 @@ static int run_path(const std::string& path, const Options& opts, ThreadPool* po
 
 // ── CLI parsing ──
 
-/// What `--help` prints on stdout, and a run without a path on stderr.
-/// docs/options.md shows it verbatim; tests/test_cli.sh checks that it does.
-// --eager-dominance's default below says off with two main resources (#226).
+// kUsage's --eager-dominance default says off with two main resources (#226).
 static_assert(!kEagerDominanceOn2d,
               "kEagerDominanceOn2d turned on: update --eager-dominance's default in kUsage, "
               "docs/options.md and docs/internals.md, then this assert");
+
+/// What `--help` prints on stdout, and a run without a path on stderr.
+/// docs/options.md shows it verbatim; tests/test_cli.sh checks that it does.
 static constexpr std::string_view kUsage =
     R"(Usage: bgspprc-solve [OPTIONS] <path>...
 

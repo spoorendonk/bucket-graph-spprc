@@ -106,7 +106,8 @@ public:
     [[nodiscard]] bool owns_adjacency() const noexcept { return bg_.owns_adjacency(); }
 
     /// Whether eager dominance is on: Options::eager_dominance when set, else
-    /// the grid's default (#226; BucketGraph::eager_dominance()).
+    /// the grid's default (#226; BucketGraph::eager_dominance()). The
+    /// Heuristic1 and Enumerate stages still skip it.
     [[nodiscard]] bool eager_dominance() const noexcept { return bg_.eager_dominance(); }
 
     /// Build bucket graph (call once, or after step size changes). Throws
