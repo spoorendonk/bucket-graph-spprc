@@ -715,6 +715,10 @@ static int run_path(const std::string& path, const Options& opts, ThreadPool* po
 
 /// What `--help` prints on stdout, and a run without a path on stderr.
 /// docs/options.md shows it verbatim; tests/test_cli.sh checks that it does.
+// --eager-dominance's default below says off with two main resources (#226).
+static_assert(!kEagerDominanceOn2d,
+              "kEagerDominanceOn2d turned on: update --eager-dominance's default in kUsage, "
+              "docs/options.md and docs/internals.md, then this assert");
 static constexpr std::string_view kUsage =
     R"(Usage: bgspprc-solve [OPTIONS] <path>...
 
@@ -767,7 +771,8 @@ Options:
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join
-                  filtered (default: off, with one main resource or two)
+                  filtered (default: by the grid, off with one main
+                  resource and for now also with two)
   --no-eager-dominance  Turn eager dominance off, also where the grid's
                   default would turn it on; the last of the two given wins
   --stats         Print solve statistics after each instance

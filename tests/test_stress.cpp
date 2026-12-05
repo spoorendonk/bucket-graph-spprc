@@ -5104,7 +5104,7 @@ TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
     using BG = BucketGraph<Pack>;
     int sensitive = 0;  // 2D seeds where on and off label differently
     for (int n_main = 1; n_main <= 2; ++n_main) {
-        const bool grid_default = n_main == 2 && BG::kEagerDominanceOn2d;
+        const bool grid_default = n_main == 2 && kEagerDominanceOn2d;
         for (int seed = 0; seed < 20; ++seed) {
             CAPTURE(n_main);
             CAPTURE(seed);

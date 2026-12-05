@@ -462,6 +462,11 @@ struct SolveTimings {
     void reset() { *this = SolveTimings{}; }
 };
 
+/// Eager dominance's default on a grid with two main resources (#226), for
+/// an Options::eager_dominance left unset. Off until a timing shows it gains
+/// there; the CLI's --help says which, and checks it against this.
+inline constexpr bool kEagerDominanceOn2d = false;
+
 /// Core bucket graph engine for SPPRC labeling.
 ///
 /// Template parameter Pack is a ResourcePack<Rs...>.
@@ -519,10 +524,6 @@ public:
         // here always wins. eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
     };
-
-    // Eager dominance's default on a grid with two main resources (#226).
-    // Off until a timing shows it gains there.
-    static constexpr bool kEagerDominanceOn2d = false;
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
     // max_scc_labels: without dominance it needs more.

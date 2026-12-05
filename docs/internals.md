@@ -144,7 +144,7 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
   check before extension is skipped, and labels past the midpoint, which are
   never extended, reach the join filtered. Left unset, the option follows the
   grid: off with one main resource, and with two the
-  `BucketGraph::kEagerDominanceOn2d` default, off until a timing shows a
+  `kEagerDominanceOn2d` default, off until a timing shows a
   gain there; a value set always wins.
 
 ## Bidirectional labeling and concatenation

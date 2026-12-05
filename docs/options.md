@@ -58,7 +58,8 @@ Options:
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join
-                  filtered (default: off, with one main resource or two)
+                  filtered (default: by the grid, off with one main
+                  resource and for now also with two)
   --no-eager-dominance  Turn eager dominance off, also where the grid's
                   default would turn it on; the last of the two given wins
   --stats         Print solve statistics after each instance

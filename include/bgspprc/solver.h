@@ -77,7 +77,7 @@ public:
         /// costs; the label and dominance counts change. No effect in
         /// enumeration or the first heuristic stage. Left unset it follows
         /// the grid (#226): off with one main resource, and with two
-        /// BucketGraph::kEagerDominanceOn2d (off for now); a value set here
+        /// kEagerDominanceOn2d (off for now); a value set here
         /// always wins. eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
     };
