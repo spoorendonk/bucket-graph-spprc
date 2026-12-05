@@ -736,7 +736,10 @@ public:
     const Bucket& bucket(int i) const { return buckets_[i]; }
     const std::vector<Bucket>& buckets() const { return buckets_; }
     /// The last solve's least fw (bw) label cost in bucket i or a bucket
-    /// below (above) it at its vertex; INF before a solve. Was `Bucket::c_best`
+    /// below (above) it at its vertex; INF before a solve. bw_c_best is, in
+    /// symmetric mode, the mirror bucket's c_best, and in bidir it counts
+    /// only the bw labels left after the post-pass prune, so there it is no
+    /// lower bound on paths through the bucket. Was `Bucket::c_best`
     /// (`bw_c_best`) up to #218.
     double c_best(int i) const { return c_best_[i]; }
     double bw_c_best(int i) const { return bw_c_best_[i]; }
