@@ -68,6 +68,13 @@ bgspprc). CLAUDE.md also covers the compilers, the lint
 tests (label `lint`), the Python tools in `.venv`
 (`uv venv && uv pip install -r requirements-dev.txt`) and the review receipt.
 
+A few translation units take over a gigabyte each to compile at -O2:
+`tests/test_stress.cpp` (about 2.2 GB, in both test runners) and
+`cli/main.cpp` (about 1.4 GB, in the three CLIs). Ninja compiles at most
+`BGSPPRC_HEAVY_COMPILE_JOBS` of them at once (job pool `bgspprc_heavy`), by
+default one per 6 GiB of the host's memory, so a `-j` build sized for its CPUs
+does not run out of memory (#225). Other generators have no pools.
+
 ## Documentation site
 
 The site at <https://spoorendonk.dk/bucket-graph-spprc/> is built with Sphinx

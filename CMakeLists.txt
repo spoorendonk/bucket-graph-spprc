@@ -163,6 +163,24 @@ if(NOT BGSPPRC_NG_WORDS MATCHES "^(0|[1-9][0-9]?)$")
                         "not '${BGSPPRC_NG_WORDS}'")
 endif()
 
+# A Ninja job pool for the translation units that take over a gigabyte each
+# to compile at -O2 (#225): tests/test_stress.cpp (~2.2 GB, built twice) and
+# cli/main.cpp (~1.4 GB, built three times). Unpooled, a -j8 build can run all
+# five at once and swap a 14 GB machine. One heavy compile per 6 GiB of RAM by
+# default; other generators ignore pools.
+cmake_host_system_information(RESULT _bgspprc_mem_mib QUERY TOTAL_PHYSICAL_MEMORY)
+math(EXPR _bgspprc_heavy_jobs "${_bgspprc_mem_mib} / 6144")
+if(_bgspprc_heavy_jobs LESS 1)
+    set(_bgspprc_heavy_jobs 1)
+endif()
+set(BGSPPRC_HEAVY_COMPILE_JOBS ${_bgspprc_heavy_jobs} CACHE STRING
+    "Most of the heaviest translation units Ninja compiles at once")
+if(NOT BGSPPRC_HEAVY_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "BGSPPRC_HEAVY_COMPILE_JOBS must be a positive whole number, "
+                        "not '${BGSPPRC_HEAVY_COMPILE_JOBS}'")
+endif()
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS bgspprc_heavy=${BGSPPRC_HEAVY_COMPILE_JOBS})
+
 if(BGSPPRC_BUILD_CLI)
     # Regenerate version.h on every build so the embedded git hash tracks HEAD
     # without a reconfigure. configure_file is content-idempotent, so this
@@ -201,6 +219,7 @@ if(BGSPPRC_BUILD_CLI)
         -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
     target_compile_definitions(bgspprc-solve-nosimd PRIVATE BGSPPRC_DISABLE_SIMD
         BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
+    set_property(TARGET bgspprc-solve bgspprc-solve-nosimd PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
 endif()
 
 if(BGSPPRC_BUILD_TESTS)
@@ -224,17 +243,23 @@ if(BGSPPRC_BUILD_TESTS)
         tests/test_scc.cpp
         tests/test_bucket_graph.cpp
         tests/test_grid_size.cpp
-        tests/test_small_instance.cpp
-        tests/test_stress.cpp)
+        tests/test_small_instance.cpp)
 
-    add_executable(test_runner ${BGSPPRC_TEST_SOURCES})
-    target_link_libraries(test_runner PRIVATE bgspprc doctest::doctest)
+    # test_stress.cpp is an object library of its own, so its compile alone
+    # joins the heavy pool: a pool is set per target, not per source.
+    foreach(_variant runner runner_nosimd)
+        add_library(test_stress_${_variant} OBJECT tests/test_stress.cpp)
+        target_link_libraries(test_stress_${_variant} PRIVATE bgspprc doctest::doctest)
+        set_property(TARGET test_stress_${_variant} PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
+        add_executable(test_${_variant} ${BGSPPRC_TEST_SOURCES}
+            $<TARGET_OBJECTS:test_stress_${_variant}>)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc doctest::doctest)
+    endforeach()
     add_test(NAME unit_tests COMMAND test_runner)
 
     # Parity build: same sources, SIMD code paths disabled. Catches a class
     # of bugs where the SIMD lowering diverges from its scalar fallback.
-    add_executable(test_runner_nosimd ${BGSPPRC_TEST_SOURCES})
-    target_link_libraries(test_runner_nosimd PRIVATE bgspprc doctest::doctest)
+    target_compile_definitions(test_stress_runner_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
     target_compile_definitions(test_runner_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
     add_test(NAME unit_tests_nosimd COMMAND test_runner_nosimd)
 
@@ -301,6 +326,7 @@ if(BGSPPRC_BUILD_TESTS)
         target_compile_options(bgspprc-solve-ng2 PRIVATE
             -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
         target_compile_definitions(bgspprc-solve-ng2 PRIVATE BGSPPRC_NG_WORDS=2)
+        set_property(TARGET bgspprc-solve-ng2 PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
         add_test(NAME cli_integration_ng2
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
                 $<TARGET_FILE:bgspprc-solve-ng2>
@@ -431,7 +457,7 @@ endif()
 if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
-    set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_benchmarks.cpp
+    set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
         tests/test_thread_start.cpp docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp)
