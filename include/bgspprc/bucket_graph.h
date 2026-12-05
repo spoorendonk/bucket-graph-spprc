@@ -362,11 +362,12 @@ public:
         // middle and refuses any value but 0 and 0.5.
         double mid_frac = 0.5;
         // Main resource 0's step a hair under the least consumption of an arc
-        // that can lie on a cycle (#221): every bucket arc then leads to a
-        // later bucket, the bucket graph has no cyclic SCC, and labelling is
-        // label-setting, each bucket swept once (acyclic_step()). Needs
-        // bucket_steps[0] left at 0 and no symmetric mode, and throws
-        // std::invalid_argument where such an arc consumes none.
+        // with neither end at the source or the sink (#221): every bucket arc
+        // then leads to a later bucket, the bucket graph has no cyclic SCC,
+        // and labelling is label-setting, each bucket swept once
+        // (acyclic_step()). Needs bucket_steps[0] left at 0 and no symmetric
+        // mode, and throws std::invalid_argument where such an arc consumes
+        // none, even one on no cycle.
         bool acyclic_steps = false;
     };
 
@@ -868,8 +869,8 @@ public:
     int64_t non_dominated_labels(Direction d) const { return counters_for(d).non_dominated_labels; }
 
     /// Passes the last solve's labelling made over d's SCCs (#221): one per
-    /// SCC it labelled, plus one each time a pass put a label back into its
-    /// own SCC.
+    /// SCC, fixed or empty ones too, plus one each time a pass put a label
+    /// back into its own SCC.
     int64_t scc_passes(Direction d) const { return counters_for(d).scc_passes; }
 
     /// Labels of d that the last solve's labelling had marked extended and
@@ -1020,7 +1021,13 @@ public:
             }
         }
         const double rounding = 64.0 * std::numeric_limits<double>::epsilon() * bound;
-        return d_min - std::max(d_min * kAcyclicStepMargin, rounding);
+        const double step = d_min - std::max(d_min * kAcyclicStepMargin, rounding);
+        if (!(step > 0.0) || !std::isfinite(step)) {
+            throw std::invalid_argument(
+                "BucketGraph: acyclic_steps finds no positive finite step under the least "
+                "consumption of main resource 0");
+        }
+        return step;
     }
 
     /// Compute per-vertex bucket steps from minimum positive inbound arc resource.

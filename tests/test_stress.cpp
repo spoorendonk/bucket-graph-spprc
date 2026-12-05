@@ -4904,9 +4904,9 @@ TEST_CASE("acyclic_steps: no cyclic SCC, one pass each, same optimum (#221)") {
                         const double d = min_customer_time(inst);
                         CHECK(bg.bucket_steps()[0] < d);
                         CHECK(bg.bucket_steps()[0] == doctest::Approx(d).epsilon(1e-8));
-                        // One pass per SCC labelled: no more than the SCCs.
-                        CHECK(bg.scc_passes(Direction::Forward) <= bg.n_buckets());
-                        CHECK(bg.scc_passes(Direction::Backward) <= bg.n_buckets());
+                        // Every SCC is one bucket and takes one pass.
+                        CHECK(bg.scc_passes(Direction::Forward) == bg.n_buckets());
+                        CHECK(bg.scc_passes(Direction::Backward) == (bidir ? bg.n_buckets() : 0));
                     }
                     return best_reduced_cost(paths);
                 };
