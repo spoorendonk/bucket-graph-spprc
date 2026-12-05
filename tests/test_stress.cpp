@@ -2600,6 +2600,109 @@ TEST_CASE("Solver with a borrowed adjacency matches the owning one (#133)") {
     }
 }
 
+TEST_CASE("Solver::set_theta prices the next solve as a Solver built with that theta (#228)") {
+    using Pack = ResourcePack<>;
+    using S = Solver<Pack>;
+    // Pricing, an enumeration at its own gap, and pricing again: each solve
+    // must match a fresh solver built with the theta set before it.
+    const std::array<double, 6> thetas = {-1e-6, 1e9, -3.0, 2.0, -1e-6, -8.0};
+    bool cut_differs = false;  // some theta returned other paths than the one before it
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (bool bidir : {false, true}) {
+            for (int seed = 0; seed < 20; ++seed) {
+                CAPTURE(n_main);
+                CAPTURE(bidir);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                std::vector<double> reduced(inst.cost_v);
+                for (double& c : reduced) {
+                    c -= 6.0;
+                }
+                auto options = [&](double theta) {
+                    return S::Options{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                      .bidirectional = bidir,
+                                      .theta = theta};
+                };
+                auto ready = [&](S& s) {
+                    s.set_stage(Stage::Exact);
+                    s.build();
+                    s.update_arc_costs(reduced);
+                };
+                S reused(inst.pv, Pack{}, options(thetas[0]));
+                ready(reused);
+                CHECK(reused.theta() == thetas[0]);
+                std::size_t last_count = 0;
+                for (std::size_t k = 0; k < thetas.size(); ++k) {
+                    CAPTURE(k);
+                    reused.set_theta(thetas[k]);
+                    CHECK(reused.theta() == thetas[k]);
+                    if (k == 3) {
+                        reused.enumerate(5.0);  // restores the theta set, not Options::theta
+                        CHECK(reused.theta() == thetas[k]);
+                    }
+                    S fresh(inst.pv, Pack{}, options(thetas[k]));
+                    ready(fresh);
+                    const auto paths = reused.solve();
+                    check_same_paths(paths, fresh.solve());
+                    CHECK(reused.exact_complete() == fresh.exact_complete());
+                    cut_differs = cut_differs || (k > 0 && paths.size() != last_count);
+                    last_count = paths.size();
+                }
+            }
+        }
+    }
+    CHECK(cut_differs);
+}
+
+TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)") {
+    // Column generation's subproblem dual: subtracting it from every arc out
+    // of the source at theta0 prices the same paths as the costs without it at
+    // theta0 + dual, each costing the dual less. One solver follows the duals
+    // through update_arc_costs() and set_theta(), as a CG loop would.
+    using Pack = ResourcePack<>;
+    using S = Solver<Pack>;
+    constexpr double theta0 = -1e-6;
+    for (bool bidir : {false, true}) {
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(bidir);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, 1);
+            std::vector<double> reduced(inst.cost_v);
+            for (double& c : reduced) {
+                c -= 6.0;
+            }
+            const S::Options opts{
+                .bucket_steps = {2.0, 0.0}, .bidirectional = bidir, .theta = theta0};
+            S moving(inst.pv, Pack{}, opts);
+            moving.set_stage(Stage::Exact);
+            moving.build();
+            for (double dual : {4.0, -2.5, 11.0}) {
+                CAPTURE(dual);
+                std::vector<double> shifted(reduced);
+                for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                    if (inst.pv.arc_from[a] == inst.pv.source) {
+                        shifted[a] -= dual;
+                    }
+                }
+                S on_arcs(inst.pv, Pack{}, opts);
+                on_arcs.set_stage(Stage::Exact);
+                on_arcs.build();
+                on_arcs.update_arc_costs(shifted);
+                const auto expected = on_arcs.solve();
+
+                moving.update_arc_costs(reduced);
+                moving.set_theta(theta0 + dual);
+                const auto got = moving.solve();
+                REQUIRE(got.empty() == expected.empty());
+                if (!got.empty()) {
+                    CHECK(best_reduced_cost(got) - dual ==
+                          doctest::Approx(best_reduced_cost(expected)));
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("a borrowed adjacency that does not match the view is refused (#133)") {
     using Pack = ResourcePack<>;
     RandomTwInstance inst(3, 1);

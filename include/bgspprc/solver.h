@@ -39,7 +39,8 @@ public:
         bool parallel_bidir = true;
         /// Most paths a solve returns; 0 = unlimited.
         int max_paths = 0;
-        /// Only paths of reduced cost below theta are returned.
+        /// Only paths of reduced cost below theta are returned. The initial
+        /// cutoff: set_theta() moves it between solves (#228).
         double theta = -1e-6;
         /// Cap on an enumeration's total labels, per direction
         /// (enumeration_complete()).
@@ -127,7 +128,27 @@ public:
         invalidate_proof();
     }
 
-    /// Solve SPPRC — returns paths of reduced cost below Options::theta.
+    /// The reduced-cost cutoff of the next solve() (#228): it returns the
+    /// paths costing below `theta`, and its prunes drop only labels that
+    /// cannot reach one. Options::theta is the value a new solver starts
+    /// with. Takes effect at the next solve(), without a rebuild, and keeps
+    /// what the last solve proved: exact_complete() still describes it, at
+    /// the theta it ran with, and so do the bounds elimination and fixing
+    /// read. Their gap arguments, and enumerate()'s, are cutoffs on the
+    /// same sum of arc costs, independent of theta: a caller whose path cost
+    /// is that sum less a constant (a column generation subproblem's dual)
+    /// adds the constant to theta and to each gap alike. A gap above the
+    /// theta the last solve pruned at is labelled again first, as before
+    /// (BucketGraph::bounds_cover_gap, #116). enumerate() leaves theta as set.
+    void set_theta(double theta) {
+        opts_.theta = theta;
+        bg_.set_theta(theta);
+    }
+
+    /// The cutoff the next solve() prices at: Options::theta, or the last set_theta().
+    [[nodiscard]] double theta() const noexcept { return opts_.theta; }
+
+    /// Solve SPPRC — returns paths of reduced cost below theta().
     /// Runs one stage, current_stage(), and may advance it for the next call:
     /// a new solver starts at Heuristic1, moves to Heuristic2 after a solve
     /// without paths or the 4th one, and then to Exact after a solve without
@@ -270,12 +291,12 @@ public:
     /// threw or was cut by one of its caps; true otherwise, which says something only after an
     /// enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it
     /// returned every path costing below its bound (`gap`, or
-    /// Options::theta), over the arcs and buckets not eliminated or fixed.
+    /// theta()), over the arcs and buckets not eliminated or fixed.
     /// See BucketGraph::enumeration_complete().
     [[nodiscard]] bool enumeration_complete() const { return bg_.enumeration_complete(); }
 
     /// Whether the last solve() or enumerate() was exact and hit no label
-    /// cap. Its bound is Options::theta, or `gap` for enumerate(gap). Exact
+    /// cap. Its bound is the theta() it ran with, or `gap` for enumerate(gap). Exact
     /// pricing returns the paths below it that survive dominance (at most
     /// max_paths), not all of them, so an empty result proves no path costs
     /// below it up to the dominance tolerance, over the arcs and buckets not
@@ -299,7 +320,7 @@ public:
     void set_stage(Stage stage) { stage_ = stage; }
     [[nodiscard]] Stage current_stage() const { return stage_; }
 
-    /// Path enumeration within gap.
+    /// Path enumeration within gap; the next solve() prices at theta() again.
     std::vector<Path> enumerate(double gap) {
         // Restores even when solve() throws, or every later solve would price
         // up to the gap (#183).

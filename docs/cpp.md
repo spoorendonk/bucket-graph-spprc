@@ -74,7 +74,7 @@ To fix them: `.bucket_steps = {10.0, 1.0}` in the options.
 ## What an empty result proves
 
 A solve returns only paths of reduced cost below `theta` (`Options::theta`,
-default -1e-6): no path means none is that cheap, not that the optimum is 0
+default -1e-6, or `set_theta()`; [Cost changes](#cost-changes)): no path means none is that cheap, not that the optimum is 0
 (raise `theta` for the cheapest path whatever its cost). It is proof only of an
 exact solve:
 
@@ -105,6 +105,13 @@ exact solve:
   that array alive.
 - Call it too after changing a resource's data, such as an `R1CData`'s cuts or
   duals or a resource reached through `resource<R>()`.
+- `solver.set_theta(theta)` moves the cutoff for the next `solve()`, without a
+  rebuild (`Options::theta` is where it starts; `theta()` reads it). With a
+  column generation subproblem's dual `π`, a path's reduced cost is its arcs'
+  sum less `π`: keep `π` off the arcs and set the cutoff to `theta0 + π` each
+  iteration. The gaps of `eliminate_arcs`, `fix_buckets` and `enumerate` are
+  cutoffs on the same arc sum, so add `π` to them too. A change of cutoff
+  keeps what the last solve proved.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong.
