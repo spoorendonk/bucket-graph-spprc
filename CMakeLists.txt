@@ -163,23 +163,27 @@ if(NOT BGSPPRC_NG_WORDS MATCHES "^(0|[1-9][0-9]?)$")
                         "not '${BGSPPRC_NG_WORDS}'")
 endif()
 
-# A Ninja job pool for the translation units that take over a gigabyte each
-# to compile at -O2 (#225): tests/test_stress.cpp (~2.2 GB, built twice) and
-# cli/main.cpp (~1.4 GB, built three times). Unpooled, a -j8 build can run all
-# five at once and swap a 14 GB machine. One heavy compile per 6 GiB of RAM by
-# default; other generators ignore pools.
-cmake_host_system_information(RESULT _bgspprc_mem_mib QUERY TOTAL_PHYSICAL_MEMORY)
-math(EXPR _bgspprc_heavy_jobs "${_bgspprc_mem_mib} / 6144")
-if(_bgspprc_heavy_jobs LESS 1)
-    set(_bgspprc_heavy_jobs 1)
+# A Ninja job pool for the two heaviest translation units at -O2 (#225):
+# tests/test_stress.cpp (~2.2 GB, built twice) and cli/main.cpp (~1.4 GB,
+# built three times); the next, tests/test_resource.cpp, takes ~1.2 GB.
+# Unpooled, a -j8 build can run all five at once and swap a 14 GB machine.
+# One heavy compile per 6 GiB of the host's RAM by default (not a container's
+# limit, and fixed at the first configure: set the option to override);
+# other generators ignore pools. Only the CLI and tests use it.
+if(BGSPPRC_BUILD_CLI OR BGSPPRC_BUILD_TESTS)
+    cmake_host_system_information(RESULT _bgspprc_mem_mib QUERY TOTAL_PHYSICAL_MEMORY)
+    math(EXPR _bgspprc_heavy_jobs "${_bgspprc_mem_mib} / 6144")
+    if(_bgspprc_heavy_jobs LESS 1)
+        set(_bgspprc_heavy_jobs 1)
+    endif()
+    set(BGSPPRC_HEAVY_COMPILE_JOBS ${_bgspprc_heavy_jobs} CACHE STRING
+        "Most of the heaviest translation units Ninja compiles at once")
+    if(NOT BGSPPRC_HEAVY_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "BGSPPRC_HEAVY_COMPILE_JOBS must be a positive whole number, "
+                            "not '${BGSPPRC_HEAVY_COMPILE_JOBS}'")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS bgspprc_heavy=${BGSPPRC_HEAVY_COMPILE_JOBS})
 endif()
-set(BGSPPRC_HEAVY_COMPILE_JOBS ${_bgspprc_heavy_jobs} CACHE STRING
-    "Most of the heaviest translation units Ninja compiles at once")
-if(NOT BGSPPRC_HEAVY_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "BGSPPRC_HEAVY_COMPILE_JOBS must be a positive whole number, "
-                        "not '${BGSPPRC_HEAVY_COMPILE_JOBS}'")
-endif()
-set_property(GLOBAL APPEND PROPERTY JOB_POOLS bgspprc_heavy=${BGSPPRC_HEAVY_COMPILE_JOBS})
 
 if(BGSPPRC_BUILD_CLI)
     # Regenerate version.h on every build so the embedded git hash tracks HEAD
