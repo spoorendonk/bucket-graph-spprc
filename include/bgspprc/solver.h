@@ -70,6 +70,13 @@ public:
         /// std::invalid_argument where such an arc consumes none; see
         /// BucketGraph::acyclic_step(). Per-vertex steps replace it.
         bool acyclic_steps = false;
+        /// Node-wide dominance at insertion (#222): a new label is checked
+        /// against every bucket of its vertex that may hold a dominator, and
+        /// takes out the labels it dominates in the others, so labels past
+        /// the bidirectional midpoint reach the join filtered. Off by
+        /// default. Same optimal costs; the label and dominance counts
+        /// change. No effect in enumeration or the first heuristic stage.
+        bool eager_dominance = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -438,6 +445,7 @@ private:
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
             .acyclic_steps = o.acyclic_steps,
+            .eager_dominance = o.eager_dominance,
         };
     }
 

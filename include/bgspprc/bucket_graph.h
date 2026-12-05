@@ -289,6 +289,24 @@ void splice(std::vector<T>& v, std::size_t idx, T x, std::span<const uint32_t> d
     v.resize(w);
 }
 
+/// v with the elements at `drops` (ascending, distinct, < v.size()) taken
+/// out, the order otherwise kept: one pass from the first drop.
+template <typename T>
+void erase_at(std::vector<T>& v, std::span<const uint32_t> drops) {
+    if (drops.empty()) {
+        return;
+    }
+    std::size_t w = drops[0];
+    for (std::size_t k = 0; k < drops.size(); ++k) {
+        const std::size_t a = drops[k] + 1;
+        const std::size_t b = (k + 1 < drops.size()) ? drops[k + 1] : v.size();
+        for (std::size_t i = a; i < b; ++i) {
+            v[w++] = v[i];
+        }
+    }
+    v.resize(w);
+}
+
 }  // namespace detail
 
 /// Phase timing breakdown from a single solve() call.
@@ -369,6 +387,14 @@ public:
         // mode, and throws std::invalid_argument where such an arc consumes
         // none, even one on no cycle.
         bool acyclic_steps = false;
+        // Node-wide dominance at insertion (#222): a new label is checked
+        // against every bucket of its vertex that may hold a dominator, not
+        // only its own, and takes out the labels it dominates in the buckets
+        // on the far side, so labels past the midpoint, which are never
+        // extended, reach the join filtered. Skips the lazy check before
+        // extension, which it makes redundant. No effect in Stage::Enumerate
+        // or Stage::Heuristic1.
+        bool eager_dominance = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -2295,7 +2321,7 @@ private:
     }
 
     bool dominated_in_bucket_simd(const Label<Pack>* L, int bi, Direction dir,
-                                  const BucketLabels& bl) const {
+                                  const BucketLabels& bl, [[maybe_unused]] uint32_t new_ng) const {
         namespace stdx = std::experimental;
         using simd_d = stdx::native_simd<double>;
         using simd_u = stdx::rebind_simd_t<uint32_t, simd_d>;
@@ -2308,11 +2334,8 @@ private:
         const std::size_t n = bucket.size();
         const double threshold = L->cost + EPS;
 
-        // Precompute new label's compressed ng bits for subset check
-        [[maybe_unused]] uint32_t new_ng = 0;
         [[maybe_unused]] const uint32_t* ng_data = nullptr;
         if constexpr (has_ng_) {
-            new_ng = label_ng_bits(L);
             ng_data = bl.ng_bits[bi].data();
         }
 
@@ -2432,19 +2455,19 @@ private:
         return n_main_ < 2 || (fw ? bl.q1[bi][i] <= L->q[1] : bl.q1[bi][i] >= L->q[1]);
     }
 
-    bool dominated_in_bucket(const Label<Pack>* L, int bi, Direction dir,
-                             const BucketLabels& bl) const {
+    /// Whether a label of bucket bi dominates L, whose compressed ng bits
+    /// (label_ng_bits) are new_ng.
+    bool dominated_in_bucket(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
+                             [[maybe_unused]] uint32_t new_ng) const {
 #ifdef BGSPPRC_HAS_SIMD
-        return dominated_in_bucket_simd(L, bi, dir, bl);
+        return dominated_in_bucket_simd(L, bi, dir, bl, new_ng);
 #else
         const double threshold = L->cost + EPS;
         auto& bucket_costs = bl.costs[bi];
         auto& bucket = bl.labels[bi];
 
-        [[maybe_unused]] uint32_t new_ng = 0;
         [[maybe_unused]] const uint32_t* ng_data = nullptr;
         if constexpr (has_ng_) {
-            new_ng = label_ng_bits(L);
             ng_data = bl.ng_bits[bi].data();
         }
         [[maybe_unused]] const bool check_ng =
@@ -2570,8 +2593,10 @@ private:
     /// victims, and the already dominated entries it read, for place_label to
     /// take out. The q filter is new in #215: n_dominance_checks no longer
     /// counts the calls it saves, which dominates() would have refused.
+    /// new_ng is new_label's label_ng_bits.
     void mark_dominated_by(const Label<Pack>* new_label, int bi, Direction dir,
-                           const BucketLabels& bl, std::vector<uint32_t>* drops) {
+                           const BucketLabels& bl, std::vector<uint32_t>* drops,
+                           [[maybe_unused]] uint32_t new_ng) {
         const auto& bucket_costs = bl.costs[bi];
         const auto& bucket = bl.labels[bi];
         const std::size_t n = bucket.size();
@@ -2591,10 +2616,8 @@ private:
         const double new_q1 = new_label->q[1];
         const bool fw = dir == Direction::Forward;
         const bool two_main = n_main_ >= 2;
-        [[maybe_unused]] uint32_t new_ng = 0;
         [[maybe_unused]] const uint32_t* ng_data = nullptr;
         if constexpr (has_ng_) {
-            new_ng = label_ng_bits(new_label);
             ng_data = bl.ng_bits[bi].data();
         }
         [[maybe_unused]] const bool check_ng =
@@ -2672,6 +2695,89 @@ private:
         }
     }
 
+    // ── Node-wide dominance at insertion (eager_dominance, #222) ──
+
+    /// Calls f(other) for each bucket of vertex v but bi on one side of bi,
+    /// until f returns true, and returns whether one did. With `dominators`
+    /// the side is the buckets whose labels may dominate one in bi (forward:
+    /// no higher index on either main resource; backward: no lower), else
+    /// the buckets whose labels one in bi may dominate. dominates() compares
+    /// main resources exactly and a bucket's index grows with them, so no
+    /// other bucket of v holds either.
+    template <typename F>
+    bool any_side_bucket(int v, int bi, Direction dir, bool dominators, F&& f) const {
+        const int start = vertex_bucket_range(v).first;
+        const auto& nb = vertex_n_buckets_[v];
+        const int k0 = (bi - start) / nb[1];
+        const int k1 = (bi - start) % nb[1];
+        const bool low = (dir == Direction::Forward) == dominators;
+        const int lo0 = low ? 0 : k0;
+        const int hi0 = low ? k0 : nb[0] - 1;
+        const int lo1 = low ? 0 : k1;
+        const int hi1 = low ? k1 : nb[1] - 1;
+        for (int i0 = lo0; i0 <= hi0; ++i0) {
+            for (int i1 = lo1; i1 <= hi1; ++i1) {
+                const int other = start + i0 * nb[1] + i1;
+                if (other != bi && f(other)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// Whether a label in another bucket of L's vertex dominates L, L being
+    /// headed for bucket bi with compressed ng bits new_ng.
+    bool dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
+                             uint32_t new_ng) const {
+        const double threshold = L->cost + EPS;
+        return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
+            // Costs are sorted: the first is the bucket's cheapest.
+            const auto& costs = bl.costs[other];
+            if (costs.empty() || costs.front() + min_dom_cost_ > threshold) {
+                return false;
+            }
+            return dominated_in_bucket(L, other, dir, bl, new_ng);
+        });
+    }
+
+    /// Marks the labels that L, just placed in bucket bi, dominates in the
+    /// other buckets of its vertex, and takes them out of their buckets but
+    /// live_bi (see try_insert_label). They are not released: a cyclic SCC
+    /// is not label-setting, so one may be a parent already.
+    void drop_dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, BucketLabels& bl,
+                                  int live_bi, uint32_t new_ng) {
+        auto& drops = counters_for(dir).drops;
+        const double min_victim_cost = L->cost + min_dom_cost_ - EPS;
+        any_side_bucket(L->vertex, bi, dir, false, [&](int other) {
+            const auto& costs = bl.costs[other];
+            if (costs.empty() || costs.back() < min_victim_cost) {
+                return false;
+            }
+            drops.clear();
+            mark_dominated_by(L, other, dir, bl, other == live_bi ? nullptr : &drops, new_ng);
+            erase_entries(bl, other, drops);
+            return false;
+        });
+        drops.clear();
+    }
+
+    /// Takes the entries at `drops` (ascending) out of bucket bi.
+    void erase_entries(BucketLabels& bl, int bi, std::span<const uint32_t> drops) {
+        if (drops.empty()) {
+            return;
+        }
+        detail::erase_at(bl.labels[bi], drops);
+        detail::erase_at(bl.costs[bi], drops);
+        detail::erase_at(bl.q0[bi], drops);
+        if (n_main_ >= 2) {
+            detail::erase_at(bl.q1[bi], drops);
+        }
+        if constexpr (has_ng_) {
+            detail::erase_at(bl.ng_bits[bi], drops);
+        }
+    }
+
     // ── SCC processing (unified for both directions) ──
 
     /// Try to insert a label into its bucket. In Enumerate stage, uses
@@ -2730,13 +2836,20 @@ private:
 
         // Normal: dominance check. The victims leave the bucket as the new
         // label enters it, except from the bucket process_scc walks by index
-        // (live_bi), where they wait for compact_labels.
-        if (!dominated_in_bucket(new_label, actual_bi, dir, bl)) {
+        // (live_bi), where they wait for compact_labels. eager_dominance
+        // extends both to the other buckets of the vertex (#222).
+        const uint32_t new_ng = label_ng_bits(new_label);
+        if (!dominated_in_bucket(new_label, actual_bi, dir, bl, new_ng) &&
+            !(opts_.eager_dominance &&
+              dominated_at_vertex(new_label, actual_bi, dir, bl, new_ng))) {
             auto& drops = counters_for(dir).drops;
             drops.clear();
             mark_dominated_by(new_label, actual_bi, dir, bl,
-                              actual_bi == live_bi ? nullptr : &drops);
+                              actual_bi == live_bi ? nullptr : &drops, new_ng);
             place_label(bl, actual_bi, new_label, drops);
+            if (opts_.eager_dominance) {
+                drop_dominated_at_vertex(new_label, actual_bi, dir, bl, live_bi, new_ng);
+            }
             ++label_count;
             ++counters_for(dir).non_dominated_labels;
             if (dir == Direction::Forward) {
@@ -3057,13 +3170,25 @@ private:
 
         // 4. Insert survivors, the first taking the dropped entries out. If
         //    (a) dominated every survivor, those wait for compact_labels.
+        //    eager_dominance checks a survivor against the other buckets of
+        //    its vertex first (#222). One it rejects may have dominated
+        //    entries in (b): its dominator dominates them too.
         for (int i = 0; i < batch_size; ++i) {
-            if (batch[i]->dominated) {
+            uint32_t new_ng = 0;
+            if constexpr (has_ng_) {
+                new_ng = batch_ng[i];  // set for every label (a) left undominated
+            }
+            if (batch[i]->dominated ||
+                (opts_.eager_dominance &&
+                 dominated_at_vertex(batch[i], target_bi, dir, bl, new_ng))) {
                 release_label(batch[i], dir);
                 continue;
             }
             place_label(bl, target_bi, batch[i], drops);
             drops.clear();
+            if (opts_.eager_dominance) {
+                drop_dominated_at_vertex(batch[i], target_bi, dir, bl, live_bi, new_ng);
+            }
             ++label_count;
             ++counters_for(dir).non_dominated_labels;
             if (dir == Direction::Forward) {
@@ -3226,7 +3351,10 @@ private:
                             continue;
                         }
                     } else {
-                        if (dominated_in_adjacent_buckets(label, bi, dir, bl)) {
+                        // eager_dominance compared L with every label at its
+                        // vertex when the later of the two was inserted (#222).
+                        if (!opts_.eager_dominance &&
+                            dominated_in_adjacent_buckets(label, bi, dir, bl)) {
                             label->dominated = true;
                             continue;
                         }

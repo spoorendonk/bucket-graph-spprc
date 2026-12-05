@@ -5002,3 +5002,104 @@ TEST_CASE("acyclic_steps: refusals and the arc-free case (#221)") {
         BucketGraph<EmptyPack>(pv, EmptyPack{}, Opts{.symmetric = true, .acyclic_steps = true}),
         std::invalid_argument);
 }
+
+// ════════════════════════════════════════════════════════════════════
+// Eager node-wide dominance (#222)
+// ════════════════════════════════════════════════════════════════════
+
+TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int64_t kept_off = 0;
+    int64_t kept_eager = 0;
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 60; ++seed) {
+                CAPTURE(bidir);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                  neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> dual(n, 0.0);
+                for (int v = 1; v < n - 1; ++v) {
+                    dual[v] = U(rng) * 15;
+                }
+                std::vector<double> reduced(inst.cost_v);
+                for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                    reduced[a] -= dual[inst.to_v[a]];
+                }
+                // Small steps, so a vertex has many buckets to compare across.
+                const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                auto solve = [&](bool eager) {
+                    BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
+                                               {.bucket_steps = steps,
+                                                .theta = 1e9,
+                                                .bidirectional = bidir,
+                                                .eager_dominance = eager},
+                                               exec);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    auto paths = bg.solve();
+                    CHECK(bg.exact_complete());
+                    (eager ? kept_eager : kept_off) += bg.non_dominated_labels();
+                    return best_reduced_cost(paths);
+                };
+                const double ref = solve(false);
+                const double got = solve(true);
+                CHECK(got == doctest::Approx(ref).epsilon(1e-9));
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir
+    CHECK(compared == 360);
+    // A label another bucket dominates is refused at insertion, not taken
+    // out before its extension, so fewer are inserted.
+    CAPTURE(kept_off);
+    CAPTURE(kept_eager);
+    CHECK(kept_eager < kept_off);
+}
+
+TEST_CASE("eager_dominance: R1C's negative domination cost, against the brute force (#222)") {
+    // R1C's min_domination_cost() is negative, which the other buckets'
+    // cost cut-offs must allow for.
+    using Res = BasicR1CResource<1>;
+    using Pack = ResourcePack<Res>;
+    int checked = 0;
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        const LocalR1CInstance inst(seed, 1, 120);
+        const double want = inst.brute_force_min();
+        for (bool bidir : {false, true}) {
+            CAPTURE(seed);
+            CAPTURE(bidir);
+            Solver<Pack> solver(inst.pv, Pack{Res{}},
+                                {.bucket_steps = {1.0, 0.0},
+                                 .bidirectional = bidir,
+                                 .theta = 1e9,
+                                 .eager_dominance = true});
+            solver.template resource<Res>().set_cuts(inst.vertex_cuts, inst.pv);
+            solver.build();
+            solver.set_stage(Stage::Exact);
+            double best = INF;
+            for (const auto& p : solver.solve()) {
+                CHECK(p.reduced_cost == doctest::Approx(inst.reduced_cost(p.arcs)));
+                best = std::min(best, p.reduced_cost);
+            }
+            if (want < 0.0) {
+                CHECK(best == doctest::Approx(want));
+                ++checked;
+            }
+        }
+    }
+    CHECK(checked >= 4);
+}

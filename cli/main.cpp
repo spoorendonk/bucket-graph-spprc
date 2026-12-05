@@ -64,6 +64,7 @@ struct Options {
     std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
+    bool eager_dominance = false;  // node-wide dominance at insertion (#222)
 };
 
 struct Result {
@@ -116,6 +117,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .max_paths = opts.max_paths,
         .shared_join_bound = opts.shared_join_bound,
         .acyclic_steps = opts.acyclic_steps,
+        .eager_dominance = opts.eager_dominance,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -870,6 +872,10 @@ Options:
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the
                   default up to v0.2.0; F > 0 not with --mono
+  --eager-dominance  Check a new label against every bucket of its vertex,
+                  not only its own, and take out the labels it dominates
+                  there, so labels past the midpoint reach the join
+                  filtered (default: off)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -982,6 +988,8 @@ static int run_main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
             opts.shared_join_bound = true;
+        } else if (std::strcmp(argv[i], "--eager-dominance") == 0) {
+            opts.eager_dominance = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

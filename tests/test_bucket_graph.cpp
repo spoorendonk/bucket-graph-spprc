@@ -4542,3 +4542,23 @@ TEST_CASE("splice inserts and drops in one pass as insert-then-erase would (#215
         }
     }
 }
+
+TEST_CASE("erase_at drops in one pass as erasing one by one would (#222)") {
+    for (std::size_t n = 0; n <= 9; ++n) {
+        for (uint32_t set = 0; set < (1u << n); ++set) {
+            std::vector<int> v(n);
+            std::vector<uint32_t> drops;
+            std::vector<int> expected;
+            for (std::size_t i = 0; i < n; ++i) {
+                v[i] = static_cast<int>(i);
+                if (set & (1u << i)) {
+                    drops.push_back(static_cast<uint32_t>(i));
+                } else {
+                    expected.push_back(static_cast<int>(i));
+                }
+            }
+            bgspprc::detail::erase_at(v, drops);
+            CHECK(v == expected);
+        }
+    }
+}

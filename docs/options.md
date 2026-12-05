@@ -55,6 +55,10 @@ Options:
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the
                   default up to v0.2.0; F > 0 not with --mono
+  --eager-dominance  Check a new label against every bucket of its vertex,
+                  not only its own, and take out the labels it dominates
+                  there, so labels past the midpoint reach the join
+                  filtered (default: off)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
