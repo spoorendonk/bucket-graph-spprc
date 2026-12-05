@@ -5038,23 +5038,32 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
                 }
                 // Small steps, so a vertex has many buckets to compare across.
                 const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
-                auto solve = [&](bool eager) {
+                auto solve = [&](bool eager, Stage stage, int64_t& kept) {
                     BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
                                                {.bucket_steps = steps,
                                                 .theta = 1e9,
                                                 .bidirectional = bidir,
+                                                .stage = stage,
                                                 .eager_dominance = eager},
                                                exec);
                     bg.build();
                     bg.update_arc_costs(reduced.data());
                     auto paths = bg.solve();
-                    CHECK(bg.exact_complete());
-                    (eager ? kept_eager : kept_off) += bg.non_dominated_labels();
+                    if (stage == Stage::Exact) {
+                        CHECK(bg.exact_complete());
+                    }
+                    kept += bg.non_dominated_labels();
                     return best_reduced_cost(paths);
                 };
-                const double ref = solve(false);
-                const double got = solve(true);
+                const double ref = solve(false, Stage::Exact, kept_off);
+                const double got = solve(true, Stage::Exact, kept_eager);
                 CHECK(got == doctest::Approx(ref).epsilon(1e-9));
+                // Heuristic1 keeps its lazy check and ignores the option.
+                int64_t h1_off = 0;
+                int64_t h1_eager = 0;
+                const double h1_ref = solve(false, Stage::Heuristic1, h1_off);
+                CHECK(solve(true, Stage::Heuristic1, h1_eager) == h1_ref);
+                CHECK(h1_eager == h1_off);
                 ++compared;
             }
         }
@@ -5070,9 +5079,9 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
-TEST_CASE("eager_dominance: R1C's negative domination cost, against the brute force (#222)") {
-    // R1C's min_domination_cost() is negative, which the other buckets'
-    // cost cut-offs must allow for.
+TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222)") {
+    // R1C adds a domination cost: a label dominates one in another bucket
+    // only when cheaper by the duals of the cuts it is behind on.
     using Res = BasicR1CResource<1>;
     using Pack = ResourcePack<Res>;
     int checked = 0;

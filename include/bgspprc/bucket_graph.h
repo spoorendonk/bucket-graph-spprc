@@ -2697,6 +2697,16 @@ private:
 
     // ── Node-wide dominance at insertion (eager_dominance, #222) ──
 
+    /// Whether this solve's insertions check the vertex's other buckets and
+    /// process_scc skips the lazy check. Not in Heuristic1, whose one label
+    /// per bucket (or a shared depot's buckets, which take the dominance
+    /// path) keeps the lazy check, nor in Enumerate, which keeps no
+    /// dominance: there the option has no effect.
+    [[nodiscard]] bool eager_dominance_active() const {
+        return opts_.eager_dominance && opts_.stage != Stage::Heuristic1 &&
+               opts_.stage != Stage::Enumerate;
+    }
+
     /// Calls f(other) for each bucket of vertex v but bi on one side of bi,
     /// until f returns true, and returns whether one did. With `dominators`
     /// the side is the buckets whose labels may dominate one in bi (forward:
@@ -2840,14 +2850,14 @@ private:
         // extends both to the other buckets of the vertex (#222).
         const uint32_t new_ng = label_ng_bits(new_label);
         if (!dominated_in_bucket(new_label, actual_bi, dir, bl, new_ng) &&
-            !(opts_.eager_dominance &&
+            !(eager_dominance_active() &&
               dominated_at_vertex(new_label, actual_bi, dir, bl, new_ng))) {
             auto& drops = counters_for(dir).drops;
             drops.clear();
             mark_dominated_by(new_label, actual_bi, dir, bl,
                               actual_bi == live_bi ? nullptr : &drops, new_ng);
             place_label(bl, actual_bi, new_label, drops);
-            if (opts_.eager_dominance) {
+            if (eager_dominance_active()) {
                 drop_dominated_at_vertex(new_label, actual_bi, dir, bl, live_bi, new_ng);
             }
             ++label_count;
@@ -3179,14 +3189,14 @@ private:
                 new_ng = batch_ng[i];  // set for every label (a) left undominated
             }
             if (batch[i]->dominated ||
-                (opts_.eager_dominance &&
+                (eager_dominance_active() &&
                  dominated_at_vertex(batch[i], target_bi, dir, bl, new_ng))) {
                 release_label(batch[i], dir);
                 continue;
             }
             place_label(bl, target_bi, batch[i], drops);
             drops.clear();
-            if (opts_.eager_dominance) {
+            if (eager_dominance_active()) {
                 drop_dominated_at_vertex(batch[i], target_bi, dir, bl, live_bi, new_ng);
             }
             ++label_count;
@@ -3353,7 +3363,7 @@ private:
                     } else {
                         // eager_dominance compared L with every label at its
                         // vertex when the later of the two was inserted (#222).
-                        if (!opts_.eager_dominance &&
+                        if (!eager_dominance_active() &&
                             dominated_in_adjacent_buckets(label, bi, dir, bl)) {
                             label->dominated = true;
                             continue;
