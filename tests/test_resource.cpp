@@ -2576,27 +2576,32 @@ TEST_CASE("R1CError carries the code, cut and vertex of each refusal") {
     }
 
     auto vertex_form = [&](const R1VertexCut& bad) {
-        const std::vector<R1VertexCut> cuts = {{.coefficients = {{1, 1}}, .dual = -1.0}, bad};
+        const std::vector<R1VertexCut> cuts = {
+            {.coefficients = {{1, 1}}, .memory = {}, .dual = -1.0}, bad};
         return refusal([&] { data.set_cuts(cuts, line.pv); });
     };
-    check(vertex_form({.coefficients = {{1, 1}}, .denominator = 1}), R1CErrc::InvalidCut, 1, -1);
-    check(vertex_form({.coefficients = {{1, 1}}, .denominator = 9}), R1CErrc::InvalidCut, 1, -1);
-    check(vertex_form({.coefficients = {{1, 1}, {2, 3}}, .denominator = 3}), R1CErrc::InvalidCut, 1,
-          2);
-    check(vertex_form({.coefficients = {{2, 0}}, .denominator = 3}), R1CErrc::InvalidCut, 1, 2);
-    check(vertex_form({.coefficients = {{5, 1}}}), R1CErrc::InvalidCut, 1, 5);
-    check(vertex_form({.coefficients = {{-1, 1}}}), R1CErrc::InvalidCut, 1, -1);
+    check(vertex_form({.coefficients = {{1, 1}}, .denominator = 1, .memory = {}}),
+          R1CErrc::InvalidCut, 1, -1);
+    check(vertex_form({.coefficients = {{1, 1}}, .denominator = 9, .memory = {}}),
+          R1CErrc::InvalidCut, 1, -1);
+    check(vertex_form({.coefficients = {{1, 1}, {2, 3}}, .denominator = 3, .memory = {}}),
+          R1CErrc::InvalidCut, 1, 2);
+    check(vertex_form({.coefficients = {{2, 0}}, .denominator = 3, .memory = {}}),
+          R1CErrc::InvalidCut, 1, 2);
+    check(vertex_form({.coefficients = {{5, 1}}, .memory = {}}), R1CErrc::InvalidCut, 1, 5);
+    check(vertex_form({.coefficients = {{-1, 1}}, .memory = {}}), R1CErrc::InvalidCut, 1, -1);
     check(vertex_form({.coefficients = {{1, 1}}, .memory = {2, 9}}), R1CErrc::InvalidCut, 1, 9);
-    check(vertex_form({.coefficients = {{1, 1}}, .dual = std::nan("")}), R1CErrc::InvalidCut, 1,
-          -1);
+    check(vertex_form({.coefficients = {{1, 1}}, .memory = {}, .dual = std::nan("")}),
+          R1CErrc::InvalidCut, 1, -1);
     {
-        const std::vector<R1VertexCut> full(22, {.coefficients = {{1, 1}}, .denominator = 5});
+        const std::vector<R1VertexCut> full(
+            22, {.coefficients = {{1, 1}}, .denominator = 5, .memory = {}});
         check(refusal([&] { data.set_cuts(full, line.pv); }), R1CErrc::TooManyCounters, 21, 1);
     }
     CHECK(data.n_active() == 0);  // every refusal kept the previous (empty) cuts
 
     // Still a std::invalid_argument, for callers that catch that.
-    const std::vector<R1VertexCut> bad = {{.coefficients = {{1, 2}}}};
+    const std::vector<R1VertexCut> bad = {{.coefficients = {{1, 2}}, .memory = {}}};
     CHECK_THROWS_AS(data.set_cuts(bad, line.pv), std::invalid_argument);
 }
 
@@ -2648,8 +2653,8 @@ TEST_CASE("R1C per-vertex layout gives a cut one place across its M' where it ca
     const R1CLine line;
     // A = {1, 2} d 2, B = {2, 3} d 3, C = {1, 3} + memory {2} d 2.
     const std::vector<R1VertexCut> cuts = {
-        {.coefficients = {{1, 1}, {2, 1}}, .dual = -1.0},
-        {.coefficients = {{2, 1}, {3, 1}}, .denominator = 3, .dual = -2.0},
+        {.coefficients = {{1, 1}, {2, 1}}, .memory = {}, .dual = -1.0},
+        {.coefficients = {{2, 1}, {3, 1}}, .denominator = 3, .memory = {}, .dual = -2.0},
         {.coefficients = {{1, 1}, {3, 1}}, .memory = {2}, .dual = -4.0},
     };
     R1CResource r1c;
@@ -2718,9 +2723,9 @@ TEST_CASE("R1C per-vertex layout falls back to cursor packing where a shared pla
     // which leaves vertex 1 holes 21 three-bit fields (d 5) cannot all use,
     // though 1 + 63 bits fit. Packing each vertex with its own cursor, as
     // before #150, takes every cut: C at bit 0 of vertex 1 and 62 of 2.
-    std::vector<R1VertexCut> cuts(62, {.coefficients = {{2, 1}}});
-    cuts.push_back({.coefficients = {{1, 1}, {2, 1}}});
-    cuts.insert(cuts.end(), 21, {.coefficients = {{1, 1}}, .denominator = 5});
+    std::vector<R1VertexCut> cuts(62, {.coefficients = {{2, 1}}, .memory = {}});
+    cuts.push_back({.coefficients = {{1, 1}, {2, 1}}, .memory = {}});
+    cuts.insert(cuts.end(), 21, {.coefficients = {{1, 1}}, .denominator = 5, .memory = {}});
     CHECK(R1CData::fit(cuts, line.pv).unplaced.empty());
     R1CResource r1c;
     CHECK_NOTHROW(r1c.set_cuts(cuts, line.pv));
@@ -2741,7 +2746,8 @@ TEST_CASE("R1C per-vertex layout still fits a set that fit with one cut dropped"
         std::mt19937 rng(seed);
         std::vector<R1VertexCut> drawn;
         for (int t = 0; t < 120; ++t) {
-            R1VertexCut cut{.denominator = 2 + static_cast<int>(rng() % 7)};
+            R1VertexCut cut{
+                .coefficients = {}, .denominator = 2 + static_cast<int>(rng() % 7), .memory = {}};
             const int a = 1 + static_cast<int>(rng() % 3);
             const int b = 1 + static_cast<int>(rng() % 3);
             cut.coefficients.emplace_back(std::min(a, b), 1);
@@ -2775,9 +2781,10 @@ TEST_CASE("R1C per-vertex layout moves a field kept at different places") {
     // At β = 0: 32 cuts on {1, 3} take bits 0-31 there, then 32 on {2, 3}
     // bits 32-63, as 0-31 are taken at 3. D = {1, 2} d 3 finds no place
     // free at both 1 and 2, so it takes bits 32-33 at 1 and 0-1 at 2.
-    std::vector<R1VertexCut> cuts(32, {.coefficients = {{1, 1}, {3, 1}}});
-    cuts.insert(cuts.end(), 32, {.coefficients = {{2, 1}, {3, 1}}});
-    cuts.push_back({.coefficients = {{1, 1}, {2, 1}}, .denominator = 3, .dual = -5.0});
+    std::vector<R1VertexCut> cuts(32, {.coefficients = {{1, 1}, {3, 1}}, .memory = {}});
+    cuts.insert(cuts.end(), 32, {.coefficients = {{2, 1}, {3, 1}}, .memory = {}});
+    cuts.push_back(
+        {.coefficients = {{1, 1}, {2, 1}}, .denominator = 3, .memory = {}, .dual = -5.0});
     R1CResource r1c;
     r1c.set_cuts(cuts, line.pv);
     CHECK(r1c.field(31, 1).shift == 31);
@@ -2837,7 +2844,7 @@ TEST_CASE("R1C per-vertex layout bounds the bits per vertex, not in all") {
     CHECK(data.n_active() == 128);  // the refusal kept the previous cuts
 
     // The vertex form names the vertex likewise: here 2, where the 64 sit.
-    std::vector<R1VertexCut> vcuts(64, {.coefficients = {{2, 1}}});
+    std::vector<R1VertexCut> vcuts(64, {.coefficients = {{2, 1}}, .memory = {}});
     vcuts.push_back({.coefficients = {{3, 1}}, .memory = {2}});
     const auto ve = refusal([&] { data.set_cuts(vcuts, line.pv); });
     CHECK(ve.code == R1CErrc::TooManyCounters);
@@ -2919,11 +2926,12 @@ TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") 
 
     SUBCASE("vertex form") {
         // 64 one-bit cuts fill vertex 2, 64 more fill vertex 3.
-        std::vector<R1VertexCut> cuts(64, {.coefficients = {{2, 1}}});
-        cuts.insert(cuts.end(), 64, {.coefficients = {{3, 1}}});
-        cuts.push_back({.coefficients = {{2, 1}, {3, 1}}});            // 128: full at 2 and 3
-        cuts.push_back({.coefficients = {{1, 1}}, .memory = {2}});     // 129: full at 2
-        cuts.push_back({.coefficients = {{1, 2}}, .denominator = 3});  // 130: fits at 1
+        std::vector<R1VertexCut> cuts(64, {.coefficients = {{2, 1}}, .memory = {}});
+        cuts.insert(cuts.end(), 64, {.coefficients = {{3, 1}}, .memory = {}});
+        cuts.push_back({.coefficients = {{2, 1}, {3, 1}}, .memory = {}});  // 128: full at 2 and 3
+        cuts.push_back({.coefficients = {{1, 1}}, .memory = {2}});         // 129: full at 2
+        cuts.push_back(
+            {.coefficients = {{1, 2}}, .denominator = 3, .memory = {}});  // 130: fits at 1
         const R1CFit fit = R1CData::fit(cuts, line.pv);
         CHECK(fit.unplaced == std::vector<int>{128, 129});
         CHECK(fit.bit_fails == std::vector<int>{0, 0, 2, 1, 0});
@@ -2979,7 +2987,7 @@ TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") 
     }
 
     SUBCASE("a malformed cut throws InvalidCut") {
-        const std::vector<R1VertexCut> bad = {{.coefficients = {{1, 2}}}};
+        const std::vector<R1VertexCut> bad = {{.coefficients = {{1, 2}}, .memory = {}}};
         CHECK(refusal([&] { (void)R1CData::fit(bad, line.pv); }).code == R1CErrc::InvalidCut);
     }
 }

@@ -4432,7 +4432,7 @@ struct MixedR1CInstance : R1CBruteForce {
             std::vector<bool> mem(static_cast<std::size_t>(n_arcs), false);
             if (vertex_memory) {
                 // M' = memory ∪ C; an arc keeps the sum iff both ends are in M'.
-                R1VertexCut vcut{.denominator = d};
+                R1VertexCut vcut{.coefficients = {}, .denominator = d, .memory = {}};
                 std::vector<bool> in_m(N, false);
                 for (int v = 0; v < N; ++v) {
                     if (k[v] != 0) {
@@ -4499,7 +4499,7 @@ bool check_mixed_r1c(const MixedR1CInstance& inst, bool bidir, int& long_paths,
     if constexpr (vertex_form) {
         std::vector<R1VertexCut> cuts;
         if constexpr (Words > 1) {
-            cuts.assign(21, {.coefficients = {{1, 1}}, .denominator = 8});
+            cuts.assign(21, {.coefficients = {{1, 1}}, .denominator = 8, .memory = {}});
         }
         cuts.insert(cuts.end(), inst.vertex_cuts.begin(), inst.vertex_cuts.end());
         r1c.set_cuts(cuts, inst.pv);
@@ -4666,7 +4666,7 @@ struct LocalR1CInstance : R1CBruteForce {
             std::vector<int> k(N, 0);
             std::vector<bool> in_m(N, false);
             R1Cut cut;
-            R1VertexCut vcut{.denominator = d};
+            R1VertexCut vcut{.coefficients = {}, .denominator = d, .memory = {}};
             for (int v = first; v < first + len; ++v) {
                 k[static_cast<std::size_t>(v)] =
                     1 + static_cast<int>(rng() % static_cast<unsigned>(d - 1));
