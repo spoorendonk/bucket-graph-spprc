@@ -378,6 +378,17 @@ run_test "--acyclic-steps on a .graph with a free arc → exit 1" \
   expect_exit_and_output 1 "acyclic_steps needs every arc" "$SOLVER" --acyclic-steps \
   "$FIXTURES/tiny.graph"
 
+# --eager-dominance (#222): the same optimum, fewer labels kept.
+non_dominated() { grep -o "n_non_dominated=[0-9]*" | head -1 | cut -d= -f2; }
+check_eager() {
+  local on off
+  on=$(acyclic_stats --eager-dominance) || return 1
+  off=$(acyclic_stats) || return 1
+  grep -q "cost=-135225.000" <<<"$on" &&
+    [[ $(non_dominated <<<"$on") -lt $(non_dominated <<<"$off") ]]
+}
+run_test "--eager-dominance → optimal, fewer labels kept" check_eager
+
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {
   n = 40

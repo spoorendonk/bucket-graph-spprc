@@ -5038,7 +5038,7 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
                 }
                 // Small steps, so a vertex has many buckets to compare across.
                 const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
-                auto solve = [&](bool eager, Stage stage, int64_t& kept) {
+                auto solve = [&](bool eager, Stage stage, int64_t& kept, int64_t& created) {
                     BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
                                                {.bucket_steps = steps,
                                                 .theta = 1e9,
@@ -5053,16 +5053,21 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
                         CHECK(bg.exact_complete());
                     }
                     kept += bg.non_dominated_labels();
+                    created += bg.labels_created();
                     return best_reduced_cost(paths);
                 };
-                const double ref = solve(false, Stage::Exact, kept_off);
-                const double got = solve(true, Stage::Exact, kept_eager);
+                int64_t ignored = 0;
+                const double ref = solve(false, Stage::Exact, kept_off, ignored);
+                const double got = solve(true, Stage::Exact, kept_eager, ignored);
                 CHECK(got == doctest::Approx(ref).epsilon(1e-9));
-                // Heuristic1 keeps its lazy check and ignores the option.
+                // Heuristic1 keeps its lazy check and ignores the option: a
+                // label that check finds dominated is not extended, so
+                // skipping it there would create more labels.
                 int64_t h1_off = 0;
                 int64_t h1_eager = 0;
-                const double h1_ref = solve(false, Stage::Heuristic1, h1_off);
-                CHECK(solve(true, Stage::Heuristic1, h1_eager) == h1_ref);
+                const double h1_ref = solve(false, Stage::Heuristic1, ignored, h1_off);
+                CHECK(solve(true, Stage::Heuristic1, ignored, h1_eager) == h1_ref);
+                CHECK(h1_off > 0);
                 CHECK(h1_eager == h1_off);
                 ++compared;
             }
