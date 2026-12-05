@@ -48,7 +48,7 @@ struct Options {
     double step1 = 0, step2 = 0;     // 0 = per-type default
     double xi = 0;                   // > 0: --xi X; 0: the Solver default
     bool auto_steps = false;         // use per-vertex auto-computed steps
-    bool acyclic_steps = false;      // first step under the least arc demand (#221)
+    bool acyclic_steps = false;      // first step under the least arc use (#221)
     bool no_jump_arcs = false;       // disable jump arcs (for ablation studies)
     double theta = NAN;              // NAN = use Solver default (-1e-6)
     int max_paths = 1;               // 0 = all, 1 = best only, N = top N
@@ -131,7 +131,12 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         so.xi = opts.xi;
     }
     if (opts.acyclic_steps) {
-        so.bucket_steps[0] = 0.0;  // acyclic_steps sets it (.graph passes 20)
+        // acyclic_steps sets the first step, and a second not given takes
+        // the xi rule, where .graph would pass 20 and 50.
+        so.bucket_steps[0] = 0.0;
+        if (!(opts.step2 > 0)) {
+            so.bucket_steps[1] = 0.0;
+        }
     }
     return so;
 }
@@ -846,9 +851,11 @@ Options:
                   where --steps takes the xi rule); not with --steps or
                   --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
-  --acyclic-steps  First step just under the least demand of an arc off the
-                  depot, so no bucket cycle forms and each bucket is swept
-                  once (default: off); not with --steps or --auto-steps
+  --acyclic-steps  First step just under the least first-resource use of an
+                  arc off the depot, so no bucket cycle forms and each
+                  bucket is swept once (default: off); the second step is
+                  --steps 0,S2's or the xi rule's; not with a first step or
+                  --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
@@ -1017,8 +1024,10 @@ static int run_main(int argc, char** argv) {
         return 1;
     }
 
-    if (opts.acyclic_steps && (opts.step1 > 0 || opts.step2 > 0 || opts.auto_steps)) {
-        std::println(stderr, "--acyclic-steps sets the first step: drop --steps and --auto-steps");
+    if (opts.acyclic_steps && (opts.step1 > 0 || opts.auto_steps)) {
+        std::println(stderr,
+                     "--acyclic-steps sets the first step: give --steps 0,S2 or none, and drop "
+                     "--auto-steps");
         return 1;
     }
 

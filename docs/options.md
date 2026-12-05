@@ -36,9 +36,11 @@ Options:
                   where --steps takes the xi rule); not with --steps or
                   --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
-  --acyclic-steps  First step just under the least demand of an arc off the
-                  depot, so no bucket cycle forms and each bucket is swept
-                  once (default: off); not with --steps or --auto-steps
+  --acyclic-steps  First step just under the least first-resource use of an
+                  arc off the depot, so no bucket cycle forms and each
+                  bucket is swept once (default: off); the second step is
+                  --steps 0,S2's or the xi rule's; not with a first step or
+                  --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000

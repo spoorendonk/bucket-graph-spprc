@@ -872,15 +872,18 @@ public:
     /// own SCC.
     int64_t scc_passes(Direction d) const { return counters_for(d).scc_passes; }
 
-    /// Labels of d that the last solve's labelling extended and dominance
-    /// took out afterwards (#221): 0 on an acyclic grid (acyclic_steps).
+    /// Labels of d that the last solve's labelling had marked extended and
+    /// dominance took out afterwards (#221): 0 on an acyclic grid
+    /// (acyclic_steps). A label a completion prune or Enumerate's prune
+    /// skipped is marked extended too, so it counts as well.
     int64_t dominated_after_extension(Direction d) const {
         return counters_for(d).dominated_after_extension;
     }
 
     /// SCCs of d's bucket graph holding more than one bucket, as last
-    /// built: 0 on an acyclic grid (acyclic_steps). Backward ones exist only
-    /// in bidirectional mode.
+    /// built: 0 on an acyclic grid (acyclic_steps). A lone bucket with an
+    /// edge to itself (a self-loop arc consuming under the step) is not
+    /// counted. Backward ones exist only in bidirectional mode.
     int n_cyclic_sccs(Direction d) const {
         const auto& sccs = (d == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
         return static_cast<int>(
@@ -975,8 +978,9 @@ public:
     /// only moves it further). With a step under d, that bucket's lb is above
     /// lb(b) forward and its ub below ub(b) backward; the edges within a
     /// vertex go to its next bucket, the same way. So (lb0, lb1) rises
-    /// strictly along every forward edge of the SCC graph and (ub0, ub1)
-    /// falls along every backward one. An arc at the source or the sink is
+    /// lexicographically along every forward edge of the SCC graph and
+    /// (ub0, ub1) falls along every backward one (lb1 alone may fall where
+    /// two vertices' grids are offset). An arc at the source or the sink is
     /// on no cycle: outside symmetric mode, which acyclic_steps refuses, no
     /// bucket arc enters the source or leaves the sink (#124, #125). A step
     /// of d itself is not enough: the backward
@@ -1005,7 +1009,18 @@ public:
         }
         // On integer data the buckets are those of a step of d, plus one: q
         // lands in bucket ⌊(q − l) / d⌋ while q − l + d < 1 / kAcyclicStepMargin.
-        return d_min * (1.0 - kAcyclicStepMargin);
+        // The bucket bounds round in proportion to the windows, so the margin
+        // is kept well above that rounding where windows are large against d.
+        double bound = d_min;
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            for (const double x : {pv_.vertex_lb[0][v], pv_.vertex_ub[0][v]}) {
+                if (std::isfinite(x)) {
+                    bound = std::max(bound, std::abs(x));
+                }
+            }
+        }
+        const double rounding = 64.0 * std::numeric_limits<double>::epsilon() * bound;
+        return d_min - std::max(d_min * kAcyclicStepMargin, rounding);
     }
 
     /// Compute per-vertex bucket steps from minimum positive inbound arc resource.
@@ -1285,7 +1300,7 @@ private:
         int label_count = 0;     // labels inserted (for midpoint balancing)
         int64_t scc_passes = 0;  // passes process_scc made over its SCCs (#221)
         // Labels an insertion found dominated after they were marked extended
-        // (#221), which a completion prune also marks: work done for nothing.
+        // (#221): extended for nothing, or pruned (a prune marks them too).
         int64_t dominated_after_extension = 0;
         // Scratch, not a counter: the entries an insertion takes out of its
         // bucket (place_label), kept here to reuse its capacity per direction.
@@ -2697,6 +2712,9 @@ private:
             auto* existing = bucket[0];
             if (new_label->cost < existing->cost - EPS) {
                 existing->dominated = true;
+                if (existing->extended) {
+                    ++counters_for(dir).dominated_after_extension;
+                }
                 set_entry(bl, actual_bi, 0, new_label);
                 return true;
             }

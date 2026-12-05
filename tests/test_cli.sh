@@ -355,6 +355,29 @@ check_graph_steps() {
 }
 run_test "--steps and --auto-steps on .graph" check_graph_steps
 
+# --acyclic-steps (#221): the same optimum with no cyclic SCC; a second step
+# may be given, a first step or --auto-steps not; an arc that uses no first
+# resource is refused.
+acyclic_stats() { "$SOLVER" --ng 8 --stats "$@" "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null; }
+check_acyclic() {
+  local out
+  out=$(acyclic_stats --acyclic-steps) || return 1
+  echo "$out" | grep -q "cost=-135225.000" &&
+    echo "$out" | grep -q "n_cyclic_sccs_fw=0  n_cyclic_sccs_bw=0" &&
+    echo "$out" | grep -q "n_dominated_after_extension_fw=0  n_dominated_after_extension_bw=0" &&
+    acyclic_stats --acyclic-steps --steps 0,1 | grep -q "cost=-135225.000"
+}
+run_test "--acyclic-steps → optimal, no cyclic SCC" check_acyclic
+run_test "--acyclic-steps with a first step → exit 1" \
+  expect_exit_and_output 1 "drop --auto-steps" "$SOLVER" --acyclic-steps --steps 5,1 \
+  "$FIXTURES/tiny.sppcc"
+run_test "--acyclic-steps with --auto-steps → exit 1" \
+  expect_exit_and_output 1 "drop --auto-steps" "$SOLVER" --acyclic-steps --auto-steps \
+  "$FIXTURES/tiny.sppcc"
+run_test "--acyclic-steps on a .graph with a free arc → exit 1" \
+  expect_exit_and_output 1 "acyclic_steps needs every arc" "$SOLVER" --acyclic-steps \
+  "$FIXTURES/tiny.graph"
+
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {
   n = 40
