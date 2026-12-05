@@ -12,6 +12,7 @@
 #include "r1c.h"
 #include "resource.h"
 #include "resources/ng_path.h"
+#include "resources/ng_set.h"
 #include "resources/side.h"
 #include "resources/standard.h"
 #include "scc.h"

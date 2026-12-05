@@ -153,6 +153,15 @@ if(BGSPPRC_BUILD_CLI OR BGSPPRC_BUILD_TESTS OR BGSPPRC_BUILD_EXAMPLES)
     endif()
 endif()
 
+# The CLI's ng representation (#223): 0 is the local remap (NgPathResource),
+# W > 0 the global set of W 64-bit words (NgSetResource<W>), which falls back
+# on the local remap for an instance of more than 64·W vertices.
+set(BGSPPRC_NG_WORDS 0 CACHE STRING
+    "Words of the CLI's global ng set; 0 keeps the local remap")
+if(NOT BGSPPRC_NG_WORDS MATCHES "^[0-9]$")
+    message(FATAL_ERROR "BGSPPRC_NG_WORDS must be 0 to 9, not '${BGSPPRC_NG_WORDS}'")
+endif()
+
 if(BGSPPRC_BUILD_CLI)
     # Regenerate version.h on every build so the embedded git hash tracks HEAD
     # without a reconfigure. configure_file is content-idempotent, so this
@@ -177,6 +186,7 @@ if(BGSPPRC_BUILD_CLI)
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(bgspprc-solve PRIVATE
         -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+    target_compile_definitions(bgspprc-solve PRIVATE BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
 
     # Parity CLI with SIMD code paths disabled, used by benchmarks to isolate
     # the SIMD contribution (the *_base modes in run_benchmarks.sh).
@@ -188,7 +198,8 @@ if(BGSPPRC_BUILD_CLI)
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(bgspprc-solve-nosimd PRIVATE
         -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
-    target_compile_definitions(bgspprc-solve-nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
+    target_compile_definitions(bgspprc-solve-nosimd PRIVATE BGSPPRC_DISABLE_SIMD
+        BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
 endif()
 
 if(BGSPPRC_BUILD_TESTS)
@@ -276,6 +287,24 @@ if(BGSPPRC_BUILD_TESTS)
                 $<TARGET_FILE:bgspprc-solve>
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         set_tests_properties(cli_integration PROPERTIES TIMEOUT 30)
+
+        # The same checks through a CLI on the 2-word global ng set (#223),
+        # so the representation BGSPPRC_NG_WORDS picks is built and solves
+        # alike whatever the option is set to here.
+        add_executable(bgspprc-solve-ng2 cli/main.cpp)
+        add_dependencies(bgspprc-solve-ng2 bgspprc_version)
+        target_link_libraries(bgspprc-solve-ng2 PRIVATE bgspprc)
+        target_include_directories(bgspprc-solve-ng2 PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/cli
+            ${CMAKE_CURRENT_BINARY_DIR}/generated)
+        target_compile_options(bgspprc-solve-ng2 PRIVATE
+            -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+        target_compile_definitions(bgspprc-solve-ng2 PRIVATE BGSPPRC_NG_WORDS=2)
+        add_test(NAME cli_integration_ng2
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
+                $<TARGET_FILE:bgspprc-solve-ng2>
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        set_tests_properties(cli_integration_ng2 PROPERTIES TIMEOUT 30)
 
         # Two committed spprclib instances through the benchmark harness, so
         # the scripts behind the published tables keep working.

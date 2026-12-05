@@ -7,6 +7,7 @@
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/cumulative_cost.h>
 #include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/ng_set.h>
 #include <bgspprc/resources/pickup_delivery.h>
 #include <bgspprc/solver.h>
 #include <cmath>
@@ -2101,10 +2102,11 @@ struct RandomTwInstance {
     std::array<const double*, 2> v_ub{};
     ProblemView pv;
 
-    RandomTwInstance(int seed, int n_main) {
+    /// n_vertices 0 takes 6 to 11 vertices from the seed.
+    RandomTwInstance(int seed, int n_main, int n_vertices = 0) {
         std::mt19937 rng(seed);
         std::uniform_real_distribution<double> U(0, 1);
-        const int n = 6 + seed % 6;
+        const int n = n_vertices > 0 ? n_vertices : 6 + seed % 6;
         std::vector<double> x(n);
         std::vector<double> y(n);
         std::vector<double> du(n);
@@ -5116,4 +5118,121 @@ TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222
         }
     }
     CHECK(checked >= 4);
+}
+
+// A solve's paths as (reduced cost, arcs), sorted, so two solves compare
+// whatever order their buckets give them in.
+using NgPathKey = std::pair<double, std::vector<int>>;
+
+template <typename Ng, typename Exec>
+static std::vector<NgPathKey> ng_solve_keys(const RandomTwInstance& inst,
+                                            const std::vector<std::vector<int>>& neighbors,
+                                            const std::vector<double>& reduced, int n_main,
+                                            bool bidir, bool eager, Exec exec) {
+    using Pack = ResourcePack<Ng>;
+    BucketGraph<Pack, Exec> bg(inst.pv,
+                               Pack(Ng(inst.pv.n_vertices, inst.pv.n_arcs, inst.from_v.data(),
+                                       inst.to_v.data(), neighbors)),
+                               {.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                .theta = 1e9,
+                                .bidirectional = bidir,
+                                .eager_dominance = eager},
+                               exec);
+    bg.build();
+    bg.update_arc_costs(reduced.data());
+    auto paths = bg.solve();
+    CHECK(bg.exact_complete());
+    std::vector<NgPathKey> keys;
+    keys.reserve(paths.size());
+    for (const auto& p : paths) {
+        keys.emplace_back(p.reduced_cost, p.arcs);
+    }
+    std::ranges::sort(keys);
+    return keys;
+}
+
+// Duals on the customers make cycles negative, which ng must cut.
+static std::vector<double> ng_reduced_costs(const RandomTwInstance& inst, int seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> U(0, 1);
+    const int n = inst.pv.n_vertices;
+    std::vector<double> dual(n, 0.0);
+    for (int v = 1; v < n - 1; ++v) {
+        dual[v] = U(rng) * 15;
+    }
+    std::vector<double> reduced(inst.cost_v);
+    for (int a = 0; a < inst.pv.n_arcs; ++a) {
+        reduced[a] -= dual[inst.to_v[a]];
+    }
+    return reduced;
+}
+
+// The global ng set is the local remap in another form (#223): with the same
+// ng sets every solve, mono, bidir and parallel bidir on a 1D and a 2D grid,
+// returns the same paths at the same costs, through the batch insert as well
+// (the BucketGraph default stage is Exact), with and without eager dominance.
+TEST_CASE("NgSetResource solves as NgPathResource does (#223)") {
+    int compared = 0;
+    int n_paths = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (bool eager : {false, true}) {
+            for (int n_main = 1; n_main <= 2; ++n_main) {
+                for (int seed = 0; seed < 60; ++seed) {
+                    CAPTURE(bidir);
+                    CAPTURE(eager);
+                    CAPTURE(n_main);
+                    CAPTURE(seed);
+                    RandomTwInstance inst(seed, n_main);
+                    const int n = inst.pv.n_vertices;
+                    std::vector<std::vector<int>> neighbors(n);
+                    for (int v = 0; v < n; ++v) {
+                        neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                    }
+                    const auto reduced = ng_reduced_costs(inst, seed);
+                    const auto ref = ng_solve_keys<NgPathResource>(inst, neighbors, reduced, n_main,
+                                                                   bidir, eager, exec);
+                    CHECK(ng_solve_keys<NgSetResource<1>>(inst, neighbors, reduced, n_main, bidir,
+                                                          eager, exec) == ref);
+                    CHECK(ng_solve_keys<NgSetResource<2>>(inst, neighbors, reduced, n_main, bidir,
+                                                          eager, exec) == ref);
+                    n_paths += static_cast<int>(ref.size());
+                    ++compared;
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir
+    CHECK(compared == 720);
+    CHECK(n_paths > 2000);
+}
+
+// Past 64 vertices the second word holds memories: ng sets that cross the
+// word boundary, on a capacity-limited instance of 90 vertices.
+TEST_CASE("NgSetResource<2> solves as NgPathResource does past 64 vertices (#223)") {
+    constexpr int kN = 90;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (bool bidir : {false, true}) {
+            CAPTURE(n_main);
+            CAPTURE(bidir);
+            RandomTwInstance inst(5, n_main, kN);
+            std::vector<std::vector<int>> neighbors(kN);
+            for (int v = 0; v < kN; ++v) {
+                for (int k = 0; k < 8; ++k) {
+                    neighbors[v].push_back((v + k) % kN);
+                }
+            }
+            const auto reduced = ng_reduced_costs(inst, 5);
+            const bool eager = bidir;  // eager dominance on the bidir solves
+            const auto ref = ng_solve_keys<NgPathResource>(inst, neighbors, reduced, n_main, bidir,
+                                                           eager, SequentialExecutor{});
+            CHECK(!ref.empty());
+            CHECK(ng_solve_keys<NgSetResource<2>>(inst, neighbors, reduced, n_main, bidir, eager,
+                                                  SequentialExecutor{}) == ref);
+            CHECK_THROWS_AS(NgSetResource<1>(kN, inst.pv.n_arcs, inst.from_v.data(),
+                                             inst.to_v.data(), neighbors),
+                            std::invalid_argument);
+        }
+    }
 }

@@ -50,10 +50,35 @@ namespace bgspprc {
 
 namespace detail {
 
-// Detect a resource with compress_state(uint32_t, int) → uint32_t
+/// How an ng key, the SoA form of an ng state, splits into machine words:
+/// a `uint32_t` of local bits (`NgPathView`), or the 64-bit words of a
+/// global vertex set (`NgSetView`, #223).
+template <typename Key>
+struct NgKeyTraits;
+
+template <>
+struct NgKeyTraits<uint32_t> {
+    using Word = uint32_t;
+    static constexpr std::size_t kWords = 1;
+    static Word word(uint32_t k, std::size_t /*w*/) { return k; }
+    static void set_word(uint32_t& k, std::size_t /*w*/, Word x) { k = x; }
+};
+
+template <std::size_t N>
+struct NgKeyTraits<std::array<uint64_t, N>> {
+    using Word = uint64_t;
+    static constexpr std::size_t kWords = N;
+    static Word word(const std::array<uint64_t, N>& k, std::size_t w) { return k[w]; }
+    static void set_word(std::array<uint64_t, N>& k, std::size_t w, Word x) { k[w] = x; }
+};
+
+template <typename Key>
+concept NgKey = requires { NgKeyTraits<Key>::kWords; };
+
+// Detect an ng resource: compress_state(State, int) returns an ng key.
 template <typename R>
 concept HasCompressState = requires(const R& r, R::State s, int v) {
-    { r.compress_state(s, v) } -> std::same_as<uint32_t>;
+    { r.compress_state(s, v) } -> NgKey;
 };
 
 // Find the index of the first resource with compress_state in a ResourcePack.
@@ -72,6 +97,19 @@ struct NgResourceIndex<ResourcePack<Rs...>> {
     }
     static constexpr std::size_t value = find();
     static constexpr bool has_ng = value < sizeof...(Rs);
+
+    /// The ng resource's key type, uint32_t when the pack has none.
+    template <std::size_t I>
+    static auto key_of() {
+        if constexpr (I < sizeof...(Rs)) {
+            using R = std::tuple_element_t<I, std::tuple<Rs...>>;
+            return std::remove_cvref_t<decltype(std::declval<const R&>().compress_state(
+                std::declval<const typename R::State&>(), 0))>{};
+        } else {
+            return uint32_t{};
+        }
+    }
+    using Key = decltype(key_of<value>());
 };
 
 // Detect an R1C resource via the is_r1c_resource tag.
@@ -305,6 +343,82 @@ void erase_at(std::vector<T>& v, std::span<const uint32_t> drops) {
         }
     }
     v.resize(w);
+}
+
+/// A bucket's SoA ng column: word w of every entry's key in `words[w]`, so a
+/// SIMD filter loads word w of a run of entries as it loads their costs.
+/// `NgKeyTraits` says how a key splits into words.
+template <typename Key>
+class NgColumn {
+    using Traits = NgKeyTraits<Key>;
+    static constexpr std::size_t kWords = Traits::kWords;
+
+public:
+    using Word = Traits::Word;
+
+    void push_back(const Key& k) {
+        for (std::size_t w = 0; w < kWords; ++w) {
+            words_[w].push_back(Traits::word(k, w));
+        }
+    }
+    void set(std::size_t i, const Key& k) {
+        for (std::size_t w = 0; w < kWords; ++w) {
+            words_[w][i] = Traits::word(k, w);
+        }
+    }
+    void splice(std::size_t idx, const Key& k, std::span<const uint32_t> drops) {
+        for (std::size_t w = 0; w < kWords; ++w) {
+            detail::splice(words_[w], idx, Traits::word(k, w), drops);
+        }
+    }
+    void erase_at(std::span<const uint32_t> drops) {
+        for (auto& v : words_) {
+            detail::erase_at(v, drops);
+        }
+    }
+    void resize(std::size_t n) {
+        for (auto& v : words_) {
+            v.resize(n);
+        }
+    }
+    void clear() noexcept {
+        for (auto& v : words_) {
+            v.clear();
+        }
+    }
+
+    /// Entry i's key is a subset of k.
+    [[nodiscard]] bool subset_of(std::size_t i, const Key& k) const {
+        Word extra = 0;
+        for (std::size_t w = 0; w < kWords; ++w) {
+            extra |= words_[w][i] & ~Traits::word(k, w);
+        }
+        return extra == 0;
+    }
+    /// k is a subset of entry i's key.
+    [[nodiscard]] bool superset_of(std::size_t i, const Key& k) const {
+        Word extra = 0;
+        for (std::size_t w = 0; w < kWords; ++w) {
+            extra |= Traits::word(k, w) & ~words_[w][i];
+        }
+        return extra == 0;
+    }
+
+    [[nodiscard]] const Word* data(std::size_t w) const { return words_[w].data(); }
+
+private:
+    std::array<std::vector<Word>, kWords> words_;
+};
+
+/// a ⊆ b for two ng keys.
+template <typename Key>
+[[nodiscard]] bool ng_key_subset(const Key& a, const Key& b) {
+    using Traits = NgKeyTraits<Key>;
+    typename Traits::Word extra = 0;
+    for (std::size_t w = 0; w < Traits::kWords; ++w) {
+        extra |= Traits::word(a, w) & ~Traits::word(b, w);
+    }
+    return extra == 0;
 }
 
 }  // namespace detail
@@ -1400,6 +1514,10 @@ private:
 
     static constexpr bool has_ng_ = detail::NgResourceIndex<Pack>::has_ng;
     static constexpr std::size_t ng_idx_ = detail::NgResourceIndex<Pack>::value;
+    /// The ng key the SoA column holds: the ng resource's compressed state.
+    using NgKey = detail::NgResourceIndex<Pack>::Key;
+    using NgWord = detail::NgKeyTraits<NgKey>::Word;
+    static constexpr std::size_t kNgWords = detail::NgKeyTraits<NgKey>::kWords;
 
     struct BucketLabels {
         std::vector<std::vector<Label<Pack>*>> labels;
@@ -1408,7 +1526,7 @@ private:
         // Sized like the others, but each bucket's stays empty with one
         // main resource: read and write it only when n_main_ == 2 (#215).
         std::vector<std::vector<double>> q1;
-        std::vector<std::vector<uint32_t>> ng_bits;  // self-bit-stripped ng states
+        std::vector<detail::NgColumn<NgKey>> ng_bits;  // compressed ng states
 
         void resize(std::size_t n) {
             labels.resize(n);
@@ -2260,14 +2378,14 @@ private:
         return dom_cost <= L2->cost + EPS;
     }
 
-    /// Extract compressed ng bits from a label (self bit stripped).
-    uint32_t label_ng_bits(const Label<Pack>* L) const {
+    /// Extract a label's ng key (the compressed state, e.g. self bit stripped).
+    NgKey label_ng_bits(const Label<Pack>* L) const {
         if constexpr (has_ng_) {
             auto& ng_res = std::get<ng_idx_>(pack_.resources);
-            auto state = std::get<ng_idx_>(L->resource_states);
+            const auto& state = std::get<ng_idx_>(L->resource_states);
             return ng_res.compress_state(state, L->vertex);
         } else {
-            return 0;
+            return NgKey{};
         }
     }
 
@@ -2293,7 +2411,7 @@ private:
             bl.q1[bi][i] = L->q[1];
         }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi][i] = label_ng_bits(L);
+            bl.ng_bits[bi].set(i, label_ng_bits(L));
         }
     }
 
@@ -2313,7 +2431,7 @@ private:
             detail::splice(bl.q1[bi], idx, L->q[1], drops);
         }
         if constexpr (has_ng_) {
-            detail::splice(bl.ng_bits[bi], idx, label_ng_bits(L), drops);
+            bl.ng_bits[bi].splice(idx, label_ng_bits(L), drops);
         }
     }
 
@@ -2330,11 +2448,41 @@ private:
         return bits;
     }
 
+    /// Lane bits of the entries i..i+W of `col` (W the lane count of
+    /// SimdD) whose keys are subsets of k: word by word, each word of W
+    /// entries in one load, as the cost and q filters load theirs.
+    template <typename SimdD>
+    static uint32_t ng_subset_lanes(const detail::NgColumn<NgKey>& col, std::size_t i,
+                                    const NgKey& k) {
+        namespace stdx = std::experimental;
+        using simd_w = stdx::rebind_simd_t<NgWord, SimdD>;
+        simd_w extra(NgWord{0});
+        for (std::size_t w = 0; w < kNgWords; ++w) {
+            simd_w v(col.data(w) + i, stdx::element_aligned);
+            extra |= v & simd_w(static_cast<NgWord>(~detail::NgKeyTraits<NgKey>::word(k, w)));
+        }
+        return lane_bits(extra == simd_w(NgWord{0}));
+    }
+
+    /// Lane bits of the entries i..i+W of `col` whose keys are supersets of k.
+    template <typename SimdD>
+    static uint32_t ng_superset_lanes(const detail::NgColumn<NgKey>& col, std::size_t i,
+                                      const NgKey& k) {
+        namespace stdx = std::experimental;
+        using simd_w = stdx::rebind_simd_t<NgWord, SimdD>;
+        simd_w extra(NgWord{0});
+        for (std::size_t w = 0; w < kNgWords; ++w) {
+            simd_w v(col.data(w) + i, stdx::element_aligned);
+            extra |= simd_w(detail::NgKeyTraits<NgKey>::word(k, w)) & ~v;
+        }
+        return lane_bits(extra == simd_w(NgWord{0}));
+    }
+
     bool dominated_in_bucket_simd(const Label<Pack>* L, int bi, Direction dir,
-                                  const BucketLabels& bl, [[maybe_unused]] uint32_t new_ng) const {
+                                  const BucketLabels& bl,
+                                  [[maybe_unused]] const NgKey& new_ng) const {
         namespace stdx = std::experimental;
         using simd_d = stdx::native_simd<double>;
-        using simd_u = stdx::rebind_simd_t<uint32_t, simd_d>;
         constexpr std::size_t W = simd_d::size();
 
         auto& bucket = bl.labels[bi];
@@ -2344,9 +2492,9 @@ private:
         const std::size_t n = bucket.size();
         const double threshold = L->cost + EPS;
 
-        [[maybe_unused]] const uint32_t* ng_data = nullptr;
+        [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_data = bl.ng_bits[bi].data();
+            ng_col = &bl.ng_bits[bi];
         }
 
         // In heuristic stages, ng checks are skipped (cost-only dominance)
@@ -2405,8 +2553,7 @@ private:
             // so only the lanes it keeps are prefetched, not the chunk.
             if constexpr (has_ng_) {
                 if (check_ng) {
-                    simd_u ng_vec(ng_data + i, stdx::element_aligned);
-                    lanes &= lane_bits((ng_vec & simd_u(~new_ng)) == simd_u(0));
+                    lanes &= ng_subset_lanes<simd_d>(*ng_col, i, new_ng);
                     for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
                         BGSPPRC_PREFETCH_R(bucket[i + std::countr_zero(pf)]);
                     }
@@ -2435,7 +2582,7 @@ private:
             if (!check_ng && i + 1 < n) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && (ng_data[i] & ~new_ng))) {
+            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2468,7 +2615,7 @@ private:
     /// Whether a label of bucket bi dominates L, whose compressed ng bits
     /// (label_ng_bits) are new_ng.
     bool dominated_in_bucket(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
-                             [[maybe_unused]] uint32_t new_ng) const {
+                             [[maybe_unused]] const NgKey& new_ng) const {
 #ifdef BGSPPRC_HAS_SIMD
         return dominated_in_bucket_simd(L, bi, dir, bl, new_ng);
 #else
@@ -2476,9 +2623,9 @@ private:
         auto& bucket_costs = bl.costs[bi];
         auto& bucket = bl.labels[bi];
 
-        [[maybe_unused]] const uint32_t* ng_data = nullptr;
+        [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_data = bl.ng_bits[bi].data();
+            ng_col = &bl.ng_bits[bi];
         }
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
@@ -2491,7 +2638,7 @@ private:
             if (i + 1 < bucket.size()) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && (ng_data[i] & ~new_ng))) {
+            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2517,7 +2664,7 @@ private:
     /// n_dominance_checks counts fewer calls than before #218.
     bool dominated_in_adjacent_buckets(const Label<Pack>* L, int bi, Direction dir,
                                        const BucketLabels& bl) const {
-        [[maybe_unused]] uint32_t new_ng = 0;
+        [[maybe_unused]] NgKey new_ng{};
         if constexpr (has_ng_) {
             new_ng = label_ng_bits(L);
         }
@@ -2541,7 +2688,7 @@ private:
     /// new_ng is new_label's label_ng_bits.
     void mark_dominated_by(const Label<Pack>* new_label, int bi, Direction dir,
                            const BucketLabels& bl, std::vector<uint32_t>* drops,
-                           [[maybe_unused]] uint32_t new_ng) {
+                           [[maybe_unused]] const NgKey& new_ng) {
         const auto& bucket_costs = bl.costs[bi];
         const auto& bucket = bl.labels[bi];
         const std::size_t n = bucket.size();
@@ -2561,9 +2708,9 @@ private:
         const double new_q1 = new_label->q[1];
         const bool fw = dir == Direction::Forward;
         const bool two_main = n_main_ >= 2;
-        [[maybe_unused]] const uint32_t* ng_data = nullptr;
+        [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_data = bl.ng_bits[bi].data();
+            ng_col = &bl.ng_bits[bi];
         }
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
@@ -2593,7 +2740,7 @@ private:
                 return false;
             }
             if constexpr (has_ng_) {
-                if (check_ng && (new_ng & ~ng_data[i])) {
+                if (check_ng && !ng_col->superset_of(i, new_ng)) {
                     return false;
                 }
             }
@@ -2604,7 +2751,6 @@ private:
 #ifdef BGSPPRC_HAS_SIMD
         namespace stdx = std::experimental;
         using simd_d = stdx::native_simd<double>;
-        using simd_u = stdx::rebind_simd_t<uint32_t, simd_d>;
         constexpr std::size_t W = simd_d::size();
         const simd_d nq0(new_q0);
         const simd_d nq1(new_q1);
@@ -2621,8 +2767,7 @@ private:
             uint32_t lanes = lane_bits(mask);
             if constexpr (has_ng_) {
                 if (check_ng) {
-                    simd_u ng_vec(ng_data + i, stdx::element_aligned);
-                    lanes &= lane_bits((simd_u(new_ng) & ~ng_vec) == simd_u(0));
+                    lanes &= ng_superset_lanes<simd_d>(*ng_col, i, new_ng);
                 }
             }
             for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
@@ -2684,7 +2829,7 @@ private:
     /// Whether a label in another bucket of L's vertex dominates L, L being
     /// headed for bucket bi with compressed ng bits new_ng.
     bool dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
-                             uint32_t new_ng) const {
+                             const NgKey& new_ng) const {
         const double threshold = L->cost + EPS;
         return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
             // Costs are sorted: the first is the bucket's cheapest.
@@ -2701,7 +2846,7 @@ private:
     /// live_bi (see try_insert_label). They are not released: a cyclic SCC
     /// is not label-setting, so one may be a parent already.
     void drop_dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, BucketLabels& bl,
-                                  int live_bi, uint32_t new_ng) {
+                                  int live_bi, const NgKey& new_ng) {
         auto& drops = counters_for(dir).drops;
         const double min_victim_cost = L->cost + min_dom_cost_ - EPS;
         any_side_bucket(L->vertex, bi, dir, false, [&](int other) {
@@ -2729,7 +2874,7 @@ private:
             detail::erase_at(bl.q1[bi], drops);
         }
         if constexpr (has_ng_) {
-            detail::erase_at(bl.ng_bits[bi], drops);
+            bl.ng_bits[bi].erase_at(drops);
         }
     }
 
@@ -2793,7 +2938,7 @@ private:
         // label enters it, except from the bucket process_scc walks by index
         // (live_bi), where they wait for compact_labels. eager_dominance
         // extends both to the other buckets of the vertex (#222).
-        const uint32_t new_ng = label_ng_bits(new_label);
+        const NgKey new_ng = label_ng_bits(new_label);
         if (!dominated_in_bucket(new_label, actual_bi, dir, bl, new_ng) &&
             !(eager_dominance_active() &&
               dominated_at_vertex(new_label, actual_bi, dir, bl, new_ng))) {
@@ -2890,10 +3035,14 @@ private:
         }
 
         // Precompute ng bits for batch survivors.
-        [[maybe_unused]] uint32_t batch_ng[128];
+        // Word-major, so the SIMD filter below loads word w of W survivors.
+        [[maybe_unused]] NgWord batch_ng[kNgWords][128];
         if constexpr (has_ng_) {
             for (int i = 0; i < batch_size; ++i) {
-                batch_ng[i] = batch[i]->dominated ? 0 : label_ng_bits(batch[i]);
+                const NgKey k = batch[i]->dominated ? NgKey{} : label_ng_bits(batch[i]);
+                for (std::size_t w = 0; w < kNgWords; ++w) {
+                    batch_ng[w][i] = detail::NgKeyTraits<NgKey>::word(k, w);
+                }
             }
         }
 
@@ -2910,10 +3059,27 @@ private:
             double ec = bucket_costs[ei];
 
             // Precompute existing label's ng bits once per iteration.
-            [[maybe_unused]] uint32_t existing_ng = 0;
+            [[maybe_unused]] NgWord existing_ng[kNgWords] = {};
             if constexpr (has_ng_) {
-                existing_ng = bl.ng_bits[target_bi][ei];
+                for (std::size_t w = 0; w < kNgWords; ++w) {
+                    existing_ng[w] = bl.ng_bits[target_bi].data(w)[ei];
+                }
             }
+            // (a) existing's key ⊆ survivor j's; (b) survivor j's ⊆ existing's.
+            [[maybe_unused]] auto ng_a = [&](int j) {
+                NgWord extra = 0;
+                for (std::size_t w = 0; w < kNgWords; ++w) {
+                    extra |= existing_ng[w] & ~batch_ng[w][j];
+                }
+                return extra == 0;
+            };
+            [[maybe_unused]] auto ng_b = [&](int j) {
+                NgWord extra = 0;
+                for (std::size_t w = 0; w < kNgWords; ++w) {
+                    extra |= batch_ng[w][j] & ~existing_ng[w];
+                }
+                return extra == 0;
+            };
 
             // Skip the SoA pre-filter entirely when both dispatch loops below
             // would no-op anyway. (a) needs ec to be in range and existing not
@@ -2964,12 +3130,8 @@ private:
                 }
                 if constexpr (has_ng_) {
                     if (check_ng) {
-                        if (existing_ng & ~batch_ng[j]) {
-                            a_ok = false;
-                        }
-                        if (batch_ng[j] & ~existing_ng) {
-                            b_ok = false;
-                        }
+                        a_ok = a_ok && ng_a(j);
+                        b_ok = b_ok && ng_b(j);
                     }
                 }
                 return {a_ok, b_ok};
@@ -3024,21 +3186,24 @@ private:
                     pass_b[j] = b_ok ? 1u : 0u;
                 }
 
-                // ng-bit subset filter: existing_ng & ~batch_ng[j] == 0 for (a),
-                // batch_ng[j] & ~existing_ng == 0 for (b). Process 8 uint32 per
-                // 256-bit op via std::experimental::simd<uint32_t>.
+                // ng-key subset filter, (a) existing ⊆ batch[j] and (b)
+                // batch[j] ⊆ existing, a word at a time over native_simd lanes.
                 if constexpr (has_ng_) {
                     if (check_ng) {
-                        using simd_u32 = stdx::native_simd<uint32_t>;
-                        constexpr std::size_t WU = simd_u32::size();
-                        const simd_u32 eng_vec(existing_ng);
+                        using simd_w = stdx::native_simd<NgWord>;
+                        constexpr std::size_t WU = simd_w::size();
                         int k = 0;
                         for (; k + static_cast<int>(WU) <= batch_size; k += static_cast<int>(WU)) {
-                            simd_u32 bng_vec(batch_ng + k, stdx::element_aligned);
-                            // (a) requires (existing_ng & ~bng) == 0
-                            auto a_zero = (eng_vec & ~bng_vec) == simd_u32(0u);
-                            // (b) requires (bng & ~existing_ng) == 0
-                            auto b_zero = (bng_vec & ~eng_vec) == simd_u32(0u);
+                            simd_w extra_a(NgWord{0});
+                            simd_w extra_b(NgWord{0});
+                            for (std::size_t w = 0; w < kNgWords; ++w) {
+                                const simd_w eng_vec(existing_ng[w]);
+                                simd_w bng_vec(&batch_ng[w][k], stdx::element_aligned);
+                                extra_a |= eng_vec & ~bng_vec;
+                                extra_b |= bng_vec & ~eng_vec;
+                            }
+                            auto a_zero = extra_a == simd_w(NgWord{0});
+                            auto b_zero = extra_b == simd_w(NgWord{0});
                             for (std::size_t kk = 0; kk < WU; ++kk) {
                                 if (!a_zero[kk]) {
                                     pass_a[k + kk] = 0;
@@ -3049,10 +3214,10 @@ private:
                             }
                         }
                         for (; k < batch_size; ++k) {
-                            if (existing_ng & ~batch_ng[k]) {
+                            if (!ng_a(k)) {
                                 pass_a[k] = 0;
                             }
-                            if (batch_ng[k] & ~existing_ng) {
+                            if (!ng_b(k)) {
                                 pass_b[k] = 0;
                             }
                         }
@@ -3129,9 +3294,12 @@ private:
         //    its vertex first (#222). One it rejects may have dominated
         //    entries in (b): its dominator dominates them too.
         for (int i = 0; i < batch_size; ++i) {
-            uint32_t new_ng = 0;
+            [[maybe_unused]] NgKey new_ng{};
             if constexpr (has_ng_) {
-                new_ng = batch_ng[i];  // set for every label (a) left undominated
+                // set for every label (a) left undominated
+                for (std::size_t w = 0; w < kNgWords; ++w) {
+                    detail::NgKeyTraits<NgKey>::set_word(new_ng, w, batch_ng[w][i]);
+                }
             }
             if (batch[i]->dominated ||
                 (eager_dominance_active() &&
@@ -4498,7 +4666,7 @@ private:
             auto& ng = bl.ng_bits[bi];
             ng.resize(surviving.size());
             for (std::size_t i = 0; i < surviving.size(); ++i) {
-                ng[i] = label_ng_bits(surviving[i]);
+                ng.set(i, label_ng_bits(surviving[i]));
             }
         }
     }

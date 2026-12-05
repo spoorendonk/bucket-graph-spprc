@@ -10,12 +10,14 @@
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/ng_set.h>
 #include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -33,7 +35,15 @@
 using namespace bgspprc;
 namespace fs = std::filesystem;
 
-using NgPack = ResourcePack<NgPathResource>;
+#ifndef BGSPPRC_NG_WORDS
+#define BGSPPRC_NG_WORDS 0
+#endif
+
+/// Words of the global ng set (#223), from the CMake option BGSPPRC_NG_WORDS;
+/// 0 keeps the local remap, NgPathResource.
+constexpr std::size_t kNgWords = BGSPPRC_NG_WORDS;
+/// kNgWords as an NgSetData argument, which needs one word at least.
+constexpr std::size_t kNgSetWords = kNgWords > 0 ? kNgWords : 1;
 
 // ── Options & Result ──
 
@@ -182,6 +192,56 @@ static std::array<double, 2> sppcc_steps(const Options& opts) {
 
 // ── Per-type runners ──
 
+template <typename Pack, Executor Exec>
+static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, double s2,
+                       bool auto_steps, const Options& opts, Exec executor) {
+    r.n_verts = pv.n_vertices;
+    r.n_arcs = pv.n_arcs;
+
+    auto t0 = std::chrono::high_resolution_clock::now();
+    auto so = make_solver_opts<Pack, Exec>(s1, s2, opts);
+    r.theta = so.theta;
+    Solver<Pack, Exec> solver(pv, std::move(pack), so, executor);
+    if (auto_steps) {
+        apply_auto_steps(solver);
+    }
+    solver.build();
+    solver.set_stage(opts.stage);
+    auto paths = solver.solve();
+    auto t1 = std::chrono::high_resolution_clock::now();
+
+    r.timings = solver.solve_timings();
+    r.label_cap_hit = solver.label_cap_hit();
+    r.n_paths = static_cast<int>(paths.size());
+    r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (!paths.empty()) {
+        r.cost = paths[0].reduced_cost;
+        r.best_path = paths[0].vertices;
+    }
+    if (opts.stats || opts.csv) {
+        collect_stats(solver, r);
+    }
+}
+
+/// Calls f with the ng resource over `sets`: the global set of
+/// BGSPPRC_NG_WORDS words (#223) when the build asks for one and the view
+/// fits it, else the local remap, with a note on stderr when the view is
+/// too large for the words.
+template <typename F>
+static void with_ng(const ProblemView& pv, const std::vector<std::vector<int>>& sets, F&& f) {
+    if constexpr (kNgWords > 0) {
+        if (pv.n_vertices <= NgSetData<kNgSetWords>::kMaxVertices) {
+            f(NgSetResource<kNgSetWords>(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets));
+            return;
+        }
+        std::println(stderr,
+                     "bgspprc-solve: {} vertices exceed the {}-word ng set; using the local ng "
+                     "remap",
+                     pv.n_vertices, kNgWords);
+    }
+    f(NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets));
+}
+
 template <Executor Exec>
 static Result run_sppcc(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_sppcc(path);
@@ -196,62 +256,12 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
         io::compute_ng_neighbors(inst, opts.ng, use_dist);
         auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst.ng_neighbors);
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<NgPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<NgPack, Exec> solver(pv, make_resource_pack(std::move(ng)), so, executor);
-        if (opts.auto_steps) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        with_ng(pv, inst.ng_neighbors, [&](auto ng) {
+            solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
+                       executor);
+        });
     } else {
-        auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<EmptyPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<EmptyPack, Exec> solver(pv, EmptyPack{}, so, executor);
-        if (opts.auto_steps) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
     return r;
 }
@@ -270,62 +280,12 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
         io::compute_ng_neighbors(inst, opts.ng, use_dist);
         auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst.ng_neighbors);
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<NgPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<NgPack, Exec> solver(pv, make_resource_pack(std::move(ng)), so, executor);
-        if (opts.auto_steps) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        with_ng(pv, inst.ng_neighbors, [&](auto ng) {
+            solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
+                       executor);
+        });
     } else {
-        auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<EmptyPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<EmptyPack, Exec> solver(pv, EmptyPack{}, so, executor);
-        if (opts.auto_steps) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
     return r;
 }
@@ -348,102 +308,19 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
 
     if (opts.ng == 0) {
         // --ng 0: disable ng-path, use EmptyPack
-        auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<EmptyPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<EmptyPack, Exec> solver(pv, EmptyPack{}, so, executor);
-        if (use_auto) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, use_auto, opts, executor);
     } else {
         // Use ng-path resource: the loader's sets, unless --ng asks for another size
         if (opts.ng > 0 && opts.ng != inst.ng_size) {
             bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost for graph
             io::compute_ng_neighbors(inst, opts.ng, use_dist);
         }
-
         auto pv = inst.problem_view();
-        r.n_verts = pv.n_vertices;
-        r.n_arcs = pv.n_arcs;
-
-        NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst.ng_neighbors);
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-        auto so = make_solver_opts<NgPack, Exec>(s1, s2, opts);
-        r.theta = so.theta;
-        Solver<NgPack, Exec> solver(pv, make_resource_pack(std::move(ng)), so, executor);
-        if (use_auto) {
-            apply_auto_steps(solver);
-        }
-        solver.build();
-        solver.set_stage(opts.stage);
-        auto paths = solver.solve();
-        auto t1 = std::chrono::high_resolution_clock::now();
-
-        r.timings = solver.solve_timings();
-        r.label_cap_hit = solver.label_cap_hit();
-        r.n_paths = static_cast<int>(paths.size());
-        r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!paths.empty()) {
-            r.cost = paths[0].reduced_cost;
-            r.best_path = paths[0].vertices;
-        }
-        if (opts.stats || opts.csv) {
-            collect_stats(solver, r);
-        }
+        with_ng(pv, inst.ng_neighbors, [&](auto ng) {
+            solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, use_auto, opts, executor);
+        });
     }
     return r;
-}
-
-template <typename Pack, Executor Exec>
-static void solve_into(Result& r, const ProblemView& pv, Pack pack, bool auto_steps,
-                       const Options& opts, Exec executor) {
-    r.n_verts = pv.n_vertices;
-    r.n_arcs = pv.n_arcs;
-
-    auto t0 = std::chrono::high_resolution_clock::now();
-    auto so = make_solver_opts<Pack, Exec>(opts.step1, opts.step2, opts);
-    r.theta = so.theta;
-    Solver<Pack, Exec> solver(pv, std::move(pack), so, executor);
-    if (auto_steps) {
-        apply_auto_steps(solver);
-    }
-    solver.build();
-    solver.set_stage(opts.stage);
-    auto paths = solver.solve();
-    auto t1 = std::chrono::high_resolution_clock::now();
-
-    r.timings = solver.solve_timings();
-    r.label_cap_hit = solver.label_cap_hit();
-    r.n_paths = static_cast<int>(paths.size());
-    r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    if (!paths.empty()) {
-        r.cost = paths[0].reduced_cost;
-        r.best_path = paths[0].vertices;
-    }
-    if (opts.stats || opts.csv) {
-        collect_stats(solver, r);
-    }
 }
 
 /// Why bgspprc cannot solve a view read from .sppg, or empty if it can.
@@ -514,20 +391,24 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
         }
         io::compute_ng_neighbors(*inst, opts.ng, false);
     }
-    auto make_ng = [&] {
-        return NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst->ng_neighbors);
-    };
-
+    const double s1 = opts.step1;
+    const double s2 = opts.step2;
     if (ng && n_side > 0) {
-        solve_into(r, pv, make_resource_pack(make_ng(), SideResources(pv, side_first, n_side)),
-                   opts.auto_steps, opts, executor);
+        with_ng(pv, inst->ng_neighbors, [&](auto ng_res) {
+            solve_into(r, pv,
+                       make_resource_pack(std::move(ng_res), SideResources(pv, side_first, n_side)),
+                       s1, s2, opts.auto_steps, opts, executor);
+        });
     } else if (ng) {
-        solve_into(r, pv, make_resource_pack(make_ng()), opts.auto_steps, opts, executor);
+        with_ng(pv, inst->ng_neighbors, [&](auto ng_res) {
+            solve_into(r, pv, make_resource_pack(std::move(ng_res)), s1, s2, opts.auto_steps, opts,
+                       executor);
+        });
     } else if (n_side > 0) {
-        solve_into(r, pv, make_resource_pack(SideResources(pv, side_first, n_side)),
+        solve_into(r, pv, make_resource_pack(SideResources(pv, side_first, n_side)), s1, s2,
                    opts.auto_steps, opts, executor);
     } else {
-        solve_into(r, pv, EmptyPack{}, opts.auto_steps, opts, executor);
+        solve_into(r, pv, EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
     return r;
 }

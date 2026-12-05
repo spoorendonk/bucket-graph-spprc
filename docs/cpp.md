@@ -63,6 +63,7 @@ Its CMake options, by default:
 | `BGSPPRC_BUILD_TESTS` | ON | OFF | build the tests; configure downloads doctest |
 | `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
+| `BGSPPRC_NG_WORDS` | 0 | 0 | the CLI's ng memory: 0 the local remap, `W` the global set of `W` words ([ng memory](#ng-memory-local-remap-or-global-set)) |
 
 ## Bucket steps
 
@@ -193,6 +194,25 @@ auto paths = solver.solve();
   borrowing it is solving, then `update_arc_costs()` on each such solver: its
   next solve uses the new cuts anyway, but until then it takes the last solve
   as proof.
+
+## ng memory: local remap or global set
+
+Two ng resources give the same memories, and so the same paths at the same
+costs:
+
+- **`NgPathResource`** (`NgPathData`/`NgPathView`), the default, keeps a
+  label's memory in a `uint32_t`, remapped to the vertex's ng set (Meta-Solver
+  2026 §4.2.2). Its size does not grow with the graph, and it keeps the first
+  31 entries of an ng set.
+- **`NgSetResource<W>`** (`NgSetData<W>`/`NgSetView<W>`, `ng_set.h`) keeps it
+  as a bit set over all vertex ids in `W` 64-bit words: an extension tests one
+  bit and ANDs `W` words, with no remap, and dominance is a `W`-word subset
+  test. It takes views of up to `64·W` vertices (the constructor throws
+  `std::invalid_argument` past that) and keeps every entry of an ng set.
+
+Which is faster depends on the instance; the CLI keeps the local remap unless
+it is built with `-DBGSPPRC_NG_WORDS=W`, and then falls back on it, with a note
+on stderr, for an instance of more than `64·W` vertices.
 
 ## Rank-1 cuts
 
@@ -351,6 +371,15 @@ listed here.
 ```
 
 ```{doxygenstruct} bgspprc::NgPathResource
+```
+
+```{doxygenstruct} bgspprc::NgSetData
+```
+
+```{doxygenclass} bgspprc::NgSetView
+```
+
+```{doxygenstruct} bgspprc::NgSetResource
 ```
 
 #### Rank-1 cuts

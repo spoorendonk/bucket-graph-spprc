@@ -28,6 +28,7 @@ on:
       - "include/bgspprc/resources/standard.h"
       - "include/bgspprc/resources/side.h"
       - "include/bgspprc/resources/ng_path.h"
+      - "include/bgspprc/resources/ng_set.h"
       - "include/bgspprc/resources/cumulative_cost.h"
       - "include/bgspprc/resources/pickup_delivery.h"
       - "include/bgspprc/r1c.h"

@@ -5,6 +5,7 @@
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/cumulative_cost.h>
 #include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/ng_set.h>
 #include <bgspprc/resources/pickup_delivery.h>
 #include <bgspprc/resources/side.h>
 #include <bgspprc/resources/standard.h>
@@ -411,6 +412,177 @@ TEST_CASE("NgPathResource: remap matches bit_map on random ng sets") {
                   reference_ng_extend(ng, s, from[a], to[a]));
             CHECK(ng.extend_along_arc(Direction::Backward, s, a) ==
                   reference_ng_extend(ng, s, to[a], from[a]));
+        }
+    }
+}
+
+// ── NgSetResource: the global n-bit memory (#223) ──
+
+/// The vertices a local state at v stands for, as a global set: bit p is the
+/// vertex NgPathData put at p in v's order, and the self bit is v.
+template <std::size_t W>
+static std::array<uint64_t, W> decode_local(const NgPathData& ng, uint32_t s, int v) {
+    std::array<uint64_t, W> out{};
+    auto put = [&](int w) { out[w / 64] |= uint64_t{1} << (w % 64); };
+    const int n = ng.n_vertices_;
+    for (int w = 0; w < n; ++w) {
+        const int8_t p = ng.bit_map[static_cast<std::size_t>(v) * n + w];
+        if (p >= 0 && ((s >> p) & 1U) != 0) {
+            put(w);
+        }
+    }
+    if (((s >> ng.self_bit_[v]) & 1U) != 0) {
+        put(v);
+    }
+    return out;
+}
+
+/// Random walks over a complete digraph (self-loops included) with random ng
+/// sets, some holding v itself, repeats and ids out of range: every global
+/// state is the local one's vertex set, every refusal is the same, and so is
+/// every domination and concatenation verdict between states at one vertex.
+template <std::size_t W>
+static void check_ng_set_matches_local(int n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<std::vector<int>> neighbors(n);
+    for (int v = 0; v < n; ++v) {
+        std::vector<int> others(n);
+        std::ranges::iota(others, 0);
+        std::ranges::shuffle(others, rng);
+        others.resize(static_cast<std::size_t>(v % 9) * 2);  // 0..16 entries
+        if (v % 3 == 0 && !others.empty()) {
+            others.push_back(others.front());
+            others.push_back(-1);
+            others.push_back(n);
+        }
+        neighbors[v] = others;
+    }
+    std::vector<int> from;
+    std::vector<int> to;
+    for (int u = 0; u < n; ++u) {
+        for (int v = 0; v < n; ++v) {
+            from.push_back(u);
+            to.push_back(v);
+        }
+    }
+    const int n_arcs = static_cast<int>(from.size());
+    const NgPathResource local(n, n_arcs, from.data(), to.data(), neighbors);
+    const NgSetResource<W> global(n, n_arcs, from.data(), to.data(), neighbors);
+    using G = NgSetResource<W>::State;
+
+    // States at each vertex, per direction, after extend_to_vertex.
+    std::array<std::vector<std::vector<std::pair<uint32_t, G>>>, 2> at;
+    for (auto& d : at) {
+        d.resize(n);
+    }
+    int refused = 0;
+    for (int walk = 0; walk < 400; ++walk) {
+        const auto dir = walk % 2 == 0 ? Direction::Forward : Direction::Backward;
+        int v = static_cast<int>(rng() % n);
+        uint32_t l = local.extend_to_vertex(dir, local.init_state(dir), v).first;
+        G g = global.extend_to_vertex(dir, global.init_state(dir), v).first;
+        for (int step = 0; step < 12; ++step) {
+            CHECK(g == decode_local<W>(local, l, v));
+            at[walk % 2][v].emplace_back(l, g);
+            const int w = static_cast<int>(rng() % n);
+            // Forward from v the arc is v→w; backward it is w→v, read to→from.
+            const int a = dir == Direction::Forward ? v * n + w : w * n + v;
+            auto [l2, lcost] = local.extend_along_arc(dir, l, a);
+            auto [g2, gcost] = global.extend_along_arc(dir, g, a);
+            REQUIRE(lcost == gcost);
+            if (lcost == INF) {
+                ++refused;
+                continue;
+            }
+            CHECK(g2 == decode_local<W>(local, l2, w));
+            // The arc's end before extend_to_vertex is what the join reads.
+            for (const auto& [lb, gb] : at[1 - walk % 2][w]) {
+                CHECK(local.concatenation_cost(Symmetry::Asymmetric, w, l2, lb) ==
+                      global.concatenation_cost(Symmetry::Asymmetric, w, g2, gb));
+            }
+            v = w;
+            l = local.extend_to_vertex(dir, l2, v).first;
+            g = global.extend_to_vertex(dir, g2, v).first;
+        }
+    }
+    CHECK(refused > 5);
+    int pairs = 0;
+    for (const auto& d : at) {
+        for (int v = 0; v < n; ++v) {
+            for (const auto& [l1, g1] : d[v]) {
+                for (const auto& [l2, g2] : d[v]) {
+                    CHECK(local.domination_cost(Direction::Forward, v, l1, l2) ==
+                          global.domination_cost(Direction::Forward, v, g1, g2));
+                    ++pairs;
+                }
+            }
+        }
+    }
+    CHECK(pairs > 1000);
+}
+
+TEST_CASE("NgSetResource: one word matches the local remap on random walks (#223)") {
+    check_ng_set_matches_local<1>(40, 223);
+    check_ng_set_matches_local<1>(64, 224);
+}
+
+TEST_CASE("NgSetResource: two words match the local remap on random walks (#223)") {
+    check_ng_set_matches_local<2>(100, 225);
+    check_ng_set_matches_local<2>(20, 226);
+}
+
+TEST_CASE("NgSetResource: refuses a view past its bits, keeps ng sets past 31 (#223)") {
+    std::vector<int> from = {0};
+    std::vector<int> to = {1};
+    const std::vector<std::vector<int>> none;
+    CHECK_THROWS_AS(NgSetResource<1>(65, 1, from.data(), to.data(), none), std::invalid_argument);
+    CHECK_NOTHROW(NgSetResource<1>(64, 1, from.data(), to.data(), none));
+    CHECK_THROWS_AS(NgSetResource<2>(129, 1, from.data(), to.data(), none), std::invalid_argument);
+
+    // Vertex 0's set lists 1..40; the local form keeps 1..31 of them. A walk
+    // 40 → 0 → 40: the global set refuses the return, the local one allows it.
+    constexpr int kN = 41;
+    std::vector<std::vector<int>> neighbors(kN);
+    for (int w = 1; w < kN; ++w) {
+        neighbors[0].push_back(w);
+    }
+    neighbors[40] = {0};
+    from = {40, 0};
+    to = {0, 40};
+    const NgSetResource<1> global(kN, 2, from.data(), to.data(), neighbors);
+    const NgPathResource local(kN, 2, from.data(), to.data(), neighbors);
+    const auto fw = Direction::Forward;
+    auto g = global.extend_to_vertex(fw, {}, 40).first;
+    g = global.extend_along_arc(fw, g, 0).first;
+    g = global.extend_to_vertex(fw, g, 0).first;
+    CHECK(global.extend_along_arc(fw, g, 1).second == INF);
+    auto l = local.extend_to_vertex(fw, 0U, 40).first;
+    l = local.extend_along_arc(fw, l, 0).first;
+    l = local.extend_to_vertex(fw, l, 0).first;
+    CHECK(local.extend_along_arc(fw, l, 1).second == 0.0);
+}
+
+TEST_CASE("NgSetView: matches the owning resource and is 8 bytes (#223)") {
+    static_assert(sizeof(NgSetView<2>) == sizeof(void*));
+    static_assert(Resource<NgSetView<2>>);
+    static_assert(Resource<NgSetResource<1>>);
+    static_assert(detail::NgResourceIndex<ResourcePack<NgSetView<2>>>::has_ng);
+    static_assert(std::is_same_v<detail::NgResourceIndex<ResourcePack<NgSetResource<3>>>::Key,
+                                 std::array<uint64_t, 3>>);
+    static_assert(
+        std::is_same_v<detail::NgResourceIndex<ResourcePack<NgPathResource>>::Key, uint32_t>);
+    std::vector<int> from = {0, 1, 2};
+    std::vector<int> to = {1, 2, 0};
+    const std::vector<std::vector<int>> neighbors = {{1, 2}, {0, 2}, {0, 1}};
+    const NgSetResource<2> owned(3, 3, from.data(), to.data(), neighbors);
+    const NgSetView<2> view = owned.view();
+    for (const auto dir : {Direction::Forward, Direction::Backward}) {
+        for (int v = 0; v < 3; ++v) {
+            const auto s = owned.extend_to_vertex(dir, owned.init_state(dir), v).first;
+            CHECK(view.extend_to_vertex(dir, view.init_state(dir), v).first == s);
+            for (int a = 0; a < 3; ++a) {
+                CHECK(view.extend_along_arc(dir, s, a) == owned.extend_along_arc(dir, s, a));
+            }
         }
     }
 }
