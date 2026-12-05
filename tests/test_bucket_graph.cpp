@@ -4511,3 +4511,34 @@ TEST_CASE("Solver: an elimination or reset that throws leaves no claim (#186)") 
         CHECK(solver.exact_complete());
     }
 }
+
+TEST_CASE("splice inserts and drops in one pass as insert-then-erase would (#215)") {
+    // Every size up to 9, every insert position and every drop set: the
+    // result must match inserting x before element idx of the original and
+    // erasing the dropped originals.
+    for (std::size_t n = 0; n <= 9; ++n) {
+        for (std::size_t idx = 0; idx <= n; ++idx) {
+            for (uint32_t set = 0; set < (1u << n); ++set) {
+                std::vector<int> v(n);
+                std::vector<uint32_t> drops;
+                std::vector<int> expected;
+                for (std::size_t i = 0; i < n; ++i) {
+                    v[i] = static_cast<int>(i);
+                    if (i == idx) {
+                        expected.push_back(-1);
+                    }
+                    if (set & (1u << i)) {
+                        drops.push_back(static_cast<uint32_t>(i));
+                    } else {
+                        expected.push_back(static_cast<int>(i));
+                    }
+                }
+                if (idx == n) {
+                    expected.push_back(-1);
+                }
+                bgspprc::detail::splice(v, idx, -1, drops);
+                CHECK(v == expected);
+            }
+        }
+    }
+}

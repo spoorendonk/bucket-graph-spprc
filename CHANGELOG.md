@@ -31,6 +31,7 @@
 ### Performance
 
 - **The ng remap visits only the state's set bits** (#216), through the arc's bit table, where it tested every pair with a branch that mispredicted. States are unchanged, but for the repeated-entry lists under Breaking changes. Its share of a profile at `--xi 100 --ng 24` fell from 11-18% to 4.5-8%.
+- **An insertion takes the labels it dominates out of the bucket** (#215) in the pass that opens its slot, where they stayed until the SCC's end, and finds them through SIMD q and ng filters before it reads a label. The q1 SoA is no longer kept with one main resource. On B-n67-k10-26 at ng 24 the dominated entries in the scans' range fell from 23% to 0.9% (`--xi 25`) and from 19% to none (`--xi 100`), and the insert path's profile share from 18% to 13% and from 10% to 9%. Results are unchanged; `n_dominance_checks` is lower, since the insertion and the scalar tail of the scan now skip the labels the q filter rules out.
 
 ### Fixed
 

@@ -244,6 +244,51 @@ inline constexpr std::int64_t kMaxGridBuckets = std::numeric_limits<int>::max();
     return entries * w;
 }
 
+/// v with x put before the element at idx (<= v.size()) and the elements at
+/// `drops` (ascending, distinct, < v.size()) taken out, the order otherwise
+/// kept. With drops it is one pass from the first element it moves, and
+/// allocates nothing: what lies before the first drop shifts right into it,
+/// what lies after shifts left. A bucket's SoA vectors go through it (#215).
+template <typename T>
+void splice(std::vector<T>& v, std::size_t idx, T x, std::span<const uint32_t> drops) {
+    if (drops.empty()) {
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(idx), x);
+        return;
+    }
+    auto at = [&](std::size_t i) { return v.begin() + static_cast<std::ptrdiff_t>(i); };
+    // Moves [a, b) down to w (w <= a, so a forward copy is safe).
+    auto shift_left = [&](std::size_t a, std::size_t b, std::size_t w) {
+        if (w != a) {
+            std::copy(at(a), at(b), at(w));
+        }
+        return w + (b - a);
+    };
+    const std::size_t n = v.size();
+    const std::size_t d0 = drops[0];
+    bool placed = idx <= d0;
+    std::size_t w = d0;
+    if (placed) {
+        std::move_backward(at(idx), at(d0), at(d0 + 1));
+        v[idx] = x;
+        w = d0 + 1;
+    }
+    // Each kept run lies between two drops, or after the last one. x goes
+    // into the first run that reaches idx (idx > the drop before it).
+    for (std::size_t k = 0; k < drops.size(); ++k) {
+        const std::size_t a = drops[k] + 1;
+        const std::size_t b = (k + 1 < drops.size()) ? drops[k + 1] : n;
+        if (!placed && idx <= b) {
+            w = shift_left(a, idx, w);
+            v[w++] = x;
+            placed = true;
+            w = shift_left(idx, b, w);
+        } else {
+            w = shift_left(a, b, w);
+        }
+    }
+    v.resize(w);
+}
+
 }  // namespace detail
 
 /// Phase timing breakdown from a single solve() call.
@@ -1147,6 +1192,9 @@ private:
         int total_enum_labels = 0;
         int enum_sink_labels = 0;
         int label_count = 0;  // labels inserted (for midpoint balancing)
+        // Scratch, not a counter: the entries an insertion takes out of its
+        // bucket (place_label), kept here to reuse its capacity per direction.
+        std::vector<uint32_t> drops;
         void reset() {
             dominance_checks = 0;
             non_dominated_labels = 0;
@@ -1205,6 +1253,8 @@ private:
         std::vector<std::vector<Label<Pack>*>> labels;
         std::vector<std::vector<double>> costs;
         std::vector<std::vector<double>> q0;
+        // Sized like the others, but each bucket's stays empty with one
+        // main resource: read and write it only when n_main_ == 2 (#215).
         std::vector<std::vector<double>> q1;
         std::vector<std::vector<uint32_t>> ng_bits;  // self-bit-stripped ng states
 
@@ -2066,16 +2116,49 @@ private:
         }
     }
 
-    void insert_sorted(BucketLabels& bl, int bi, Label<Pack>* L) const {
-        auto& bucket_costs = bl.costs[bi];
-        auto pos = std::lower_bound(bucket_costs.begin(), bucket_costs.end(), L->cost);
-        auto idx = pos - bucket_costs.begin();
-        bucket_costs.insert(pos, L->cost);
-        bl.labels[bi].insert(bl.labels[bi].begin() + idx, L);
-        bl.q0[bi].insert(bl.q0[bi].begin() + idx, L->q[0]);
-        bl.q1[bi].insert(bl.q1[bi].begin() + idx, L->q[1]);
+    /// Appends L's entry to bucket bi, unsorted.
+    void push_entry(BucketLabels& bl, int bi, Label<Pack>* L) const {
+        bl.labels[bi].push_back(L);
+        bl.costs[bi].push_back(L->cost);
+        bl.q0[bi].push_back(L->q[0]);
+        if (n_main_ >= 2) {
+            bl.q1[bi].push_back(L->q[1]);
+        }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi].insert(bl.ng_bits[bi].begin() + idx, label_ng_bits(L));
+            bl.ng_bits[bi].push_back(label_ng_bits(L));
+        }
+    }
+
+    /// Sets entry i of bucket bi to L's.
+    void set_entry(BucketLabels& bl, int bi, std::size_t i, Label<Pack>* L) const {
+        bl.labels[bi][i] = L;
+        bl.costs[bi][i] = L->cost;
+        bl.q0[bi][i] = L->q[0];
+        if (n_main_ >= 2) {
+            bl.q1[bi][i] = L->q[1];
+        }
+        if constexpr (has_ng_) {
+            bl.ng_bits[bi][i] = label_ng_bits(L);
+        }
+    }
+
+    /// Puts L into bucket bi at its sorted place, before the entries of equal
+    /// cost, and takes out the entries at `drops` (ascending) in the same
+    /// pass, which keeps the bucket sorted. A dropped label is not released:
+    /// it may be a parent.
+    void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
+        auto& bucket_costs = bl.costs[bi];
+        const auto idx = static_cast<std::size_t>(
+            std::lower_bound(bucket_costs.begin(), bucket_costs.end(), L->cost) -
+            bucket_costs.begin());
+        detail::splice(bl.labels[bi], idx, L, drops);
+        detail::splice(bucket_costs, idx, L->cost, drops);
+        detail::splice(bl.q0[bi], idx, L->q[0], drops);
+        if (n_main_ >= 2) {
+            detail::splice(bl.q1[bi], idx, L->q[1], drops);
+        }
+        if constexpr (has_ng_) {
+            detail::splice(bl.ng_bits[bi], idx, label_ng_bits(L), drops);
         }
     }
 
@@ -2200,7 +2283,7 @@ private:
             if (!check_ng && i + 1 < n) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (check_ng && (ng_data[i] & ~new_ng)) {
+            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && (ng_data[i] & ~new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2215,6 +2298,20 @@ private:
         return false;
     }
 #endif
+
+    /// The scalar form of the scan's q filter: false when entry i of bucket
+    /// bi cannot dominate L on its main resources. dominates() compares them
+    /// exactly, so it rejects no dominator. The scalar tail and the non-SIMD
+    /// scan apply it as the SIMD chunks do, so n_dominance_checks does not
+    /// depend on how a bucket splits into chunks (#215).
+    bool q_may_dominate(const BucketLabels& bl, int bi, std::size_t i, const Label<Pack>* L,
+                        Direction dir) const {
+        const bool fw = dir == Direction::Forward;
+        if (fw ? bl.q0[bi][i] > L->q[0] : bl.q0[bi][i] < L->q[0]) {
+            return false;
+        }
+        return n_main_ < 2 || (fw ? bl.q1[bi][i] <= L->q[1] : bl.q1[bi][i] >= L->q[1]);
+    }
 
     bool dominated_in_bucket(const Label<Pack>* L, int bi, Direction dir,
                              const BucketLabels& bl) const {
@@ -2242,7 +2339,7 @@ private:
             if (i + 1 < bucket.size()) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (check_ng && (ng_data[i] & ~new_ng)) {
+            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && (ng_data[i] & ~new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2347,36 +2444,108 @@ private:
         return false;
     }
 
-    void remove_dominated(const Label<Pack>* new_label, int bi, Direction dir, BucketLabels& bl) {
-        auto& bucket_costs = bl.costs[bi];
+    /// Marks the labels of bucket bi that new_label dominates. Only an entry
+    /// past the SoA filters is read: its main resources on new_label's far
+    /// side (dominates() compares them exactly, so this rejects no victim)
+    /// and its ng set a superset of new_label's. With `drops`, it lists the
+    /// victims, and the already dominated entries it read, for place_label to
+    /// take out. The q filter is new in #215: n_dominance_checks no longer
+    /// counts the calls it saves, which dominates() would have refused.
+    void mark_dominated_by(const Label<Pack>* new_label, int bi, Direction dir,
+                           const BucketLabels& bl, std::vector<uint32_t>* drops) {
+        const auto& bucket_costs = bl.costs[bi];
+        const auto& bucket = bl.labels[bi];
+        const std::size_t n = bucket.size();
         // Costs are sorted ascending.  dominates(new, existing) requires
         // new->cost + dom_cost <= existing->cost + EPS for some dom_cost >=
         // min_dom_cost_, so only labels with cost >= new->cost + min_dom_cost_ -
         // EPS can possibly be dominated.
-        double min_victim_cost = new_label->cost + min_dom_cost_ - EPS;
-        auto start_it = std::lower_bound(bucket_costs.begin(), bucket_costs.end(), min_victim_cost);
-        auto start = static_cast<std::size_t>(start_it - bucket_costs.begin());
+        const double min_victim_cost = new_label->cost + min_dom_cost_ - EPS;
+        const auto start = static_cast<std::size_t>(
+            std::lower_bound(bucket_costs.begin(), bucket_costs.end(), min_victim_cost) -
+            bucket_costs.begin());
 
-        // Precompute SoA pre-filter data (direction reversed vs dominated_in_bucket)
+        // SoA pre-filter data (direction reversed vs dominated_in_bucket).
+        const double* q0 = bl.q0[bi].data();
+        const double* q1 = bl.q1[bi].data();
+        const double new_q0 = new_label->q[0];
+        const double new_q1 = new_label->q[1];
+        const bool fw = dir == Direction::Forward;
+        const bool two_main = n_main_ >= 2;
         [[maybe_unused]] uint32_t new_ng = 0;
+        [[maybe_unused]] const uint32_t* ng_data = nullptr;
         if constexpr (has_ng_) {
             new_ng = label_ng_bits(new_label);
+            ng_data = bl.ng_bits[bi].data();
         }
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
 
-        for (std::size_t i = start; i < bl.labels[bi].size(); ++i) {
-            auto* existing = bl.labels[bi][i];
+        auto visit = [&](std::size_t i) {
+            auto* existing = bucket[i];
             if (!existing->dominated) {
-                // Reversed ng check: new_label dominates existing only if
-                // new_label's ng is a subset of existing's ng
-                if (check_ng && (new_ng & ~bl.ng_bits[bi][i])) {
-                    continue;
-                }
                 ++counters_for(dir).dominance_checks;
-                if (dominates(new_label, existing, dir)) {
-                    existing->dominated = true;
+                if (!dominates(new_label, existing, dir)) {
+                    return;
                 }
+                existing->dominated = true;
+            }
+            if (drops) {
+                drops->push_back(static_cast<uint32_t>(i));
+            }
+        };
+        // The scalar form of the SoA filters, for the tail and the non-SIMD build.
+        auto soa_pass = [&](std::size_t i) {
+            if (fw ? q0[i] < new_q0 : q0[i] > new_q0) {
+                return false;
+            }
+            if (two_main && (fw ? q1[i] < new_q1 : q1[i] > new_q1)) {
+                return false;
+            }
+            if constexpr (has_ng_) {
+                if (check_ng && (new_ng & ~ng_data[i])) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        std::size_t i = start;
+#ifdef BGSPPRC_HAS_SIMD
+        namespace stdx = std::experimental;
+        using simd_d = stdx::native_simd<double>;
+        using simd_u = stdx::rebind_simd_t<uint32_t, simd_d>;
+        constexpr std::size_t W = simd_d::size();
+        const simd_d nq0(new_q0);
+        const simd_d nq1(new_q1);
+        for (; i + W <= n; i += W) {
+            simd_d q0_vec(q0 + i, stdx::element_aligned);
+            auto mask = fw ? (q0_vec >= nq0) : (q0_vec <= nq0);
+            if (two_main) {
+                simd_d q1_vec(q1 + i, stdx::element_aligned);
+                mask = mask & (fw ? (q1_vec >= nq1) : (q1_vec <= nq1));
+            }
+            if (!stdx::any_of(mask)) {
+                continue;
+            }
+            uint32_t lanes = lane_bits(mask);
+            if constexpr (has_ng_) {
+                if (check_ng) {
+                    simd_u ng_vec(ng_data + i, stdx::element_aligned);
+                    lanes &= lane_bits((simd_u(new_ng) & ~ng_vec) == simd_u(0));
+                }
+            }
+            for (uint32_t pf = lanes; pf != 0; pf &= pf - 1) {
+                BGSPPRC_PREFETCH_R(bucket[i + std::countr_zero(pf)]);
+            }
+            for (; lanes != 0; lanes &= lanes - 1) {
+                visit(i + std::countr_zero(lanes));
+            }
+        }
+#endif
+        for (; i < n; ++i) {
+            if (soa_pass(i)) {
+                visit(i);
             }
         }
     }
@@ -2384,9 +2553,11 @@ private:
     // ── SCC processing (unified for both directions) ──
 
     /// Try to insert a label into its bucket. In Enumerate stage, uses
-    /// completion-bound pruning instead of dominance.
+    /// completion-bound pruning instead of dominance. live_bi is the bucket
+    /// process_scc is walking by index (-1 for none): its entries must not
+    /// move but by an insertion's shift, which the walk tolerates.
     bool try_insert_label(Label<Pack>* new_label, int actual_bi, Direction dir, BucketLabels& bl,
-                          int& label_count) {
+                          int& label_count, int live_bi) {
         if (fixed_.test(actual_bi)) {
             return false;
         }
@@ -2397,13 +2568,7 @@ private:
                 new_label->cost + completion[actual_bi] >= opts_.theta) {
                 return false;
             }
-            bl.labels[actual_bi].push_back(new_label);
-            bl.costs[actual_bi].push_back(new_label->cost);
-            bl.q0[actual_bi].push_back(new_label->q[0]);
-            bl.q1[actual_bi].push_back(new_label->q[1]);
-            if constexpr (has_ng_) {
-                bl.ng_bits[actual_bi].push_back(label_ng_bits(new_label));
-            }
+            push_entry(bl, actual_bi, new_label);
             ++label_count;
             auto& dc = counters_for(dir);
             ++dc.total_enum_labels;
@@ -2419,7 +2584,7 @@ private:
         if (opts_.stage == Stage::Heuristic1 && !at_shared_depot(new_label)) {
             auto& bucket = bl.labels[actual_bi];
             if (bucket.empty()) {
-                insert_sorted(bl, actual_bi, new_label);
+                place_label(bl, actual_bi, new_label, {});
                 ++label_count;
                 if (dir == Direction::Forward) {
                     ++fw_counters_.label_count;
@@ -2432,22 +2597,21 @@ private:
             auto* existing = bucket[0];
             if (new_label->cost < existing->cost - EPS) {
                 existing->dominated = true;
-                bucket[0] = new_label;
-                bl.costs[actual_bi][0] = new_label->cost;
-                bl.q0[actual_bi][0] = new_label->q[0];
-                bl.q1[actual_bi][0] = new_label->q[1];
-                if constexpr (has_ng_) {
-                    bl.ng_bits[actual_bi][0] = label_ng_bits(new_label);
-                }
+                set_entry(bl, actual_bi, 0, new_label);
                 return true;
             }
             return false;
         }
 
-        // Normal: dominance check
+        // Normal: dominance check. The victims leave the bucket as the new
+        // label enters it, except from the bucket process_scc walks by index
+        // (live_bi), where they wait for compact_labels.
         if (!dominated_in_bucket(new_label, actual_bi, dir, bl)) {
-            remove_dominated(new_label, actual_bi, dir, bl);
-            insert_sorted(bl, actual_bi, new_label);
+            auto& drops = counters_for(dir).drops;
+            drops.clear();
+            mark_dominated_by(new_label, actual_bi, dir, bl,
+                              actual_bi == live_bi ? nullptr : &drops);
+            place_label(bl, actual_bi, new_label, drops);
             ++label_count;
             ++counters_for(dir).non_dominated_labels;
             if (dir == Direction::Forward) {
@@ -2465,8 +2629,10 @@ private:
     /// labels checking all batch survivors at once (better cache behavior).
     /// The batch is fresh labels: those it does not insert go back to the
     /// pool (release_label), so the caller must not read them afterwards.
+    /// Unless target_bi is live_bi (try_insert_label), the existing labels it
+    /// finds dominated leave the bucket as the first survivor enters it.
     void batch_try_insert(Label<Pack>** batch, int batch_size, int target_bi, Direction dir,
-                          BucketLabels& bl, int& label_count, bool& changed) {
+                          BucketLabels& bl, int& label_count, bool& changed, int live_bi) {
         assert(opts_.stage == Stage::Exact);
         if (batch_size <= 0) {
             return;
@@ -2541,6 +2707,9 @@ private:
         //    all batch survivors in both directions.
         auto& bucket = bl.labels[target_bi];
         auto& bucket_costs = bl.costs[target_bi];
+        auto& drops = counters_for(dir).drops;
+        drops.clear();
+        const bool may_drop = target_bi != live_bi;
 
         for (std::size_t ei = 0; ei < bucket.size(); ++ei) {
             auto* existing = bucket[ei];
@@ -2724,8 +2893,12 @@ private:
                 }
             }
 
-            // (b) Can any survivor dominate existing?
+            // (b) Can any survivor dominate existing? (a) marks only batch
+            // labels, so one dominated here was so already.
             if (existing->dominated) {
+                if (may_drop) {
+                    drops.push_back(static_cast<uint32_t>(ei));
+                }
                 continue;
             }
             if (min_survivor_cost + min_dom_cost_ > ec + EPS) {
@@ -2745,18 +2918,23 @@ private:
                 ++counters_for(dir).dominance_checks;
                 if (dominates(batch[j], existing, dir)) {
                     existing->dominated = true;
+                    if (may_drop) {
+                        drops.push_back(static_cast<uint32_t>(ei));
+                    }
                     break;  // existing is dominated, move on
                 }
             }
         }
 
-        // 4. Insert survivors.
+        // 4. Insert survivors, the first taking the dropped entries out. If
+        //    (a) dominated every survivor, those wait for compact_labels.
         for (int i = 0; i < batch_size; ++i) {
             if (batch[i]->dominated) {
                 release_label(batch[i], dir);
                 continue;
             }
-            insert_sorted(bl, target_bi, batch[i]);
+            place_label(bl, target_bi, batch[i], drops);
+            drops.clear();
             ++label_count;
             ++counters_for(dir).non_dominated_labels;
             if (dir == Direction::Forward) {
@@ -2772,7 +2950,7 @@ private:
     /// single-label groups to try_insert_label, multi-label groups
     /// to batch_try_insert.
     void process_batch(Label<Pack>** buf, int n, Direction dir, BucketLabels& bl, int& label_count,
-                       bool& changed) {
+                       bool& changed, int live_bi) {
         if (n <= 0) {
             return;
         }
@@ -2793,7 +2971,7 @@ private:
             int group_size = group_end - group_start;
             if (group_size == 1) {
                 // Single label — use existing path.
-                if (try_insert_label(buf[group_start], target_bi, dir, bl, label_count)) {
+                if (try_insert_label(buf[group_start], target_bi, dir, bl, label_count, live_bi)) {
                     changed = true;
                 } else {
                     release_label(buf[group_start], dir);
@@ -2801,7 +2979,7 @@ private:
             } else {
                 // Multi-label group — fused dominance.
                 batch_try_insert(buf + group_start, group_size, target_bi, dir, bl, label_count,
-                                 changed);
+                                 changed, live_bi);
             }
 
             group_start = group_end;
@@ -2984,7 +3162,8 @@ private:
                             }
                             batch_buf[batch_n++] = L;
                             if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed);
+                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
+                                              bi);
                                 batch_n = 0;
                             }
                         }
@@ -2996,14 +3175,15 @@ private:
                             }
                             batch_buf[batch_n++] = L;
                             if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed);
+                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
+                                              bi);
                                 batch_n = 0;
                             }
                         }
 
                         // Flush remaining
                         if (batch_n > 0) {
-                            process_batch(batch_buf, batch_n, dir, bl, label_count, changed);
+                            process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi);
                         }
                     } else {
                         // Original sequential path (unchanged).
@@ -3011,8 +3191,8 @@ private:
                             if (!pre_filter(new_label)) {
                                 return;
                             }
-                            if (try_insert_label(new_label, new_label->bucket, dir, bl,
-                                                 label_count)) {
+                            if (try_insert_label(new_label, new_label->bucket, dir, bl, label_count,
+                                                 bi)) {
                                 changed = true;
                             } else {
                                 release_label(new_label, dir);
@@ -4075,14 +4255,18 @@ private:
         auto& surviving = bl.labels[bi];
         auto& c = bl.costs[bi];
         auto& q0 = bl.q0[bi];
-        auto& q1 = bl.q1[bi];
         c.resize(surviving.size());
         q0.resize(surviving.size());
-        q1.resize(surviving.size());
         for (std::size_t i = 0; i < surviving.size(); ++i) {
             c[i] = surviving[i]->cost;
             q0[i] = surviving[i]->q[0];
-            q1[i] = surviving[i]->q[1];
+        }
+        if (n_main_ >= 2) {
+            auto& q1 = bl.q1[bi];
+            q1.resize(surviving.size());
+            for (std::size_t i = 0; i < surviving.size(); ++i) {
+                q1[i] = surviving[i]->q[1];
+            }
         }
         if constexpr (has_ng_) {
             auto& ng = bl.ng_bits[bi];
@@ -4227,13 +4411,7 @@ private:
             return {};  // infeasible source state
         }
         int src_bi = src->bucket;
-        fw_labels_.labels[src_bi].push_back(src);
-        fw_labels_.costs[src_bi].push_back(src->cost);
-        fw_labels_.q0[src_bi].push_back(src->q[0]);
-        fw_labels_.q1[src_bi].push_back(src->q[1]);
-        if constexpr (has_ng_) {
-            fw_labels_.ng_bits[src_bi].push_back(label_ng_bits(src));
-        }
+        push_entry(fw_labels_, src_bi, src);
         if (opts_.stage == Stage::Enumerate) {
             ++fw_counters_.total_enum_labels;
         }
@@ -4394,13 +4572,7 @@ private:
                 return {};
             }
             int src_bi = src->bucket;
-            fw_labels_.labels[src_bi].push_back(src);
-            fw_labels_.costs[src_bi].push_back(src->cost);
-            fw_labels_.q0[src_bi].push_back(src->q[0]);
-            fw_labels_.q1[src_bi].push_back(src->q[1]);
-            if constexpr (has_ng_) {
-                fw_labels_.ng_bits[src_bi].push_back(label_ng_bits(src));
-            }
+            push_entry(fw_labels_, src_bi, src);
 
             // Set parallel_ before creating bw seed so it uses bw_pool_
             parallel_ = true;
@@ -4411,13 +4583,7 @@ private:
                 return {};
             }
             int snk_bi = snk->bucket;
-            bw_labels_.labels[snk_bi].push_back(snk);
-            bw_labels_.costs[snk_bi].push_back(snk->cost);
-            bw_labels_.q0[snk_bi].push_back(snk->q[0]);
-            bw_labels_.q1[snk_bi].push_back(snk->q[1]);
-            if constexpr (has_ng_) {
-                bw_labels_.ng_bits[snk_bi].push_back(label_ng_bits(snk));
-            }
+            push_entry(bw_labels_, snk_bi, snk);
 
             if (!warm_labels_.empty()) {
                 inject_warm_labels(src, fw_labels_);
@@ -4460,13 +4626,7 @@ private:
                 return {};  // infeasible sink state
             }
             int snk_bi = snk->bucket;
-            bw_labels_.labels[snk_bi].push_back(snk);
-            bw_labels_.costs[snk_bi].push_back(snk->cost);
-            bw_labels_.q0[snk_bi].push_back(snk->q[0]);
-            bw_labels_.q1[snk_bi].push_back(snk->q[1]);
-            if constexpr (has_ng_) {
-                bw_labels_.ng_bits[snk_bi].push_back(label_ng_bits(snk));
-            }
+            push_entry(bw_labels_, snk_bi, snk);
             if (opts_.stage == Stage::Enumerate) {
                 ++bw_counters_.total_enum_labels;
                 ++bw_counters_.enum_sink_labels;
@@ -4487,13 +4647,7 @@ private:
                 return {};  // infeasible source state
             }
             int src_bi = src->bucket;
-            fw_labels_.labels[src_bi].push_back(src);
-            fw_labels_.costs[src_bi].push_back(src->cost);
-            fw_labels_.q0[src_bi].push_back(src->q[0]);
-            fw_labels_.q1[src_bi].push_back(src->q[1]);
-            if constexpr (has_ng_) {
-                fw_labels_.ng_bits[src_bi].push_back(label_ng_bits(src));
-            }
+            push_entry(fw_labels_, src_bi, src);
             if (opts_.stage == Stage::Enumerate) {
                 ++fw_counters_.total_enum_labels;
             }
@@ -5446,7 +5600,7 @@ private:
             }
             const bool beyond = past_mid(L, Direction::Forward, mid);
             if (node.saved || beyond) {
-                try_insert_label(L, L->bucket, Direction::Forward, bl, label_count);
+                try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
             }
             if (!beyond) {
                 reached[i] = L;
