@@ -62,6 +62,14 @@ public:
         /// and symmetric mode always takes the middle. Anything else, or a
         /// value but 0 and 0.5 in symmetric mode, throws std::invalid_argument.
         double mid_frac = 0.5;
+        /// Main resource 0's step a hair under the least consumption of an
+        /// arc off the source and sink (#221): the bucket graph then has no
+        /// cycle, so labelling sweeps each bucket once and no label is
+        /// dominated after it was extended. Off by default. Needs
+        /// bucket_steps[0] left at 0 and no symmetric mode, and throws
+        /// std::invalid_argument where such an arc consumes none; see
+        /// BucketGraph::acyclic_step(). Per-vertex steps replace it.
+        bool acyclic_steps = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -201,6 +209,17 @@ public:
     [[nodiscard]] int64_t non_dominated_labels(Direction d) const {
         return bg_.non_dominated_labels(d);
     }
+
+    /// Passes over d's SCCs in the last solve's labelling (#221).
+    [[nodiscard]] int64_t scc_passes(Direction d) const { return bg_.scc_passes(d); }
+
+    /// Labels of d dominated after they were extended, in the last solve (#221).
+    [[nodiscard]] int64_t dominated_after_extension(Direction d) const {
+        return bg_.dominated_after_extension(d);
+    }
+
+    /// SCCs of d's bucket graph with more than one bucket, as last built (#221).
+    [[nodiscard]] int n_cyclic_sccs(Direction d) const { return bg_.n_cyclic_sccs(d); }
 
     /// Bucket arcs eliminated since last build.
     [[nodiscard]] int64_t eliminated_bucket_arcs() const { return bg_.eliminated_bucket_arcs(); }
@@ -418,6 +437,7 @@ private:
             .max_scc_labels = o.max_scc_labels,
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
+            .acyclic_steps = o.acyclic_steps,
         };
     }
 

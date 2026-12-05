@@ -48,6 +48,7 @@ struct Options {
     double step1 = 0, step2 = 0;     // 0 = per-type default
     double xi = 0;                   // > 0: --xi X; 0: the Solver default
     bool auto_steps = false;         // use per-vertex auto-computed steps
+    bool acyclic_steps = false;      // first step under the least arc demand (#221)
     bool no_jump_arcs = false;       // disable jump arcs (for ablation studies)
     double theta = NAN;              // NAN = use Solver default (-1e-6)
     int max_paths = 1;               // 0 = all, 1 = best only, N = top N
@@ -91,6 +92,14 @@ struct Result {
     int n_fixed_buckets = 0;
     int64_t n_eliminated_arcs = 0;
     std::size_t label_state_bytes = 0;
+    // #221: passes over the SCCs, labels dominated after their extension,
+    // and SCCs of more than one bucket (fw / bw; bw is 0 for mono).
+    int64_t n_passes_fw = 0;
+    int64_t n_passes_bw = 0;
+    int64_t n_dom_after_ext_fw = 0;
+    int64_t n_dom_after_ext_bw = 0;
+    int n_cyclic_sccs_fw = 0;
+    int n_cyclic_sccs_bw = 0;
 
     SolveTimings timings;
 };
@@ -106,6 +115,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
         .shared_join_bound = opts.shared_join_bound,
+        .acyclic_steps = opts.acyclic_steps,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -119,6 +129,9 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     if (opts.xi > 0) {
         so.bucket_steps = {0.0, 0.0};
         so.xi = opts.xi;
+    }
+    if (opts.acyclic_steps) {
+        so.bucket_steps[0] = 0.0;  // acyclic_steps sets it (.graph passes 20)
     }
     return so;
 }
@@ -142,6 +155,12 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_fixed_buckets = solver.n_fixed_buckets();
     r.n_eliminated_arcs = solver.eliminated_bucket_arcs();
     r.label_state_bytes = Solver<P, Exec>::label_state_size();
+    r.n_passes_fw = solver.scc_passes(Direction::Forward);
+    r.n_passes_bw = solver.scc_passes(Direction::Backward);
+    r.n_dom_after_ext_fw = solver.dominated_after_extension(Direction::Forward);
+    r.n_dom_after_ext_bw = solver.dominated_after_extension(Direction::Backward);
+    r.n_cyclic_sccs_fw = solver.n_cyclic_sccs(Direction::Forward);
+    r.n_cyclic_sccs_bw = solver.n_cyclic_sccs(Direction::Backward);
 }
 
 /// .sppcc and .vrp steps: none (the Solver's xi rule) unless a step or
@@ -313,7 +332,8 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
     // the other at 20 or 50.
     double s1 = opts.step1 > 0 ? opts.step1 : 20.0;
     double s2 = opts.step2 > 0 ? opts.step2 : 50.0;
-    bool use_auto = opts.auto_steps || (!(opts.step1 > 0) && !(opts.step2 > 0) && opts.xi == 0);
+    bool use_auto = opts.auto_steps ||
+                    (!(opts.step1 > 0) && !(opts.step2 > 0) && opts.xi == 0 && !opts.acyclic_steps);
 
     Result r;
     r.name = inst.name.empty() ? fs::path(path).stem().string() : inst.name;
@@ -676,6 +696,11 @@ static void print_result(const Result& r, const Options& opts) {
             r.n_dom_fw, r.n_dom_bw, r.n_nondom_fw, r.n_nondom_bw);
         std::println("  n_fixed_buckets={}  n_eliminated_arcs={}  label_state_bytes={}",
                      r.n_fixed_buckets, r.n_eliminated_arcs, r.label_state_bytes);
+        std::println(
+            "  n_passes_fw={}  n_passes_bw={}  n_dominated_after_extension_fw={}  "
+            "n_dominated_after_extension_bw={}  n_cyclic_sccs_fw={}  n_cyclic_sccs_bw={}",
+            r.n_passes_fw, r.n_passes_bw, r.n_dom_after_ext_fw, r.n_dom_after_ext_bw,
+            r.n_cyclic_sccs_fw, r.n_cyclic_sccs_bw);
     }
     if (opts.timing) {
         const auto& t = r.timings;
@@ -821,6 +846,9 @@ Options:
                   where --steps takes the xi rule); not with --steps or
                   --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
+  --acyclic-steps  First step just under the least demand of an arc off the
+                  depot, so no bucket cycle forms and each bucket is swept
+                  once (default: off); not with --steps or --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies)
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
@@ -925,6 +953,8 @@ static int run_main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--auto-steps") == 0) {
             opts.auto_steps = true;
+        } else if (std::strcmp(argv[i], "--acyclic-steps") == 0) {
+            opts.acyclic_steps = true;
         } else if (std::strcmp(argv[i], "--no-jump-arcs") == 0) {
             opts.no_jump_arcs = true;
         } else if (std::strcmp(argv[i], "--theta") == 0 && i + 1 < argc) {
@@ -984,6 +1014,11 @@ static int run_main(int argc, char** argv) {
 
     if (opts.xi > 0 && (opts.step1 > 0 || opts.step2 > 0 || opts.auto_steps)) {
         std::println(stderr, "--xi derives the steps: drop --steps and --auto-steps");
+        return 1;
+    }
+
+    if (opts.acyclic_steps && (opts.step1 > 0 || opts.step2 > 0 || opts.auto_steps)) {
+        std::println(stderr, "--acyclic-steps sets the first step: drop --steps and --auto-steps");
         return 1;
     }
 

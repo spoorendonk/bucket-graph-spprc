@@ -15,6 +15,7 @@
 - **The CLI says when a label cap made the result inexact** (#174): `bgspprc-solve` prints a warning naming the instance file on stderr after a solve the cap cut. The stdout format, the CSV columns and the exit status are unchanged. `--max-scc-labels N` sets the cap (`Options::max_scc_labels`, still 500000 by default).
 - **Shared join bound, opt-in** (#210): `Options::shared_join_bound` (`BucketGraph` and `Solver`; CLI `--shared-join-bound`) has the bidirectional join's arc chunks prune by one shared `max_paths` bound, the least of their K-th cheapest joins, rather than each by its own. Off by default: the best cost and the path count are the same, but which of equal-cost paths come back may vary from run to run. It needs `max_paths` > 0 and two or more threads, and does nothing in enumeration.
 - **A fixed bidir midpoint** (#209): `Options::mid_frac` (`BucketGraph` and `Solver`) and `bgspprc-solve --mid-frac F` fix the midpoint at fraction F in (0, 1) of the first main resource's range for every solve. 0.5 is the default (#224, under Breaking changes); 0 keeps the old midpoint, which starts in the middle and moves between exact solves. Symmetric mode takes only 0 and 0.5, both the middle, and the CLI refuses a nonzero `--mid-frac` with `--mono`.
+- **Acyclic steps, opt-in** (#221): `Options::acyclic_steps` (`BucketGraph` and `Solver`; CLI `--acyclic-steps`) sets main resource 0's step a hair under the least consumption of an arc off the source and sink (`BucketGraph::acyclic_step()`), so the bucket graph has no cyclic SCC and labelling sweeps each bucket once. It needs `bucket_steps[0]` left at 0 and no symmetric mode, and throws `std::invalid_argument` for an arc off the source and sink that consumes nothing. New counters `scc_passes`, `dominated_after_extension` and `n_cyclic_sccs` (per direction, on both classes; CLI `--stats`) show the passes labelling made and the labels dominated after their extension.
 
 ### Breaking changes
 
@@ -32,6 +33,8 @@
 
 - **The ng remap visits only the state's set bits** (#216), through the arc's bit table, where it tested every pair with a branch that mispredicted. States are unchanged, but for the repeated-entry lists under Breaking changes. Its share of a profile at `--xi 100 --ng 24` fell from 11-18% to 4.5-8%.
 - **An insertion takes the labels it dominates out of the bucket** (#215) in the pass that opens its slot, where they stayed until the SCC's end, and finds them through SIMD q and ng filters before it reads a label. The q1 SoA is no longer kept with one main resource. On B-n67-k10-26 at ng 24 the dominated entries in the scans' range fell from 23% to 0.9% (`--xi 25`) and from 19% to none (`--xi 100`), and the insert path's profile share from 18% to 13% and from 10% to 9%. Results are unchanged; `n_dominance_checks` is lower, since the insertion and the scalar tail of the scan now skip the labels the q filter rules out.
+
+- **An SCC is passed over again only when a pass put a label back into it** (#221), where every SCC took one more pass that found nothing to do. Results are unchanged.
 
 ### Fixed
 

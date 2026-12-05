@@ -4831,3 +4831,174 @@ TEST_CASE("R1C per-vertex layout: more cuts than the words hold price as the bru
     // 0.04 on these seeds).
     CHECK(light_kept * full_moved > 10 * full_kept * light_moved);
 }
+
+// ════════════════════════════════════════════════════════════════════
+// Acyclic bucket order (#221)
+// ════════════════════════════════════════════════════════════════════
+
+// The least time an arc off the source and sink takes in inst.
+static double min_customer_time(const RandomTwInstance& inst) {
+    double d = INF;
+    for (int a = 0; a < inst.pv.n_arcs; ++a) {
+        const int u = inst.from_v[a];
+        const int v = inst.to_v[a];
+        if (u != inst.pv.source && u != inst.pv.sink && v != inst.pv.source && v != inst.pv.sink) {
+            d = std::min(d, inst.time_v[a]);
+        }
+    }
+    return d;
+}
+
+TEST_CASE("acyclic_steps: no cyclic SCC, one pass each, same optimum (#221)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int64_t default_cyclic = 0;
+    int64_t default_after = 0;
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 60; ++seed) {
+                CAPTURE(bidir);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                  neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> dual(n, 0.0);
+                for (int v = 1; v < n - 1; ++v) {
+                    dual[v] = U(rng) * 15;
+                }
+                std::vector<double> reduced(inst.cost_v);
+                for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                    reduced[a] -= dual[inst.to_v[a]];
+                }
+                const double step1 = n_main == 2 ? 1.0 : 0.0;
+                auto solve = [&](bool acyclic) {
+                    BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
+                                               {.bucket_steps = {acyclic ? 0.0 : 2.0, step1},
+                                                .theta = 1e9,
+                                                .bidirectional = bidir,
+                                                .acyclic_steps = acyclic},
+                                               exec);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    auto paths = bg.solve();
+                    CHECK(bg.exact_complete());
+                    for (auto dir : {Direction::Forward, Direction::Backward}) {
+                        CAPTURE(static_cast<int>(dir));
+                        if (acyclic) {
+                            CHECK(bg.n_cyclic_sccs(dir) == 0);
+                            CHECK(bg.dominated_after_extension(dir) == 0);
+                        } else {
+                            default_cyclic += bg.n_cyclic_sccs(dir);
+                            default_after += bg.dominated_after_extension(dir);
+                        }
+                    }
+                    if (acyclic) {
+                        const double d = min_customer_time(inst);
+                        CHECK(bg.bucket_steps()[0] < d);
+                        CHECK(bg.bucket_steps()[0] == doctest::Approx(d).epsilon(1e-8));
+                        // One pass per SCC labelled: no more than the SCCs.
+                        CHECK(bg.scc_passes(Direction::Forward) <= bg.n_buckets());
+                        CHECK(bg.scc_passes(Direction::Backward) <= bg.n_buckets());
+                    }
+                    return best_reduced_cost(paths);
+                };
+                const double ref = solve(false);
+                const double got = solve(true);
+                CHECK(got == doctest::Approx(ref).epsilon(1e-9));
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir
+    CHECK(compared == 360);
+    // The default grid is cyclic here, so the check above means something.
+    CHECK(default_cyclic > 0);
+    CHECK(default_after > 0);
+}
+
+TEST_CASE("acyclic_steps: the Solver passes it on, and A+ keeps the grid acyclic (#221)") {
+    RandomTwInstance inst(7, 1);
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.acyclic_steps = true});
+    solver.set_stage(Stage::Exact);
+    solver.build();
+    solver.solve();
+    CHECK(solver.n_cyclic_sccs(Direction::Forward) == 0);
+    CHECK(solver.dominated_after_extension(Direction::Forward) == 0);
+    CHECK(solver.scc_passes(Direction::Forward) > 0);
+
+    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, {.acyclic_steps = true});
+    bg.build();
+    const double step = bg.bucket_steps()[0];
+    CHECK(step < min_customer_time(inst));
+    bg.double_xi();  // halves an explicit step: still under d
+    bg.build();
+    CHECK(bg.bucket_steps()[0] == doctest::Approx(step / 2));
+    bg.solve();
+    CHECK(bg.n_cyclic_sccs(Direction::Forward) == 0);
+    CHECK(bg.dominated_after_extension(Direction::Forward) == 0);
+}
+
+TEST_CASE("acyclic_steps: refusals and the arc-free case (#221)") {
+    RandomTwInstance inst(3, 1);
+    using Opts = BucketGraph<EmptyPack>::Options;
+    CHECK_THROWS_AS(BucketGraph<EmptyPack>(inst.pv, EmptyPack{},
+                                           Opts{.bucket_steps = {2.0, 0.0}, .acyclic_steps = true}),
+                    std::invalid_argument);
+
+    // A customer arc that takes no time can lie on a zero-length cycle.
+    for (int a = 0; a < inst.pv.n_arcs; ++a) {
+        if (inst.from_v[a] != 0 && inst.to_v[a] != inst.pv.n_vertices - 1) {
+            inst.time_v[a] = 0.0;
+            break;
+        }
+    }
+    CHECK_THROWS_AS(BucketGraph<EmptyPack>(inst.pv, EmptyPack{}, Opts{.acyclic_steps = true}),
+                    std::invalid_argument);
+    CHECK_NOTHROW(BucketGraph<EmptyPack>(inst.pv, EmptyPack{}, Opts{}));
+
+    // Only source and sink arcs: no cycle can form, so the ξ rule stays.
+    int from[] = {0, 1};
+    int to[] = {1, 2};
+    double cost[] = {1.0, 1.0};
+    double time_d[] = {0.0, 0.0};
+    double tw_lb[] = {0.0, 0.0, 0.0};
+    double tw_ub[] = {10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = 2;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+    BucketGraph<EmptyPack> line(pv, EmptyPack{}, Opts{.theta = 1e9, .acyclic_steps = true});
+    CHECK_FALSE(line.acyclic_step().has_value());
+    line.build();
+    auto paths = line.solve();
+    REQUIRE(paths.size() == 1);
+    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));
+
+    // Symmetric mode returns to the depot: refused.
+    pv.sink = 0;
+    CHECK_THROWS_AS(
+        BucketGraph<EmptyPack>(pv, EmptyPack{}, Opts{.symmetric = true, .acyclic_steps = true}),
+        std::invalid_argument);
+}

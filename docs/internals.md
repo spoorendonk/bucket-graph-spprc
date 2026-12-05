@@ -43,6 +43,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | Feature | Default | Options (CLI; library) |
 |---|---|---|
 | [Bucket steps](#bucket-graph) | ξ = 100 buckets per vertex, about √ξ per main resource on a 2D grid; `.graph` takes per-vertex steps in the CLI (`--help`) | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
+| [Acyclic steps](#bucket-graph) | off | `--acyclic-steps`; `Options::acyclic_steps` |
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
@@ -72,6 +73,19 @@ default (25 up to v0.2.0), so about 10 × 10 buckets per vertex on a 2D grid.
   whose bucket arc from $b$ is gone but not from a later bucket $b'$ of $v$:
   the label moves to $b'$, its main resources raised to the lower bound of
   $b'$, and takes the arc from there.
+
+An arc consuming less than $\Delta_0$ can keep a label in its layer, so the
+buckets form cyclic SCCs, which labelling passes over until nothing changes,
+and a label can be dominated after it was extended. *Acyclic steps* (off by
+default) set $\Delta_0$ a hair under $d_{\min}$, the least consumption of
+main resource 0 over the arcs with neither end at the source or the sink.
+Every bucket arc then leads to a later bucket, each SCC is one bucket swept
+once, and no label is dominated after its extension. A step of exactly
+$d_{\min}$ is not enough: the backward bucket arc starts from the bucket's
+open upper bound, and a vertex's last bucket is closed. The option needs
+$\Delta_0$ left at 0 and no symmetric mode, and refuses an arc off the
+source and sink that consumes nothing; a small $d_{\min}$ makes many
+buckets.
 
 ```{pcode}
 \begin{algorithm}

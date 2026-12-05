@@ -361,11 +361,21 @@ public:
         // asymmetric only). Mono ignores it; symmetric mode always takes the
         // middle and refuses any value but 0 and 0.5.
         double mid_frac = 0.5;
+        // Main resource 0's step a hair under the least consumption of an arc
+        // that can lie on a cycle (#221): every bucket arc then leads to a
+        // later bucket, the bucket graph has no cyclic SCC, and labelling is
+        // label-setting, each bucket swept once (acyclic_step()). Needs
+        // bucket_steps[0] left at 0 and no symmetric mode, and throws
+        // std::invalid_argument where such an arc consumes none.
+        bool acyclic_steps = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
     // max_scc_labels: without dominance it needs more.
     static constexpr int kEnumSccLabelCap = 2000000;
+
+    // How far under the least arc consumption acyclic_step() puts the step.
+    static constexpr double kAcyclicStepMargin = 1e-9;
 
     /// Standalone: builds and owns the CSR adjacency of `pv`'s arcs.
     BucketGraph(const ProblemView& pv, Pack pack, Options opts = {}, Exec executor = {})
@@ -409,6 +419,15 @@ private:
         if (opts_.symmetric && opts_.mid_frac != 0.0 && opts_.mid_frac != 0.5) {
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
+        // Symmetric depot tours come back to the depot, so the depot's arcs
+        // lie on cycles, and the arc into it usually consumes nothing.
+        if (opts_.acyclic_steps && opts_.symmetric) {
+            throw std::invalid_argument("BucketGraph: acyclic_steps is not for symmetric mode");
+        }
+        if (opts_.acyclic_steps && opts_.bucket_steps[0] > 0.0) {
+            throw std::invalid_argument(
+                "BucketGraph: acyclic_steps sets bucket_steps[0]: leave it at 0");
+        }
         if (opts_.symmetric) {
             opts_.bidirectional = true;
             if constexpr (Pack::size > 0) {
@@ -426,6 +445,14 @@ private:
         xi_ = opts_.xi;
         for (int r = 0; r < 2; ++r) {
             derived_step_[r] = !(opts_.bucket_steps[r] > 0.0);
+        }
+        if (opts_.acyclic_steps) {
+            // Kept as if given: ξ doubling and step halving shrink it like an
+            // explicit step, and any smaller step stays acyclic.
+            if (const auto step = acyclic_step()) {
+                opts_.bucket_steps[0] = *step;
+                derived_step_[0] = false;
+            }
         }
         derive_bucket_steps();
         if constexpr (Pack::size > 0) {
@@ -840,6 +867,26 @@ public:
     int64_t dominance_checks(Direction d) const { return counters_for(d).dominance_checks; }
     int64_t non_dominated_labels(Direction d) const { return counters_for(d).non_dominated_labels; }
 
+    /// Passes the last solve's labelling made over d's SCCs (#221): one per
+    /// SCC it labelled, plus one each time a pass put a label back into its
+    /// own SCC.
+    int64_t scc_passes(Direction d) const { return counters_for(d).scc_passes; }
+
+    /// Labels of d that the last solve's labelling extended and dominance
+    /// took out afterwards (#221): 0 on an acyclic grid (acyclic_steps).
+    int64_t dominated_after_extension(Direction d) const {
+        return counters_for(d).dominated_after_extension;
+    }
+
+    /// SCCs of d's bucket graph holding more than one bucket, as last
+    /// built: 0 on an acyclic grid (acyclic_steps). Backward ones exist only
+    /// in bidirectional mode.
+    int n_cyclic_sccs(Direction d) const {
+        const auto& sccs = (d == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
+        return static_cast<int>(
+            std::ranges::count_if(sccs, [](const auto& s) { return s.size() > 1; }));
+    }
+
     /// Total labels allocated by the pool(s) during the last solve.
     int64_t labels_created() const {
         return static_cast<int64_t>(pool_.count()) + static_cast<int64_t>(bw_pool_.count());
@@ -915,6 +962,50 @@ public:
         if (per_vertex_steps_) {  // else keeps the pairs a refused build restores into
             vertex_bucket_steps_ = std::move(steps);
         }
+    }
+
+    /// The step Options::acyclic_steps gives main resource 0 (#221): a hair
+    /// under the least consumption d of an arc with neither end at the source
+    /// or the sink, or nullopt when there is no such arc (then no bucket
+    /// cycle can form, and the ξ rule stays). Throws std::invalid_argument
+    /// when such an arc's consumption is not positive.
+    ///
+    /// Why it is acyclic: a bucket arc from bucket b along (v, w) targets the
+    /// bucket of w holding lb(b) + d forward and ub(b) − d backward (a window
+    /// only moves it further). With a step under d, that bucket's lb is above
+    /// lb(b) forward and its ub below ub(b) backward; the edges within a
+    /// vertex go to its next bucket, the same way. So (lb0, lb1) rises
+    /// strictly along every forward edge of the SCC graph and (ub0, ub1)
+    /// falls along every backward one. An arc at the source or the sink is
+    /// on no cycle: outside symmetric mode, which acyclic_steps refuses, no
+    /// bucket arc enters the source or leaves the sink (#124, #125). A step
+    /// of d itself is not enough: the backward
+    /// arc is built from ub(b), which no label of b reaches, and the last
+    /// bucket of a vertex is closed, so either can target the same layer.
+    [[nodiscard]] std::optional<double> acyclic_step() const {
+        double d_min = INF;
+        bool any = false;
+        for (int a = 0; a < pv_.n_arcs; ++a) {
+            const int from = pv_.arc_from[a];
+            const int to = pv_.arc_to[a];
+            if (from == pv_.source || from == pv_.sink || to == pv_.source || to == pv_.sink) {
+                continue;
+            }
+            any = true;
+            // Written to take NaN as not positive.
+            if (!(pv_.arc_resource[0][a] > 0.0)) {
+                throw std::invalid_argument(
+                    "BucketGraph: acyclic_steps needs every arc off the source and sink to "
+                    "consume main resource 0");
+            }
+            d_min = std::min(d_min, pv_.arc_resource[0][a]);
+        }
+        if (!any) {
+            return std::nullopt;
+        }
+        // On integer data the buckets are those of a step of d, plus one: q
+        // lands in bucket ⌊(q − l) / d⌋ while q − l + d < 1 / kAcyclicStepMargin.
+        return d_min * (1.0 - kAcyclicStepMargin);
     }
 
     /// Compute per-vertex bucket steps from minimum positive inbound arc resource.
@@ -1191,7 +1282,11 @@ private:
         int64_t non_dominated_labels = 0;
         int total_enum_labels = 0;
         int enum_sink_labels = 0;
-        int label_count = 0;  // labels inserted (for midpoint balancing)
+        int label_count = 0;     // labels inserted (for midpoint balancing)
+        int64_t scc_passes = 0;  // passes process_scc made over its SCCs (#221)
+        // Labels an insertion found dominated after they were marked extended
+        // (#221), which a completion prune also marks: work done for nothing.
+        int64_t dominated_after_extension = 0;
         // Scratch, not a counter: the entries an insertion takes out of its
         // bucket (place_label), kept here to reuse its capacity per direction.
         std::vector<uint32_t> drops;
@@ -1201,6 +1296,8 @@ private:
             total_enum_labels = 0;
             enum_sink_labels = 0;
             label_count = 0;
+            scc_passes = 0;
+            dominated_after_extension = 0;
         }
     };
 
@@ -2489,6 +2586,9 @@ private:
                     return;
                 }
                 existing->dominated = true;
+                if (existing->extended) {
+                    ++counters_for(dir).dominated_after_extension;
+                }
             }
             if (drops) {
                 drops->push_back(static_cast<uint32_t>(i));
@@ -2631,8 +2731,9 @@ private:
     /// pool (release_label), so the caller must not read them afterwards.
     /// Unless target_bi is live_bi (try_insert_label), the existing labels it
     /// finds dominated leave the bucket as the first survivor enters it.
+    /// Sets `inserted` when it inserts any.
     void batch_try_insert(Label<Pack>** batch, int batch_size, int target_bi, Direction dir,
-                          BucketLabels& bl, int& label_count, bool& changed, int live_bi) {
+                          BucketLabels& bl, int& label_count, bool& inserted, int live_bi) {
         assert(opts_.stage == Stage::Exact);
         if (batch_size <= 0) {
             return;
@@ -2918,6 +3019,9 @@ private:
                 ++counters_for(dir).dominance_checks;
                 if (dominates(batch[j], existing, dir)) {
                     existing->dominated = true;
+                    if (existing->extended) {
+                        ++counters_for(dir).dominated_after_extension;
+                    }
                     if (may_drop) {
                         drops.push_back(static_cast<uint32_t>(ei));
                     }
@@ -2942,15 +3046,23 @@ private:
             } else {
                 ++bw_counters_.label_count;
             }
-            changed = true;
+            inserted = true;
         }
+    }
+
+    /// Whether bucket bi is in SCC scc_id of dir's SCC graph.
+    bool in_scc(int bi, Direction dir, int scc_id) const {
+        const auto& bucket_scc =
+            (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
+        return bucket_scc[bi] == scc_id;
     }
 
     /// Groups a flat buffer of labels by target bucket, dispatches
     /// single-label groups to try_insert_label, multi-label groups
-    /// to batch_try_insert.
+    /// to batch_try_insert. Sets `changed` when it inserts a label into a
+    /// bucket of SCC scc_id, which process_scc must then pass over again.
     void process_batch(Label<Pack>** buf, int n, Direction dir, BucketLabels& bl, int& label_count,
-                       bool& changed, int live_bi) {
+                       bool& changed, int live_bi, int scc_id) {
         if (n <= 0) {
             return;
         }
@@ -2969,17 +3081,21 @@ private:
             }
 
             int group_size = group_end - group_start;
+            bool inserted = false;
             if (group_size == 1) {
                 // Single label — use existing path.
                 if (try_insert_label(buf[group_start], target_bi, dir, bl, label_count, live_bi)) {
-                    changed = true;
+                    inserted = true;
                 } else {
                     release_label(buf[group_start], dir);
                 }
             } else {
                 // Multi-label group — fused dominance.
                 batch_try_insert(buf + group_start, group_size, target_bi, dir, bl, label_count,
-                                 changed, live_bi);
+                                 inserted, live_bi);
+            }
+            if (inserted && in_scc(target_bi, dir, scc_id)) {
+                changed = true;
             }
 
             group_start = group_end;
@@ -3044,9 +3160,14 @@ private:
         const auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
         const bool use_completion_prune = parallel_ && !enumerating && !completion.empty();
 
+        // Another pass only when one put a label into a bucket of this SCC: a
+        // pass extends only this SCC's labels, so a label inserted elsewhere
+        // would give it nothing to do. An acyclic grid's SCCs (acyclic_steps)
+        // thus take one pass each.
         bool changed = true;
         while (changed) {
             changed = false;
+            ++dc.scc_passes;
             for (int bi : scc_bs) {
                 if (fixed_.test(bi)) {
                     continue;
@@ -3162,8 +3283,8 @@ private:
                             }
                             batch_buf[batch_n++] = L;
                             if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
-                                              bi);
+                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
+                                              scc_id);
                                 batch_n = 0;
                             }
                         }
@@ -3175,15 +3296,16 @@ private:
                             }
                             batch_buf[batch_n++] = L;
                             if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
-                                              bi);
+                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
+                                              scc_id);
                                 batch_n = 0;
                             }
                         }
 
                         // Flush remaining
                         if (batch_n > 0) {
-                            process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi);
+                            process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
+                                          scc_id);
                         }
                     } else {
                         // Original sequential path (unchanged).
@@ -3193,7 +3315,9 @@ private:
                             }
                             if (try_insert_label(new_label, new_label->bucket, dir, bl, label_count,
                                                  bi)) {
-                                changed = true;
+                                if (in_scc(new_label->bucket, dir, scc_id)) {
+                                    changed = true;
+                                }
                             } else {
                                 release_label(new_label, dir);
                             }
