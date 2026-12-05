@@ -165,11 +165,13 @@ endif()
 
 # A Ninja job pool for the two heaviest translation units at -O2 (#225):
 # tests/test_stress.cpp (~2.2 GB, built twice) and cli/main.cpp (~1.4 GB,
-# built three times); the next, tests/test_resource.cpp, takes ~1.2 GB.
+# built twice, three times with the tests); the next, tests/test_resource.cpp,
+# takes ~1.2 GB and is not pooled.
 # Unpooled, a -j8 build can run all five at once and swap a 14 GB machine.
 # One heavy compile per 6 GiB of the host's RAM by default (not a container's
 # limit, and fixed at the first configure: set the option to override);
-# other generators ignore pools. Only the CLI and tests use it.
+# other generators ignore pools. Only the CLI and tests use it. A parent
+# project that sets JOB_POOLS must APPEND, or Ninja finds no bgspprc_heavy.
 if(BGSPPRC_BUILD_CLI OR BGSPPRC_BUILD_TESTS)
     cmake_host_system_information(RESULT _bgspprc_mem_mib QUERY TOTAL_PHYSICAL_MEMORY)
     math(EXPR _bgspprc_heavy_jobs "${_bgspprc_mem_mib} / 6144")

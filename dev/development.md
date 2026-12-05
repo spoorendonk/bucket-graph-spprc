@@ -70,11 +70,12 @@ tests (label `lint`), the Python tools in `.venv`
 
 The two heaviest translation units to compile at -O2 are
 `tests/test_stress.cpp` (about 2.2 GB, in both test runners) and
-`cli/main.cpp` (about 1.4 GB, in the three CLIs); the next,
-`tests/test_resource.cpp`, takes about 1.2 GB. Ninja compiles at most
-`BGSPPRC_HEAVY_COMPILE_JOBS` of them at once (job pool `bgspprc_heavy`), by
-default one per 6 GiB of the host's memory, so a `-j` build sized for its CPUs
-does not run out of memory (#225). Other generators have no pools.
+`cli/main.cpp` (about 1.4 GB, in each CLI: two, and `bgspprc-solve-ng2`
+with the tests); the next, `tests/test_resource.cpp`, takes about 1.2 GB.
+Ninja compiles at most `BGSPPRC_HEAVY_COMPILE_JOBS` of the two at once (job
+pool `bgspprc_heavy`), by default one per 6 GiB of the host's memory, so a
+`-j` build sized for its CPUs does not run them all side by side (#225). The
+other units are not capped. Other generators have no pools.
 
 ## Documentation site
 

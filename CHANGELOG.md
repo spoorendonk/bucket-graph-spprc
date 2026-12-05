@@ -55,7 +55,7 @@
 
 ### Tooling
 
-- **A Ninja job pool for the heaviest compiles** (#225): `tests/test_stress.cpp` and `cli/main.cpp`, which take 1.4-2.2 GB each at -O2, compile at most `BGSPPRC_HEAVY_COMPILE_JOBS` at a time (by default one per 6 GiB of the host's memory), so a `-j` build fits the machine.
+- **A Ninja job pool for the heaviest compiles** (#225): `tests/test_stress.cpp` and `cli/main.cpp`, which take 1.4-2.2 GB each at -O2, compile at most `BGSPPRC_HEAVY_COMPILE_JOBS` at a time (by default one per 6 GiB of the host's memory), so a `-j` build does not run them all at once.
 
 ## 0.2.0 (2026-11-11)
 
