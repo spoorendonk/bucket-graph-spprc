@@ -1187,13 +1187,12 @@ public:
                     return;
                 }
 
-                bool fw_bad = bound_exceeds(buckets_[bi].c_best, fw_completion_[bi], theta);
+                bool fw_bad = bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
                 bool should_fix = fw_bad;
 
                 if (bidir) {
                     bool bw_bad = bound_exceeds(bw_c_best_bound_[bi], bw_completion_[bi], theta);
-                    bool concat_bad =
-                        bound_exceeds(buckets_[bi].c_best, bw_c_best_bound_[bi], theta);
+                    bool concat_bad = bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
                     should_fix = fw_bad && bw_bad && concat_bad;
                 }
 
@@ -1225,7 +1224,7 @@ public:
             }
 
             // Forward path bound: cost-to-b + cost-from-b-to-sink > theta
-            bool fw_bad = bound_exceeds(buckets_[bi].c_best, fw_completion_[bi], theta);
+            bool fw_bad = bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
 
             bool should_fix = fw_bad;
 
@@ -1233,7 +1232,7 @@ public:
                 // Backward path bound
                 bool bw_bad = bound_exceeds(bw_c_best_bound_[bi], bw_completion_[bi], theta);
                 // Concatenation bound: fw_cost_at_b + bw_cost_at_b > theta
-                bool concat_bad = bound_exceeds(buckets_[bi].c_best, bw_c_best_bound_[bi], theta);
+                bool concat_bad = bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
 
                 // Fix only if ALL path types through b are bad
                 should_fix = fw_bad && bw_bad && concat_bad;
@@ -1616,6 +1615,9 @@ private:
         // cleared first, which allocates nothing, so it then counts none fixed.
         fixed_.clear();
         fixed_.resize(n_total);
+        // c_best likewise, which fixing and elimination read by bucket.
+        c_best_.assign(n_total, INF);
+        bw_c_best_.assign(n_total, INF);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
 
         int total = 0;
@@ -2497,93 +2499,28 @@ private:
 #endif
     }
 
+    /// Whether a label in another bucket of L's vertex, one whose labels may
+    /// dominate L's, dominates L (the lazy check before L is extended). Each
+    /// bucket is skipped on its c_best, as before #218, and else scanned as
+    /// L's own bucket is (dominated_in_bucket: SIMD where there is SIMD).
+    /// That scan's q filter rejects only labels dominates() refuses, so the
+    /// result is the same; with one main resource a bucket's index grows
+    /// with q[0] and the filter rejects none, but in 2D it can, and then
+    /// n_dominance_checks counts fewer calls than before #218.
     bool dominated_in_adjacent_buckets(const Label<Pack>* L, int bi, Direction dir,
                                        const BucketLabels& bl) const {
-        int v = L->vertex;
-        auto [start, end] = vertex_bucket_range(v);
-        const auto& nb = vertex_n_buckets_[v];
-
-        int k0 = (bi - start) / nb[1];
-        int k1 = (bi - start) % nb[1];
-        const double threshold = L->cost + EPS;
-
         [[maybe_unused]] uint32_t new_ng = 0;
         if constexpr (has_ng_) {
             new_ng = label_ng_bits(L);
         }
-        [[maybe_unused]] const bool check_ng =
-            has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
-
-        if (dir == Direction::Forward) {
-            for (int i0 = 0; i0 <= k0; ++i0) {
-                for (int i1 = 0; i1 <= k1; ++i1) {
-                    int other = start + i0 * nb[1] + i1;
-                    if (other == bi) {
-                        continue;
-                    }
-                    if (buckets_[other].c_best + min_dom_cost_ > threshold) {
-                        continue;
-                    }
-                    auto& ocosts = bl.costs[other];
-                    auto& obucket = bl.labels[other];
-                    for (std::size_t idx = 0; idx < obucket.size(); ++idx) {
-                        if (ocosts[idx] + min_dom_cost_ > threshold) {
-                            break;
-                        }
-                        // Prefetch next label while processing current SoA filters
-                        if (idx + 1 < obucket.size()) {
-                            BGSPPRC_PREFETCH_R(obucket[idx + 1]);
-                        }
-                        if (check_ng && (bl.ng_bits[other][idx] & ~new_ng)) {
-                            continue;
-                        }
-                        auto* existing = obucket[idx];
-                        if (existing->dominated) {
-                            continue;
-                        }
-                        ++counters_for(dir).dominance_checks;
-                        if (dominates(existing, L, dir)) {
-                            return true;
-                        }
-                    }
-                }
+        const double threshold = L->cost + EPS;
+        const std::vector<double>& c_best = dir == Direction::Forward ? c_best_ : bw_c_best_;
+        return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
+            if (c_best[other] + min_dom_cost_ > threshold) {
+                return false;
             }
-        } else {
-            for (int i0 = k0; i0 < nb[0]; ++i0) {
-                for (int i1 = k1; i1 < nb[1]; ++i1) {
-                    int other = start + i0 * nb[1] + i1;
-                    if (other == bi) {
-                        continue;
-                    }
-                    if (buckets_[other].bw_c_best + min_dom_cost_ > threshold) {
-                        continue;
-                    }
-                    auto& ocosts = bl.costs[other];
-                    auto& obucket = bl.labels[other];
-                    for (std::size_t idx = 0; idx < obucket.size(); ++idx) {
-                        if (ocosts[idx] + min_dom_cost_ > threshold) {
-                            break;
-                        }
-                        // Prefetch next label while processing current SoA filters
-                        if (idx + 1 < obucket.size()) {
-                            BGSPPRC_PREFETCH_R(obucket[idx + 1]);
-                        }
-                        if (check_ng && (bl.ng_bits[other][idx] & ~new_ng)) {
-                            continue;
-                        }
-                        auto* existing = obucket[idx];
-                        if (existing->dominated) {
-                            continue;
-                        }
-                        ++counters_for(dir).dominance_checks;
-                        if (dominates(existing, L, dir)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        return false;
+            return dominated_in_bucket(L, other, dir, bl, new_ng);
+        });
     }
 
     /// Marks the labels of bucket bi that new_label dominates. Only an entry
@@ -3562,9 +3499,9 @@ private:
                 }
             }
             if (dir == Direction::Forward) {
-                buckets_[bi].c_best = best;
+                c_best_[bi] = best;
             } else {
-                buckets_[bi].bw_c_best = best;
+                bw_c_best_[bi] = best;
             }
         }
 
@@ -3585,19 +3522,17 @@ private:
                         }
                         if (k0 > 0) {
                             int prev = start + (k0 - 1) * nb[1] + k1;
-                            buckets_[bi].c_best =
-                                std::min(buckets_[bi].c_best, buckets_[prev].c_best);
+                            c_best_[bi] = std::min(c_best_[bi], c_best_[prev]);
                         }
                         if (k1 > 0) {
                             int prev = start + k0 * nb[1] + (k1 - 1);
-                            buckets_[bi].c_best =
-                                std::min(buckets_[bi].c_best, buckets_[prev].c_best);
+                            c_best_[bi] = std::min(c_best_[bi], c_best_[prev]);
                         }
                     }
                 }
                 double vmin = INF;
                 for (int bi = start; bi < end; ++bi) {
-                    vmin = std::min(vmin, buckets_[bi].c_best);
+                    vmin = std::min(vmin, c_best_[bi]);
                 }
                 vertex_min_c_best_[v] = vmin;
             } else {
@@ -3609,26 +3544,24 @@ private:
                         }
                         if (k0 + 1 < nb[0]) {
                             int next = start + (k0 + 1) * nb[1] + k1;
-                            buckets_[bi].bw_c_best =
-                                std::min(buckets_[bi].bw_c_best, buckets_[next].bw_c_best);
+                            bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
                         }
                         if (k1 + 1 < nb[1]) {
                             int next = start + k0 * nb[1] + (k1 + 1);
-                            buckets_[bi].bw_c_best =
-                                std::min(buckets_[bi].bw_c_best, buckets_[next].bw_c_best);
+                            bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
                         }
                     }
                 }
                 double vmin = INF;
                 for (int bi = start; bi < end; ++bi) {
-                    vmin = std::min(vmin, buckets_[bi].bw_c_best);
+                    vmin = std::min(vmin, bw_c_best_[bi]);
                 }
                 vertex_min_bw_c_best_[v] = vmin;
             }
         }
     }
 
-    double completion_bound(int bi) const { return buckets_[bi].c_best; }
+    double completion_bound(int bi) const { return c_best_[bi]; }
 
     // ── Bounds for arc elimination (#111) ──
     //
@@ -3641,11 +3574,10 @@ private:
 
     /// Lower bound on the cost source → b of any path through bucket b.
     double fw_prefix_bound(int bi) const {
-        const auto& b = buckets_[bi];
-        if (!opts_.bidirectional || b.ub[0] <= labelled_mid_) {
-            return b.c_best;
+        if (!opts_.bidirectional || buckets_[bi].ub[0] <= labelled_mid_) {
+            return c_best_[bi];
         }
-        return std::min(b.c_best, bw_completion_[bi]);
+        return std::min(c_best_[bi], bw_completion_[bi]);
     }
 
     /// Lower bound on the cost b → sink of any path through bucket b. Reads
@@ -4229,8 +4161,7 @@ private:
 
         // Cost bound prune: c̄^L + c̄_{arc} + c̃^best_{b̃} ≥ θ
         double arc_cost = reduced_costs_ ? reduced_costs_[arc_id] : pv_.arc_base_cost[arc_id];
-        double opp_c_best =
-            (dir == Direction::Forward) ? buckets_[b_tilde].bw_c_best : buckets_[b_tilde].c_best;
+        double opp_c_best = (dir == Direction::Forward) ? bw_c_best_[b_tilde] : c_best_[b_tilde];
         if (L->cost + arc_cost + opp_c_best + min_dom_cost_ >= theta) {
             return;
         }
@@ -4588,18 +4519,9 @@ private:
     }
 
     void reset_c_best() {
-        const int nb = static_cast<int>(buckets_.size());
-        if (nb >= 1024) {
-            executor_.parallel_for(0, nb, [&](int i) {
-                buckets_[i].c_best = INF;
-                buckets_[i].bw_c_best = INF;
-            });
-        } else {
-            for (int i = 0; i < nb; ++i) {
-                buckets_[i].c_best = INF;
-                buckets_[i].bw_c_best = INF;
-            }
-        }
+        const auto nb = buckets_.size();
+        c_best_.assign(nb, INF);
+        bw_c_best_.assign(nb, INF);
         vertex_min_c_best_.assign(pv_.n_vertices, INF);
         vertex_min_bw_c_best_.assign(pv_.n_vertices, INF);
         // A solve can return before saving it (infeasible source or sink),
@@ -5118,7 +5040,7 @@ private:
             auto [start, end] = vertex_bucket_range(v);
             double least = INF;
             for (int bi = end - 1; bi >= start; --bi) {
-                least = std::min(least, buckets_[bi].bw_c_best);
+                least = std::min(least, bw_c_best_[bi]);
                 bw_c_best_suffix[bi] = least;
             }
         }
@@ -5188,8 +5110,7 @@ private:
 
                 for (int fbi = fw_start; fbi < fw_end; ++fbi) {
                     // Per-fw-bucket c_best skip
-                    if (buckets_[fbi].c_best + arc_cost + vertex_min_bw_c_best_[j] +
-                            min_dom_cost_ >=
+                    if (c_best_[fbi] + arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_ >=
                         cur_bound()) {
                         continue;
                     }
@@ -5294,7 +5215,7 @@ private:
                                 }
                                 // Per-bw-bucket c_best skip (bw_c_best is populated from
                                 // mirror c_best in symmetric mode)
-                                if (fw_arc + buckets_[bbi].bw_c_best + min_dom_cost_ >= bound) {
+                                if (fw_arc + bw_c_best_[bbi] + min_dom_cost_ >= bound) {
                                     continue;
                                 }
 
@@ -5590,13 +5511,13 @@ private:
     void populate_symmetric_bw_c_best() {
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
             int mbi = mirror_bucket(bi);
-            buckets_[bi].bw_c_best = buckets_[mbi].c_best;
+            bw_c_best_[bi] = c_best_[mbi];
         }
         for (int v = 0; v < pv_.n_vertices; ++v) {
             auto [start, end] = vertex_bucket_range(v);
             double vmin = INF;
             for (int bi = start; bi < end; ++bi) {
-                vmin = std::min(vmin, buckets_[bi].bw_c_best);
+                vmin = std::min(vmin, bw_c_best_[bi]);
             }
             vertex_min_bw_c_best_[v] = vmin;
         }
@@ -5605,7 +5526,7 @@ private:
     void save_bw_c_best_bound() {
         bw_c_best_bound_.resize(buckets_.size());
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
-            bw_c_best_bound_[bi] = buckets_[bi].bw_c_best;
+            bw_c_best_bound_[bi] = bw_c_best_[bi];
         }
     }
 
@@ -5620,7 +5541,7 @@ private:
             for (const auto* L : bw_labels_.labels[bi]) {
                 best = std::min(best, L->cost);
             }
-            buckets_[bi].bw_c_best = best;
+            bw_c_best_[bi] = best;
         }
         // Second pass: monotone propagation (larger → smaller) + vertex min
         for (int v = 0; v < pv_.n_vertices; ++v) {
@@ -5631,19 +5552,17 @@ private:
                     int bi = start + k0 * nb[1] + k1;
                     if (k0 + 1 < nb[0]) {
                         int next = start + (k0 + 1) * nb[1] + k1;
-                        buckets_[bi].bw_c_best =
-                            std::min(buckets_[bi].bw_c_best, buckets_[next].bw_c_best);
+                        bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
                     }
                     if (k1 + 1 < nb[1]) {
                         int next = start + k0 * nb[1] + (k1 + 1);
-                        buckets_[bi].bw_c_best =
-                            std::min(buckets_[bi].bw_c_best, buckets_[next].bw_c_best);
+                        bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
                     }
                 }
             }
             double vmin = INF;
             for (int bi = start; bi < end; ++bi) {
-                vmin = std::min(vmin, buckets_[bi].bw_c_best);
+                vmin = std::min(vmin, bw_c_best_[bi]);
             }
             vertex_min_bw_c_best_[v] = vmin;
         }
@@ -5728,6 +5647,11 @@ private:
     bool grid_whole_ = false;
     bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
     BucketFixBitmap fixed_;
+    // Least fw (bw) label cost in bucket b or a bucket below (above) it at
+    // its vertex, by bucket index: a vertex's buckets are contiguous, so the
+    // adjacent-bucket dominance check reads its skips from one array (#218).
+    std::vector<double> c_best_;
+    std::vector<double> bw_c_best_;
     std::vector<double> fw_completion_;    // forward cost-to-go (b → sink)
     std::vector<double> bw_completion_;    // backward cost-to-go (b → source)
     std::vector<double> bw_c_best_bound_;  // bw_c_best before the bw post-pass prune
