@@ -5086,6 +5086,80 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
+TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
+    using detail::resolve_eager_dominance;
+    // The rule, with the 2D default either way: the flip to on is one constant.
+    for (const bool on_in_2d : {false, true}) {
+        CAPTURE(on_in_2d);
+        CHECK_FALSE(resolve_eager_dominance(std::nullopt, 1, on_in_2d));
+        CHECK(resolve_eager_dominance(std::nullopt, 2, on_in_2d) == on_in_2d);
+        for (const int n_main : {1, 2}) {
+            CAPTURE(n_main);
+            CHECK(resolve_eager_dominance(true, n_main, on_in_2d));
+            CHECK_FALSE(resolve_eager_dominance(false, n_main, on_in_2d));
+        }
+    }
+
+    using Pack = ResourcePack<NgPathResource>;
+    using BG = BucketGraph<Pack>;
+    int sensitive = 0;  // 2D seeds where on and off label differently
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        const bool grid_default = n_main == 2 && BG::kEagerDominanceOn2d;
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(n_main);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, n_main);
+            const int n = inst.pv.n_vertices;
+            std::vector<std::vector<int>> neighbors(n);
+            for (int v = 0; v < n; ++v) {
+                neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+            }
+            NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(), neighbors);
+            const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+            struct Run {
+                bool in_force;
+                int64_t created;
+                int64_t kept;
+            };
+            auto solve = [&](std::optional<bool> setting) {
+                BG bg(inst.pv, Pack(ng),
+                      {.bucket_steps = steps,
+                       .theta = 1e9,
+                       .bidirectional = true,
+                       .eager_dominance = setting});
+                const bool in_force = bg.eager_dominance();
+                bg.build();
+                bg.solve();
+                CHECK(bg.exact_complete());
+                return Run{.in_force = in_force,
+                           .created = bg.labels_created(),
+                           .kept = bg.non_dominated_labels()};
+            };
+            const Run unset = solve(std::nullopt);
+            const Run on = solve(true);
+            const Run off = solve(false);
+            CHECK(unset.in_force == grid_default);
+            CHECK(on.in_force);
+            CHECK_FALSE(off.in_force);
+            // Unset labels exactly as the grid's default set explicitly.
+            const Run& same = grid_default ? on : off;
+            CHECK(unset.created == same.created);
+            CHECK(unset.kept == same.kept);
+            if (n_main == 2 && (on.created != off.created || on.kept != off.kept)) {
+                ++sensitive;
+            }
+
+            // Solver forwards the setting and the default.
+            Solver<Pack> unset_solver(inst.pv, Pack(ng), {.bucket_steps = steps});
+            CHECK(unset_solver.eager_dominance() == grid_default);
+            Solver<Pack> set_solver(inst.pv, Pack(ng),
+                                    {.bucket_steps = steps, .eager_dominance = !grid_default});
+            CHECK(set_solver.eager_dominance() == !grid_default);
+        }
+    }
+    CHECK(sensitive > 0);
+}
+
 TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222)") {
     // R1C adds a domination cost: a label dominates one in another bucket
     // only when cheaper by the duals of the cuts it is behind on.

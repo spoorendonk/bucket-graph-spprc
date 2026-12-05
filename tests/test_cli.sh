@@ -389,6 +389,20 @@ check_eager() {
 }
 run_test "--eager-dominance → optimal, fewer labels kept" check_eager
 
+# --no-eager-dominance (#226): one main resource takes it off by default, and
+# the last of the two flags wins.
+check_no_eager() {
+  local on off no last_on last_off
+  on=$(acyclic_stats --eager-dominance | non_dominated) || return 1
+  off=$(acyclic_stats | non_dominated) || return 1
+  no=$(acyclic_stats --no-eager-dominance | non_dominated) || return 1
+  last_on=$(acyclic_stats --no-eager-dominance --eager-dominance | non_dominated) || return 1
+  last_off=$(acyclic_stats --eager-dominance --no-eager-dominance | non_dominated) || return 1
+  [[ $on -lt $off && $no -eq $off && $last_on -eq $on && $last_off -eq $off ]]
+}
+run_test "--no-eager-dominance → the default on one main resource; last flag wins" \
+  check_no_eager
+
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {
   n = 40

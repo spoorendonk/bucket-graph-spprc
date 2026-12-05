@@ -282,6 +282,13 @@ inline constexpr std::int64_t kMaxGridBuckets = std::numeric_limits<int>::max();
     return entries * w;
 }
 
+/// Eager dominance in force (#226): the explicit `setting` when there is one,
+/// else `on_in_2d` on a grid of two main resources and off on one of one.
+[[nodiscard]] constexpr bool resolve_eager_dominance(std::optional<bool> setting, int n_main,
+                                                     bool on_in_2d) noexcept {
+    return setting.value_or(n_main == 2 && on_in_2d);
+}
+
 /// v with x put before the element at idx (<= v.size()) and the elements at
 /// `drops` (ascending, distinct, < v.size()) taken out, the order otherwise
 /// kept. With drops it is one pass from the first element it moves, and
@@ -507,9 +514,15 @@ public:
         // on the far side, so labels past the midpoint, which are never
         // extended, reach the join filtered. Skips the lazy check before
         // extension, which it makes redundant. No effect in Stage::Enumerate
-        // or Stage::Heuristic1.
-        bool eager_dominance = false;
+        // or Stage::Heuristic1. Left unset it follows the grid (#226): off
+        // with one main resource, kEagerDominanceOn2d with two; a value set
+        // here always wins. eager_dominance() gives the setting in force.
+        std::optional<bool> eager_dominance = std::nullopt;
     };
+
+    // Eager dominance's default on a grid with two main resources (#226).
+    // Off until a timing shows it gains there.
+    static constexpr bool kEagerDominanceOn2d = false;
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
     // max_scc_labels: without dominance it needs more.
@@ -542,6 +555,13 @@ public:
 
     /// Whether this graph built its own adjacency rather than borrowing one.
     [[nodiscard]] bool owns_adjacency() const noexcept { return adj_.owns(); }
+
+    /// Whether eager dominance is on (#226): Options::eager_dominance when
+    /// set, else the grid's default (kEagerDominanceOn2d with two main
+    /// resources, off with one). Enumerate and Heuristic1 still skip it.
+    [[nodiscard]] bool eager_dominance() const noexcept {
+        return detail::resolve_eager_dominance(opts_.eager_dominance, n_main_, kEagerDominanceOn2d);
+    }
 
 private:
     void check_options_and_view() {
@@ -2793,7 +2813,7 @@ private:
     /// path) keeps the lazy check, nor in Enumerate, which keeps no
     /// dominance: there the option has no effect.
     [[nodiscard]] bool eager_dominance_active() const {
-        return opts_.eager_dominance && opts_.stage != Stage::Heuristic1 &&
+        return eager_dominance() && opts_.stage != Stage::Heuristic1 &&
                opts_.stage != Stage::Enumerate;
     }
 

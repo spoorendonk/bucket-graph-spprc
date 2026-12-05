@@ -51,7 +51,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
-| [Eager dominance](#labeling) | off | `--eager-dominance`; `Options::eager_dominance` |
+| [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta` |
@@ -142,7 +142,10 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
   dominates in the buckets $b''' \succeq b(L')$ of its vertex. Every pair of
   labels at a vertex is then compared when the later one is inserted, so the
   check before extension is skipped, and labels past the midpoint, which are
-  never extended, reach the join filtered.
+  never extended, reach the join filtered. Left unset, the option follows the
+  grid: off with one main resource, and with two the
+  `BucketGraph::kEagerDominanceOn2d` default, off until a timing shows a
+  gain there; a value set always wins.
 
 ## Bidirectional labeling and concatenation
 

@@ -73,10 +73,13 @@ public:
         /// Node-wide dominance at insertion (#222): a new label is checked
         /// against every bucket of its vertex that may hold a dominator, and
         /// takes out the labels it dominates in the others, so labels past
-        /// the bidirectional midpoint reach the join filtered. Off by
-        /// default. Same optimal costs; the label and dominance counts
-        /// change. No effect in enumeration or the first heuristic stage.
-        bool eager_dominance = false;
+        /// the bidirectional midpoint reach the join filtered. Same optimal
+        /// costs; the label and dominance counts change. No effect in
+        /// enumeration or the first heuristic stage. Left unset it follows
+        /// the grid (#226): off with one main resource, and with two
+        /// BucketGraph::kEagerDominanceOn2d (off for now); a value set here
+        /// always wins. eager_dominance() gives the setting in force.
+        std::optional<bool> eager_dominance = std::nullopt;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -101,6 +104,10 @@ public:
 
     /// Whether the bucket graph built its own adjacency rather than borrowing one.
     [[nodiscard]] bool owns_adjacency() const noexcept { return bg_.owns_adjacency(); }
+
+    /// Whether eager dominance is on: Options::eager_dominance when set, else
+    /// the grid's default (#226; BucketGraph::eager_dominance()).
+    [[nodiscard]] bool eager_dominance() const noexcept { return bg_.eager_dominance(); }
 
     /// Build bucket graph (call once, or after step size changes). Throws
     /// std::invalid_argument for a grid it cannot index, as

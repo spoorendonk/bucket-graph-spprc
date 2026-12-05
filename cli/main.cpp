@@ -84,7 +84,8 @@ struct Options {
     std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
-    bool eager_dominance = false;  // node-wide dominance at insertion (#222)
+    // Node-wide dominance at insertion (#222); unset follows the grid (#226).
+    std::optional<bool> eager_dominance = std::nullopt;
 };
 
 struct Result {
@@ -766,7 +767,9 @@ Options:
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join
-                  filtered (default: off)
+                  filtered (default: off, with one main resource or two)
+  --no-eager-dominance  Turn eager dominance off, also where the grid's
+                  default would turn it on; the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -881,6 +884,8 @@ static int run_main(int argc, char** argv) {
             opts.shared_join_bound = true;
         } else if (std::strcmp(argv[i], "--eager-dominance") == 0) {
             opts.eager_dominance = true;
+        } else if (std::strcmp(argv[i], "--no-eager-dominance") == 0) {
+            opts.eager_dominance = false;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {
