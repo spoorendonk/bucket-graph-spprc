@@ -91,7 +91,8 @@ public:
         /// Gives a label dominance takes out of its bucket before it was
         /// extended back to the label pool (#231), whose next label in that
         /// bucket reuses it. Off by default. The same paths, costs and
-        /// label counts; the pool holds fewer labels (label_slots()).
+        /// label counts; the pool holds fewer labels (label_slots()). A solve
+        /// max_label_bytes cuts may get further with it, so there they differ.
         bool release_dominated = false;
     };
 
