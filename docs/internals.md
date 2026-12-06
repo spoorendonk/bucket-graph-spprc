@@ -135,10 +135,11 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 \end{algorithm}
 ```
 
-A dropped label stays in the label pool, since it may be a parent. With
-`release_dominated` (on by default since #242) one dropped before it was extended goes
-back to the pool, whose next label of that bucket reuses the slot: no label
-has it as a parent.
+A label dropped before it was extended goes back to the label pool, whose
+next label of that bucket reuses the slot: no label has it as a parent
+(`release_dominated`, on by default since #242). An extended one stays in
+the pool, since it may be a parent; with `release_dominated` off, every
+dropped label does.
 
 - **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
   the standard library has `<experimental/simd>`.

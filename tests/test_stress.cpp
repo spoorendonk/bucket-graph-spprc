@@ -4264,13 +4264,14 @@ TEST_CASE(
 
 TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached changes nothing (#230)") {
     RandomTwInstance inst(104, 1);
-    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+    auto run = [&]<typename Exec>(Exec exec, bool bidir, bool release) {
         auto make = [&](std::size_t cap) {
             return BucketGraph<EmptyPack, Exec>(inst.pv, EmptyPack{},
                                                 {.bucket_steps = {2.0, 0.0},
                                                  .max_paths = 0,
                                                  .bidirectional = bidir,
-                                                 .max_label_bytes = cap},
+                                                 .max_label_bytes = cap,
+                                                 .release_dominated = release},
                                                 exec);
         };
         auto uncapped = make(0);
@@ -4325,12 +4326,16 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
             CHECK_FALSE(capped.label_cap_hit());
         }
     };
-    for (bool bidir : {false, true}) {
-        CAPTURE(bidir);
-        run(SequentialExecutor{}, bidir);
-        ThreadPool pool(4);
-        run(ThreadPoolExecutor(pool), bidir);
-        run(StdThreadExecutor{}, bidir);
+    // With release_dominated off and on (#242: on by default).
+    for (bool release : {false, true}) {
+        for (bool bidir : {false, true}) {
+            CAPTURE(release);
+            CAPTURE(bidir);
+            run(SequentialExecutor{}, bidir, release);
+            ThreadPool pool(4);
+            run(ThreadPoolExecutor(pool), bidir, release);
+            run(StdThreadExecutor{}, bidir, release);
+        }
     }
 
     // Solver mirrors the flags, and build() clears them.
