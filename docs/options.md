@@ -71,6 +71,9 @@ Options:
                   fewer label slots (--stats: n_label_slots)
   --no-release-dominated  Keep those labels in the pool instead; the last of
                   the two given wins
+  --shrink-label-columns  Trim a bucket's label columns at compaction when
+                  they hold less than half their room (default: off); same
+                  results, less column memory (--stats: label_column_bytes)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

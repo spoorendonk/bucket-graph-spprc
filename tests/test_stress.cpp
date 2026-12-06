@@ -5427,6 +5427,107 @@ TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") 
     CHECK(slots_on < slots_off);
 }
 
+TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234)") {
+    using Pack = ResourcePack<NgPathResource>;
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.shrink_label_columns);
+    CHECK_FALSE(Solver<Pack>::Options{}.shrink_label_columns);
+    int64_t bytes_off = 0;
+    int64_t bytes_on = 0;
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 20; ++seed) {
+                CAPTURE(bidir);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                  neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                // Two rounds of duals: the second solve starts from the
+                // first's columns, trimmed or not.
+                std::array<std::vector<double>, 2> reduced;
+                for (auto& r : reduced) {
+                    r = inst.cost_v;
+                    std::vector<double> dual(n, 0.0);
+                    for (int v = 1; v < n - 1; ++v) {
+                        dual[v] = U(rng) * 15;
+                    }
+                    for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                        r[a] -= dual[inst.to_v[a]];
+                    }
+                }
+                // Wide buckets, so that some hold more labels than the floor.
+                const std::array<double, 2> steps = {20.0, n_main == 2 ? 20.0 : 0.0};
+                using BG = BucketGraph<Pack, Exec>;
+                struct Run {
+                    std::vector<typename BG::Path> paths;
+                    int64_t created = 0;
+                    int64_t kept = 0;
+                    int64_t checks = 0;
+                    int64_t bytes = 0;
+                };
+                auto solve = [&](bool shrink, Stage stage) {
+                    BG bg(inst.pv, Pack(ng),
+                          {.bucket_steps = steps,
+                           .theta = 1e9,
+                           .bidirectional = bidir,
+                           .stage = stage,
+                           .shrink_label_columns = shrink},
+                          exec);
+                    bg.build();
+                    std::vector<Run> runs;
+                    for (const auto& r : reduced) {
+                        bg.update_arc_costs(r.data());
+                        Run out;
+                        out.paths = bg.solve();
+                        check_cost_of_paths(bg, out.paths, false);
+                        out.created = bg.labels_created();
+                        out.kept = bg.non_dominated_labels();
+                        out.checks = bg.dominance_checks();
+                        out.bytes = bg.label_column_bytes();
+                        runs.push_back(std::move(out));
+                    }
+                    return runs;
+                };
+                for (const Stage stage : {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2}) {
+                    CAPTURE(static_cast<int>(stage));
+                    const auto off = solve(false, stage);
+                    const auto on = solve(true, stage);
+                    for (std::size_t k = 0; k < off.size(); ++k) {
+                        CAPTURE(k);
+                        REQUIRE(on[k].paths.size() == off[k].paths.size());
+                        for (std::size_t i = 0; i < off[k].paths.size(); ++i) {
+                            CHECK(on[k].paths[i].arcs == off[k].paths[i].arcs);
+                            CHECK(on[k].paths[i].reduced_cost == off[k].paths[i].reduced_cost);
+                        }
+                        CHECK(on[k].created == off[k].created);
+                        CHECK(on[k].kept == off[k].kept);
+                        CHECK(on[k].checks == off[k].checks);
+                        CHECK(on[k].bytes <= off[k].bytes);
+                        bytes_off += off[k].bytes;
+                        bytes_on += on[k].bytes;
+                    }
+                }
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);
+    CHECK(compared == 120);
+    CAPTURE(bytes_off);
+    CAPTURE(bytes_on);
+    CHECK(bytes_on < bytes_off);
+}
+
 TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
     using detail::resolve_eager_dominance;
     // The rule, with the 2D default either way: the flip to on is one constant.

@@ -352,6 +352,22 @@ void erase_at(std::vector<T>& v, std::span<const uint32_t> drops) {
     v.resize(w);
 }
 
+/// Gives back v's spare room when its capacity is at least `floor` entries
+/// and more than twice its size (#234). shrink_to_fit leaves v as it was when
+/// the reallocation fails.
+template <typename T>
+void shrink_slack(std::vector<T>& v, std::size_t floor) {
+    if (v.capacity() >= floor && v.capacity() > 2 * v.size()) {
+        v.shrink_to_fit();
+    }
+}
+
+/// Heap bytes v holds, by capacity.
+template <typename T>
+[[nodiscard]] std::size_t capacity_bytes(const std::vector<T>& v) noexcept {
+    return v.capacity() * sizeof(T);
+}
+
 /// A bucket's SoA ng column: word w of every entry's key in `words[w]`, so a
 /// SIMD filter loads word w of a run of entries as it loads their costs.
 /// `NgKeyTraits` says how a key splits into words.
@@ -392,6 +408,18 @@ public:
         for (auto& v : words_) {
             v.clear();
         }
+    }
+    void shrink_slack(std::size_t floor) {
+        for (auto& v : words_) {
+            detail::shrink_slack(v, floor);
+        }
+    }
+    [[nodiscard]] std::size_t capacity_bytes() const noexcept {
+        std::size_t b = 0;
+        for (const auto& v : words_) {
+            b += detail::capacity_bytes(v);
+        }
+        return b;
     }
 
     /// Entry i's key is a subset of k.
@@ -541,11 +569,23 @@ public:
         // max_label_bytes cuts may get further with it, so there they differ.
         // On by default (#242).
         bool release_dominated = true;
+        // Compaction gives back a bucket column's spare room when it holds
+        // less than half its capacity of at least kShrinkColumnFloor entries
+        // (#234): a bucket that once held many labels keeps no room for them.
+        // Same paths, costs and counts; label_column_bytes() falls, at the
+        // price of a reallocation per trimmed column and a regrowth in the
+        // next solve. Off by default.
+        bool shrink_label_columns = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
     // max_scc_labels: without dominance it needs more.
     static constexpr int kEnumSccLabelCap = 2000000;
+
+    // The least capacity, in entries, that shrink_label_columns trims (#234).
+    // At 8, B-n45-k6-54 (ng 8) keeps 53% of its column bytes and M-n200-k16
+    // 29%; at 32 they keep all of them, while larger rows differ little.
+    static constexpr std::size_t kShrinkColumnFloor = 8;
 
     // How far under the least arc consumption acyclic_step() puts the step.
     static constexpr double kAcyclicStepMargin = 1e-9;
@@ -1115,6 +1155,19 @@ public:
         return static_cast<int64_t>(pool_.slots()) + static_cast<int64_t>(bw_pool_.slots());
     }
 
+    /// Heap bytes the buckets' label columns hold now, by capacity, both
+    /// directions (#234): what compaction leaves of them after a solve, and
+    /// what the next solve starts from. Not the columns' table itself.
+    int64_t label_column_bytes() const {
+        std::size_t b = 0;
+        for (const BucketLabels* bl : {&fw_labels_, &bw_labels_}) {
+            for (int s = 0; s < bl->n_columns(); ++s) {
+                b += bl->column(s).capacity_bytes();
+            }
+        }
+        return static_cast<int64_t>(b);
+    }
+
     /// Number of bucket arcs eliminated since last build.
     int64_t eliminated_bucket_arcs() const {
         return initial_bucket_arc_count_ - current_bucket_arc_count();
@@ -1654,6 +1707,8 @@ private:
     /// Stands in for the ng column in a pack without ng: takes no space.
     struct NoNgColumn {
         void clear() noexcept {}
+        void shrink_slack(std::size_t /*floor*/) noexcept {}
+        [[nodiscard]] std::size_t capacity_bytes() const noexcept { return 0; }
     };
 
     /// One bucket's labels, SoA: entry i of every column is the same label.
@@ -1674,6 +1729,22 @@ private:
             q0.clear();
             q1.clear();
             ng_bits.clear();
+        }
+
+        /// Gives back each column's spare room past `floor` entries when it
+        /// holds less than half its capacity (shrink_label_columns, #234).
+        void shrink_slack(std::size_t floor) {
+            detail::shrink_slack(labels, floor);
+            detail::shrink_slack(costs, floor);
+            detail::shrink_slack(q0, floor);
+            detail::shrink_slack(q1, floor);
+            ng_bits.shrink_slack(floor);
+        }
+
+        [[nodiscard]] std::size_t capacity_bytes() const noexcept {
+            return detail::capacity_bytes(labels) + detail::capacity_bytes(costs) +
+                   detail::capacity_bytes(q0) + detail::capacity_bytes(q1) +
+                   ng_bits.capacity_bytes();
         }
     };
 
@@ -4963,6 +5034,9 @@ private:
             for (std::size_t i = 0; i < surviving.size(); ++i) {
                 ng.set(i, label_ng_bits(surviving[i]));
             }
+        }
+        if (opts_.shrink_label_columns) {
+            col->shrink_slack(kShrinkColumnFloor);
         }
     }
 

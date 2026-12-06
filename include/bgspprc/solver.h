@@ -94,6 +94,11 @@ public:
         /// label counts; the pool holds fewer labels (label_slots()). A solve
         /// max_label_bytes cuts may get further with it, so there they differ.
         bool release_dominated = true;
+        /// Compaction gives back a bucket column's spare room when it holds
+        /// less than half its capacity (#234;
+        /// BucketGraph::Options::shrink_label_columns). Off by default. The
+        /// same paths, costs and label counts; label_column_bytes() falls.
+        bool shrink_label_columns = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -260,6 +265,10 @@ public:
     /// Label slots the pools carved during the last solve, summed over the
     /// buckets' arenas (BucketGraph::label_slots()).
     [[nodiscard]] int64_t label_slots() const { return bg_.label_slots(); }
+
+    /// Heap bytes the buckets' label columns hold now, by capacity
+    /// (BucketGraph::label_column_bytes()).
+    [[nodiscard]] int64_t label_column_bytes() const { return bg_.label_column_bytes(); }
 
     /// Dominance comparisons performed in the last solve.
     [[nodiscard]] int64_t dominance_checks() const { return bg_.dominance_checks(); }
@@ -516,6 +525,7 @@ private:
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
             .release_dominated = o.release_dominated,
+            .shrink_label_columns = o.shrink_label_columns,
         };
     }
 
