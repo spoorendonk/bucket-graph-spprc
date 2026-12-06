@@ -93,7 +93,7 @@ buckets.
 \begin{algorithm}
 \caption{A+ $\xi$-doubling}
 \begin{algorithmic}
-\If{an exact solve, not cut by the label cap, finds nothing}
+\If{an exact solve, not cut by the label or memory cap, finds nothing}
   \State $\rho \gets$ dominance checks per kept label, over the exact solves since the last check
   \State $\alpha \gets$ bucket and jump arcs of the unfixed buckets, both directions if bidirectional, per vertex
   \If{$\rho > 500$ and $\alpha < 10000$}
@@ -138,6 +138,10 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
   the standard library has `<experimental/simd>`.
 - **Label cap**: a solve that reaches it in an SCC stops extending there and is
   not exact.
+- **Memory cap** (opt-in): once a direction's passes have filled its share of
+  the label pools' bytes (all of it, or half each when bidirectional), every
+  SCC stops extending, the join runs on the labels made so far, and the solve
+  is not exact.
 - **Eager dominance** (opt-in): $L'$ is also skipped if a label of a bucket
   $b'' \preceq b(L')$ dominates it, and once inserted it drops the labels it
   dominates in the buckets $b''' \succeq b(L')$ of its vertex. Every pair of
@@ -259,7 +263,7 @@ Every solve returns only paths below the threshold θ.
 |---|---|
 | Heuristic1 | one per bucket, the cheapest |
 | Heuristic2 | dominance on cost and the main resources only |
-| Exact | full dominance; an empty result, unless the label cap cut the solve, proves no path below θ |
+| Exact | full dominance; an empty result, unless the label or memory cap cut the solve, proves no path below θ |
 | Enumerate | no dominance: every path below the bound, up to the label limit; the bound is the gap of `enumerate(gap)`, or θ for `solve()` at this stage |
 
 `Solver` moves from Heuristic1 to Heuristic2 after an empty solve or the 4th,

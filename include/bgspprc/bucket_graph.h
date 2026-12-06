@@ -492,9 +492,12 @@ public:
         // stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
         // Bytes the label pools' blocks may hold in one solve, 0 = no cap
-        // (#230). Checked before each label is extended, so a solve passes
-        // it by at most one label's extensions, plus what the seeds and
-        // warm labels take before the first check. Once over it every
+        // (#230). A bidirectional solve gives each direction half, so the
+        // direction labelled first cannot starve the other; the seeds and
+        // warm labels are not charged. Checked before each label is
+        // extended, so each direction passes its share by at most one
+        // label's extensions, each of which may open a block of 64 labels
+        // in a bucket (label_pool_bytes()). Once over it every
         // SCC stops at once: the join runs on the labels made so far, and a
         // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
         // not exact. It counts no grid, no bucket label vectors and no join.
@@ -921,6 +924,10 @@ public:
     /// label pools reached it with labels still to extend. label_cap_hit()
     /// is then true as well, and every reset of it clears this one too.
     bool memory_cap_hit() const { return memory_cap_hit_.load(std::memory_order_relaxed); }
+
+    /// Bytes of the blocks the label pools hold, from the last solve until
+    /// the next (#230). Not safe to call while a solve runs.
+    std::size_t label_pool_bytes() const { return pool_.bytes() + bw_pool_.bytes(); }
 
     /// True when the last solve() ran Stage::Exact or Stage::Enumerate and
     /// hit no label cap. What that proves differs by stage, and in both only
@@ -1522,21 +1529,22 @@ private:
         pool_for(dir).release(label->bucket, label);
     }
 
-    void reset_pool_bytes() {
-        for (auto& b : pool_bytes_) {
-            b.store(0, std::memory_order_relaxed);
-        }
+    /// Before dir's labelling passes: what its pool holds already (seeds,
+    /// warm labels, the other direction's labels in sequential bidir) is
+    /// not charged to dir's share of Options::max_label_bytes (#230).
+    void start_label_memory(Direction dir) {
+        dir_pool_base_[dir == Direction::Backward ? 1 : 0] = pool_for(dir).bytes();
     }
 
-    /// Whether the label pools hold Options::max_label_bytes or more (#230).
-    /// Only dir's labelling thread touches its pool, so it publishes that
-    /// pool's bytes and reads the other's as last published.
+    /// Whether dir's passes have made its share of Options::max_label_bytes
+    /// in pool blocks (#230): half each in a bidirectional solve, so that a
+    /// direction run first cannot starve the other, all of it otherwise.
+    /// Only dir's own thread reads its pool and its base.
     bool over_label_memory(Direction dir) {
-        const std::size_t own = (parallel_ && dir == Direction::Backward) ? 1 : 0;
-        pool_bytes_[own].store(pool_for(dir).bytes(), std::memory_order_relaxed);
-        const std::size_t total = pool_bytes_[0].load(std::memory_order_relaxed) +
-                                  pool_bytes_[1].load(std::memory_order_relaxed);
-        return total >= opts_.max_label_bytes;
+        const bool halves = opts_.bidirectional && !opts_.symmetric;
+        const std::size_t share = halves ? opts_.max_label_bytes / 2 : opts_.max_label_bytes;
+        const std::size_t base = dir_pool_base_[dir == Direction::Backward ? 1 : 0];
+        return pool_for(dir).bytes() - base >= share;
     }
 
     /// Per-direction counter struct for the given direction.
@@ -3470,11 +3478,12 @@ private:
         // label_cap_hit_ and enum_complete_ are atomic to allow safe
         // concurrent writes.
         auto at_label_cap = [&]() -> bool {
-            if (label_count >= scc_cap) {
-                return true;
-            }
+            // Memory first, so a solve both caps stop reports the memory one.
             if (opts_.max_label_bytes > 0 && over_label_memory(dir)) {
                 over_memory = true;
+                return true;
+            }
+            if (label_count >= scc_cap) {
                 return true;
             }
             if (enumerating && dc.total_enum_labels >= opts_.max_enum_labels) {
@@ -4838,7 +4847,6 @@ private:
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb);
-        reset_pool_bytes();
         reset_label_storage(fw_labels_);
         reset_c_best();
         if constexpr (Pack::size > 0) {
@@ -4884,6 +4892,7 @@ private:
 
         // Forward labeling
         auto t_fw_start = Clock_::now();
+        start_label_memory(Direction::Forward);
         for (int scc : fw_scc_topo_order_) {
             process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
         }
@@ -4972,7 +4981,6 @@ private:
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb);
         bw_pool_.resize(nb);
-        reset_pool_bytes();
         reset_label_storage(fw_labels_);
         reset_label_storage(bw_labels_);
         reset_c_best();
@@ -5063,6 +5071,7 @@ private:
             executor_.parallel_invoke(
                 [this, &bw_duration]() {
                     auto t_bw = Clock_::now();
+                    start_label_memory(Direction::Backward);
                     for (int scc : bw_scc_topo_order_) {
                         process_scc(scc, Direction::Backward, bw_scc_buckets_, bw_labels_);
                     }
@@ -5070,6 +5079,7 @@ private:
                 },
                 [this]() {
                     auto t_fw_start = Clock_::now();
+                    start_label_memory(Direction::Forward);
                     for (int scc : fw_scc_topo_order_) {
                         process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
                     }
@@ -5094,6 +5104,7 @@ private:
 
             // Backward labeling
             auto t_bw_start = Clock_::now();
+            start_label_memory(Direction::Backward);
             for (int scc : bw_scc_topo_order_) {
                 process_scc(scc, Direction::Backward, bw_scc_buckets_, bw_labels_);
             }
@@ -5117,6 +5128,7 @@ private:
             }
 
             auto t_fw_start = Clock_::now();
+            start_label_memory(Direction::Forward);
             for (int scc : fw_scc_topo_order_) {
                 process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
             }
@@ -5177,7 +5189,10 @@ private:
             return {};
         }
 
-        if (opts_.stage == Stage::Exact && !opts_.symmetric) {
+        // A solve the memory cap cut stopped each direction at its share,
+        // so its label counts say nothing about the balance (#230).
+        if (opts_.stage == Stage::Exact && !opts_.symmetric &&
+            !memory_cap_hit_.load(std::memory_order_relaxed)) {
             adjust_midpoint();
         }
 
@@ -6074,10 +6089,9 @@ private:
     std::atomic<bool> enum_complete_ = true;
     std::atomic<bool> label_cap_hit_ = false;   // label_cap_hit()
     std::atomic<bool> memory_cap_hit_ = false;  // memory_cap_hit()
-    // Each pool's bytes() as its labelling thread last saw them, so the other
-    // direction of a parallel bidir solve reads them without touching the
-    // pool (max_label_bytes, #230). [0] is pool_, [1] bw_pool_.
-    std::array<std::atomic<std::size_t>, 2> pool_bytes_{};
+    // Pool bytes when each direction's passes began (start_label_memory):
+    // [0] forward, [1] backward, each written and read by its own thread.
+    std::array<std::size_t, 2> dir_pool_base_{};
     // Per direction (fw, bw): some bucket has two or more jump arcs for one
     // arc, so labelling may reach one path twice (select_and_realize, #164).
     std::array<std::atomic<bool>, 2> multi_jump_front_{};

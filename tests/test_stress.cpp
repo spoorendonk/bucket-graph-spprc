@@ -4298,28 +4298,31 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
         };
         CHECK(arcs_of(got) == arcs_of(want));
 
-        // One byte: the first block already passes it, so labelling stops
-        // before the seeds are extended. Smaller caps than a solve needs stop
-        // it partway, and whatever paths come back are real ones.
-        for (std::size_t cap : {std::size_t{1}, std::size_t{8} << 10, std::size_t{64} << 10}) {
+        // Caps below what the solve's passes take cut it: in bidir the busier
+        // direction makes at least half of them, more than its share of
+        // either cap. Whatever paths come back are real ones.
+        const std::size_t full = uncapped.label_pool_bytes();
+        REQUIRE(full > 0);
+        for (std::size_t cap : {std::size_t{1}, full / 4, full / 2}) {
             CAPTURE(cap);
             auto capped = make(cap);
             capped.build();
             const auto paths = capped.solve();
-            if (cap == 1) {
-                CHECK(capped.memory_cap_hit());
-            }
-            CHECK(capped.memory_cap_hit() == capped.label_cap_hit());
-            CHECK(capped.exact_complete() == !capped.memory_cap_hit());
+            CHECK(capped.memory_cap_hit());
+            CHECK(capped.label_cap_hit());
+            CHECK_FALSE(capped.exact_complete());
             check_cost_of_paths(capped, paths, false);
-            if (capped.memory_cap_hit()) {
-                capped.eliminate_arcs(-1e9);
-                CHECK(capped.eliminated_bucket_arcs() == 0);
-                CHECK(capped.fix_buckets(-1e9) == 0);
-                capped.build();  // a rebuild forgets the solve
-                CHECK_FALSE(capped.memory_cap_hit());
-                CHECK_FALSE(capped.label_cap_hit());
+            if (cap == full / 2 && !want.empty()) {
+                // Each direction keeps its share: the one labelled first
+                // cannot starve the other, so a path still comes back.
+                CHECK_FALSE(paths.empty());
             }
+            capped.eliminate_arcs(-1e9);
+            CHECK(capped.eliminated_bucket_arcs() == 0);
+            CHECK(capped.fix_buckets(-1e9) == 0);
+            capped.build();  // a rebuild forgets the solve
+            CHECK_FALSE(capped.memory_cap_hit());
+            CHECK_FALSE(capped.label_cap_hit());
         }
     };
     for (bool bidir : {false, true}) {
