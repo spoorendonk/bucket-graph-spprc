@@ -709,13 +709,8 @@ public:
     /// threw anywhere (#190).
     void build() {
         build_buckets();
-        // The new buckets have no arcs yet (build_buckets released the old
-        // grid's): size the tables for them.
-        const int nb = static_cast<int>(buckets_.size());
-        fw_bucket_arcs_.reset(nb);
-        bw_bucket_arcs_.reset(opts_.bidirectional ? nb : 0);
-        clear_jump_arcs(Direction::Forward);
-        clear_jump_arcs(Direction::Backward);
+        // build_buckets released the old grid's arc tables, and each
+        // build_bucket_arcs below sizes its direction's for the new one.
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
         build_bucket_arcs(Direction::Forward);
         compute_sccs(Direction::Forward);
@@ -896,12 +891,12 @@ public:
     /// build, elimination or reset_elimination().
     std::span<const BucketArc> bucket_arcs(int i, Direction dir) const {
         const auto& t = bucket_arc_table(dir);
-        return i < t.n_buckets() ? t.arcs(i) : std::span<const BucketArc>{};
+        return i >= 0 && i < t.n_buckets() ? t.arcs(i) : std::span<const BucketArc>{};
     }
     /// Bucket i's jump arcs in `dir`, as bucket_arcs().
     std::span<const JumpArc> jump_arcs(int i, Direction dir) const {
         const auto& t = jump_arc_table(dir);
-        return i < t.n_buckets() ? t.arcs(i) : std::span<const JumpArc>{};
+        return i >= 0 && i < t.n_buckets() ? t.arcs(i) : std::span<const JumpArc>{};
     }
     /// The last solve's least fw (bw) label cost in bucket i or a bucket
     /// below (above) it at its vertex; INF before a solve. bw_c_best is, in
@@ -2118,7 +2113,8 @@ private:
         });
         table.lay_out();
         executor_.parallel_for(0, nb, [&](int bi) {
-            BucketArc* out = table.arcs(bi).data();
+            const auto range = table.arcs(bi);
+            BucketArc* out = range.data();
             for_each_feasible(bi, [&](int a, int other_v, const std::array<double, 2>& q_target) {
                 BucketArc ba;
                 ba.to_bucket = vertex_bucket_index(other_v, q_target);
@@ -2128,8 +2124,10 @@ private:
                 ba.cost = ba.real_cost;  // refreshed before each solve
                 ba.resource[0] = pv_.arc_resource[0][a];
                 ba.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
+                assert(out < range.data() + range.size());  // as counted
                 *out++ = ba;
             });
+            assert(out == range.data() + range.size());
         });
     }
 
@@ -2395,6 +2393,8 @@ private:
             auto [vstart, vend] = vertex_bucket_range(v);
             std::vector<int> placed(static_cast<std::size_t>(vend - vstart), 0);
             for (const auto& [bi, ja] : out) {
+                // span::operator[] is unchecked: the count bounds it here.
+                assert(placed[bi - vstart] < jump_table.size(bi));
                 jump_table.arcs(bi)[placed[bi - vstart]++] = ja;
             }
         });
