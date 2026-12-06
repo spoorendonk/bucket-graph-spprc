@@ -4360,20 +4360,44 @@ private:
                 cb_parent_[bi] = -1;
             }
 
-            for (int iter = 0; iter < max_iters; ++iter) {
-                bool changed = false;
+            // Relax edge (bi, to): the one rule every pass applies.
+            bool changed = false;
+            auto relax = [&](int bi, int to, double cost) {
+                if (completion[to] >= INF) {
+                    return;
+                }
+                double candidate = cost + completion[to];
+                if (candidate < completion[bi] - EPS) {
+                    completion[bi] = candidate;
+                    cb_parent_[bi] = to;
+                    changed = true;
+                }
+            };
+            // A cyclic SCC's passes walk its edges, in for_each_completion_edge's
+            // order, from one contiguous array built once: rereading each
+            // bucket's vertex, grid shape and arc range every pass was most of
+            // the phase on large grids (#243). Same order, same bounds.
+            if (has_cycle) {
+                cb_edges_.clear();
                 for (int bi : scc_bs) {
                     for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
-                        if (completion[to] >= INF) {
-                            return;
-                        }
-                        double candidate = cost + completion[to];
-                        if (candidate < completion[bi] - EPS) {
-                            completion[bi] = candidate;
-                            cb_parent_[bi] = to;
-                            changed = true;
-                        }
+                        cb_edges_.push_back({bi, to, cost});
                     });
+                }
+            }
+
+            for (int iter = 0; iter < max_iters; ++iter) {
+                changed = false;
+                if (has_cycle) {
+                    for (const auto& e : cb_edges_) {
+                        relax(e.bucket, e.to, e.cost);
+                    }
+                } else {
+                    for (int bi : scc_bs) {
+                        for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
+                            relax(bi, to, cost);
+                        });
+                    }
                 }
                 if (!changed) {
                     break;
@@ -6155,6 +6179,14 @@ private:
     std::vector<int> cb_parent_;
     std::vector<std::int64_t> cb_mark_;
     std::int64_t cb_walk_ = 0;
+    // A cyclic SCC's completion edges, flattened once for its passes (#243):
+    // sized to the largest such SCC's edges and reused across SCCs.
+    struct CompletionEdge {
+        int bucket;
+        int to;
+        double cost;
+    };
+    std::vector<CompletionEdge> cb_edges_;
 
     // Label storage (forward and backward)
     BucketLabels fw_labels_;
