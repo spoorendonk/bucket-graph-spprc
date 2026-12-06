@@ -4072,6 +4072,94 @@ TEST_CASE("A negative bucket cycle no resource bounds keeps NEG_INF (#121)") {
     }
 }
 
+TEST_CASE("A lone bucket with a negative self-loop is relaxed as a cycle (#244)") {
+    // 0 -> 1 -> 2 with a self-loop 1 -> 1 costing -1 and taking 0.1 of
+    // time 10, under every step tried, so each of 1's buckets is a lone SCC
+    // with an edge to itself. One relaxation pass left 1's completion at 0
+    // (the self-edge, first in the walk, saw INF), where 90 laps give -90:
+    // Enumerate's completion prune lost every path, fixing fixed the
+    // source's bucket and elimination cut 0 -> 1. The
+    // best path laps 90 times after 0 -> 1: 10 - 90. Arc 3 (0 -> 2, 1000)
+    // costs more than the laps can give back, so a finite lap bound still
+    // eliminates it.
+    int from[] = {0, 1, 1, 0};
+    int to[] = {1, 1, 2, 2};
+    double cost[] = {10.0, -1.0, 0.0, 1000.0};
+    double time_d[] = {1.0, 0.1, 0.0, 1.0};
+    double tw_lb[] = {0.0, 0.0, 0.0};
+    double tw_ub[] = {10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    auto run = [&]<typename Exec>(Exec, bool bidir, double step, double theta) {
+        using BG = BucketGraph<EmptyPack, Exec>;
+        const typename BG::Options opts{
+            .bucket_steps = {step, 0.0}, .theta = theta, .bidirectional = bidir};
+        auto enumerate = [](BG& bg) {
+            bg.set_stage(Stage::Enumerate);
+            std::vector<std::vector<int>> v;
+            for (const auto& p : bg.solve()) {
+                v.push_back(p.vertices);
+            }
+            CHECK(bg.enumeration_complete());
+            std::ranges::sort(v);
+            return v;
+        };
+        BG fresh(pv, EmptyPack{}, opts);
+        fresh.build();
+        const auto all = enumerate(fresh);
+        CHECK(!all.empty());
+
+        BG bg(pv, EmptyPack{}, opts);
+        bg.build();
+        CHECK(bg.n_cyclic_sccs(Direction::Forward) == 0);
+        for (int k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            auto paths = bg.solve();
+            CHECK(bg.exact_complete());
+            CHECK(best_reduced_cost(paths) == doctest::Approx(-80.0));
+            bg.eliminate_arcs(theta);
+            bg.fix_buckets(theta);
+        }
+        bool keeps_arc3 = false;
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            if (bg.bucket(bi).vertex == 0 &&
+                std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), 3,
+                                      &BucketArc::arc_id)) {
+                keeps_arc3 = true;
+            }
+        }
+        CHECK_FALSE(keeps_arc3);
+        CHECK(enumerate(bg) == all);
+    };
+    for (double step : {20.0, 1.0, 0.3}) {
+        for (bool bidir : {false, true}) {
+            for (double theta : {-1e-6, -77.5}) {
+                CAPTURE(step);
+                CAPTURE(bidir);
+                CAPTURE(theta);
+                run(SequentialExecutor{}, bidir, step, theta);
+                run(StdThreadExecutor{}, bidir, step, theta);
+            }
+        }
+    }
+}
+
 TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound (#129)") {
     // Source 0 -> ring 1 -> 2 -> ... -> kRing -> 1, exit 1 -> sink, and an
     // arc 0 -> 2 costing 1000 to eliminate. Every ring arc costs -1 and

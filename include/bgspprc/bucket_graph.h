@@ -1136,7 +1136,8 @@ public:
     /// SCCs of d's bucket graph holding more than one bucket, as last
     /// built: 0 on an acyclic grid (acyclic_steps). A lone bucket with an
     /// edge to itself (a self-loop arc consuming under the step) is not
-    /// counted. Backward ones exist only in bidirectional mode.
+    /// counted, though its completion bound is relaxed as a cycle (#244).
+    /// Backward ones exist only in bidirectional mode.
     int n_cyclic_sccs(Direction d) const {
         const auto& sccs = (d == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
         return static_cast<int>(
@@ -4425,8 +4426,10 @@ private:
         std::vector<FlatCompletionEdge> flat;
 
         // Process SCCs in reverse topological order (from sink toward source).
-        // For DAG SCCs (single bucket), one pass suffices.
-        // For SCCs with cycles, relax Bellman-Ford style: without a negative
+        // An SCC without inside edges (a lone bucket, no edge to itself)
+        // settles in one pass. One with them is cyclic: several buckets, or
+        // a lone bucket whose edges include itself (a self-loop arc consuming
+        // under the step, #244). Relax it Bellman-Ford style: without a negative
         // cycle, |scc| passes settle every bucket, so a change in pass
         // |scc| + 1 means one (#115). Every bucket of the SCC reaches that
         // cycle, so its cost-to-go over the bucket graph is unbounded below,
@@ -4438,8 +4441,12 @@ private:
             int scc = scc_topo[i];
             auto& scc_bs = scc_buckets[scc];
 
-            bool has_cycle = (scc_bs.size() > 1);
-            int max_iters = has_cycle ? static_cast<int>(scc_bs.size()) + 1 : 1;
+            // Several buckets always have inside edges (they are an SCC); a
+            // lone one has them only from a self-edge, which the first pass
+            // finds, so it is cyclic only once that pass has run.
+            const bool multi = (scc_bs.size() > 1);
+            bool has_cycle = multi;
+            const int max_iters = static_cast<int>(scc_bs.size()) + 1;
             for (int bi : scc_bs) {
                 cb_parent_[bi] = -1;
             }
@@ -4471,18 +4478,19 @@ private:
                 if (iter == 0) {
                     for (int bi : scc_bs) {
                         for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
-                            if (has_cycle && bucket_scc[to] == scc) {
+                            if (multi ? bucket_scc[to] == scc : to == bi) {
                                 flat.push_back({bi, to, cost});
                             }
                             relax(bi, to, cost);
                         });
                     }
+                    has_cycle = !flat.empty();
                 } else {
                     for (const auto& e : flat) {
                         relax(e.bucket, e.to, e.cost);
                     }
                 }
-                if (!changed) {
+                if (!changed || !has_cycle) {
                     break;
                 }
                 // A negative cycle is certain once the last pass changed and
