@@ -1010,7 +1010,9 @@ public:
 
     /// Save best labels for warm starting the next solve.
     /// Keeps the top `fraction` of non-dominated labels by cost, from the
-    /// last labelling: after label_bounds(), that one's.
+    /// last labelling: after label_bounds(), that one's. A build() since
+    /// drops the labels (#236), and then none are saved: save before a
+    /// rebuild to warm-start the solve after it.
     void save_warm_labels(double fraction = 0.7) {
         warm_labels_.clear();
         collect_warm_labels(fw_labels_, fraction);
