@@ -5,6 +5,7 @@
 #include <bgspprc/r1c.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
 #include <cmath>
 #include <cstdint>
@@ -3699,6 +3700,20 @@ TEST_CASE("BucketLabelPool release gives the slot to the next allocation in its 
     CHECK(std::abs(reinterpret_cast<char*>(y) - reinterpret_cast<char*>(x)) >=
           static_cast<std::ptrdiff_t>(sizeof(Label<Pack>)));
     CHECK(pool.count() == 1009);
+}
+
+TEST_CASE("an ng or single-standard label fills exactly one cache line (#217)") {
+    // Pool blocks are 64-byte aligned, so a 64-byte label never straddles
+    // two lines. A member reorder that opens a hole in Label breaks this.
+    static_assert(sizeof(Label<ResourcePack<NgPathResource>>) == 64);
+    static_assert(sizeof(Label<ResourcePack<StandardResource>>) == 64);
+    using Pack = ResourcePack<NgPathResource>;
+    BucketLabelPool<Pack> pool;
+    pool.resize(1);
+    auto* a = pool.allocate(0);
+    auto* b = pool.allocate(0);
+    CHECK(reinterpret_cast<std::uintptr_t>(a) % 64 == 0);
+    CHECK(reinterpret_cast<char*>(b) - reinterpret_cast<char*>(a) == 64);
 }
 
 TEST_CASE("BucketLabelPool with NgPathResource pack") {

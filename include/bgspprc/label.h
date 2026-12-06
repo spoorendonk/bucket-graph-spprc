@@ -19,11 +19,25 @@ namespace bgspprc {
 /// Template parameter Pack is a ResourcePack<Rs...>.
 /// Labels are allocated from a per-bucket pool (BucketLabelPool) for cache
 /// locality — labels in the same bucket are physically contiguous in memory.
+///
+/// Member order keeps the label free of padding: the 4-byte and 1-byte
+/// fields fill the first 16 bytes, the 8-byte ones follow, and the resource
+/// states come last. A pack whose states take at most 8 bytes (ng, or one
+/// standard resource) thus makes a 64-byte label, one cache line in the
+/// pool's 64-byte aligned blocks (#217; tests/test_bucket_graph.cpp holds it).
 template <typename Pack>
 struct Label {
     int vertex = -1;
     int bucket = -1;
+    int parent_arc = -1;
     Direction dir = Direction::Forward;
+
+    bool extended = false;
+    bool dominated = false;
+    // Every label on the parent chain is at this vertex: a start label,
+    // possibly jump-boosted, rather than a path that left and came back.
+    bool at_start = false;
+
     double cost = INF;       // reduced cost
     double real_cost = INF;  // original cost (without duals)
 
@@ -31,13 +45,6 @@ struct Label {
     std::array<double, 2> q = {0.0, 0.0};
 
     Label* parent = nullptr;
-    int parent_arc = -1;
-
-    bool extended = false;
-    bool dominated = false;
-    // Every label on the parent chain is at this vertex: a start label,
-    // possibly jump-boosted, rather than a path that left and came back.
-    bool at_start = false;
 
     // Compile-time resource states
     Pack::StatesTuple resource_states{};
