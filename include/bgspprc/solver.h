@@ -298,16 +298,16 @@ public:
     /// False when the last solve() or enumerate() was an enumeration that
     /// threw or was cut by one of its caps; true otherwise, which says something only after an
     /// enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it
-    /// returned every path costing below its bound (`gap`, or the theta()
-    /// in force when it ran; keep it, as a set_theta() since changes theta()), over the arcs and
-    /// buckets not eliminated or fixed. See BucketGraph::enumeration_complete().
+    /// returned every path costing below its bound (the gap, or the theta()
+    /// in force when it ran: a later set_theta() changes theta() but not
+    /// this bound), over the arcs and buckets not eliminated or fixed. See
+    /// BucketGraph::enumeration_complete().
     [[nodiscard]] bool enumeration_complete() const { return bg_.enumeration_complete(); }
 
     /// Whether the last solve() or enumerate() was exact and hit no label
-    /// cap. Its bound is the theta() in force when it ran (a set_theta()
-    /// since does not change it, but does change theta()), or `gap` for
-    /// enumerate(gap). Exact
-    /// pricing returns the paths below it that survive dominance (at most
+    /// cap. Its bound is the theta() in force when it ran (a later
+    /// set_theta() changes theta() but not this bound), or `gap` for
+    /// enumerate(gap). Exact pricing returns the paths below it that survive dominance (at most
     /// max_paths), not all of them, so an empty result proves no path costs
     /// below it up to the dominance tolerance, over the arcs and buckets not
     /// eliminated or fixed; only an enumeration lists them all. False after

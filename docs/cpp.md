@@ -74,9 +74,9 @@ To fix them: `.bucket_steps = {10.0, 1.0}` in the options.
 ## What an empty result proves
 
 A solve returns only paths of reduced cost below `theta` (`Options::theta`,
-default -1e-6, or `set_theta()`; [Cost changes](#cost-changes)): no path means none is that cheap, not that the optimum is 0
-(raise `theta` for the cheapest path whatever its cost). It is proof only of an
-exact solve:
+default -1e-6, or `set_theta()`; [Cost changes](#cost-changes)): no path
+means none is that cheap, not that the optimum is 0 (raise `theta` for the
+cheapest path whatever its cost). It is proof only of an exact solve:
 
 - **Stages.** One `solve()` runs the current stage and may advance it
   ([Method](internals.md#stages)). A new solver starts at `Heuristic1` and
@@ -113,8 +113,9 @@ exact solve:
   `eliminate_arcs_label_based`, `fix_buckets`, `enumerate`) is a cutoff on
   the same arc sum, so add `π` to each. A path's `reduced_cost`, and
   `cost_of()`, are that arc sum too: subtract `π` for the column's reduced
-  cost. A change of cutoff keeps what the last solve proved; a NaN cutoff
-  throws `std::invalid_argument`.
+  cost. A change of cutoff keeps what the last solve proved; `set_theta()`
+  refuses a NaN with `std::invalid_argument` (`Options::theta` and the gaps
+  are not checked).
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong.

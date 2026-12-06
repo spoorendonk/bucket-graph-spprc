@@ -2674,6 +2674,7 @@ TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)"
         std::ranges::sort(sets);
         return sets;
     };
+    bool cut_any = false;  // some elimination or fixing removed something
     auto run = [&]<typename Exec>(Exec, bool bidir, bool parallel_bidir, int seed) {
         using S = Solver<Pack, Exec>;
         CAPTURE(bidir);
@@ -2714,10 +2715,15 @@ TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)"
                       doctest::Approx(best_reduced_cost(expected)));
             }
 
+            // A cutoff moved after the solve must not stand in for the one it
+            // pruned at: the gap is above theta0 + dual, so the solver first
+            // labels at it.
+            moving.set_theta(1e9);
             on_arcs.eliminate_arcs_label_based(gap);
             on_arcs.fix_buckets(gap);
             moving.eliminate_arcs_label_based(gap + dual);
-            moving.fix_buckets(gap + dual);
+            const int fixed = moving.fix_buckets(gap + dual);
+            cut_any = cut_any || fixed > 0 || moving.eliminated_bucket_arcs() > 0;
             CHECK(arc_sets(moving.enumerate(gap + dual)) == arc_sets(on_arcs.enumerate(gap)));
             CHECK(moving.enumeration_complete());
             CHECK(on_arcs.enumeration_complete());
@@ -2729,6 +2735,7 @@ TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)"
         run(SequentialExecutor{}, true, false, seed);
         run(StdThreadExecutor{}, true, true, seed);
     }
+    CHECK(cut_any);
 
     const RandomTwInstance inst(0, 1);
     Solver<Pack> solver(inst.pv, Pack{});
