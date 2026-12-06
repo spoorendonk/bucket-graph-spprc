@@ -434,14 +434,16 @@ run_test "--release-dominated → optimal, same labels, fewer slots; on by defau
 # --shrink-label-columns (#234): the same optimum and label counts, fewer
 # column bytes; off by default.
 check_shrink() {
-  local on off
+  local on off b_on b_off
   on=$(acyclic_stats --shrink-label-columns) || return 1
   off=$(acyclic_stats) || return 1
+  b_on=$(stat_of label_column_bytes <<<"$on")
+  b_off=$(stat_of label_column_bytes <<<"$off")
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
     same_stat n_dominance_checks "$on" "$off" &&
-    [[ $(stat_of label_column_bytes <<<"$on") -lt $(stat_of label_column_bytes <<<"$off") ]]
+    [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]]
 }
 run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
 

@@ -574,8 +574,10 @@ public:
         // (#234): a bucket that once held many labels keeps no room for them.
         // Same paths, costs and counts; label_column_bytes() usually falls
         // (a trimmed column regrows by doubling, so a later solve may end a
-        // little above), at the price of a reallocation per trimmed column
-        // and a regrowth in the next solve. Off by default.
+        // little above), at the price of reallocating each vector of a column
+        // at every compaction that trims it (a bw column may be trimmed at its
+        // SCC and again after the bw post-pass prune), and of its regrowth in
+        // the next solve. Off by default.
         bool shrink_label_columns = false;
     };
 
