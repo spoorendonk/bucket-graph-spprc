@@ -447,17 +447,18 @@ check_shrink() {
 }
 run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
 # --release-parents (#240, opt-in): the same optimum and label counts as
-# release_dominated alone, and no more slots.
+# release_dominated alone, and fewer slots. Only a cyclic SCC drops a label it
+# extended, so the grid is coarse: 5 cyclic SCCs a direction at step 20.
 check_release_parents() {
   local on off
-  on=$(acyclic_stats --release-parents) || return 1
-  off=$(acyclic_stats) || return 1
+  on=$(acyclic_stats --steps 20,1 --release-parents) || return 1
+  off=$(acyclic_stats --steps 20,1) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
-    [[ $(stat_of n_label_slots <<<"$on") -le $(stat_of n_label_slots <<<"$off") ]]
+    [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]]
 }
-run_test "--release-parents → optimal, same labels, no more slots" \
+run_test "--release-parents → optimal, same labels, fewer slots" \
   check_release_parents
 
 # A solve's sets hold 31 entries at most, and so do the ones written for it.

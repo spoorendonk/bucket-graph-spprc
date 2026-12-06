@@ -584,7 +584,9 @@ public:
         // the children inserted with it as their parent, and freeing one
         // frees its parent in turn when that is out of its bucket and
         // childless. Same paths, costs and counts as release_dominated
-        // alone; fewer label slots. Nothing in Stage::Enumerate. Opt-in.
+        // alone; fewer label slots. A solve max_label_bytes cuts may get
+        // further with it, so there they differ. Nothing in Stage::Enumerate,
+        // and nothing without release_dominated. Opt-in.
         bool release_parents = false;
     };
 
@@ -1159,8 +1161,9 @@ public:
     /// Label slots the pool(s) carved during the last solve: the sum over
     /// buckets of the most labels each bucket's arena held at once, an upper
     /// bound on the labels held at once (BucketLabelPool::slots()). A slot
-    /// given back (a label never inserted, #197, or with release_dominated
-    /// one dominated before it was extended, #231) is reused by its bucket's
+    /// given back (a label never inserted, #197, with release_dominated one
+    /// dominated before it was extended, #231, and with release_parents one
+    /// out of its bucket with no child left, #240) is reused by its bucket's
     /// next label, not carved again.
     int64_t label_slots() const {
         return static_cast<int64_t>(pool_.slots()) + static_cast<int64_t>(bw_pool_.slots());
@@ -1714,6 +1717,7 @@ private:
                 return;
             }
             if (parent->children != Label<Pack>::kChildrenSaturated) {
+                assert(parent->children > 0 && "a freed label's parent counted it");
                 --parent->children;
             }
             label = parent;

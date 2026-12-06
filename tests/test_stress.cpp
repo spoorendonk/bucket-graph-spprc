@@ -5675,6 +5675,7 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
             int64_t created = 0;
             int64_t kept = 0;
             int64_t slots = 0;
+            int64_t released = 0;
         };
         auto solve = [&](bool parents) {
             BG bg(inst.pv, Pack(ng),
@@ -5691,10 +5692,14 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
             out.created = bg.labels_created();
             out.kept = bg.non_dominated_labels();
             out.slots = bg.label_slots();
+            out.released = bg.labels_released();
             return out;
         };
         const Run off = solve(false);
         const Run on = solve(true);
+        // The post-pass prunes extended bw labels too: their tails are
+        // freed with their children, which release_dominated keeps.
+        CHECK(on.released > off.released);
         REQUIRE(on.paths.size() == off.paths.size());
         for (std::size_t i = 0; i < off.paths.size(); ++i) {
             CHECK(on.paths[i].arcs == off.paths[i].arcs);

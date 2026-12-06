@@ -143,7 +143,8 @@ public:
     /// move and rejects most of them at insertion; without this the pool
     /// kept them all (#197). release_dominated (on by default) also gives back
     /// labels dominance took out of their bucket before they were extended
-    /// (#231). count() still counts every allocation. Touches only bi's
+    /// (#231), and release_parents those out of their bucket once their last
+    /// child is gone (#240). count() still counts every allocation. Touches only bi's
     /// arena, so releases into distinct arenas may run concurrently.
     void release(int bi, Label<Pack>* label) {
         assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));

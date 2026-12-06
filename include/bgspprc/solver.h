@@ -103,7 +103,9 @@ public:
         /// that was extended but has no live child (#240), through a count of
         /// each label's children; freeing a label may free its parent in
         /// turn. The same paths, costs and label counts as release_dominated
-        /// alone; fewer label slots. Nothing in Stage::Enumerate. Opt-in.
+        /// alone; fewer label slots. A solve max_label_bytes cuts may get
+        /// further with it, so there they differ. Nothing in
+        /// Stage::Enumerate, and nothing without release_dominated. Opt-in.
         bool release_parents = false;
     };
 

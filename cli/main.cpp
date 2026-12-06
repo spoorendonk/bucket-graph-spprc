@@ -817,7 +817,8 @@ Options:
   --release-parents  With --release-dominated, also give back a dominated
                   label that was extended once it has no child left in a
                   bucket, and its parents in turn (default: off); same
-                  results, fewer label slots
+                  results, fewer label slots. Ignored with
+                  --no-release-dominated
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
