@@ -87,6 +87,8 @@ struct Options {
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
+    // Release labels dominated before their extension (#231).
+    bool release_dominated = false;
 };
 
 struct Result {
@@ -106,6 +108,7 @@ struct Result {
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
     int64_t n_labels_created = 0;
+    int64_t n_label_slots = 0;  // the pool's peak, in labels (#231)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
     // Per-direction counters (fw / bw). bw is 0 for mono.
@@ -141,6 +144,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .shared_join_bound = opts.shared_join_bound,
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
+        .release_dominated = opts.release_dominated,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -177,6 +181,7 @@ template <typename P, Executor Exec>
 void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_buckets = solver.n_buckets();
     r.n_labels_created = solver.labels_created();
+    r.n_label_slots = solver.label_slots();
     r.n_dominance_checks = solver.dominance_checks();
     r.n_non_dominated = solver.non_dominated_labels();
     r.n_dom_fw = solver.dominance_checks(Direction::Forward);
@@ -597,8 +602,9 @@ static void print_result(const Result& r, const Options& opts) {
             "  n_dominance_checks_fw={}  n_dominance_checks_bw={}  "
             "n_non_dominated_fw={}  n_non_dominated_bw={}",
             r.n_dom_fw, r.n_dom_bw, r.n_nondom_fw, r.n_nondom_bw);
-        std::println("  n_fixed_buckets={}  n_eliminated_arcs={}  label_state_bytes={}",
-                     r.n_fixed_buckets, r.n_eliminated_arcs, r.label_state_bytes);
+        std::println(
+            "  n_fixed_buckets={}  n_eliminated_arcs={}  label_state_bytes={}  n_label_slots={}",
+            r.n_fixed_buckets, r.n_eliminated_arcs, r.label_state_bytes, r.n_label_slots);
         std::println(
             "  n_passes_fw={}  n_passes_bw={}  n_dominated_after_extension_fw={}  "
             "n_dominated_after_extension_bw={}  n_cyclic_sccs_fw={}  n_cyclic_sccs_bw={}",
@@ -791,6 +797,9 @@ Options:
                   resource and for now also with two)
   --no-eager-dominance  Turn eager dominance off, also where the grid's
                   default would turn it on; the last of the two given wins
+  --release-dominated  Give a label dominated before it was extended back to
+                  the label pool for reuse (default: off); same results,
+                  fewer label slots (--stats: n_label_slots)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -913,6 +922,8 @@ static int run_main(int argc, char** argv) {
             opts.eager_dominance = true;
         } else if (std::strcmp(argv[i], "--no-eager-dominance") == 0) {
             opts.eager_dominance = false;
+        } else if (std::strcmp(argv[i], "--release-dominated") == 0) {
+            opts.release_dominated = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

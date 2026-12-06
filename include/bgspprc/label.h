@@ -116,6 +116,7 @@ public:
             }
             slot = arena.free_pos;
             arena.free_pos += label_size();
+            ++slots_;
         }
         auto* label = new (slot) Label<Pack>{};
         ++count_;
@@ -123,11 +124,13 @@ public:
     }
 
     /// Give back a label allocated from bucket bi's arena, for its next
-    /// allocate(bi) to reuse. Only for a label nothing points to: one that
-    /// was never inserted, so neither a bucket nor a child label holds it.
-    /// Labeling extends every feasible move and rejects most of them at
-    /// insertion; without this the pool kept them all (#197). count() still
-    /// counts every allocation.
+    /// allocate(bi) to reuse. Only for a label nothing points to: neither a
+    /// bucket nor a child label may hold it. Labeling extends every feasible
+    /// move and rejects most of them at insertion; without this the pool
+    /// kept them all (#197). The opt-in release_dominated also gives back
+    /// labels dominance took out of their bucket before they were extended
+    /// (#231). count() still counts every allocation. Touches only bi's
+    /// arena, so releases into distinct arenas may run concurrently.
     void release(int bi, Label<Pack>* label) {
         assert(bi >= 0 && bi < static_cast<int>(arenas_.size()));
         auto& arena = arenas_[static_cast<std::size_t>(bi)];
@@ -144,6 +147,7 @@ public:
         blocks_.clear();
         arenas_.clear();
         count_ = 0;
+        slots_ = 0;
     }
 
     /// Labels allocated since the last resize() or clear(), released ones included.
@@ -151,6 +155,12 @@ public:
 
     /// Bytes of the blocks held since the last resize() or clear() (#230).
     [[nodiscard]] std::size_t bytes() const { return blocks_.size() * block_bytes(); }
+
+    /// Slots carved from blocks since the last resize() or clear(): the most
+    /// labels the pool has held at once, since a released slot is reused and
+    /// none goes back to the system before clear(). count() less this is
+    /// the allocations a released slot served.
+    [[nodiscard]] std::size_t slots() const { return slots_; }
 
 private:
     static constexpr std::size_t kBlockLabels = 64;  // labels per block (4 KB at 64 B a label)
@@ -194,6 +204,7 @@ private:
     std::vector<BucketArena> arenas_;
     std::vector<char*> blocks_;  // all allocated blocks (for cleanup)
     std::size_t count_ = 0;
+    std::size_t slots_ = 0;
 };
 
 }  // namespace bgspprc

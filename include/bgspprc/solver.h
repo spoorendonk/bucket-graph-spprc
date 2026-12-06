@@ -88,6 +88,11 @@ public:
         /// kEagerDominanceOn2d (off for now); a value set here
         /// always wins. eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
+        /// Gives a label dominance takes out of its bucket before it was
+        /// extended back to the label pool (#231), whose next label in that
+        /// bucket reuses it. Off by default. The same paths, costs and
+        /// label counts; the pool holds fewer labels (label_slots()).
+        bool release_dominated = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -250,6 +255,10 @@ public:
 
     /// Labels allocated by the pool during the last solve.
     [[nodiscard]] int64_t labels_created() const { return bg_.labels_created(); }
+
+    /// Label slots the pool carved during the last solve: the most labels it
+    /// held at once (BucketGraph::label_slots()).
+    [[nodiscard]] int64_t label_slots() const { return bg_.label_slots(); }
 
     /// Dominance comparisons performed in the last solve.
     [[nodiscard]] int64_t dominance_checks() const { return bg_.dominance_checks(); }
@@ -503,6 +512,7 @@ private:
             .mid_frac = o.mid_frac,
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
+            .release_dominated = o.release_dominated,
         };
     }
 

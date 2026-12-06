@@ -534,6 +534,11 @@ public:
         // with one main resource, kEagerDominanceOn2d with two; a value set
         // here always wins. eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
+        // Gives a label dominance takes out of its bucket before it was
+        // extended back to its pool (#231), for the next label of that bucket
+        // to reuse: no label has it as a parent. Same paths, costs and
+        // counts; only the pool's footprint (label_slots()) changes.
+        bool release_dominated = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -1087,6 +1092,14 @@ public:
         return static_cast<int64_t>(pool_.count()) + static_cast<int64_t>(bw_pool_.count());
     }
 
+    /// Label slots the pool(s) carved during the last solve: the most labels
+    /// they held at once, each pool counted at its own peak. A slot given
+    /// back (a label never inserted, #197, or with release_dominated one
+    /// dominated before it was extended, #231) is reused, not carved again.
+    int64_t label_slots() const {
+        return static_cast<int64_t>(pool_.slots()) + static_cast<int64_t>(bw_pool_.slots());
+    }
+
     /// Number of bucket arcs eliminated since last build.
     int64_t eliminated_bucket_arcs() const {
         return initial_bucket_arc_count_ - current_bucket_arc_count();
@@ -1545,6 +1558,34 @@ private:
         const std::size_t share = halves ? opts_.max_label_bytes / 2 : opts_.max_label_bytes;
         const std::size_t base = dir_pool_base_[dir == Direction::Backward ? 1 : 0];
         return pool_for(dir).bytes() - base >= share;
+    }
+
+    /// With release_dominated (#231), gives `label`, just taken out of its
+    /// bucket, back to its pool when nothing can point to it: it was never
+    /// extended, so it has no child, and warm injection did not extend it
+    /// either (warm_parents_). The caller takes it out of no bucket that
+    /// process_scc is walking (live_bi): the label being extended is there,
+    /// not yet marked extended. Its pool is the one it came from, which
+    /// parallel_ no longer tells once labelling is over (bw_own_pool_).
+    void release_dropped(Label<Pack>* label) {
+        if (!opts_.release_dominated || holding_releases_ || label->extended ||
+            is_warm_parent(label)) {
+            return;
+        }
+        auto& pool = (label->dir == Direction::Backward && bw_own_pool_) ? bw_pool_ : pool_;
+        pool.release(label->bucket, label);
+    }
+
+    /// At a solve's start: no warm parents yet, and bw labels from bw_pool_
+    /// exactly when the solve labels in parallel.
+    void reset_release_state(bool bw_own_pool) {
+        warm_parents_.clear();
+        holding_releases_ = false;
+        bw_own_pool_ = bw_own_pool;
+    }
+
+    bool is_warm_parent(const Label<Pack>* label) const {
+        return !warm_parents_.empty() && std::ranges::binary_search(warm_parents_, label);
     }
 
     /// Per-direction counter struct for the given direction.
@@ -2481,9 +2522,14 @@ private:
 
     /// Puts L into bucket bi at its sorted place, before the entries of equal
     /// cost, and takes out the entries at `drops` (ascending) in the same
-    /// pass, which keeps the bucket sorted. A dropped label is not released:
-    /// it may be a parent.
+    /// pass, which keeps the bucket sorted. A dropped label is released only
+    /// when it was never extended (release_dropped): an extended one may be
+    /// a parent. bi is never the bucket process_scc walks (drops is empty
+    /// there).
     void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
+        for (const uint32_t d : drops) {
+            release_dropped(bl.labels[bi][d]);
+        }
         auto& bucket_costs = bl.costs[bi];
         const auto idx = static_cast<std::size_t>(
             std::lower_bound(bucket_costs.begin(), bucket_costs.end(), L->cost) -
@@ -2907,8 +2953,9 @@ private:
 
     /// Marks the labels that L, just placed in bucket bi, dominates in the
     /// other buckets of its vertex, and takes them out of their buckets but
-    /// live_bi (see try_insert_label). They are not released: a cyclic SCC
-    /// is not label-setting, so one may be a parent already.
+    /// live_bi (see try_insert_label). Only those never extended are
+    /// released (release_dropped): a cyclic SCC is not label-setting, so an
+    /// extended one may be a parent already.
     void drop_dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, BucketLabels& bl,
                                   int live_bi, const NgKey& new_ng) {
         auto& drops = counters_for(dir).drops;
@@ -2926,10 +2973,14 @@ private:
         drops.clear();
     }
 
-    /// Takes the entries at `drops` (ascending) out of bucket bi.
+    /// Takes the entries at `drops` (ascending) out of bucket bi, which is
+    /// not the bucket process_scc walks, releasing those release_dropped may.
     void erase_entries(BucketLabels& bl, int bi, std::span<const uint32_t> drops) {
         if (drops.empty()) {
             return;
+        }
+        for (const uint32_t d : drops) {
+            release_dropped(bl.labels[bi][d]);
         }
         detail::erase_at(bl.labels[bi], drops);
         detail::erase_at(bl.costs[bi], drops);
@@ -2993,6 +3044,10 @@ private:
                     ++counters_for(dir).dominated_after_extension;
                 }
                 set_entry(bl, actual_bi, 0, new_label);
+                // In live_bi, existing may be the label being extended.
+                if (actual_bi != live_bi) {
+                    release_dropped(existing);
+                }
                 return true;
             }
             return false;
@@ -4724,8 +4779,17 @@ private:
     }
 
     /// Compact a single bucket: remove dominated labels and rebuild SoA.
+    /// Releases those release_dropped may: no walk is under way, and each
+    /// label of bucket bi comes from bi's arena, so the buckets compact_labels
+    /// runs in parallel release into distinct arenas.
     void compact_bucket(BucketLabels& bl, int bi) {
-        std::erase_if(bl.labels[bi], [](const Label<Pack>* L) { return L->dominated; });
+        std::erase_if(bl.labels[bi], [&](Label<Pack>* L) {
+            if (!L->dominated) {
+                return false;
+            }
+            release_dropped(L);
+            return true;
+        });
         auto& surviving = bl.labels[bi];
         auto& c = bl.costs[bi];
         auto& q0 = bl.q0[bi];
@@ -4847,6 +4911,7 @@ private:
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb);
+        reset_release_state(false);
         reset_label_storage(fw_labels_);
         reset_c_best();
         if constexpr (Pack::size > 0) {
@@ -5001,6 +5066,7 @@ private:
         // Requires: non-sequential executor, parallel_bidir enabled, not symmetric.
         constexpr bool is_parallel_exec = !std::is_same_v<Exec, SequentialExecutor>;
         const bool run_parallel = is_parallel_exec && opts_.parallel_bidir && !opts_.symmetric;
+        reset_release_state(run_parallel);
 
         if (opts_.stage == Stage::Enumerate) {
             compute_completion_bounds(Direction::Forward);
@@ -5982,6 +6048,14 @@ private:
         bool saved;  // a saved label rather than only a prefix of one
     };
     std::vector<WarmNode> warm_labels_;
+    // The labels the solve's warm injection extended, sorted: unextended,
+    // yet parents, so release_dropped keeps them. Only with release_dominated.
+    std::vector<const Label<Pack>*> warm_parents_;
+    // This solve's bw labels come from bw_pool_ (parallel bidir) rather
+    // than pool_.
+    bool bw_own_pool_ = false;
+    // inject_warm_labels is under way: release_dropped releases nothing.
+    bool holding_releases_ = false;
 
     void collect_warm_labels(const BucketLabels& bl, double fraction) {
         // Gather all non-dominated labels
@@ -6055,11 +6129,17 @@ private:
     /// labeling never extends one. A node that is now infeasible, or lands
     /// in a fixed bucket, is dropped with its subtree. Enumerate keeps every
     /// label without dominance, so there a warm label would only return its
-    /// paths twice: it injects none.
+    /// paths twice: it injects none. The labels it extends are parents that
+    /// labelling has not extended, so with release_dominated it lists them in
+    /// warm_parents_, which release_dropped then keeps. An insertion here may
+    /// drop a warm label before its child is extended from it, so nothing is
+    /// released until the injection ends (holding_releases_); a label it
+    /// drops stays in the pool, as every dropped label did before #231.
     void inject_warm_labels(const Label<Pack>* src, BucketLabels& bl) {
         if (opts_.stage == Stage::Enumerate) {
             return;
         }
+        holding_releases_ = true;
         const double mid = midpoint_.load(std::memory_order_relaxed);
         int label_count = 0;  // local counter for try_insert_label
         // The label each node reached, null when it was dropped or is past
@@ -6075,6 +6155,9 @@ private:
             if (!L || fixed_.test(L->bucket)) {
                 continue;
             }
+            if (opts_.release_dominated) {
+                warm_parents_.push_back(parent);
+            }
             const bool beyond = past_mid(L, Direction::Forward, mid);
             if (node.saved || beyond) {
                 try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
@@ -6083,6 +6166,10 @@ private:
                 reached[i] = L;
             }
         }
+        std::ranges::sort(warm_parents_);
+        const auto dup = std::ranges::unique(warm_parents_);
+        warm_parents_.erase(dup.begin(), dup.end());
+        holding_releases_ = false;
     }
 
     int total_enum_labels_ = 0;  // global label counter for enumeration

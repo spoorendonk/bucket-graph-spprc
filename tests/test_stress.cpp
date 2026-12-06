@@ -5314,6 +5314,107 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
+TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int64_t slots_off = 0;
+    int64_t slots_on = 0;
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 30; ++seed) {
+                for (const bool eager : {false, true}) {
+                    CAPTURE(bidir);
+                    CAPTURE(n_main);
+                    CAPTURE(seed);
+                    CAPTURE(eager);
+                    RandomTwInstance inst(seed, n_main);
+                    const int n = inst.pv.n_vertices;
+                    std::vector<std::vector<int>> neighbors(n);
+                    for (int v = 0; v < n; ++v) {
+                        neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                    }
+                    NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                      neighbors);
+                    std::mt19937 rng(seed);
+                    std::uniform_real_distribution<double> U(0, 1);
+                    // Two rounds of duals: the second solve injects the
+                    // first's warm labels, parents labelling never extended.
+                    std::array<std::vector<double>, 2> reduced;
+                    for (auto& r : reduced) {
+                        r = inst.cost_v;
+                        std::vector<double> dual(n, 0.0);
+                        for (int v = 1; v < n - 1; ++v) {
+                            dual[v] = U(rng) * 15;
+                        }
+                        for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                            r[a] -= dual[inst.to_v[a]];
+                        }
+                    }
+                    const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                    using BG = BucketGraph<Pack, Exec>;
+                    struct Run {
+                        std::vector<typename BG::Path> paths;
+                        int64_t created = 0;
+                        int64_t kept = 0;
+                        int64_t slots = 0;
+                    };
+                    auto solve = [&](bool release, Stage stage) {
+                        BG bg(inst.pv, Pack(ng),
+                              {.bucket_steps = steps,
+                               .theta = 1e9,
+                               .bidirectional = bidir,
+                               .stage = stage,
+                               .eager_dominance = eager,
+                               .release_dominated = release},
+                              exec);
+                        bg.build();
+                        std::vector<Run> runs;
+                        for (const auto& r : reduced) {
+                            bg.update_arc_costs(r.data());
+                            Run out;
+                            out.paths = bg.solve();
+                            // Within rounding: the bidir join adds fw and bw costs.
+                            check_cost_of_paths(bg, out.paths, false);
+                            out.created = bg.labels_created();
+                            out.kept = bg.non_dominated_labels();
+                            out.slots = bg.label_slots();
+                            runs.push_back(std::move(out));
+                            bg.save_warm_labels();
+                        }
+                        return runs;
+                    };
+                    for (const Stage stage : {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2}) {
+                        CAPTURE(static_cast<int>(stage));
+                        const auto off = solve(false, stage);
+                        const auto on = solve(true, stage);
+                        for (std::size_t k = 0; k < off.size(); ++k) {
+                            CAPTURE(k);
+                            REQUIRE(on[k].paths.size() == off[k].paths.size());
+                            for (std::size_t i = 0; i < off[k].paths.size(); ++i) {
+                                CHECK(on[k].paths[i].arcs == off[k].paths[i].arcs);
+                                CHECK(on[k].paths[i].reduced_cost == off[k].paths[i].reduced_cost);
+                            }
+                            CHECK(on[k].created == off[k].created);
+                            CHECK(on[k].kept == off[k].kept);
+                            CHECK(on[k].slots <= off[k].slots);
+                            slots_off += off[k].slots;
+                            slots_on += on[k].slots;
+                        }
+                    }
+                    ++compared;
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir: bw labels in their own pool
+    CHECK(compared == 360);
+    CAPTURE(slots_off);
+    CAPTURE(slots_on);
+    CHECK(slots_on < slots_off);
+}
+
 TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
     using detail::resolve_eager_dominance;
     // The rule, with the 2D default either way: the flip to on is one constant.
