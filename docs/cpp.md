@@ -109,9 +109,12 @@ exact solve:
   rebuild (`Options::theta` is where it starts; `theta()` reads it). With a
   column generation subproblem's dual `π`, a path's reduced cost is its arcs'
   sum less `π`: keep `π` off the arcs and set the cutoff to `theta0 + π` each
-  iteration. The gaps of `eliminate_arcs`, `fix_buckets` and `enumerate` are
-  cutoffs on the same arc sum, so add `π` to them too. A change of cutoff
-  keeps what the last solve proved.
+  iteration. Every gap argument (`eliminate_arcs`,
+  `eliminate_arcs_label_based`, `fix_buckets`, `enumerate`) is a cutoff on
+  the same arc sum, so add `π` to each. A path's `reduced_cost`, and
+  `cost_of()`, are that arc sum too: subtract `π` for the column's reduced
+  cost. A change of cutoff keeps what the last solve proved; a NaN cutoff
+  throws `std::invalid_argument`.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong.

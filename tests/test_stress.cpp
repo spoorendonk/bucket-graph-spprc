@@ -2637,8 +2637,9 @@ TEST_CASE("Solver::set_theta prices the next solve as a Solver built with that t
                     reused.set_theta(thetas[k]);
                     CHECK(reused.theta() == thetas[k]);
                     if (k == 3) {
-                        reused.enumerate(5.0);  // restores the theta set, not Options::theta
-                        CHECK(reused.theta() == thetas[k]);
+                        // Its gap is gone by the solve below, which prices at
+                        // the theta set, not at Options::theta.
+                        reused.enumerate(5.0);
                     }
                     S fresh(inst.pv, Pack{}, options(thetas[k]));
                     ready(fresh);
@@ -2658,49 +2659,81 @@ TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)"
     // Column generation's subproblem dual: subtracting it from every arc out
     // of the source at theta0 prices the same paths as the costs without it at
     // theta0 + dual, each costing the dual less. One solver follows the duals
-    // through update_arc_costs() and set_theta(), as a CG loop would.
+    // through update_arc_costs() and set_theta(), as a CG loop would, and
+    // eliminates, fixes and enumerates at gaps shifted by the dual: the
+    // enumeration then lists the same paths.
     using Pack = ResourcePack<>;
-    using S = Solver<Pack>;
     constexpr double theta0 = -1e-6;
-    for (bool bidir : {false, true}) {
-        for (int seed = 0; seed < 20; ++seed) {
-            CAPTURE(bidir);
-            CAPTURE(seed);
-            RandomTwInstance inst(seed, 1);
-            std::vector<double> reduced(inst.cost_v);
-            for (double& c : reduced) {
-                c -= 6.0;
-            }
-            const S::Options opts{
-                .bucket_steps = {2.0, 0.0}, .bidirectional = bidir, .theta = theta0};
-            S moving(inst.pv, Pack{}, opts);
-            moving.set_stage(Stage::Exact);
-            moving.build();
-            for (double dual : {4.0, -2.5, 11.0}) {
-                CAPTURE(dual);
-                std::vector<double> shifted(reduced);
-                for (int a = 0; a < inst.pv.n_arcs; ++a) {
-                    if (inst.pv.arc_from[a] == inst.pv.source) {
-                        shifted[a] -= dual;
-                    }
-                }
-                S on_arcs(inst.pv, Pack{}, opts);
-                on_arcs.set_stage(Stage::Exact);
-                on_arcs.build();
-                on_arcs.update_arc_costs(shifted);
-                const auto expected = on_arcs.solve();
-
-                moving.update_arc_costs(reduced);
-                moving.set_theta(theta0 + dual);
-                const auto got = moving.solve();
-                REQUIRE(got.empty() == expected.empty());
-                if (!got.empty()) {
-                    CHECK(best_reduced_cost(got) - dual ==
-                          doctest::Approx(best_reduced_cost(expected)));
-                }
-            }
+    constexpr double gap = 5.0;
+    auto arc_sets = [](const auto& paths) {
+        std::vector<std::vector<int>> sets;
+        sets.reserve(paths.size());
+        for (const auto& p : paths) {
+            sets.push_back(p.arcs);
         }
+        std::ranges::sort(sets);
+        return sets;
+    };
+    auto run = [&]<typename Exec>(Exec, bool bidir, bool parallel_bidir, int seed) {
+        using S = Solver<Pack, Exec>;
+        CAPTURE(bidir);
+        CAPTURE(parallel_bidir);
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        std::vector<double> reduced(inst.cost_v);
+        for (double& c : reduced) {
+            c -= 6.0;
+        }
+        const typename S::Options opts{.bucket_steps = {2.0, 0.0},
+                                       .bidirectional = bidir,
+                                       .parallel_bidir = parallel_bidir,
+                                       .theta = theta0};
+        S moving(inst.pv, Pack{}, opts);
+        moving.set_stage(Stage::Exact);
+        moving.build();
+        for (double dual : {4.0, -2.5, 11.0}) {
+            CAPTURE(dual);
+            std::vector<double> shifted(reduced);
+            for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                if (inst.pv.arc_from[a] == inst.pv.source) {
+                    shifted[a] -= dual;
+                }
+            }
+            S on_arcs(inst.pv, Pack{}, opts);
+            on_arcs.set_stage(Stage::Exact);
+            on_arcs.build();
+            on_arcs.update_arc_costs(shifted);
+            const auto expected = on_arcs.solve();
+
+            moving.update_arc_costs(reduced);
+            moving.set_theta(theta0 + dual);
+            const auto got = moving.solve();
+            REQUIRE(got.empty() == expected.empty());
+            if (!got.empty()) {
+                CHECK(best_reduced_cost(got) - dual ==
+                      doctest::Approx(best_reduced_cost(expected)));
+            }
+
+            on_arcs.eliminate_arcs_label_based(gap);
+            on_arcs.fix_buckets(gap);
+            moving.eliminate_arcs_label_based(gap + dual);
+            moving.fix_buckets(gap + dual);
+            CHECK(arc_sets(moving.enumerate(gap + dual)) == arc_sets(on_arcs.enumerate(gap)));
+            CHECK(moving.enumeration_complete());
+            CHECK(on_arcs.enumeration_complete());
+            moving.reset_elimination();  // the next dual moves the gap on the arc sum
+        }
+    };
+    for (int seed = 0; seed < 20; ++seed) {
+        run(SequentialExecutor{}, false, false, seed);
+        run(SequentialExecutor{}, true, false, seed);
+        run(StdThreadExecutor{}, true, true, seed);
     }
+
+    const RandomTwInstance inst(0, 1);
+    Solver<Pack> solver(inst.pv, Pack{});
+    CHECK_THROWS_AS(solver.set_theta(std::nan("")), std::invalid_argument);
+    CHECK(solver.theta() == theta0);
 }
 
 TEST_CASE("a borrowed adjacency that does not match the view is refused (#133)") {

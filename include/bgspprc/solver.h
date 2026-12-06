@@ -7,6 +7,7 @@
 #include "types.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -134,13 +135,20 @@ public:
     /// with. Takes effect at the next solve(), without a rebuild, and keeps
     /// what the last solve proved: exact_complete() still describes it, at
     /// the theta it ran with, and so do the bounds elimination and fixing
-    /// read. Their gap arguments, and enumerate()'s, are cutoffs on the
-    /// same sum of arc costs, independent of theta: a caller whose path cost
-    /// is that sum less a constant (a column generation subproblem's dual)
-    /// adds the constant to theta and to each gap alike. A gap above the
-    /// theta the last solve pruned at is labelled again first, as before
-    /// (BucketGraph::bounds_cover_gap, #116). enumerate() leaves theta as set.
+    /// read. Every gap argument (eliminate_arcs, eliminate_arcs_label_based,
+    /// fix_buckets, enumerate) is a cutoff on the same sum of arc costs,
+    /// independent of theta: a caller whose path cost is that sum less a
+    /// constant (a column generation subproblem's dual) adds the constant to
+    /// theta and to each gap alike, and subtracts it from a returned Path's
+    /// reduced_cost and from cost_of(), which are the arc sum. A gap above
+    /// the theta the last solve pruned at is labelled again first, as before
+    /// (BucketGraph::bounds_cover_gap, #116). enumerate() leaves theta as
+    /// set. Throws std::invalid_argument for a NaN theta, under which every
+    /// solve would return nothing and still be exact_complete().
     void set_theta(double theta) {
+        if (std::isnan(theta)) {
+            throw std::invalid_argument("Solver::set_theta: theta is NaN");
+        }
         opts_.theta = theta;
         bg_.set_theta(theta);
     }
@@ -290,13 +298,15 @@ public:
     /// False when the last solve() or enumerate() was an enumeration that
     /// threw or was cut by one of its caps; true otherwise, which says something only after an
     /// enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it
-    /// returned every path costing below its bound (`gap`, or
-    /// theta()), over the arcs and buckets not eliminated or fixed.
-    /// See BucketGraph::enumeration_complete().
+    /// returned every path costing below its bound (`gap`, or the theta()
+    /// in force when it ran; keep it, as a set_theta() since changes theta()), over the arcs and
+    /// buckets not eliminated or fixed. See BucketGraph::enumeration_complete().
     [[nodiscard]] bool enumeration_complete() const { return bg_.enumeration_complete(); }
 
     /// Whether the last solve() or enumerate() was exact and hit no label
-    /// cap. Its bound is the theta() it ran with, or `gap` for enumerate(gap). Exact
+    /// cap. Its bound is the theta() in force when it ran (a set_theta()
+    /// since does not change it, but does change theta()), or `gap` for
+    /// enumerate(gap). Exact
     /// pricing returns the paths below it that survive dominance (at most
     /// max_paths), not all of them, so an empty result proves no path costs
     /// below it up to the dominance tolerance, over the arcs and buckets not
