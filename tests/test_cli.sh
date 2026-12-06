@@ -404,14 +404,21 @@ run_test "--no-eager-dominance → the default on one main resource; last flag w
   check_no_eager
 
 # --release-dominated (#231): the same optimum and label counts, fewer slots.
+# stat_of prints nothing for a key --stats lacks: same_stat then fails.
 stat_of() { grep -o "$1=[0-9]*" | head -1 | cut -d= -f2; }
+same_stat() {
+  local a b
+  a=$(stat_of "$1" <<<"$2")
+  b=$(stat_of "$1" <<<"$3")
+  [[ -n $a && $a -eq $b ]]
+}
 check_release() {
   local on off
   on=$(acyclic_stats --release-dominated) || return 1
   off=$(acyclic_stats) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
-    [[ $(stat_of n_labels_created <<<"$on") -eq $(stat_of n_labels_created <<<"$off") ]] &&
-    [[ $(stat_of n_non_dominated <<<"$on") -eq $(stat_of n_non_dominated <<<"$off") ]] &&
+    same_stat n_labels_created "$on" "$off" &&
+    same_stat n_non_dominated "$on" "$off" &&
     [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]]
 }
 run_test "--release-dominated → optimal, same labels, fewer slots" check_release
