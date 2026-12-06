@@ -96,6 +96,11 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   It counts the pools only. The grid, the bucket label vectors and the join
   come on top: on the large DIMACS graphs of #230 the pools were 45–66% of
   the peak.
+- **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
+  label dominated before it was extended back to the pool, and the opt-in
+  `release_parents` (#240) also one that was extended, once no child of it
+  is left in a bucket. Neither changes paths, costs or label counts;
+  `label_slots()` and `labels_released()` show what they saved.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
   after `update_arc_costs()`, though ruled out at their own call's costs.
   `reset_elimination()` or a grid rebuild brings them back; unlike a rebuild

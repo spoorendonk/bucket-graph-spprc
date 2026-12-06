@@ -446,6 +446,19 @@ check_shrink() {
     [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]]
 }
 run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
+# --release-parents (#240, opt-in): the same optimum and label counts as
+# release_dominated alone, and no more slots.
+check_release_parents() {
+  local on off
+  on=$(acyclic_stats --release-parents) || return 1
+  off=$(acyclic_stats) || return 1
+  grep -q "cost=-135225.000" <<<"$on" &&
+    same_stat n_labels_created "$on" "$off" &&
+    same_stat n_non_dominated "$on" "$off" &&
+    [[ $(stat_of n_label_slots <<<"$on") -le $(stat_of n_label_slots <<<"$off") ]]
+}
+run_test "--release-parents → optimal, same labels, no more slots" \
+  check_release_parents
 
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {

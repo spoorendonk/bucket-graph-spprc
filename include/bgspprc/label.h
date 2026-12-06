@@ -25,18 +25,32 @@ namespace bgspprc {
 /// states come last. A pack whose states take at most 8 bytes (ng, or one
 /// standard resource) thus makes a 64-byte label, one cache line in the
 /// pool's 64-byte aligned blocks (#217; tests/test_bucket_graph.cpp holds it).
+///
+/// The four flags are 1-bit fields of one byte, so they share one memory
+/// location: only the thread labelling the label's direction writes them,
+/// or the compaction task of the bucket that holds it (#239). `children`
+/// is a plain member beside them, never in that location.
 template <typename Pack>
 struct Label {
+    /// The most children the count holds: there it sticks (#239).
+    static constexpr uint16_t kChildrenSaturated = 0xFFFF;
+
     int vertex = -1;
     int bucket = -1;
     int parent_arc = -1;
     Direction dir = Direction::Forward;
 
-    bool extended = false;
-    bool dominated = false;
+    bool extended : 1 = false;
+    bool dominated : 1 = false;
     // Every label on the parent chain is at this vertex: a start label,
     // possibly jump-boosted, rather than a path that left and came back.
-    bool at_start = false;
+    bool at_start : 1 = false;
+    // Out of every bucket vector (release_parents, #240): set where the
+    // label physically leaves one.
+    bool dropped : 1 = false;
+    // Labels inserted into a bucket with this one as their parent and not
+    // freed since (release_parents, #240). Sticks at kChildrenSaturated.
+    uint16_t children = 0;
 
     double cost = INF;       // reduced cost
     double real_cost = INF;  // original cost (without duals)
@@ -137,6 +151,7 @@ public:
         auto* slot = reinterpret_cast<char*>(label);
         std::memcpy(slot, static_cast<const void*>(&arena.free_head), sizeof(char*));
         arena.free_head = slot;
+        ++arena.released;
     }
 
     /// Release all memory and reset state.
@@ -164,6 +179,17 @@ public:
     /// slot served.
     [[nodiscard]] std::size_t slots() const { return slots_; }
 
+    /// Labels given back (release()) since the last resize() or clear().
+    /// Counted per arena, so releases into distinct arenas stay
+    /// independent; this sums them, one pass over the arenas.
+    [[nodiscard]] std::size_t released() const {
+        std::size_t n = 0;
+        for (const auto& arena : arenas_) {
+            n += arena.released;
+        }
+        return n;
+    }
+
 private:
     static constexpr std::size_t kBlockLabels = 64;  // labels per block (4 KB at 64 B a label)
     static constexpr std::size_t kCacheLine = 64;
@@ -172,6 +198,7 @@ private:
         char* free_pos = nullptr;
         char* block_end = nullptr;
         char* free_head = nullptr;  // released slots, each holding the next one's address
+        std::size_t released = 0;   // release() calls (released())
     };
 
     static constexpr std::size_t label_size() {

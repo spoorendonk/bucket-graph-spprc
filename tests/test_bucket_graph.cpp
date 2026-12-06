@@ -3707,6 +3707,10 @@ TEST_CASE("an ng or single-standard label fills exactly one cache line (#217)") 
     // two lines. A member reorder that opens a hole in Label breaks this.
     static_assert(sizeof(Label<ResourcePack<NgPathResource>>) == 64);
     static_assert(sizeof(Label<ResourcePack<StandardResource>>) == 64);
+    // The header (ids, dir, the flag byte and the child count) stays 16 B,
+    // with the 8-byte fields right behind it (#239).
+    static_assert(offsetof(Label<ResourcePack<NgPathResource>>, cost) == 16);
+    static_assert(offsetof(Label<ResourcePack<StandardResource>>, cost) == 16);
     using Pack = ResourcePack<NgPathResource>;
     BucketLabelPool<Pack> pool;
     pool.resize(1);

@@ -579,6 +579,13 @@ public:
         // SCC and again after the bw post-pass prune), and of its regrowth in
         // the next solve. Off by default.
         bool shrink_label_columns = false;
+        // With release_dominated, also gives back a label out of its bucket
+        // that was extended but has no live child (#240): each label counts
+        // the children inserted with it as their parent, and freeing one
+        // frees its parent in turn when that is out of its bucket and
+        // childless. Same paths, costs and counts as release_dominated
+        // alone; fewer label slots. Nothing in Stage::Enumerate. Opt-in.
+        bool release_parents = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -1172,6 +1179,14 @@ public:
         return static_cast<int64_t>(b);
     }
 
+    /// Labels the pool(s) were given back during the last solve
+    /// (BucketLabelPool::released()): fresh labels never inserted (#197),
+    /// and with release_dominated or release_parents those freed after
+    /// they left their bucket (#231, #240).
+    int64_t labels_released() const {
+        return static_cast<int64_t>(pool_.released()) + static_cast<int64_t>(bw_pool_.released());
+    }
+
     /// Number of bucket arcs eliminated since last build.
     int64_t eliminated_bucket_arcs() const {
         return initial_bucket_arc_count_ - current_bucket_arc_count();
@@ -1633,15 +1648,76 @@ private:
     /// extended, so it has no child, and warm injection did not extend it
     /// either (warm_parents_). The caller takes it out of no bucket that
     /// process_scc is walking (live_bi): the label being extended is there,
-    /// not yet marked extended. Its pool is the one it came from, which
-    /// parallel_ no longer tells once labelling is over (bw_own_pool_).
+    /// not yet marked extended. Its pool is the one it came from
+    /// (dropped_pool).
+    ///
+    /// With release_parents (#240) it marks `label` dropped instead and
+    /// frees it, and then its parents, while each is childless
+    /// (free_childless).
     void release_dropped(Label<Pack>* label) {
+        if (counting_children()) {
+            label->dropped = true;
+            free_childless(label);
+            return;
+        }
         if (!opts_.release_dominated || holding_releases_ || label->extended ||
             is_warm_parent(label)) {
             return;
         }
-        auto& pool = (label->dir == Direction::Backward && bw_own_pool_) ? bw_pool_ : pool_;
-        pool.release(label->bucket, label);
+        dropped_pool(label).release(label->bucket, label);
+    }
+
+    /// The pool a label out of its bucket came from: parallel_ no longer
+    /// tells once labelling is over (bw_own_pool_).
+    BucketLabelPool<Pack>& dropped_pool(const Label<Pack>* label) {
+        return (label->dir == Direction::Backward && bw_own_pool_) ? bw_pool_ : pool_;
+    }
+
+    /// release_parents (#240) in force: every insertion counts its parent's
+    /// children, and a label out of its bucket is freed once childless.
+    /// Built on release_dominated; never in Enumerate, which has no
+    /// dominance and keeps every label.
+    bool counting_children() const {
+        return opts_.release_parents && opts_.release_dominated && opts_.stage != Stage::Enumerate;
+    }
+
+    /// One more child of L's parent, at L's insertion into a bucket. The
+    /// count sticks at Label::kChildrenSaturated, which pins the parent.
+    void count_child(const Label<Pack>* L) const {
+        if (!counting_children() || L->parent == nullptr) {
+            return;
+        }
+        auto& c = L->parent->children;
+        if (c != Label<Pack>::kChildrenSaturated) {
+            ++c;
+        }
+    }
+
+    /// Whether a dropped, childless label must stay: during warm injection
+    /// (holding_releases_), a warm parent, or a saturated count.
+    bool pinned(const Label<Pack>* label) const {
+        return holding_releases_ || label->children == Label<Pack>::kChildrenSaturated ||
+               is_warm_parent(label);
+    }
+
+    /// Frees `label`, out of every bucket vector, when it has no live child
+    /// and is not pinned, and then each parent up the chain that is now
+    /// dropped and childless too (#232). Iterative; each label is freed at
+    /// most once. Only the thread of the label's direction calls it, never
+    /// a parallel compaction task (#239): the chain reaches other buckets'
+    /// arenas. A parent's count is decremented even when it stays.
+    void free_childless(Label<Pack>* label) {
+        while (label != nullptr && label->dropped && label->children == 0 && !pinned(label)) {
+            Label<Pack>* parent = label->parent;  // read before the slot is reused
+            dropped_pool(label).release(label->bucket, label);
+            if (parent == nullptr) {
+                return;
+            }
+            if (parent->children != Label<Pack>::kChildrenSaturated) {
+                --parent->children;
+            }
+            label = parent;
+        }
     }
 
     /// At a solve's start: no warm parents yet, and bw labels from bw_pool_
@@ -2678,9 +2754,11 @@ private:
         }
     }
 
-    /// Appends L's entry to bucket bi, unsorted.
+    /// Appends L's entry to bucket bi, unsorted. Like every insertion, it
+    /// counts L as its parent's child (count_child).
     void push_entry(BucketLabels& bl, int bi, Label<Pack>* L) const {
         BucketColumn& col = bl.col(bi);
+        count_child(L);
         col.labels.push_back(L);
         col.costs.push_back(L->cost);
         col.q0.push_back(L->q[0]);
@@ -2692,9 +2770,10 @@ private:
         }
     }
 
-    /// Sets entry i of bucket bi to L's.
+    /// Sets entry i of bucket bi to L's, an insertion (count_child).
     void set_entry(BucketLabels& bl, int bi, std::size_t i, Label<Pack>* L) const {
         BucketColumn& col = bl.col(bi);
+        count_child(L);
         col.labels[i] = L;
         col.costs[i] = L->cost;
         col.q0[i] = L->q[0];
@@ -2714,6 +2793,8 @@ private:
     /// there).
     void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
         BucketColumn& col = bl.col(bi);
+        // Count L first: a dropped entry may be L's parent (#240).
+        count_child(L);
         for (const uint32_t d : drops) {
             release_dropped(col.labels[d]);
         }
@@ -5013,43 +5094,103 @@ private:
     /// Releases those release_dropped may: no walk is under way, and each
     /// label of bucket bi comes from bi's arena, so the buckets compact_labels
     /// runs in parallel release into distinct arenas.
+    ///
+    /// With release_parents (#240) a free may reach a parent in another
+    /// bucket and arena, so this only moves the dominated labels behind the
+    /// survivors (partition_dominated) and frees nothing; compact_labels
+    /// then frees those tails on its own thread (free_compacted_tails).
     void compact_bucket(BucketLabels& bl, int bi) {
         BucketColumn* col = bl.find(bi);
         if (col == nullptr) {
             return;  // never had a label
         }
-        std::erase_if(col->labels, [&](Label<Pack>* L) {
-            if (!L->dominated) {
-                return false;
+        std::size_t live = 0;
+        if (counting_children()) {
+            live = partition_dominated(col->labels);
+        } else {
+            std::erase_if(col->labels, [&](Label<Pack>* L) {
+                if (!L->dominated) {
+                    return false;
+                }
+                release_dropped(L);
+                return true;
+            });
+            live = col->labels.size();
+        }
+        rebuild_columns(*col, live);
+        // With a tail left for free_compacted_tails, that trims the column
+        // once the tail is gone (#234).
+        if (opts_.shrink_label_columns && !counting_children()) {
+            col->shrink_slack(kShrinkColumnFloor);
+        }
+    }
+
+    /// Moves the dominated labels behind the survivors, which keep their
+    /// order and so stay cost-sorted, and returns the survivors' count.
+    /// Allocates nothing and writes no label.
+    static std::size_t partition_dominated(std::vector<Label<Pack>*>& labels) {
+        std::size_t w = 0;
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            if (!labels[i]->dominated) {
+                std::swap(labels[w++], labels[i]);
             }
-            release_dropped(L);
-            return true;
-        });
-        auto& surviving = col->labels;
-        auto& c = col->costs;
-        auto& q0 = col->q0;
-        c.resize(surviving.size());
-        q0.resize(surviving.size());
-        for (std::size_t i = 0; i < surviving.size(); ++i) {
+        }
+        return w;
+    }
+
+    /// Rebuilds col's SoA from its first n labels, the bucket's survivors.
+    void rebuild_columns(BucketColumn& col, std::size_t n) const {
+        const std::span<Label<Pack>* const> surviving(col.labels.data(), n);
+        auto& c = col.costs;
+        auto& q0 = col.q0;
+        c.resize(n);
+        q0.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
             c[i] = surviving[i]->cost;
             q0[i] = surviving[i]->q[0];
         }
         if (n_main_ >= 2) {
-            auto& q1 = col->q1;
-            q1.resize(surviving.size());
-            for (std::size_t i = 0; i < surviving.size(); ++i) {
+            auto& q1 = col.q1;
+            q1.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
                 q1[i] = surviving[i]->q[1];
             }
         }
         if constexpr (has_ng_) {
-            auto& ng = col->ng_bits;
-            ng.resize(surviving.size());
-            for (std::size_t i = 0; i < surviving.size(); ++i) {
+            auto& ng = col.ng_bits;
+            ng.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
                 ng.set(i, label_ng_bits(surviving[i]));
             }
         }
-        if (opts_.shrink_label_columns) {
-            col->shrink_slack(kShrinkColumnFloor);
+    }
+
+    /// With release_parents, after compact_bucket ran over bucket_ids:
+    /// takes each column's tail (the entries past its rebuilt SoA) out of
+    /// the bucket and frees what free_childless may. Runs on the thread
+    /// labelling the direction, never in a parallel task (#239). Each
+    /// label is marked dropped only as its own entry is reached, so a
+    /// cascade from an earlier entry frees no label whose entry is still
+    /// to come.
+    template <typename Ids>
+    void free_compacted_tails(BucketLabels& bl, const Ids& bucket_ids) {
+        if (!counting_children()) {
+            return;
+        }
+        for (const int bi : bucket_ids) {
+            BucketColumn* col = bl.find(bi);
+            if (col == nullptr) {
+                continue;
+            }
+            auto& labels = col->labels;
+            const std::size_t live = col->costs.size();
+            for (std::size_t i = live; i < labels.size(); ++i) {
+                release_dropped(labels[i]);
+            }
+            labels.resize(live);
+            if (opts_.shrink_label_columns) {
+                col->shrink_slack(kShrinkColumnFloor);
+            }
         }
     }
 
@@ -5063,6 +5204,7 @@ private:
                 compact_bucket(bl, bucket_ids[i]);
             }
         }
+        free_compacted_tails(bl, bucket_ids);
     }
 
     /// Compact all buckets in a BucketLabels structure.
@@ -5074,6 +5216,7 @@ private:
                 compact_bucket(bl, bi);
             }
         }
+        free_compacted_tails(bl, std::views::iota(0, n_buckets));
     }
 
     void reset_c_best() {

@@ -5412,29 +5412,64 @@ TEST_CASE("release_dominated is on by default (#242)") {
     using Pack = ResourcePack<NgPathResource>;
     CHECK(BucketGraph<Pack>::Options{}.release_dominated);
     CHECK(Solver<Pack>::Options{}.release_dominated);
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.release_parents);  // opt-in (#240)
+    CHECK_FALSE(Solver<Pack>::Options{}.release_parents);
 }
 
-TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") {
+// The release settings an on=off comparison runs: neither, release_dominated
+// (#231), and release_dominated with release_parents (#240).
+struct ReleaseArm {
+    bool dominated;
+    bool parents;
+};
+constexpr std::array<ReleaseArm, 3> kReleaseArms = {{{.dominated = false, .parents = false},
+                                                     {.dominated = true, .parents = false},
+                                                     {.dominated = true, .parents = true}}};
+
+TEST_CASE("release_dominated, release_parents: same paths and counts, fewer slots (#231, #240)") {
     using Pack = ResourcePack<NgPathResource>;
-    int64_t slots_off = 0;
-    int64_t slots_on = 0;
+    std::array<int64_t, kReleaseArms.size()> slots{};
+    std::array<int64_t, kReleaseArms.size()> released{};
     int compared = 0;
-    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+    int enumerated = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir, bool symmetric) {
         for (int n_main = 1; n_main <= 2; ++n_main) {
             for (int seed = 0; seed < 30; ++seed) {
                 for (const bool eager : {false, true}) {
                     CAPTURE(bidir);
+                    CAPTURE(symmetric);
                     CAPTURE(n_main);
                     CAPTURE(seed);
                     CAPTURE(eager);
                     RandomTwInstance inst(seed, n_main);
                     const int n = inst.pv.n_vertices;
+                    // Symmetric mode needs one depot: arcs into the sink
+                    // copy go back to the source instead (#126). It joins fw
+                    // labels with mirrored fw labels, so a window must be the
+                    // same at every vertex and an arc must consume what its
+                    // opposite does: one time window, and each arc's load
+                    // half of its two ends' demands.
+                    std::vector<int> to_v = inst.to_v;
+                    ProblemView pv = inst.pv;
+                    if (symmetric) {
+                        std::ranges::fill(inst.lb0, 0.0);
+                        std::ranges::fill(inst.ub0, 60.0);
+                        std::vector<double> dem(n, 0.0);
+                        for (int a = 0; a < pv.n_arcs; ++a) {
+                            dem[to_v[a]] = inst.load_v[a];
+                        }
+                        for (int a = 0; a < pv.n_arcs; ++a) {
+                            inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
+                        }
+                        std::ranges::replace(to_v, n - 1, 0);
+                        pv.sink = 0;
+                        pv.arc_to = to_v.data();
+                    }
                     std::vector<std::vector<int>> neighbors(n);
                     for (int v = 0; v < n; ++v) {
                         neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
                     }
-                    NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
-                                      neighbors);
+                    NgPathResource ng(n, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors);
                     std::mt19937 rng(seed);
                     std::uniform_real_distribution<double> U(0, 1);
                     // Two rounds of duals: the second solve injects the
@@ -5446,26 +5481,40 @@ TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") 
                         for (int v = 1; v < n - 1; ++v) {
                             dual[v] = U(rng) * 15;
                         }
-                        for (int a = 0; a < inst.pv.n_arcs; ++a) {
-                            r[a] -= dual[inst.to_v[a]];
+                        // Symmetric mode needs an arc to cost what its
+                        // opposite does: each end takes half its dual.
+                        for (int a = 0; a < pv.n_arcs; ++a) {
+                            r[a] -= symmetric ? (dual[inst.from_v[a]] + dual[to_v[a]]) / 2
+                                              : dual[to_v[a]];
                         }
                     }
-                    const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                    // Every arc takes at least 1 of time, so at step 1
+                    // each bucket is its own SCC and no extended
+                    // label is ever dropped. Odd seeds take coarse steps:
+                    // cyclic SCCs, where release_parents frees parents.
+                    const double step = seed % 2 == 0 ? 1.0 : 6.0;
+                    const std::array<double, 2> steps = {step, n_main == 2 ? step / 2 : 0.0};
                     using BG = BucketGraph<Pack, Exec>;
                     struct Run {
                         std::vector<typename BG::Path> paths;
                         int64_t created = 0;
                         int64_t kept = 0;
+                        int64_t checks = 0;
                         int64_t slots = 0;
+                        int64_t released = 0;
                     };
-                    auto solve = [&](bool release, Stage stage) {
-                        BG bg(inst.pv, Pack(ng),
+                    auto solve = [&](const ReleaseArm& arm, Stage stage) {
+                        CAPTURE(arm.dominated);
+                        CAPTURE(arm.parents);
+                        BG bg(pv, Pack(ng),
                               {.bucket_steps = steps,
                                .theta = 1e9,
                                .bidirectional = bidir,
+                               .symmetric = symmetric,
                                .stage = stage,
                                .eager_dominance = eager,
-                               .release_dominated = release},
+                               .release_dominated = arm.dominated,
+                               .release_parents = arm.parents},
                               exec);
                         bg.build();
                         std::vector<Run> runs;
@@ -5477,28 +5526,56 @@ TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") 
                             check_cost_of_paths(bg, out.paths, false);
                             out.created = bg.labels_created();
                             out.kept = bg.non_dominated_labels();
+                            out.checks = bg.dominance_checks();
                             out.slots = bg.label_slots();
+                            out.released = bg.labels_released();
                             runs.push_back(std::move(out));
                             bg.save_warm_labels();
                         }
                         return runs;
                     };
-                    for (const Stage stage : {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2}) {
+                    // Enumerate keeps every label: only on the smallest
+                    // instances (6 vertices), where that stays cheap.
+                    const bool small = n == 6;
+                    for (const Stage stage :
+                         {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2, Stage::Enumerate}) {
+                        if (stage == Stage::Enumerate && !small) {
+                            continue;
+                        }
                         CAPTURE(static_cast<int>(stage));
-                        const auto off = solve(false, stage);
-                        const auto on = solve(true, stage);
-                        for (std::size_t k = 0; k < off.size(); ++k) {
-                            CAPTURE(k);
-                            REQUIRE(on[k].paths.size() == off[k].paths.size());
-                            for (std::size_t i = 0; i < off[k].paths.size(); ++i) {
-                                CHECK(on[k].paths[i].arcs == off[k].paths[i].arcs);
-                                CHECK(on[k].paths[i].reduced_cost == off[k].paths[i].reduced_cost);
+                        std::array<std::vector<Run>, kReleaseArms.size()> arms;
+                        for (std::size_t a = 0; a < kReleaseArms.size(); ++a) {
+                            arms[a] = solve(kReleaseArms[a], stage);
+                        }
+                        const auto& off = arms[0];
+                        for (std::size_t a = 1; a < kReleaseArms.size(); ++a) {
+                            CAPTURE(a);
+                            const auto& on = arms[a];
+                            for (std::size_t k = 0; k < off.size(); ++k) {
+                                CAPTURE(k);
+                                REQUIRE(on[k].paths.size() == off[k].paths.size());
+                                for (std::size_t i = 0; i < off[k].paths.size(); ++i) {
+                                    CHECK(on[k].paths[i].arcs == off[k].paths[i].arcs);
+                                    CHECK(on[k].paths[i].reduced_cost ==
+                                          off[k].paths[i].reduced_cost);
+                                }
+                                CHECK(on[k].created == off[k].created);
+                                CHECK(on[k].kept == off[k].kept);
+                                CHECK(on[k].checks == off[k].checks);
+                                // Each arm gives back what the one before
+                                // it does, and maybe more.
+                                CHECK(on[k].slots <= arms[a - 1][k].slots);
+                                CHECK(on[k].released >= arms[a - 1][k].released);
                             }
-                            CHECK(on[k].created == off[k].created);
-                            CHECK(on[k].kept == off[k].kept);
-                            CHECK(on[k].slots <= off[k].slots);
-                            slots_off += off[k].slots;
-                            slots_on += on[k].slots;
+                        }
+                        for (std::size_t a = 0; a < kReleaseArms.size(); ++a) {
+                            for (const auto& r : arms[a]) {
+                                slots[a] += r.slots;
+                                released[a] += r.released;
+                            }
+                        }
+                        if (stage == Stage::Enumerate) {
+                            ++enumerated;
                         }
                     }
                     ++compared;
@@ -5506,13 +5583,127 @@ TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") 
             }
         }
     };
-    run(SequentialExecutor{}, false);
-    run(SequentialExecutor{}, true);
-    run(StdThreadExecutor{}, true);  // parallel bidir: bw labels in their own pool
-    CHECK(compared == 360);
-    CAPTURE(slots_off);
-    CAPTURE(slots_on);
-    CHECK(slots_on < slots_off);
+    run(SequentialExecutor{}, false, false);
+    run(SequentialExecutor{}, true, false);
+    run(StdThreadExecutor{}, true, false);  // parallel bidir: bw labels in their own pool
+    run(SequentialExecutor{}, false, true);
+    run(SequentialExecutor{}, true, true);
+    CHECK(compared == 600);
+    CHECK(enumerated == 100);  // 5 seeds of 6 vertices, both n_main and eager, 5 runs
+    CAPTURE(slots[0]);
+    CAPTURE(slots[1]);
+    CAPTURE(slots[2]);
+    CAPTURE(released[1]);
+    CAPTURE(released[2]);
+    CHECK(slots[1] < slots[0]);
+    CHECK(slots[2] < slots[1]);
+    CHECK(released[2] > released[1]);
+}
+
+TEST_CASE("release_parents frees an extended label once its last child is freed (#240)") {
+    // One bucket per vertex. 1 and 4 make a cycle, so one SCC holds both
+    // buckets, walked 1 then 4. Pass 1 extends A = 0→1 (cost 0, time 5)
+    // and places its child B = A→2 (0, 6) in vertex 2's bucket; then C =
+    // 0→4 (-10, 1) extends to A' = C→1 (-10, 2), which drops A from its
+    // bucket, extended and with one child. Pass 2 extends A' to B' (-10, 3),
+    // which drops B, never extended: release_dominated frees B, and
+    // release_parents frees A after it, its last child gone.
+    int from[] = {0, 0, 1, 4, 1, 2};
+    int to[] = {1, 4, 4, 1, 2, 3};
+    double cost[] = {0.0, -10.0, 0.0, 0.0, 0.0, 0.0};
+    double time_d[] = {5.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    double tw_lb[] = {0, 0, 0, 0, 0};
+    double tw_ub[] = {100, 100, 100, 100, 100};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+    ProblemView pv;
+    pv.n_vertices = 5;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 6;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    std::array<int64_t, kReleaseArms.size()> released{};
+    for (std::size_t a = 0; a < kReleaseArms.size(); ++a) {
+        CAPTURE(a);
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                  {.bucket_steps = {200.0, 1.0},
+                                   .theta = 1e9,
+                                   .stage = Stage::Exact,
+                                   .release_dominated = kReleaseArms[a].dominated,
+                                   .release_parents = kReleaseArms[a].parents});
+        bg.build();
+        REQUIRE(bg.n_buckets() == 5);
+        const auto paths = bg.solve();
+        REQUIRE(!paths.empty());
+        CHECK(paths[0].reduced_cost == doctest::Approx(-10.0));
+        CHECK(paths[0].arcs == std::vector<int>{1, 3, 4, 5});
+        released[a] = bg.labels_released();
+    }
+    CHECK(released[1] == released[0] + 1);  // B
+    CHECK(released[2] == released[1] + 1);  // and A, through B's free
+}
+
+TEST_CASE("release_parents: same results through a parallel compaction (#240)") {
+    // The bw post-pass compacts every bucket, in parallel from 1024 on: its
+    // frees then wait for the tasks to end (free_compacted_tails).
+    using Pack = ResourcePack<NgPathResource>;
+    for (int seed = 0; seed < 3; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 2, 30);
+        const int n = inst.pv.n_vertices;
+        std::vector<std::vector<int>> neighbors(n);
+        for (int v = 0; v < n; ++v) {
+            neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+        }
+        NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(), neighbors);
+        std::vector<double> reduced = inst.cost_v;
+        for (int a = 0; a < inst.pv.n_arcs; ++a) {
+            reduced[a] -= 8.0 * (inst.to_v[a] != n - 1);
+        }
+        using BG = BucketGraph<Pack, StdThreadExecutor>;
+        struct Run {
+            std::vector<BG::Path> paths;
+            int64_t created = 0;
+            int64_t kept = 0;
+            int64_t slots = 0;
+        };
+        auto solve = [&](bool parents) {
+            BG bg(inst.pv, Pack(ng),
+                  {.bucket_steps = {1.0, 1.0},
+                   .theta = 1e9,
+                   .bidirectional = true,
+                   .stage = Stage::Exact,
+                   .release_parents = parents});
+            bg.build();
+            REQUIRE(bg.n_buckets() >= 1024);
+            bg.update_arc_costs(reduced.data());
+            Run out;
+            out.paths = bg.solve();
+            out.created = bg.labels_created();
+            out.kept = bg.non_dominated_labels();
+            out.slots = bg.label_slots();
+            return out;
+        };
+        const Run off = solve(false);
+        const Run on = solve(true);
+        REQUIRE(on.paths.size() == off.paths.size());
+        for (std::size_t i = 0; i < off.paths.size(); ++i) {
+            CHECK(on.paths[i].arcs == off.paths[i].arcs);
+            CHECK(on.paths[i].reduced_cost == off.paths[i].reduced_cost);
+        }
+        CHECK(on.created == off.created);
+        CHECK(on.kept == off.kept);
+        CHECK(on.slots <= off.slots);
+    }
 }
 
 TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234)") {

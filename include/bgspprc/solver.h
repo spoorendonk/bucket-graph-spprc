@@ -99,6 +99,12 @@ public:
         /// BucketGraph::Options::shrink_label_columns). Off by default. The
         /// same paths, costs and label counts; label_column_bytes() usually falls.
         bool shrink_label_columns = false;
+        /// With release_dominated, also gives back a label out of its bucket
+        /// that was extended but has no live child (#240), through a count of
+        /// each label's children; freeing a label may free its parent in
+        /// turn. The same paths, costs and label counts as release_dominated
+        /// alone; fewer label slots. Nothing in Stage::Enumerate. Opt-in.
+        bool release_parents = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -526,6 +532,7 @@ private:
             .eager_dominance = o.eager_dominance,
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,
+            .release_parents = o.release_parents,
         };
     }
 

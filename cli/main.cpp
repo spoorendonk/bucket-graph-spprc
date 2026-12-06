@@ -91,6 +91,8 @@ struct Options {
     bool release_dominated = true;
     // Trim slack bucket columns at compaction (#234).
     bool shrink_label_columns = false;
+    // Also free dominated parents through a child count (#240).
+    bool release_parents = false;
 };
 
 struct Result {
@@ -149,6 +151,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .eager_dominance = opts.eager_dominance,
         .release_dominated = opts.release_dominated,
         .shrink_label_columns = opts.shrink_label_columns,
+        .release_parents = opts.release_parents,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -811,6 +814,10 @@ Options:
   --shrink-label-columns  Trim a bucket's label columns at compaction when
                   they hold less than half their room (default: off); same
                   results, less column memory (--stats: label_column_bytes)
+  --release-parents  With --release-dominated, also give back a dominated
+                  label that was extended once it has no child left in a
+                  bucket, and its parents in turn (default: off); same
+                  results, fewer label slots
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -939,6 +946,8 @@ static int run_main(int argc, char** argv) {
             opts.release_dominated = false;
         } else if (std::strcmp(argv[i], "--shrink-label-columns") == 0) {
             opts.shrink_label_columns = true;
+        } else if (std::strcmp(argv[i], "--release-parents") == 0) {
+            opts.release_parents = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {
