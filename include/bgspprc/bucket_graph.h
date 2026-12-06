@@ -4339,6 +4339,16 @@ private:
         if (cb_mark_.size() != completion.size()) {
             cb_mark_.assign(completion.size(), 0);
         }
+        // A cyclic SCC's inside edges, flattened for its later passes (#243):
+        // grown to the largest one's and reused across SCCs, and local, so
+        // every exit frees it (a throw too) and no memory outlives the phase,
+        // which the labelling's memory cap does not count.
+        struct FlatCompletionEdge {
+            int bucket;
+            int to;
+            double cost;
+        };
+        std::vector<FlatCompletionEdge> flat;
 
         // Process SCCs in reverse topological order (from sink toward source).
         // For DAG SCCs (single bucket), one pass suffices.
@@ -4374,26 +4384,27 @@ private:
                 }
             };
             // The first pass walks the buckets' edges in place; in a cyclic
-            // SCC it also flattens them, in that order, into one contiguous
-            // array the later passes walk: rereading each bucket's vertex,
-            // grid shape and arc range every pass was most of the phase on
-            // large grids (#243). Same order, same bounds.
-            if (has_cycle) {
-                cb_edges_.clear();
-            }
+            // SCC it also flattens those inside it, in that order, into one
+            // contiguous array the later passes walk: rereading each bucket's
+            // vertex, grid shape and arc range every pass was most of the
+            // phase on large grids (#243). An edge out of the SCC is not kept:
+            // its target is settled, so after the first pass completion(bi)
+            // stays at or below its candidate + EPS and it never fires again.
+            // Same order for every edge that can fire, so the same bounds.
+            flat.clear();
             for (int iter = 0; iter < max_iters; ++iter) {
                 changed = false;
                 if (iter == 0) {
                     for (int bi : scc_bs) {
                         for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
-                            if (has_cycle) {
-                                cb_edges_.push_back({bi, to, cost});
+                            if (has_cycle && bucket_scc[to] == scc) {
+                                flat.push_back({bi, to, cost});
                             }
                             relax(bi, to, cost);
                         });
                     }
                 } else {
-                    for (const auto& e : cb_edges_) {
+                    for (const auto& e : flat) {
                         relax(e.bucket, e.to, e.cost);
                     }
                 }
@@ -4413,8 +4424,6 @@ private:
                 }
             }
         }
-        // Not kept past the phase: the labelling's memory cap does not count it.
-        cb_edges_ = {};
 
         // Within-vertex propagation: lower resource bucket has more slack,
         // so its cost-to-go is at least as good as higher resource buckets.
@@ -6179,15 +6188,6 @@ private:
     std::vector<int> cb_parent_;
     std::vector<std::int64_t> cb_mark_;
     std::int64_t cb_walk_ = 0;
-    // A cyclic SCC's completion edges, flattened once for its passes (#243):
-    // grown to the largest such SCC's edges, reused across its SCCs and
-    // freed when compute_completion_bounds returns.
-    struct FlatCompletionEdge {
-        int bucket;
-        int to;
-        double cost;
-    };
-    std::vector<FlatCompletionEdge> cb_edges_;
 
     // Label storage (forward and backward)
     BucketLabels fw_labels_;
