@@ -156,10 +156,12 @@ public:
     /// Bytes of the blocks held since the last resize() or clear() (#230).
     [[nodiscard]] std::size_t bytes() const { return blocks_.size() * block_bytes(); }
 
-    /// Slots carved from blocks since the last resize() or clear(): the most
-    /// labels the pool has held at once, since a released slot is reused and
-    /// none goes back to the system before clear(). count() less this is
-    /// the allocations a released slot served.
+    /// Slots carved from blocks since the last resize() or clear(). A
+    /// released slot is reused only by its own bucket's arena and none goes
+    /// back to the system before clear(), so this is the sum over buckets of
+    /// the most labels each arena held at once: an upper bound on the pool's
+    /// peak live labels. count() less this is the allocations a released
+    /// slot served.
     [[nodiscard]] std::size_t slots() const { return slots_; }
 
 private:

@@ -108,7 +108,7 @@ struct Result {
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
     int64_t n_labels_created = 0;
-    int64_t n_label_slots = 0;  // the pool's peak, in labels (#231)
+    int64_t n_label_slots = 0;  // slots the pools carved, in labels (#231)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
     // Per-direction counters (fw / bw). bw is 0 for mono.
@@ -567,7 +567,7 @@ static void print_csv_header() {
         "n_non_dominated,n_fixed_buckets,n_eliminated_arcs,"
         "label_state_bytes,"
         "n_dominance_checks_fw,n_dominance_checks_bw,"
-        "n_non_dominated_fw,n_non_dominated_bw");
+        "n_non_dominated_fw,n_non_dominated_bw,n_label_slots");
 }
 
 static void print_result(const Result& r, const Options& opts) {
@@ -576,11 +576,11 @@ static void print_result(const Result& r, const Options& opts) {
     }
 
     if (opts.csv) {
-        std::println("{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{}", r.name,
-                     r.type, r.n_verts, r.n_arcs, r.theta, r.cost, r.n_paths, r.ms, r.n_buckets,
-                     r.n_labels_created, r.n_dominance_checks, r.n_non_dominated, r.n_fixed_buckets,
-                     r.n_eliminated_arcs, r.label_state_bytes, r.n_dom_fw, r.n_dom_bw,
-                     r.n_nondom_fw, r.n_nondom_bw);
+        std::println("{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{},{}",
+                     r.name, r.type, r.n_verts, r.n_arcs, r.theta, r.cost, r.n_paths, r.ms,
+                     r.n_buckets, r.n_labels_created, r.n_dominance_checks, r.n_non_dominated,
+                     r.n_fixed_buckets, r.n_eliminated_arcs, r.label_state_bytes, r.n_dom_fw,
+                     r.n_dom_bw, r.n_nondom_fw, r.n_nondom_bw, r.n_label_slots);
         return;
     }
 

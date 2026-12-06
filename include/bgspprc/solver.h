@@ -256,8 +256,8 @@ public:
     /// Labels allocated by the pool during the last solve.
     [[nodiscard]] int64_t labels_created() const { return bg_.labels_created(); }
 
-    /// Label slots the pool carved during the last solve: the most labels it
-    /// held at once (BucketGraph::label_slots()).
+    /// Label slots the pools carved during the last solve, summed over the
+    /// buckets' arenas (BucketGraph::label_slots()).
     [[nodiscard]] int64_t label_slots() const { return bg_.label_slots(); }
 
     /// Dominance comparisons performed in the last solve.

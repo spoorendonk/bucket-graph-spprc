@@ -1092,10 +1092,12 @@ public:
         return static_cast<int64_t>(pool_.count()) + static_cast<int64_t>(bw_pool_.count());
     }
 
-    /// Label slots the pool(s) carved during the last solve: the most labels
-    /// they held at once, each pool counted at its own peak. A slot given
-    /// back (a label never inserted, #197, or with release_dominated one
-    /// dominated before it was extended, #231) is reused, not carved again.
+    /// Label slots the pool(s) carved during the last solve: the sum over
+    /// buckets of the most labels each bucket's arena held at once, an upper
+    /// bound on the labels held at once (BucketLabelPool::slots()). A slot
+    /// given back (a label never inserted, #197, or with release_dominated
+    /// one dominated before it was extended, #231) is reused by its bucket's
+    /// next label, not carved again.
     int64_t label_slots() const {
         return static_cast<int64_t>(pool_.slots()) + static_cast<int64_t>(bw_pool_.slots());
     }

@@ -527,7 +527,7 @@ fi
 # A capped CSV is the header and one row of as many fields, as uncapped.
 check_capped_csv() {
   expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --csv || return 1
-  awk -F, 'NR == 1 { n = NF } NF != n { exit 1 } END { if (NR != 2 || n != 19) exit 1 }' "$TMP/out"
+  awk -F, 'NR == 1 { n = NF } NF != n { exit 1 } END { if (NR != 2 || n != 20) exit 1 }' "$TMP/out"
 }
 run_test "capped --csv → warning on stderr, same columns" check_capped_csv
 
@@ -549,7 +549,7 @@ check_merged_order() {
   local f="$FIXTURES/cap/cyclic.sppg"
   "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 --csv "$f" "$f" >"$TMP/out" 2>&1 || return 1
   awk -F, '/warning: the label cap/ { if (!row) exit 1; row = 0; n++; next }
-    /^cyclic,sppg,/ { if (row || NF != 19) exit 1; row = 1 }
+    /^cyclic,sppg,/ { if (row || NF != 20) exit 1; row = 1 }
     END { if (n != 2 || row) exit 1 }' "$TMP/out"
 }
 run_test "capped, streams merged → each warning after its row" check_merged_order
