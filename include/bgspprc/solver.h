@@ -364,7 +364,9 @@ public:
         return paths;
     }
 
-    /// Save warm labels for next solve (top fraction by cost).
+    /// Save warm labels for next solve (top fraction by cost). A build() or
+    /// an adapt_bucket_steps() that rebuilt since the last solve drops its
+    /// labels (#236), and then none are saved: save before those.
     void save_warm_labels(double fraction = 0.7) { bg_.save_warm_labels(fraction); }
 
     /// Adaptive bucket step sizes. Returns true if steps changed and the grid
