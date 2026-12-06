@@ -67,8 +67,10 @@ Options:
   --no-eager-dominance  Turn eager dominance off, also where the grid's
                   default would turn it on; the last of the two given wins
   --release-dominated  Give a label dominated before it was extended back to
-                  the label pool for reuse (default: off); same results,
+                  the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)
+  --no-release-dominated  Keep those labels in the pool instead; the last of
+                  the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

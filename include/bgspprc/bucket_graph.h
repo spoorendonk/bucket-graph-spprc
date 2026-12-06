@@ -539,7 +539,8 @@ public:
         // to reuse: no label has it as a parent. Same paths, costs and
         // counts; only the pool's footprint (label_slots()) changes. A solve
         // max_label_bytes cuts may get further with it, so there they differ.
-        bool release_dominated = false;
+        // On by default (#242).
+        bool release_dominated = true;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores

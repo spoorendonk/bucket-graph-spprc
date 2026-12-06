@@ -52,7 +52,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
-| [Release dominated labels](#labeling) | off | `--release-dominated`; `Options::release_dominated` |
+| [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
@@ -136,7 +136,7 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 ```
 
 A dropped label stays in the label pool, since it may be a parent. With
-`release_dominated` (off by default) one dropped before it was extended goes
+`release_dominated` (on by default since #242) one dropped before it was extended goes
 back to the pool, whose next label of that bucket reuses the slot: no label
 has it as a parent.
 

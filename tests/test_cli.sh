@@ -403,7 +403,8 @@ check_no_eager() {
 run_test "--no-eager-dominance → the default on one main resource; last flag wins" \
   check_no_eager
 
-# --release-dominated (#231): the same optimum and label counts, fewer slots.
+# --release-dominated (#231, on by default since #242): the same optimum and
+# label counts as --no-release-dominated, fewer slots; the last flag wins.
 # stat_of prints nothing for a key --stats lacks: same_stat then fails.
 stat_of() { grep -o "$1=[0-9]*" | head -1 | cut -d= -f2; }
 same_stat() {
@@ -413,15 +414,22 @@ same_stat() {
   [[ -n $a && $a -eq $b ]]
 }
 check_release() {
-  local on off
+  local on off dflt last_on last_off
   on=$(acyclic_stats --release-dominated) || return 1
-  off=$(acyclic_stats) || return 1
+  off=$(acyclic_stats --no-release-dominated) || return 1
+  dflt=$(acyclic_stats) || return 1
+  last_on=$(acyclic_stats --no-release-dominated --release-dominated) || return 1
+  last_off=$(acyclic_stats --release-dominated --no-release-dominated) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
-    [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]]
+    [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]] &&
+    same_stat n_label_slots "$on" "$dflt" &&
+    same_stat n_label_slots "$on" "$last_on" &&
+    same_stat n_label_slots "$off" "$last_off"
 }
-run_test "--release-dominated → optimal, same labels, fewer slots" check_release
+run_test "--release-dominated → optimal, same labels, fewer slots; on by default" \
+  check_release
 
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {

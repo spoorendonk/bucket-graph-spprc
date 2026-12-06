@@ -88,7 +88,7 @@ struct Options {
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
     // Release labels dominated before their extension (#231).
-    bool release_dominated = false;
+    bool release_dominated = true;
 };
 
 struct Result {
@@ -798,8 +798,10 @@ Options:
   --no-eager-dominance  Turn eager dominance off, also where the grid's
                   default would turn it on; the last of the two given wins
   --release-dominated  Give a label dominated before it was extended back to
-                  the label pool for reuse (default: off); same results,
+                  the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)
+  --no-release-dominated  Keep those labels in the pool instead; the last of
+                  the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -924,6 +926,8 @@ static int run_main(int argc, char** argv) {
             opts.eager_dominance = false;
         } else if (std::strcmp(argv[i], "--release-dominated") == 0) {
             opts.release_dominated = true;
+        } else if (std::strcmp(argv[i], "--no-release-dominated") == 0) {
+            opts.release_dominated = false;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

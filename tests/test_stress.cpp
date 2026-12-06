@@ -5314,6 +5314,12 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
+TEST_CASE("release_dominated is on by default (#242)") {
+    using Pack = ResourcePack<NgPathResource>;
+    CHECK(BucketGraph<Pack>::Options{}.release_dominated);
+    CHECK(Solver<Pack>::Options{}.release_dominated);
+}
+
 TEST_CASE("release_dominated: same paths and counts, fewer label slots (#231)") {
     using Pack = ResourcePack<NgPathResource>;
     int64_t slots_off = 0;

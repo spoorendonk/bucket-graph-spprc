@@ -127,7 +127,7 @@ public:
     /// allocate(bi) to reuse. Only for a label nothing points to: neither a
     /// bucket nor a child label may hold it. Labeling extends every feasible
     /// move and rejects most of them at insertion; without this the pool
-    /// kept them all (#197). The opt-in release_dominated also gives back
+    /// kept them all (#197). release_dominated (on by default) also gives back
     /// labels dominance took out of their bucket before they were extended
     /// (#231). count() still counts every allocation. Touches only bi's
     /// arena, so releases into distinct arenas may run concurrently.
