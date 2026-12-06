@@ -97,7 +97,7 @@ public:
         /// Compaction gives back a bucket column's spare room when it holds
         /// less than half its capacity (#234;
         /// BucketGraph::Options::shrink_label_columns). Off by default. The
-        /// same paths, costs and label counts; label_column_bytes() falls.
+        /// same paths, costs and label counts; label_column_bytes() usually falls.
         bool shrink_label_columns = false;
     };
 

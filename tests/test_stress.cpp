@@ -5510,7 +5510,11 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
                         CHECK(on[k].created == off[k].created);
                         CHECK(on[k].kept == off[k].kept);
                         CHECK(on[k].checks == off[k].checks);
-                        CHECK(on[k].bytes <= off[k].bytes);
+                        // Only the first solve: a trimmed column regrows by
+                        // doubling and may pass the untrimmed one's room.
+                        if (k == 0) {
+                            CHECK(on[k].bytes <= off[k].bytes);
+                        }
                         bytes_off += off[k].bytes;
                         bytes_on += on[k].bytes;
                     }

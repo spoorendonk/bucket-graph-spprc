@@ -572,9 +572,10 @@ public:
         // Compaction gives back a bucket column's spare room when it holds
         // less than half its capacity of at least kShrinkColumnFloor entries
         // (#234): a bucket that once held many labels keeps no room for them.
-        // Same paths, costs and counts; label_column_bytes() falls, at the
-        // price of a reallocation per trimmed column and a regrowth in the
-        // next solve. Off by default.
+        // Same paths, costs and counts; label_column_bytes() usually falls
+        // (a trimmed column regrows by doubling, so a later solve may end a
+        // little above), at the price of a reallocation per trimmed column
+        // and a regrowth in the next solve. Off by default.
         bool shrink_label_columns = false;
     };
 
@@ -4980,7 +4981,8 @@ private:
 
     /// Empties every bucket. The columns stay, with their capacity, for the
     /// next solve, unless the grid changed size (a rebuild drops them anyway,
-    /// abandon_solve too).
+    /// abandon_solve too); with shrink_label_columns (#234) compaction may
+    /// already have given some of it back.
     void reset_label_storage(BucketLabels& bl) {
         if (bl.size() != buckets_.size()) {
             bl.resize(buckets_.size());
