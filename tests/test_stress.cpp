@@ -2264,7 +2264,7 @@ static std::vector<std::vector<JumpKey>> reference_jump_arcs(const BG& bg, const
         }
     }
     auto holds = [&](int bi, int a) {
-        const auto& arcs = fw ? bg.bucket(bi).bucket_arcs : bg.bucket(bi).bw_bucket_arcs;
+        const auto arcs = bg.bucket_arcs(bi, fw ? Direction::Forward : Direction::Backward);
         return std::ranges::contains(arcs, a, &BucketArc::arc_id);
     };
     for (int bi = 0; bi < nb; ++bi) {
@@ -2320,7 +2320,7 @@ static JumpCount check_jump_arcs(const BG& bg, const ProblemView& pv, bool fw) {
     for (int bi = 0; bi < bg.n_buckets(); ++bi) {
         CAPTURE(bi);
         std::vector<JumpKey> got;
-        for (const auto& ja : fw ? bg.bucket(bi).jump_arcs : bg.bucket(bi).bw_jump_arcs) {
+        for (const auto& ja : bg.jump_arcs(bi, fw ? Direction::Forward : Direction::Backward)) {
             got.push_back({ja.arc_id, ja.jump_bucket, ja.to_vertex});
             CHECK(ja.real_cost == pv.arc_base_cost[ja.arc_id]);
             CHECK(ja.resource[0] == pv.arc_resource[0][ja.arc_id]);
@@ -3663,9 +3663,9 @@ TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
             BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
             eliminate(bg);
             for (int bi = 0; bi < bg.n_buckets(); ++bi) {
-                for (const auto* jarcs : {&bg.bucket(bi).jump_arcs, &bg.bucket(bi).bw_jump_arcs}) {
+                for (const auto dir : {Direction::Forward, Direction::Backward}) {
                     std::vector<int> ids;
-                    for (const auto& ja : *jarcs) {
+                    for (const auto& ja : bg.jump_arcs(bi, dir)) {
                         ids.push_back(ja.arc_id);
                     }
                     std::ranges::sort(ids);
@@ -3960,8 +3960,8 @@ struct LapCycleInstance {
 template <typename BG>
 bool source_keeps_arc4(const BG& bg) {
     for (int bi = 0; bi < bg.n_buckets(); ++bi) {
-        const auto& b = bg.bucket(bi);
-        if (b.vertex == 0 && std::ranges::contains(b.bucket_arcs, 4, &BucketArc::arc_id)) {
+        if (bg.bucket(bi).vertex == 0 &&
+            std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), 4, &BucketArc::arc_id)) {
             return true;
         }
     }
@@ -4140,9 +4140,10 @@ TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound
         }
         bool keeps_arc1 = false;
         for (int bi = 0; bi < bg.n_buckets(); ++bi) {
-            const auto& b = bg.bucket(bi);
-            keeps_arc1 = keeps_arc1 || (b.vertex == 0 && std::ranges::contains(b.bucket_arcs, 1,
-                                                                               &BucketArc::arc_id));
+            keeps_arc1 =
+                keeps_arc1 || (bg.bucket(bi).vertex == 0 &&
+                               std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), 1,
+                                                     &BucketArc::arc_id));
         }
         CHECK_FALSE(keeps_arc1);
         CHECK(enumerate(bg) == all);

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace bgspprc {
@@ -20,11 +21,79 @@ struct Bucket {
     std::array<double, 2> lb = {0.0, 0.0};
     std::array<double, 2> ub = {0.0, 0.0};
 
-    std::vector<BucketArc> bucket_arcs;     // forward bucket arcs
-    std::vector<BucketArc> bw_bucket_arcs;  // backward bucket arcs
-    std::vector<JumpArc> jump_arcs;         // forward jump arcs
-    std::vector<JumpArc> bw_jump_arcs;      // backward jump arcs
+    // Its bucket and jump arcs are BucketGraph's, by bucket index
+    // (BucketGraph::bucket_arcs, jump_arcs; #237).
 };
+
+namespace detail {
+
+/// One kind of arc in one direction (bucket arcs or jump arcs) for every
+/// bucket, in one array (#237): bucket bi's arcs are its `count_[bi]` slots
+/// from `begin_[bi]`. Elimination lowers a count and leaves the slots past it
+/// unread until the next build lays the table out again.
+template <typename T>
+class ArcTable {
+public:
+    /// n buckets, none with an arc.
+    void reset(int n) {
+        data_.clear();
+        begin_.assign(static_cast<std::size_t>(n), 0);
+        count_.assign(static_cast<std::size_t>(n), 0);
+    }
+
+    /// Bucket count; 0 for a direction never built (mono's backward).
+    [[nodiscard]] int n_buckets() const { return static_cast<int>(count_.size()); }
+
+    /// bi's live arc count, 0 for a bucket past n_buckets().
+    [[nodiscard]] int size(int bi) const {
+        return bi < n_buckets() ? count_[static_cast<std::size_t>(bi)] : 0;
+    }
+
+    /// Set bi's arc count before lay_out().
+    void set_count(int bi, int n) { count_[static_cast<std::size_t>(bi)] = n; }
+
+    /// Give each bucket its count's slots, in bucket order, and size the
+    /// array for them (value-initialized until filled).
+    void lay_out() {
+        std::int64_t at = 0;
+        for (std::size_t bi = 0; bi < count_.size(); ++bi) {
+            begin_[bi] = at;
+            at += count_[bi];
+        }
+        data_.resize(static_cast<std::size_t>(at));
+    }
+
+    /// bi's live arcs (bi < n_buckets()).
+    [[nodiscard]] std::span<T> arcs(int bi) {
+        const auto i = static_cast<std::size_t>(bi);
+        return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
+    }
+    [[nodiscard]] std::span<const T> arcs(int bi) const {
+        const auto i = static_cast<std::size_t>(bi);
+        return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
+    }
+
+    /// Keep bi's first n arcs (n at most its count).
+    void truncate(int bi, int n) { count_[static_cast<std::size_t>(bi)] = n; }
+
+    /// Drop bi's arcs that match pred, keeping the others' order.
+    template <typename Pred>
+    void erase_if(int bi, Pred pred) {
+        const auto live = arcs(bi);
+        truncate(bi,
+                 static_cast<int>(std::remove_if(live.begin(), live.end(), pred) - live.begin()));
+    }
+
+    /// Every slot, live or past a count (for refreshing inlined costs).
+    [[nodiscard]] std::span<T> slots() { return data_; }
+
+private:
+    std::vector<T> data_;
+    std::vector<std::int64_t> begin_;
+    std::vector<std::int32_t> count_;
+};
+
+}  // namespace detail
 
 /// Bitmap for fast bucket-fixed queries.  O(1) test, cache-friendly.
 class BucketFixBitmap {

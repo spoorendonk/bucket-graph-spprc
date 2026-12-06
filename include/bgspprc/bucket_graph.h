@@ -709,6 +709,13 @@ public:
     /// threw anywhere (#190).
     void build() {
         build_buckets();
+        // The new buckets have no arcs yet: no table may still describe the
+        // old grid, even if a build below throws.
+        const int nb = static_cast<int>(buckets_.size());
+        fw_bucket_arcs_.reset(nb);
+        bw_bucket_arcs_.reset(opts_.bidirectional ? nb : 0);
+        clear_jump_arcs(Direction::Forward);
+        clear_jump_arcs(Direction::Backward);
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
         build_bucket_arcs(Direction::Forward);
         compute_sccs(Direction::Forward);
@@ -748,20 +755,15 @@ public:
             return;
         }
         arc_costs_dirty_ = false;
-        for (auto& b : buckets_) {
-            for (auto& ba : b.bucket_arcs) {
-                ba.cost = reduced_costs_ ? reduced_costs_[ba.arc_id] : pv_.arc_base_cost[ba.arc_id];
-            }
-            for (auto& ba : b.bw_bucket_arcs) {
-                ba.cost = reduced_costs_ ? reduced_costs_[ba.arc_id] : pv_.arc_base_cost[ba.arc_id];
-            }
-            for (auto& ja : b.jump_arcs) {
-                ja.cost = reduced_costs_ ? reduced_costs_[ja.arc_id] : pv_.arc_base_cost[ja.arc_id];
-            }
-            for (auto& ja : b.bw_jump_arcs) {
-                ja.cost = reduced_costs_ ? reduced_costs_[ja.arc_id] : pv_.arc_base_cost[ja.arc_id];
-            }
-        }
+        // Slots past a bucket's count too: they are never read, and one pass
+        // over each array is cheaper than one range per bucket.
+        const auto refresh = [&](auto& arc) {
+            arc.cost = reduced_costs_ ? reduced_costs_[arc.arc_id] : pv_.arc_base_cost[arc.arc_id];
+        };
+        std::ranges::for_each(fw_bucket_arcs_.slots(), refresh);
+        std::ranges::for_each(bw_bucket_arcs_.slots(), refresh);
+        std::ranges::for_each(fw_jump_arcs_.slots(), refresh);
+        std::ranges::for_each(bw_jump_arcs_.slots(), refresh);
     }
 
     /// Access a resource in the pack (for runtime reconfiguration). A
@@ -889,6 +891,18 @@ public:
     int n_buckets() const { return static_cast<int>(buckets_.size()); }
     const Bucket& bucket(int i) const { return buckets_[i]; }
     const std::vector<Bucket>& buckets() const { return buckets_; }
+    /// Bucket i's live bucket arcs in `dir`, in adjacency order: empty for a
+    /// direction not built (backward outside bidir). Valid until the next
+    /// build, elimination or reset_elimination().
+    std::span<const BucketArc> bucket_arcs(int i, Direction dir) const {
+        const auto& t = bucket_arc_table(dir);
+        return i < t.n_buckets() ? t.arcs(i) : std::span<const BucketArc>{};
+    }
+    /// Bucket i's jump arcs in `dir`, as bucket_arcs().
+    std::span<const JumpArc> jump_arcs(int i, Direction dir) const {
+        const auto& t = jump_arc_table(dir);
+        return i < t.n_buckets() ? t.arcs(i) : std::span<const JumpArc>{};
+    }
     /// The last solve's least fw (bw) label cost in bucket i or a bucket
     /// below (above) it at its vertex; INF before a solve. bw_c_best is, in
     /// symmetric mode, the mirror bucket's c_best, and in bidir it counts
@@ -1118,11 +1132,9 @@ public:
             if (fixed_.test(bi)) {
                 continue;
             }
-            count += static_cast<int64_t>(buckets_[bi].bucket_arcs.size()) +
-                     static_cast<int64_t>(buckets_[bi].jump_arcs.size());
+            count += static_cast<int64_t>(fw_bucket_arcs_.size(bi)) + fw_jump_arcs_.size(bi);
             if (opts_.bidirectional) {
-                count += static_cast<int64_t>(buckets_[bi].bw_bucket_arcs.size()) +
-                         static_cast<int64_t>(buckets_[bi].bw_jump_arcs.size());
+                count += static_cast<int64_t>(bw_bucket_arcs_.size(bi)) + bw_jump_arcs_.size(bi);
             }
         }
         return count;
@@ -1289,7 +1301,7 @@ public:
         change_arcs([&] {
             int nb = static_cast<int>(buckets_.size());
             executor_.parallel_for(0, nb, [&](int bi) {
-                std::erase_if(buckets_[bi].bucket_arcs, [&](const BucketArc& ba) {
+                fw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
                     return arc_bound_exceeds(bi, ba, Direction::Forward, theta);
                 });
             });
@@ -1297,7 +1309,7 @@ public:
 
             if (opts_.bidirectional) {
                 executor_.parallel_for(0, nb, [&](int bi) {
-                    std::erase_if(buckets_[bi].bw_bucket_arcs, [&](const BucketArc& ba) {
+                    bw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
                         return arc_bound_exceeds(bi, ba, Direction::Backward, theta);
                     });
                 });
@@ -1456,10 +1468,8 @@ public:
             fw_completion_.clear();
             bw_completion_.clear();
             completion_ready_ = false;
-            for (auto& b : buckets_) {
-                b.jump_arcs.clear();
-                b.bw_jump_arcs.clear();
-            }
+            clear_jump_arcs(Direction::Forward);
+            clear_jump_arcs(Direction::Backward);
             clear_multi_jump_fronts();
             build_bucket_arcs(Direction::Forward);
             if (opts_.bidirectional) {
@@ -1602,13 +1612,31 @@ private:
         return dir == Direction::Forward ? fw_counters_ : bw_counters_;
     }
 
+    detail::ArcTable<BucketArc>& bucket_arc_table(Direction dir) {
+        return dir == Direction::Forward ? fw_bucket_arcs_ : bw_bucket_arcs_;
+    }
+    const detail::ArcTable<BucketArc>& bucket_arc_table(Direction dir) const {
+        return dir == Direction::Forward ? fw_bucket_arcs_ : bw_bucket_arcs_;
+    }
+    detail::ArcTable<JumpArc>& jump_arc_table(Direction dir) {
+        return dir == Direction::Forward ? fw_jump_arcs_ : bw_jump_arcs_;
+    }
+    const detail::ArcTable<JumpArc>& jump_arc_table(Direction dir) const {
+        return dir == Direction::Forward ? fw_jump_arcs_ : bw_jump_arcs_;
+    }
+
+    /// No jump arcs in dir, for as many buckets as dir's bucket arcs have.
+    void clear_jump_arcs(Direction dir) {
+        jump_arc_table(dir).reset(bucket_arc_table(dir).n_buckets());
+    }
+
     /// Total bucket arc count (excluding jump arcs), both directions.
     int64_t current_bucket_arc_count() const {
         int64_t count = 0;
-        for (const auto& b : buckets_) {
-            count += static_cast<int64_t>(b.bucket_arcs.size());
+        for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
+            count += fw_bucket_arcs_.size(bi);
             if (opts_.bidirectional) {
-                count += static_cast<int64_t>(b.bw_bucket_arcs.size());
+                count += bw_bucket_arcs_.size(bi);
             }
         }
         return count;
@@ -1949,7 +1977,7 @@ private:
                         b.ub[r] = INF;
                     }
 
-                    buckets_.push_back(std::move(b));
+                    buckets_.push_back(b);
                 }
             }
             total = static_cast<int>(buckets_.size());
@@ -2023,66 +2051,33 @@ private:
         // vertex, making the iteration data-race-free and parallelizable.
         const auto arcs_by_vertex = adjacency(dir);
 
-        executor_.parallel_for(0, nb, [&](int bi) {
-            auto& b = buckets_[bi];
-            int v = b.vertex;
-            auto& ba_vec = (dir == Direction::Forward) ? b.bucket_arcs : b.bw_bucket_arcs;
-            ba_vec.clear();
-            auto& ja_vec = (dir == Direction::Forward) ? b.jump_arcs : b.bw_jump_arcs;
-            ja_vec.clear();
+        auto& table = bucket_arc_table(dir);
+        table.reset(nb);
+        clear_jump_arcs(dir);
+
+        // An s-t path ends where it first reaches the sink (#124) and leaves
+        // the source once (#125): outside symmetric mode no label, forward or
+        // backward, takes an arc out of the sink or into the source.
+        // Symmetric mode keeps its depot tours (#123).
+        const auto off_path = [&](int a) {
+            return !opts_.symmetric && (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source);
+        };
+        // Calls f(a, other_v, q_target) for each arc bucket bi has, in
+        // adjacency order.
+        const auto for_each_feasible = [&](int bi, auto&& f) {
+            const Bucket& b = buckets_[bi];
+            const int v = b.vertex;
             // No label leaves a depot that is only the empty path, in either
             // direction; with no bucket arc it gets no jump arc either.
             if (depot_is_empty_path() && v == pv_.source) {
                 return;
             }
-            // An s-t path ends where it first reaches the sink (#124) and
-            // leaves the source once (#125): outside symmetric mode no label,
-            // forward or backward, takes an arc out of the sink or into the
-            // source. Symmetric mode keeps its depot tours (#123).
-            const auto off_path = [&](int a) {
-                return !opts_.symmetric &&
-                       (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source);
-            };
-
-            // Count feasible arcs for this bucket, then reserve and fill.
-            int count = 0;
             for (int a : arcs_by_vertex(v)) {
                 if (off_path(a)) {
                     continue;
                 }
                 int other_v = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
-                bool feasible = true;
-                for (int r = 0; r < n_main_; ++r) {
-                    if (dir == Direction::Forward) {
-                        double q =
-                            std::max(b.lb[r] + pv_.arc_resource[r][a], pv_.vertex_lb[r][other_v]);
-                        if (q > pv_.vertex_ub[r][other_v]) {
-                            feasible = false;
-                            break;
-                        }
-                    } else {
-                        double q =
-                            std::min(b.ub[r] - pv_.arc_resource[r][a], pv_.vertex_ub[r][other_v]);
-                        if (q < pv_.vertex_lb[r][other_v]) {
-                            feasible = false;
-                            break;
-                        }
-                    }
-                }
-                if (feasible) {
-                    ++count;
-                }
-            }
-
-            ba_vec.reserve(count);
-
-            // Fill: same iteration, now constructing BucketArcs.
-            for (int a : arcs_by_vertex(v)) {
-                if (off_path(a)) {
-                    continue;
-                }
-                int other_v = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
-                std::array<double, 2> q_target;
+                std::array<double, 2> q_target{};
                 bool feasible = true;
                 for (int r = 0; r < n_main_; ++r) {
                     double d = pv_.arc_resource[r][a];
@@ -2100,20 +2095,33 @@ private:
                         }
                     }
                 }
-                if (!feasible) {
-                    continue;
+                if (feasible) {
+                    f(a, other_v, q_target);
                 }
-                int target_bi = vertex_bucket_index(other_v, q_target);
+            }
+        };
+
+        // Count each bucket's arcs, lay the table out, then fill each range:
+        // the same arcs in the same order as one vector per bucket (#237).
+        executor_.parallel_for(0, nb, [&](int bi) {
+            int count = 0;
+            for_each_feasible(bi, [&](int, int, const std::array<double, 2>&) { ++count; });
+            table.set_count(bi, count);
+        });
+        table.lay_out();
+        executor_.parallel_for(0, nb, [&](int bi) {
+            BucketArc* out = table.arcs(bi).data();
+            for_each_feasible(bi, [&](int a, int other_v, const std::array<double, 2>& q_target) {
                 BucketArc ba;
-                ba.to_bucket = target_bi;
+                ba.to_bucket = vertex_bucket_index(other_v, q_target);
                 ba.arc_id = a;
                 ba.to_vertex = other_v;
                 ba.real_cost = pv_.arc_base_cost[a];
                 ba.cost = ba.real_cost;  // refreshed before each solve
                 ba.resource[0] = pv_.arc_resource[0][a];
                 ba.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
-                ba_vec.push_back(ba);
-            }
+                *out++ = ba;
+            });
         });
     }
 
@@ -2189,13 +2197,7 @@ private:
     void obtain_jump_arcs(Direction dir) {
         auto& multi_front = multi_jump_front_[dir == Direction::Forward ? 0 : 1];
         multi_front.store(false, std::memory_order_relaxed);
-        for (auto& b : buckets_) {
-            if (dir == Direction::Forward) {
-                b.jump_arcs.clear();
-            } else {
-                b.bw_jump_arcs.clear();
-            }
-        }
+        clear_jump_arcs(dir);
 
         // When jump arcs are disabled, only clear existing ones (done above).
         if (opts_.no_jump_arcs) {
@@ -2204,13 +2206,13 @@ private:
 
         int nb = static_cast<int>(buckets_.size());
         int na = pv_.n_arcs;
+        const auto& bucket_arcs = bucket_arc_table(dir);
+        auto& jump_table = jump_arc_table(dir);
 
         // CSR inverted index: arc_id → bucket indices that contain it
         scratch_arc_offset_.assign(na + 1, 0);
         for (int bi = 0; bi < nb; ++bi) {
-            auto& arcs = (dir == Direction::Forward) ? buckets_[bi].bucket_arcs
-                                                     : buckets_[bi].bw_bucket_arcs;
-            for (const auto& ba : arcs) {
+            for (const auto& ba : bucket_arcs.arcs(bi)) {
                 scratch_arc_offset_[ba.arc_id + 1]++;
             }
         }
@@ -2221,9 +2223,7 @@ private:
         {
             std::vector<int> arc_pos(scratch_arc_offset_.begin(), scratch_arc_offset_.end() - 1);
             for (int bi = 0; bi < nb; ++bi) {
-                auto& arcs = (dir == Direction::Forward) ? buckets_[bi].bucket_arcs
-                                                         : buckets_[bi].bw_bucket_arcs;
-                for (const auto& ba : arcs) {
+                for (const auto& ba : bucket_arcs.arcs(bi)) {
                     scratch_arc_bucket_data_[arc_pos[ba.arc_id]++] = bi;
                 }
             }
@@ -2246,7 +2246,11 @@ private:
         };
 
         // Per-vertex loop: each vertex reads shared CSR (read-only) and writes
-        // only to its own buckets' jump_arcs/bw_jump_arcs — no synchronization needed.
+        // only its own buffer and its own buckets' counts — no synchronization
+        // needed. A bucket's jump arcs are pushed arc by arc, interleaved with
+        // its vertex's other buckets', so each vertex keeps (bucket, arc) in
+        // push order; once the table is laid out, a stable scatter by bucket
+        // gives each bucket its arcs in that order (#237).
         //
         // For a bucket b = (k0, k1) lacking arc a, the jump targets are the
         // component-wise minimal (fw) / maximal (bw) buckets b' ≻ b of the
@@ -2262,6 +2266,7 @@ private:
         // order, rows ascending fw / descending bw) as testing every holder
         // against every bucket, which was quadratic in the buckets per vertex
         // (#128).
+        std::vector<std::vector<std::pair<int, JumpArc>>> pushed(pv_.n_vertices);
         executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
             if (arcs_by_vertex(v).empty()) {
                 return;
@@ -2272,6 +2277,7 @@ private:
             if (n_bv <= 1) {
                 return;
             }
+            auto& out = pushed[v];
             const int n0 = vertex_n_buckets_[v][0];
             const int n1 = vertex_n_buckets_[v][1];
             const bool fw = dir == Direction::Forward;
@@ -2345,14 +2351,13 @@ private:
                     if (mr == k1) {
                         continue;  // b keeps arc a
                     }
-                    auto& out = fw ? buckets_[bi].jump_arcs : buckets_[bi].bw_jump_arcs;
                     if (mr == none) {
                         r = next[bi - vstart];  // b's row has no candidate
                     }
                     int front = 0;
                     while (r >= 0) {
                         mr = m[(r * n1) + k1];
-                        out.push_back(make_jump_arc(a, vstart + (r * n1) + mr));
+                        out.emplace_back(bi, make_jump_arc(a, vstart + (r * n1) + mr));
                         ++front;
                         if (mr == k1) {
                             break;
@@ -2363,6 +2368,23 @@ private:
                         multi_front.store(true, std::memory_order_relaxed);
                     }
                 }
+            }
+            // Counts start at 0 (clear_jump_arcs above).
+            for (const auto& [bi, ja] : out) {
+                jump_table.set_count(bi, jump_table.size(bi) + 1);
+            }
+        });
+        jump_table.lay_out();
+        executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
+            const auto& out = pushed[v];
+            if (out.empty()) {
+                return;
+            }
+            // Each bucket's range fills in push order.
+            auto [vstart, vend] = vertex_bucket_range(v);
+            std::vector<int> placed(static_cast<std::size_t>(vend - vstart), 0);
+            for (const auto& [bi, ja] : out) {
+                jump_table.arcs(bi)[placed[bi - vstart]++] = ja;
             }
         });
     }
@@ -3726,14 +3748,12 @@ private:
                                                 dir == Direction::Forward;
 
                     // Extend along bucket arcs
-                    auto& arcs = (dir == Direction::Forward) ? buckets_[bi].bucket_arcs
-                                                             : buckets_[bi].bw_bucket_arcs;
+                    const auto arcs = std::as_const(bucket_arc_table(dir)).arcs(bi);
 
                     // Jump arcs (paper §4.1): extend with resource boost
                     // Boost: fw → max(q, lb of jump bucket)
                     //        bw → min(q, ub of jump bucket)
-                    auto& jarcs = (dir == Direction::Forward) ? buckets_[bi].jump_arcs
-                                                              : buckets_[bi].bw_jump_arcs;
+                    const auto jarcs = std::as_const(jump_arc_table(dir)).arcs(bi);
 
                     // Gate: use batch path when enough arcs to amortize overhead
                     // and in Exact stage (Heuristic/Enumerate have trivial or no
@@ -4056,8 +4076,7 @@ private:
 
     [[nodiscard]] CompletionEdges completion_edges(int bi, Direction dir) const {
         CompletionEdges edges;
-        edges.arcs =
-            (dir == Direction::Forward) ? buckets_[bi].bucket_arcs : buckets_[bi].bw_bucket_arcs;
+        edges.arcs = bucket_arc_table(dir).arcs(bi);
         const int v = buckets_[bi].vertex;
         const int start = vertex_bucket_start_[v];
         const auto& vnb = vertex_n_buckets_[v];
@@ -4671,9 +4690,7 @@ private:
         };
 
         // Process jump arcs: UpdateBucketsSet for each (L, ψ)
-        auto& jarcs =
-            (dir == Direction::Forward) ? buckets_[bi].jump_arcs : buckets_[bi].bw_jump_arcs;
-        for (const auto& ja : jarcs) {
+        for (const auto& ja : std::as_const(jump_arc_table(dir)).arcs(bi)) {
             int arr_bi =
                 compute_arrival_bucket(bi, ja.to_vertex, ja.resource, dir, true, ja.jump_bucket);
             if (arr_bi < 0) {
@@ -4689,8 +4706,8 @@ private:
         }
 
         // Process bucket arcs: UpdateBucketsSet, then check elimination
-        auto& bucket_arcs =
-            (dir == Direction::Forward) ? buckets_[bi].bucket_arcs : buckets_[bi].bw_bucket_arcs;
+        auto& table = bucket_arc_table(dir);
+        const auto bucket_arcs = table.arcs(bi);
 
         int write = 0;
         for (int read = 0; read < static_cast<int>(bucket_arcs.size()); ++read) {
@@ -4716,7 +4733,7 @@ private:
                 bucket_arcs[write++] = ba;
             }
         }
-        bucket_arcs.resize(write);
+        table.truncate(bi, write);
     }
 
     /// Paper's BucketArcElimination procedure (Section 4.2, page 20).
@@ -6059,6 +6076,12 @@ private:
     bool arc_costs_dirty_ = true;
 
     std::vector<Bucket> buckets_;
+    // Bucket and jump arcs by bucket index (#237); the backward tables have
+    // no buckets outside bidir.
+    detail::ArcTable<BucketArc> fw_bucket_arcs_;
+    detail::ArcTable<BucketArc> bw_bucket_arcs_;
+    detail::ArcTable<JumpArc> fw_jump_arcs_;
+    detail::ArcTable<JumpArc> bw_jump_arcs_;
     std::vector<std::array<double, 2>> vertex_bucket_steps_;  // in force if per_vertex_steps_
     bool per_vertex_steps_ = false;                           // else opts_.bucket_steps
     std::vector<std::array<double, 2>> grid_steps_;           // per-vertex steps of the built grid
@@ -6199,12 +6222,12 @@ private:
     /// bucket has neither, or the extension is infeasible.
     Label<Pack>* extend_warm(const Label<Pack>* parent, int a) {
         constexpr Direction dir = Direction::Forward;
-        const Bucket& b = buckets_[parent->bucket];
-        auto ba = std::ranges::find(b.bucket_arcs, a, &BucketArc::arc_id);
-        if (ba != b.bucket_arcs.end()) {
+        const auto arcs = std::as_const(fw_bucket_arcs_).arcs(parent->bucket);
+        auto ba = std::ranges::find(arcs, a, &BucketArc::arc_id);
+        if (ba != arcs.end()) {
             return extend_label(parent, *ba, dir);
         }
-        for (const auto& ja : b.jump_arcs) {
+        for (const auto& ja : std::as_const(fw_jump_arcs_).arcs(parent->bucket)) {
             if (ja.arc_id == a) {
                 if (auto* L = extend_label(parent, ja, dir, buckets_[ja.jump_bucket])) {
                     return L;
