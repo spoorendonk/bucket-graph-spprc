@@ -74,11 +74,12 @@ int main() try {
     }
     std::print("],\n \"buckets\": [");
     sep = "";
-    for (const auto& b : graph.buckets()) {
+    for (int bi = 0; bi < graph.n_buckets(); ++bi) {
+        const auto& b = graph.bucket(bi);
         std::print("{}\n  {{\"vertex\": {}, \"lb\": {}, \"ub\": {}, \"arcs\": [", sep, b.vertex,
                    b.lb[0], b.ub[0]);
         std::string_view arc_sep;
-        for (const auto& ba : b.bucket_arcs) {
+        for (const auto& ba : graph.bucket_arcs(bi, bgspprc::Direction::Forward)) {
             std::print("{}[{}, {}]", arc_sep, ba.arc_id, ba.to_bucket);
             arc_sep = ", ";
         }

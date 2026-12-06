@@ -210,7 +210,7 @@ TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
     // on an edge (0.5, 0.75), at the window's ub (1.0), or past it (no arc).
     const std::array<int, 4> expected = {4 + 2, 4 + 3, 4 + 3, -1};
     for (int k = 0; k < 4; ++k) {
-        const auto& arcs = bg.bucket(k).bucket_arcs;
+        const auto& arcs = bg.bucket_arcs(k, Direction::Forward);
         if (expected[k] < 0) {
             CHECK(arcs.empty());
             continue;
