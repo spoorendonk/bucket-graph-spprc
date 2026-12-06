@@ -702,8 +702,8 @@ public:
     /// threw anywhere (#190).
     void build() {
         build_buckets();
-        // The new buckets have no arcs yet: no table may still describe the
-        // old grid, even if a build below throws.
+        // The new buckets have no arcs yet (build_buckets released the old
+        // grid's): size the tables for them.
         const int nb = static_cast<int>(buckets_.size());
         fw_bucket_arcs_.reset(nb);
         bw_bucket_arcs_.reset(opts_.bidirectional ? nb : 0);
@@ -1895,6 +1895,12 @@ private:
         grid_steps_ = std::move(steps);
         built_request_ = std::move(request);
         buckets_.clear();
+        // The old grid's arcs go with its buckets, so no table describes it
+        // if what follows throws, and its memory is free for the new one.
+        fw_bucket_arcs_.release();
+        bw_bucket_arcs_.release();
+        fw_jump_arcs_.release();
+        bw_jump_arcs_.release();
         // Sized for the whole grid before any bucket is added, so the buckets
         // a throw leaves are in it, and is_bucket_fixed() and
         // non_fixed_arc_count() read within it (#190). It throws only before
@@ -2057,7 +2063,9 @@ private:
         };
 
         // Count each bucket's arcs, lay the table out, then fill each range:
-        // the same arcs in the same order as one vector per bucket (#237).
+        // the same arcs in the same order as one vector per bucket (#237). A
+        // throw leaves every bucket without arcs.
+        const typename detail::ArcTable<BucketArc>::ClearCountsOnThrow no_partial_table(table);
         executor_.parallel_for(0, nb, [&](int bi) {
             int count = 0;
             for_each_feasible(bi, [&](int, int, const std::array<double, 2>&) { ++count; });
@@ -2221,6 +2229,9 @@ private:
         // order, rows ascending fw / descending bw) as testing every holder
         // against every bucket, which was quadratic in the buckets per vertex
         // (#128).
+        // From the first count to the last arc placed, a throw leaves no
+        // bucket with jump arcs.
+        const typename detail::ArcTable<JumpArc>::ClearCountsOnThrow no_partial_table(jump_table);
         std::vector<std::vector<std::pair<int, JumpArc>>> pushed(pv_.n_vertices);
         executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
             if (arcs_by_vertex(v).empty()) {
