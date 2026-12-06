@@ -208,10 +208,11 @@ std::int64_t count_non_fixed_arcs(const BG& bg, bool bidir) {
         if (bg.is_bucket_fixed(bi)) {
             continue;
         }
-        const Bucket& b = bg.bucket(bi);
-        n += static_cast<std::int64_t>(b.bucket_arcs.size() + b.jump_arcs.size());
-        if (bidir) {
-            n += static_cast<std::int64_t>(b.bw_bucket_arcs.size() + b.bw_jump_arcs.size());
+        for (const auto dir : {Direction::Forward, Direction::Backward}) {
+            if (dir == Direction::Forward || bidir) {
+                n += static_cast<std::int64_t>(bg.bucket_arcs(bi, dir).size() +
+                                               bg.jump_arcs(bi, dir).size());
+            }
         }
     }
     return n;
@@ -549,8 +550,9 @@ TEST_CASE("A reset of a grid left half built leaves it to the next solve (#186)"
             // The reset indexes the whole grid, so it leaves this one alone.
             const auto n_arcs = [&bg] {
                 std::size_t n_fw_bw = 0;
-                for (const auto& b : bg->buckets()) {
-                    n_fw_bw += b.bucket_arcs.size() + b.bw_bucket_arcs.size();
+                for (int bi = 0; bi < bg->n_buckets(); ++bi) {
+                    n_fw_bw += bg->bucket_arcs(bi, Direction::Forward).size() +
+                               bg->bucket_arcs(bi, Direction::Backward).size();
                 }
                 return n_fw_bw;
             };

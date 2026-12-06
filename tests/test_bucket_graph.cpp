@@ -126,7 +126,7 @@ TEST_CASE("Bucket arcs exist") {
 
     int total_arcs = 0;
     for (int i = 0; i < bg.n_buckets(); ++i) {
-        total_arcs += static_cast<int>(bg.bucket(i).bucket_arcs.size());
+        total_arcs += static_cast<int>(bg.bucket_arcs(i, Direction::Forward).size());
     }
     CHECK(total_arcs > 0);
 }
@@ -190,7 +190,7 @@ TEST_CASE("Arc elimination with tight theta removes arcs") {
     // Count arcs before
     int arcs_before = 0;
     for (int i = 0; i < bg.n_buckets(); ++i) {
-        arcs_before += static_cast<int>(bg.bucket(i).bucket_arcs.size());
+        arcs_before += static_cast<int>(bg.bucket_arcs(i, Direction::Forward).size());
     }
 
     // Eliminate with tight theta: should remove some arcs
@@ -198,7 +198,7 @@ TEST_CASE("Arc elimination with tight theta removes arcs") {
 
     int arcs_after = 0;
     for (int i = 0; i < bg.n_buckets(); ++i) {
-        arcs_after += static_cast<int>(bg.bucket(i).bucket_arcs.size());
+        arcs_after += static_cast<int>(bg.bucket_arcs(i, Direction::Forward).size());
     }
 
     // Should have fewer bucket arcs (some eliminated)
@@ -221,7 +221,7 @@ TEST_CASE("Jump arcs are same-vertex (paper §4.1)") {
 
     // Verify jump arcs target same vertex as source bucket
     for (int i = 0; i < bg.n_buckets(); ++i) {
-        for (const auto& ja : bg.bucket(i).jump_arcs) {
+        for (const auto& ja : bg.jump_arcs(i, Direction::Forward)) {
             CHECK(bg.bucket(ja.jump_bucket).vertex == bg.bucket(i).vertex);
         }
     }
@@ -279,8 +279,8 @@ TEST_CASE("Label-based elimination is at least as tight as bound-based") {
     bg1.eliminate_arcs(8.0);
     int arcs_bound = 0;
     for (int i = 0; i < bg1.n_buckets(); ++i) {
-        arcs_bound += static_cast<int>(bg1.bucket(i).bucket_arcs.size() +
-                                       bg1.bucket(i).bw_bucket_arcs.size());
+        arcs_bound += static_cast<int>(bg1.bucket_arcs(i, Direction::Forward).size() +
+                                       bg1.bucket_arcs(i, Direction::Backward).size());
     }
 
     // Label-based
@@ -291,8 +291,8 @@ TEST_CASE("Label-based elimination is at least as tight as bound-based") {
     bg2.eliminate_arcs_label_based(8.0);
     int arcs_label = 0;
     for (int i = 0; i < bg2.n_buckets(); ++i) {
-        arcs_label += static_cast<int>(bg2.bucket(i).bucket_arcs.size() +
-                                       bg2.bucket(i).bw_bucket_arcs.size());
+        arcs_label += static_cast<int>(bg2.bucket_arcs(i, Direction::Forward).size() +
+                                       bg2.bucket_arcs(i, Direction::Backward).size());
     }
 
     // Label-based should eliminate at least as many arcs (fewer remaining)
@@ -366,8 +366,8 @@ TEST_CASE("Backward bucket arcs are generated") {
     int fw_arcs = 0;
     int bw_arcs = 0;
     for (int i = 0; i < bg.n_buckets(); ++i) {
-        fw_arcs += static_cast<int>(bg.bucket(i).bucket_arcs.size());
-        bw_arcs += static_cast<int>(bg.bucket(i).bw_bucket_arcs.size());
+        fw_arcs += static_cast<int>(bg.bucket_arcs(i, Direction::Forward).size());
+        bw_arcs += static_cast<int>(bg.bucket_arcs(i, Direction::Backward).size());
     }
     CHECK(fw_arcs > 0);
     CHECK(bw_arcs > 0);
@@ -2475,7 +2475,7 @@ TEST_CASE("Symmetric: no backward labels generated") {
     // Backward bucket arcs still exist (needed for elimination/fixing)
     int bw_arcs = 0;
     for (int i = 0; i < sym.n_buckets(); ++i) {
-        bw_arcs += static_cast<int>(sym.bucket(i).bw_bucket_arcs.size());
+        bw_arcs += static_cast<int>(sym.bucket_arcs(i, Direction::Backward).size());
     }
     CHECK(bw_arcs > 0);
 }
