@@ -111,18 +111,24 @@ public:
     /// Give each bucket its count's slots, in bucket order, with the array
     /// sized for them and left unwritten for the caller to fill.
     void lay_out() {
-        std::int64_t at = 0;
-        for (Range& r : ranges_) {
-            r.set_begin(at);
-            at += r.count;
+        std::int64_t total = 0;
+        for (const Range& r : ranges_) {
+            total += r.count;
         }
-        const auto n = static_cast<std::size_t>(at);
+        const auto n = static_cast<std::size_t>(total);
         if (n > capacity_) {
             // The old array goes first, so the two are never held together.
+            // A throw here leaves every begin at reset()'s 0, so no bucket
+            // points past a missing array.
             data_.reset();
             capacity_ = 0;
             data_ = std::make_unique_for_overwrite<T[]>(n);
             capacity_ = n;
+        }
+        std::int64_t at = 0;
+        for (Range& r : ranges_) {
+            r.set_begin(at);
+            at += r.count;
         }
         n_slots_ = n;
     }
