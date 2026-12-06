@@ -325,8 +325,9 @@ public:
 
     /// Whether the last solve() stopped labelling an SCC at
     /// Options::max_scc_labels, or the last enumerate() at
-    /// BucketGraph::kEnumSccLabelCap, with labels left to extend; false
-    /// after build(). See BucketGraph::label_cap_hit().
+    /// BucketGraph::kEnumSccLabelCap, or reached Options::max_label_bytes
+    /// (memory_cap_hit()), with labels left to extend; false after build().
+    /// See BucketGraph::label_cap_hit().
     [[nodiscard]] bool label_cap_hit() const { return label_cap_hit_; }
 
     /// Whether Options::max_label_bytes cut the last solve() or enumerate()

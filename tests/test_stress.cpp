@@ -4286,10 +4286,17 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
         CHECK(roomy.exact_complete());
         CHECK_FALSE(roomy.label_cap_hit());
         CHECK_FALSE(roomy.memory_cap_hit());
-        REQUIRE(got.size() == want.size());
-        for (std::size_t i = 0; i < got.size(); ++i) {
-            CHECK(got[i].arcs == want[i].arcs);
-        }
+        // As sets: equal-cost paths may come back in either order.
+        auto arcs_of = [](const auto& paths) {
+            std::vector<std::vector<int>> all;
+            all.reserve(paths.size());
+            for (const auto& p : paths) {
+                all.push_back(p.arcs);
+            }
+            std::ranges::sort(all);
+            return all;
+        };
+        CHECK(arcs_of(got) == arcs_of(want));
 
         // One byte: the first block already passes it, so labelling stops
         // before the seeds are extended. Smaller caps than a solve needs stop

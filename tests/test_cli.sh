@@ -437,7 +437,7 @@ expect_cap_warning() {
 
 expect_no_cap_warning() {
   "$SOLVER" "$@" >"$TMP/out" 2>"$TMP/err" || return 1
-  ! grep -q "label cap" "$TMP/out" "$TMP/err"
+  ! grep -qE "label cap|memory limit" "$TMP/out" "$TMP/err"
 }
 
 # Each format, with and without ng-path, has its own solve in the CLI. One

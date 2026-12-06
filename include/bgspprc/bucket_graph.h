@@ -492,8 +492,9 @@ public:
         // stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
         // Bytes the label pools' blocks may hold in one solve, 0 = no cap
-        // (#230). Checked where max_scc_labels is, once per bucket, so a
-        // solve may pass it by one bucket's extensions. Once over it every
+        // (#230). Checked before each label is extended, so a solve passes
+        // it by at most one label's extensions, plus what the seeds and
+        // warm labels take before the first check. Once over it every
         // SCC stops at once: the join runs on the labels made so far, and a
         // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
         // not exact. It counts no grid, no bucket label vectors and no join.
@@ -3515,6 +3516,13 @@ private:
                     auto* label = bucket_labels[li];
                     if (label->extended || label->dominated) {
                         continue;
+                    }
+                    // Per label as well, so one crowded bucket cannot run far
+                    // past the memory cap; the bucket loop's check then ends
+                    // the pass.
+                    if (opts_.max_label_bytes > 0 && over_label_memory(dir)) [[unlikely]] {
+                        over_memory = true;
+                        break;
                     }
 
                     // Midpoint cutoff for bidirectional. Read atomic midpoint once

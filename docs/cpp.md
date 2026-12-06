@@ -86,8 +86,9 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   but the main ones, and `Heuristic1` keeps one label per bucket. Call
   `set_stage(Stage::Exact)` first.
 - **`exact_complete()`**: the last solve was exact and hit no label cap
-  (`Options::max_scc_labels`); when false, a path below `theta` may have been
-  missed. `label_cap_hit()` reports the cap alone.
+  (`Options::max_scc_labels`, or the memory cap below); when false, a path
+  below `theta` may have been missed. `label_cap_hit()` reports the caps
+  alone.
 - **Memory cap** (opt-in, #230): `Options::max_label_bytes` stops labelling
   once the label pools' blocks hold that many bytes, rather than leaving the
   kernel to kill the process. The solve then returns the paths it has, and
