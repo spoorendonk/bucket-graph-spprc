@@ -548,11 +548,22 @@ TEST_CASE("A reset of a grid left half built leaves it to the next solve (#186)"
                 break;
             }
             // The reset indexes the whole grid, so it leaves this one alone.
+            // Every arc the half-built grid gives is there to read, and
+            // leads into it (#237: no count reaches past its table).
             const auto n_arcs = [&bg] {
                 std::size_t n_fw_bw = 0;
                 for (int bi = 0; bi < bg->n_buckets(); ++bi) {
-                    n_fw_bw += bg->bucket_arcs(bi, Direction::Forward).size() +
-                               bg->bucket_arcs(bi, Direction::Backward).size();
+                    for (const auto dir : {Direction::Forward, Direction::Backward}) {
+                        for (const auto& ba : bg->bucket_arcs(bi, dir)) {
+                            CHECK(ba.to_bucket >= 0);
+                            CHECK(ba.to_bucket < bg->n_buckets());
+                            ++n_fw_bw;
+                        }
+                        for (const auto& ja : bg->jump_arcs(bi, dir)) {
+                            CHECK(ja.jump_bucket >= 0);
+                            CHECK(ja.jump_bucket < bg->n_buckets());
+                        }
+                    }
                 }
                 return n_fw_bw;
             };

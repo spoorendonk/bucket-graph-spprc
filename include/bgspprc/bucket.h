@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <span>
 #include <vector>
 
@@ -31,15 +33,53 @@ namespace detail {
 /// bucket, in one array (#237): bucket bi's arcs are its `count_[bi]` slots
 /// from `begin_[bi]`. Elimination lowers a count and leaves the slots past it
 /// unread until the next build lays the table out again.
+///
+/// The counts never reach past the array, also after a throw, so that a
+/// caller that catches one reads only arcs that are there: reset() leaves 0
+/// or n buckets, none with an arc, and a build that throws between
+/// set_count() and the last arc filled calls clear_counts().
 template <typename T>
 class ArcTable {
 public:
-    /// n buckets, none with an arc.
+    /// n buckets, none with an arc. Keeps the array's capacity for the same
+    /// grid's next build; release() gives it back.
     void reset(int n) {
+        count_.clear();  // 0 buckets until both vectors below have n
+        begin_.clear();
         data_.clear();
         begin_.assign(static_cast<std::size_t>(n), 0);
         count_.assign(static_cast<std::size_t>(n), 0);
     }
+
+    /// No buckets and no memory held: for a grid being replaced.
+    void release() noexcept {
+        std::vector<T>().swap(data_);
+        std::vector<std::int64_t>().swap(begin_);
+        std::vector<std::int32_t>().swap(count_);
+    }
+
+    /// Every bucket without arcs, the layout kept.
+    void clear_counts() noexcept { std::ranges::fill(count_, 0); }
+
+    /// Calls clear_counts() when its scope is left by a throw: for a build
+    /// whose set_count() and fill run in code too long to wrap in a try.
+    class ClearCountsOnThrow {
+    public:
+        explicit ClearCountsOnThrow(ArcTable& table) : table_(table) {}
+        ClearCountsOnThrow(const ClearCountsOnThrow&) = delete;
+        ClearCountsOnThrow& operator=(const ClearCountsOnThrow&) = delete;
+        ClearCountsOnThrow(ClearCountsOnThrow&&) = delete;
+        ClearCountsOnThrow& operator=(ClearCountsOnThrow&&) = delete;
+        ~ClearCountsOnThrow() {
+            if (std::uncaught_exceptions() > uncaught_) {
+                table_.clear_counts();
+            }
+        }
+
+    private:
+        ArcTable& table_;
+        int uncaught_ = std::uncaught_exceptions();
+    };
 
     /// Bucket count; 0 for a direction never built (mono's backward).
     [[nodiscard]] int n_buckets() const { return static_cast<int>(count_.size()); }
@@ -49,7 +89,9 @@ public:
         return bi < n_buckets() ? count_[static_cast<std::size_t>(bi)] : 0;
     }
 
-    /// Set bi's arc count before lay_out().
+    /// Set bi's arc count before lay_out(), in an empty array (after
+    /// reset()): until lay_out() returns the counts reach past it, so a throw
+    /// in between must end in clear_counts().
     void set_count(int bi, int n) { count_[static_cast<std::size_t>(bi)] = n; }
 
     /// Give each bucket its count's slots, in bucket order, and size the
@@ -65,10 +107,12 @@ public:
 
     /// bi's live arcs (bi < n_buckets()).
     [[nodiscard]] std::span<T> arcs(int bi) {
+        assert(bi >= 0 && bi < n_buckets());
         const auto i = static_cast<std::size_t>(bi);
         return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
     }
     [[nodiscard]] std::span<const T> arcs(int bi) const {
+        assert(bi >= 0 && bi < n_buckets());
         const auto i = static_cast<std::size_t>(bi);
         return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
     }
