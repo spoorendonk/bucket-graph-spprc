@@ -4600,3 +4600,56 @@ TEST_CASE("erase_at drops in one pass as erasing one by one would (#222)") {
         }
     }
 }
+
+TEST_CASE("ArcTable lays out, trims and drops its slots (#237)") {
+    bgspprc::detail::ArcTable<bgspprc::BucketArc> table;
+    const auto fill = [&](const std::vector<int>& counts) {
+        table.reset(static_cast<int>(counts.size()));
+        for (int bi = 0; bi < static_cast<int>(counts.size()); ++bi) {
+            table.set_count(bi, counts[bi]);
+        }
+        table.lay_out();
+        int id = 0;
+        for (int bi = 0; bi < table.n_buckets(); ++bi) {
+            for (auto& ba : table.arcs(bi)) {
+                ba = bgspprc::BucketArc{};
+                ba.arc_id = id++;
+            }
+        }
+    };
+
+    fill({2, 0, 3});
+    REQUIRE(table.n_buckets() == 3);
+    CHECK(table.size(0) == 2);
+    CHECK(table.size(1) == 0);
+    CHECK(table.size(2) == 3);
+    CHECK(table.size(3) == 0);  // past the buckets
+    CHECK(table.slots().size() == 5);
+    // Each bucket's slots follow the last one's, in bucket order.
+    CHECK(table.arcs(2)[0].arc_id == 2);
+    CHECK(table.arcs(2).data() == table.arcs(0).data() + 2);
+
+    table.erase_if(2, [](const bgspprc::BucketArc& ba) { return ba.arc_id == 3; });
+    REQUIRE(table.size(2) == 2);
+    CHECK(table.arcs(2)[0].arc_id == 2);
+    CHECK(table.arcs(2)[1].arc_id == 4);
+    CHECK(table.slots().size() == 5);  // trimmed slots stay until a rebuild
+
+    // A smaller layout reuses the array; its slots are the new count.
+    const auto* const before = table.slots().data();
+    fill({1, 1});
+    CHECK(table.slots().data() == before);
+    CHECK(table.slots().size() == 2);
+    CHECK(table.arcs(1)[0].arc_id == 1);
+
+    // A build that throws before its fill ends drops the slots it may have
+    // left unwritten.
+    table.clear_counts();
+    CHECK(table.size(0) == 0);
+    CHECK(table.size(1) == 0);
+    CHECK(table.slots().empty());
+
+    table.release();
+    CHECK(table.n_buckets() == 0);
+    CHECK(table.slots().empty());
+}

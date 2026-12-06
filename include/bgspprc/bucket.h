@@ -10,7 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 namespace bgspprc {
@@ -30,36 +32,48 @@ struct Bucket {
 namespace detail {
 
 /// One kind of arc in one direction (bucket arcs or jump arcs) for every
-/// bucket, in one array (#237): bucket bi's arcs are its `count_[bi]` slots
-/// from `begin_[bi]`. Elimination lowers a count and leaves the slots past it
-/// unread until the next build lays the table out again.
+/// bucket, in one array (#237): bucket bi's arcs are the `count` slots from
+/// `begin` in its range record. Elimination lowers a count and leaves the
+/// slots past it unread until the next build lays the table out again.
+///
+/// lay_out() leaves the slots unwritten, so that the build's parallel fill
+/// touches the array's pages first, not the thread laying it out; a build
+/// fills every slot before slots() is read.
 ///
 /// The counts never reach past the array, also after a throw, so that a
 /// caller that catches one reads only arcs that are there: reset() leaves 0
 /// or n buckets, none with an arc, and a build that throws between
-/// set_count() and the last arc filled calls clear_counts().
+/// set_count() and the last arc filled calls clear_counts(), which also
+/// drops the slots it may have left unwritten.
 template <typename T>
 class ArcTable {
+    static_assert(std::is_trivially_default_constructible_v<T> && std::is_trivially_copyable_v<T>,
+                  "lay_out() leaves slots unwritten until the build fills them");
+
 public:
-    /// n buckets, none with an arc. Keeps the array's capacity for the same
-    /// grid's next build; release() gives it back.
+    /// n buckets, none with an arc. Keeps the array for the same grid's next
+    /// build; release() gives it back.
     void reset(int n) {
-        count_.clear();  // 0 buckets until both vectors below have n
-        begin_.clear();
-        data_.clear();
-        begin_.assign(static_cast<std::size_t>(n), 0);
-        count_.assign(static_cast<std::size_t>(n), 0);
+        ranges_.clear();  // 0 buckets until the vector below has n
+        n_slots_ = 0;
+        ranges_.assign(static_cast<std::size_t>(n), Range{});
     }
 
     /// No buckets and no memory held: for a grid being replaced.
     void release() noexcept {
-        std::vector<T>().swap(data_);
-        std::vector<std::int64_t>().swap(begin_);
-        std::vector<std::int32_t>().swap(count_);
+        std::vector<Range>().swap(ranges_);
+        data_.reset();
+        capacity_ = 0;
+        n_slots_ = 0;
     }
 
-    /// Every bucket without arcs, the layout kept.
-    void clear_counts() noexcept { std::ranges::fill(count_, 0); }
+    /// Every bucket without arcs and no slots, the array kept.
+    void clear_counts() noexcept {
+        for (Range& r : ranges_) {
+            r.count = 0;
+        }
+        n_slots_ = 0;
+    }
 
     /// Calls clear_counts() when its scope is left by a throw: for a build
     /// whose set_count() and fill run in code too long to wrap in a try.
@@ -82,43 +96,51 @@ public:
     };
 
     /// Bucket count; 0 for a direction never built (mono's backward).
-    [[nodiscard]] int n_buckets() const { return static_cast<int>(count_.size()); }
+    [[nodiscard]] int n_buckets() const { return static_cast<int>(ranges_.size()); }
 
     /// bi's live arc count, 0 for a bucket past n_buckets().
     [[nodiscard]] int size(int bi) const {
-        return bi < n_buckets() ? count_[static_cast<std::size_t>(bi)] : 0;
+        return bi < n_buckets() ? ranges_[static_cast<std::size_t>(bi)].count : 0;
     }
 
     /// Set bi's arc count before lay_out(), in an empty array (after
     /// reset()): until lay_out() returns the counts reach past it, so a throw
     /// in between must end in clear_counts().
-    void set_count(int bi, int n) { count_[static_cast<std::size_t>(bi)] = n; }
+    void set_count(int bi, int n) { ranges_[static_cast<std::size_t>(bi)].count = n; }
 
-    /// Give each bucket its count's slots, in bucket order, and size the
-    /// array for them (value-initialized until filled).
+    /// Give each bucket its count's slots, in bucket order, with the array
+    /// sized for them and left unwritten for the caller to fill.
     void lay_out() {
         std::int64_t at = 0;
-        for (std::size_t bi = 0; bi < count_.size(); ++bi) {
-            begin_[bi] = at;
-            at += count_[bi];
+        for (Range& r : ranges_) {
+            r.set_begin(at);
+            at += r.count;
         }
-        data_.resize(static_cast<std::size_t>(at));
+        const auto n = static_cast<std::size_t>(at);
+        if (n > capacity_) {
+            // The old array goes first, so the two are never held together.
+            data_.reset();
+            capacity_ = 0;
+            data_ = std::make_unique_for_overwrite<T[]>(n);
+            capacity_ = n;
+        }
+        n_slots_ = n;
     }
 
     /// bi's live arcs (bi < n_buckets()).
     [[nodiscard]] std::span<T> arcs(int bi) {
         assert(bi >= 0 && bi < n_buckets());
-        const auto i = static_cast<std::size_t>(bi);
-        return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
+        const Range& r = ranges_[static_cast<std::size_t>(bi)];
+        return {data_.get() + r.begin(), static_cast<std::size_t>(r.count)};
     }
     [[nodiscard]] std::span<const T> arcs(int bi) const {
         assert(bi >= 0 && bi < n_buckets());
-        const auto i = static_cast<std::size_t>(bi);
-        return {data_.data() + begin_[i], static_cast<std::size_t>(count_[i])};
+        const Range& r = ranges_[static_cast<std::size_t>(bi)];
+        return {data_.get() + r.begin(), static_cast<std::size_t>(r.count)};
     }
 
     /// Keep bi's first n arcs (n at most its count).
-    void truncate(int bi, int n) { count_[static_cast<std::size_t>(bi)] = n; }
+    void truncate(int bi, int n) { ranges_[static_cast<std::size_t>(bi)].count = n; }
 
     /// Drop bi's arcs that match pred, keeping the others' order.
     template <typename Pred>
@@ -129,12 +151,34 @@ public:
     }
 
     /// Every slot, live or past a count (for refreshing inlined costs).
-    [[nodiscard]] std::span<T> slots() { return data_; }
+    [[nodiscard]] std::span<T> slots() { return {data_.get(), n_slots_}; }
 
 private:
-    std::vector<T> data_;
-    std::vector<std::int64_t> begin_;
-    std::vector<std::int32_t> count_;
+    /// A bucket's slots, begin and count in one record, so a lookup reads one
+    /// array (the completion passes do one per bucket). Its begin is split in
+    /// two 32-bit halves: 12 B and 4-aligned, as separate int64 and int32
+    /// arrays were.
+    struct Range {
+        std::uint32_t begin_lo = 0;
+        std::uint32_t begin_hi = 0;
+        std::int32_t count = 0;
+
+        [[nodiscard]] std::int64_t begin() const {
+            return static_cast<std::int64_t>((static_cast<std::uint64_t>(begin_hi) << 32U) |
+                                             begin_lo);
+        }
+        void set_begin(std::int64_t b) {
+            const auto u = static_cast<std::uint64_t>(b);
+            begin_lo = static_cast<std::uint32_t>(u);
+            begin_hi = static_cast<std::uint32_t>(u >> 32U);
+        }
+    };
+    static_assert(sizeof(Range) == 12);
+
+    std::vector<Range> ranges_;
+    std::unique_ptr<T[]> data_;  // capacity_ slots, n_slots_ of them laid out
+    std::size_t capacity_ = 0;
+    std::size_t n_slots_ = 0;
 };
 
 }  // namespace detail
