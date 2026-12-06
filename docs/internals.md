@@ -54,6 +54,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
+| [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
 | [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta`, `Solver::set_theta` |
 | [Stages](#stages) | CLI: exact; library: Heuristic1 | `--stage`; `Solver::set_stage` |
 | [Enumeration](#stages) | off; at most 5000000 labels | `Solver::enumerate(gap)`, `Stage::Enumerate`; `Options::max_enum_labels` |

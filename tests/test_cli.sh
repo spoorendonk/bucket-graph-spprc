@@ -550,6 +550,44 @@ for bad in 0 -1 x 1.5 99999999999; do
     expect_exit_and_output 1 "Invalid max-scc-labels" "$SOLVER" --max-scc-labels "$bad" "$FIXTURES/tiny.sppg"
 done
 
+# ── Memory limit (#230) ──
+
+# A solve the memory cap cut: exit 0, one "memory limit" warning on stderr
+# naming the file, no label-cap warning, nothing on stdout. 1 MiB is 256 of
+# the 4 KB pool blocks, fewer than B-n45-k6-54's exact ng-8 solve takes.
+expect_memory_warning() {
+  local file="$1" warnings
+  shift
+  "$SOLVER" --max-label-mib 1 "$@" "$file" >"$TMP/out" 2>"$TMP/err" || return 1
+  warnings=$(grep -c "warning: the memory limit stopped the solve" "$TMP/err") || return 1
+  [ "$warnings" -eq 1 ] &&
+    grep -qF "$file: warning: the memory limit" "$TMP/err" &&
+    grep -q "not exact" "$TMP/err" &&
+    ! grep -q "label cap" "$TMP/err" &&
+    ! grep -q "warning" "$TMP/out" &&
+    grep -q "cost=" "$TMP/out"
+}
+
+for mode in --mono --no-parallel-bidir --parallel; do
+  run_test "--max-label-mib 1 on $mode → memory limit warning, exit 0" \
+    expect_memory_warning "$FIXTURES/spprclib/B-n45-k6-54.sppcc" --ng 8 "$mode"
+done
+
+run_test "--max-label-mib large enough → no warning" \
+  expect_no_cap_warning --max-label-mib 100000 --ng 8 "$FIXTURES/spprclib/B-n45-k6-54.sppcc"
+
+check_memory_matcher() {
+  local out
+  out=$("$SOLVER" --max-label-mib 1 --ng 8 "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1) || return 1
+  label_cap_hit "$out"
+}
+run_test "benchmark scripts' matcher knows a memory-limited solve" check_memory_matcher
+
+for bad in 0 -1 x 1.5 99999999999; do
+  run_test "--max-label-mib $bad → exit 1" \
+    expect_exit_and_output 1 "Invalid max-label-mib" "$SOLVER" --max-label-mib "$bad" "$FIXTURES/tiny.sppg"
+done
+
 # ── Threads (#204) ──
 
 # --stats names the executor and its thread count; every count solves the

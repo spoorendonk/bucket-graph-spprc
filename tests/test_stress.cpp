@@ -4262,6 +4262,81 @@ TEST_CASE(
     CHECK_FALSE(par.label_cap_hit());
 }
 
+TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached changes nothing (#230)") {
+    RandomTwInstance inst(104, 1);
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        auto make = [&](std::size_t cap) {
+            return BucketGraph<EmptyPack, Exec>(inst.pv, EmptyPack{},
+                                                {.bucket_steps = {2.0, 0.0},
+                                                 .max_paths = 0,
+                                                 .bidirectional = bidir,
+                                                 .max_label_bytes = cap},
+                                                exec);
+        };
+        auto uncapped = make(0);
+        uncapped.build();
+        const auto want = uncapped.solve();
+        REQUIRE(uncapped.exact_complete());
+        CHECK_FALSE(uncapped.memory_cap_hit());
+
+        // A cap no pool reaches: the same solve.
+        auto roomy = make(std::size_t{1} << 40);
+        roomy.build();
+        const auto got = roomy.solve();
+        CHECK(roomy.exact_complete());
+        CHECK_FALSE(roomy.label_cap_hit());
+        CHECK_FALSE(roomy.memory_cap_hit());
+        REQUIRE(got.size() == want.size());
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            CHECK(got[i].arcs == want[i].arcs);
+        }
+
+        // One byte: the first block already passes it, so labelling stops
+        // before the seeds are extended. Smaller caps than a solve needs stop
+        // it partway, and whatever paths come back are real ones.
+        for (std::size_t cap : {std::size_t{1}, std::size_t{8} << 10, std::size_t{64} << 10}) {
+            CAPTURE(cap);
+            auto capped = make(cap);
+            capped.build();
+            const auto paths = capped.solve();
+            if (cap == 1) {
+                CHECK(capped.memory_cap_hit());
+            }
+            CHECK(capped.memory_cap_hit() == capped.label_cap_hit());
+            CHECK(capped.exact_complete() == !capped.memory_cap_hit());
+            check_cost_of_paths(capped, paths, false);
+            if (capped.memory_cap_hit()) {
+                capped.eliminate_arcs(-1e9);
+                CHECK(capped.eliminated_bucket_arcs() == 0);
+                CHECK(capped.fix_buckets(-1e9) == 0);
+                capped.build();  // a rebuild forgets the solve
+                CHECK_FALSE(capped.memory_cap_hit());
+                CHECK_FALSE(capped.label_cap_hit());
+            }
+        }
+    };
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        run(SequentialExecutor{}, bidir);
+        ThreadPool pool(4);
+        run(ThreadPoolExecutor(pool), bidir);
+        run(StdThreadExecutor{}, bidir);
+    }
+
+    // Solver mirrors the flags, and build() clears them.
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                             {.bucket_steps = {2.0, 0.0}, .max_label_bytes = 1});
+    solver.set_stage(Stage::Exact);
+    solver.build();
+    solver.solve();
+    CHECK(solver.memory_cap_hit());
+    CHECK(solver.label_cap_hit());
+    CHECK_FALSE(solver.exact_complete());
+    solver.build();
+    CHECK_FALSE(solver.memory_cap_hit());
+    CHECK_FALSE(solver.label_cap_hit());
+}
+
 TEST_CASE("A label cap reached only by inserts downstream leaves the solve exact (#115)") {
     // Star 0 -> {1..5} -> 6: the source's SCC is one bucket whose one label
     // inserts 5 labels at other vertices. That reaches a cap of 3, but the

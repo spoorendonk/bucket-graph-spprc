@@ -49,6 +49,12 @@ public:
         /// Labels one SCC may hold outside enumeration. A solve that reaches it
         /// stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
+        /// Bytes the label pools may hold in one solve, 0 = no cap (#230). A
+        /// solve that reaches it stops labelling and returns the paths it
+        /// has, with memory_cap_hit() and label_cap_hit() set and
+        /// exact_complete() false. The grid, the bucket label vectors and
+        /// the join come on top: see BucketGraph::Options::max_label_bytes.
+        std::size_t max_label_bytes = 0;
         /// With max_paths set, the join's arc chunks prune by one shared
         /// bound rather than each by its own (#210); which of equal-cost
         /// paths are returned may then differ from run to run. No effect in
@@ -195,6 +201,7 @@ public:
 
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
+        memory_cap_hit_ = bg_.memory_cap_hit();
         update_stage(paths);
         return paths;
     }
@@ -322,6 +329,11 @@ public:
     /// after build(). See BucketGraph::label_cap_hit().
     [[nodiscard]] bool label_cap_hit() const { return label_cap_hit_; }
 
+    /// Whether Options::max_label_bytes cut the last solve() or enumerate()
+    /// (label_cap_hit() is then true too); false after build(). See
+    /// BucketGraph::memory_cap_hit().
+    [[nodiscard]] bool memory_cap_hit() const { return memory_cap_hit_; }
+
     /// Phase timing breakdown accumulated across all solve iterations
     /// (including A+ refinement retries).
     [[nodiscard]] const SolveTimings& solve_timings() const { return accumulated_timings_; }
@@ -347,6 +359,7 @@ public:
         auto paths = bg_.solve();
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
+        memory_cap_hit_ = bg_.memory_cap_hit();
         return paths;
     }
 
@@ -402,10 +415,12 @@ private:
         } catch (...) {
             invalidate_proof();
             label_cap_hit_ = false;  // reports the last solve, which the grid no longer has
+            memory_cap_hit_ = false;
             throw;
         }
         exact_complete_ = false;
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
         labelled_gap_ = NEG_INF;
     }
 
@@ -425,6 +440,7 @@ private:
     void forget_last_solve() {
         invalidate_proof();
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
     }
 
     /// Label at `gap` when the last solve was exact but its bounds do not
@@ -481,6 +497,7 @@ private:
             .stage = Stage::Exact,
             .max_enum_labels = o.max_enum_labels,
             .max_scc_labels = o.max_scc_labels,
+            .max_label_bytes = o.max_label_bytes,
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
             .acyclic_steps = o.acyclic_steps,
@@ -522,6 +539,7 @@ private:
     // they were; update_arc_costs() clears exact_complete_ (#160).
     bool exact_complete_ = false;
     bool label_cap_hit_ = false;
+    bool memory_cap_hit_ = false;
     // Largest gap cover_gap labelled at since the last solve, enumerate,
     // build, reset_elimination or update_arc_costs; NEG_INF when none.
     double labelled_gap_ = NEG_INF;

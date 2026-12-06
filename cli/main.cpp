@@ -73,6 +73,7 @@ struct Options {
     double theta = NAN;              // NAN = use Solver default (-1e-6)
     int max_paths = 1;               // 0 = all, 1 = best only, N = top N
     int max_scc_labels = 0;          // > 0: label cap per SCC, else the Solver default
+    int max_label_mib = 0;           // > 0: label pool cap in MiB (#230), else none
     std::optional<double> mid_frac;  // --mid-frac F; none: the Solver default
     bool stats = false;              // print solve statistics
     bool csv = false;                // machine-readable CSV output
@@ -99,7 +100,8 @@ struct Result {
     int n_paths = 0;
     double ms = 0;
     std::vector<int> best_path;
-    bool label_cap_hit = false;  // a label cap cut the solve: the result is not exact
+    bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
+    bool memory_cap_hit = false;  // --max-label-mib did it
 
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
@@ -149,6 +151,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     if (opts.max_scc_labels > 0) {
         so.max_scc_labels = opts.max_scc_labels;
     }
+    so.max_label_bytes = static_cast<std::size_t>(opts.max_label_mib) << 20U;
     if (opts.xi > 0) {
         so.bucket_steps = {0.0, 0.0};
         so.xi = opts.xi;
@@ -223,6 +226,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
 
     r.timings = solver.solve_timings();
     r.label_cap_hit = solver.label_cap_hit();
+    r.memory_cap_hit = solver.memory_cap_hit();
     r.n_paths = static_cast<int>(paths.size());
     r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (!paths.empty()) {
@@ -663,10 +667,17 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
         // after its result where the streams are merged, never inside a line:
         // the benchmark scripts take the first line with "cost=" as the result.
         flush_stdout();
-        std::println(stderr,
-                     "{}: warning: the label cap cut the solve: the result is not exact "
-                     "(--max-scc-labels sets the cap)",
-                     path);
+        if (r.memory_cap_hit) {
+            std::println(stderr,
+                         "{}: warning: the memory limit stopped the solve: the result is not "
+                         "exact (--max-label-mib sets the cap)",
+                         path);
+        } else {
+            std::println(stderr,
+                         "{}: warning: the label cap cut the solve: the result is not exact "
+                         "(--max-scc-labels sets the cap)",
+                         path);
+        }
     }
     return true;
 }
@@ -761,6 +772,10 @@ Options:
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
+  --max-label-mib N  Stop labelling once the label pools hold N MiB (default:
+                  no cap); the grid and the join come on top. A solve it
+                  cuts returns the paths found so far, is not exact, and a
+                  "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
                   each by its own); not with --max-paths 0, --mono or one
                   thread; which of equal-cost paths are returned may then
@@ -883,6 +898,12 @@ static int run_main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--max-scc-labels") == 0 && i + 1 < argc) {
             if (!parse_number(argv[++i], opts.max_scc_labels) || opts.max_scc_labels <= 0) {
                 std::println(stderr, "Invalid max-scc-labels: {} (expected a positive integer)",
+                             argv[i]);
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--max-label-mib") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.max_label_mib) || opts.max_label_mib <= 0) {
+                std::println(stderr, "Invalid max-label-mib: {} (expected a positive integer)",
                              argv[i]);
                 return 1;
             }

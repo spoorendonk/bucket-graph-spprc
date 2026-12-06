@@ -88,6 +88,13 @@ cheapest path whatever its cost). It is proof only of an exact solve:
 - **`exact_complete()`**: the last solve was exact and hit no label cap
   (`Options::max_scc_labels`); when false, a path below `theta` may have been
   missed. `label_cap_hit()` reports the cap alone.
+- **Memory cap** (opt-in, #230): `Options::max_label_bytes` stops labelling
+  once the label pools' blocks hold that many bytes, rather than leaving the
+  kernel to kill the process. The solve then returns the paths it has, and
+  `memory_cap_hit()` and `label_cap_hit()` are true, `exact_complete()` false.
+  It counts the pools only. The grid, the bucket label vectors and the join
+  come on top: on the large DIMACS graphs of #230 the pools were 45–66% of
+  the peak.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
   after `update_arc_costs()`, though ruled out at their own call's costs.
   `reset_elimination()` or a grid rebuild brings them back; unlike a rebuild

@@ -491,6 +491,13 @@ public:
         // Labels one SCC may hold outside enumeration. A solve that reaches it
         // stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
+        // Bytes the label pools' blocks may hold in one solve, 0 = no cap
+        // (#230). Checked where max_scc_labels is, once per bucket, so a
+        // solve may pass it by one bucket's extensions. Once over it every
+        // SCC stops at once: the join runs on the labels made so far, and a
+        // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
+        // not exact. It counts no grid, no bucket label vectors and no join.
+        std::size_t max_label_bytes = 0;
         // With max_paths set, the join's arc chunks prune by one shared bound,
         // the least of their max_paths-th cheapest joins, rather than each by
         // its own (#210). Same best cost and path count; which of equal-cost
@@ -704,6 +711,7 @@ public:
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
         grid_whole_ = true;
         arcs_whole_ = true;
     }
@@ -904,8 +912,14 @@ public:
     /// nothing and leaves it false. False after build() until a solve, and
     /// after a solve that threw (exact_complete() is false then); the
     /// enumeration caps (max_enum_labels, max_paths) are
-    /// enumeration_complete() alone.
+    /// enumeration_complete() alone. Options::max_label_bytes cuts a solve
+    /// the same way and sets it too (memory_cap_hit()).
     bool label_cap_hit() const { return label_cap_hit_.load(std::memory_order_relaxed); }
+
+    /// True when Options::max_label_bytes cut the last solve (#230): the
+    /// label pools reached it with labels still to extend. label_cap_hit()
+    /// is then true as well, and every reset of it clears this one too.
+    bool memory_cap_hit() const { return memory_cap_hit_.load(std::memory_order_relaxed); }
 
     /// True when the last solve() ran Stage::Exact or Stage::Enumerate and
     /// hit no label cap. What that proves differs by stage, and in both only
@@ -1457,6 +1471,7 @@ private:
     void abandon_solve() noexcept {
         invalidate_proof();
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
         if (opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
@@ -1504,6 +1519,23 @@ private:
     /// (BucketLabelPool::release): nothing points to it yet (#197).
     void release_label(Label<Pack>* label, Direction dir) {
         pool_for(dir).release(label->bucket, label);
+    }
+
+    void reset_pool_bytes() {
+        for (auto& b : pool_bytes_) {
+            b.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    /// Whether the label pools hold Options::max_label_bytes or more (#230).
+    /// Only dir's labelling thread touches its pool, so it publishes that
+    /// pool's bytes and reads the other's as last published.
+    bool over_label_memory(Direction dir) {
+        const std::size_t own = (parallel_ && dir == Direction::Backward) ? 1 : 0;
+        pool_bytes_[own].store(pool_for(dir).bytes(), std::memory_order_relaxed);
+        const std::size_t total = pool_bytes_[0].load(std::memory_order_relaxed) +
+                                  pool_bytes_[1].load(std::memory_order_relaxed);
+        return total >= opts_.max_label_bytes;
     }
 
     /// Per-direction counter struct for the given direction.
@@ -1737,10 +1769,12 @@ private:
             restore_built_request();
             invalidate_proof();
             label_cap_hit_ = false;  // as Solver::rebuild drops it on any throw but a refusal
+            memory_cap_hit_ = false;
             throw;
         }
         invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
         label_cap_hit_ = false;  // it reported the old grid's last solve (#190)
+        memory_cap_hit_ = false;
 
         int n_total = 0;  // size_grid checked it fits
         for (const auto& nb : n_buckets) {
@@ -3425,6 +3459,7 @@ private:
         // Enumeration needs more labels per SCC since dominance is disabled.
         const int scc_cap = enumerating ? kEnumSccLabelCap : opts_.max_scc_labels;
         int label_count = 0;
+        bool over_memory = false;  // Options::max_label_bytes stopped this SCC
         auto& dc = counters_for(dir);
 
         // Check all label caps; the enumeration caps mark enumeration
@@ -3435,6 +3470,10 @@ private:
         // concurrent writes.
         auto at_label_cap = [&]() -> bool {
             if (label_count >= scc_cap) {
+                return true;
+            }
+            if (opts_.max_label_bytes > 0 && over_label_memory(dir)) {
+                over_memory = true;
                 return true;
             }
             if (enumerating && dc.total_enum_labels >= opts_.max_enum_labels) {
@@ -3638,10 +3677,13 @@ private:
         }
         // The cap counts labels inserted downstream too, so it truncated the
         // solve only if it left a label here that the passes would extend.
-        // Only scc_cap sets label_cap_hit_ (label_cap_hit()): the enumeration
-        // caps already clear enum_complete_.
-        if (label_count >= scc_cap && has_unextended_label(scc_bs, dir, bl)) {
+        // Only scc_cap and max_label_bytes set label_cap_hit_
+        // (label_cap_hit()): the enumeration caps already clear enum_complete_.
+        if ((label_count >= scc_cap || over_memory) && has_unextended_label(scc_bs, dir, bl)) {
             label_cap_hit_.store(true, std::memory_order_relaxed);
+            if (over_memory) {
+                memory_cap_hit_.store(true, std::memory_order_relaxed);
+            }
             if (enumerating) {
                 enum_complete_.store(false, std::memory_order_relaxed);
             }
@@ -4788,6 +4830,7 @@ private:
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb);
+        reset_pool_bytes();
         reset_label_storage(fw_labels_);
         reset_c_best();
         if constexpr (Pack::size > 0) {
@@ -4798,6 +4841,7 @@ private:
         enum_complete_ = true;
         enum_sink_labels_ = 0;
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
         solved_stage_ = opts_.stage;
         solved_ = true;
         if (opts_.stage == Stage::Enumerate) {
@@ -4920,6 +4964,7 @@ private:
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb);
         bw_pool_.resize(nb);
+        reset_pool_bytes();
         reset_label_storage(fw_labels_);
         reset_label_storage(bw_labels_);
         reset_c_best();
@@ -4932,6 +4977,7 @@ private:
         enum_complete_ = true;
         enum_sink_labels_ = 0;
         label_cap_hit_ = false;
+        memory_cap_hit_ = false;
         solved_stage_ = opts_.stage;
         solved_ = true;
 
@@ -6018,7 +6064,12 @@ private:
 
     int total_enum_labels_ = 0;  // global label counter for enumeration
     std::atomic<bool> enum_complete_ = true;
-    std::atomic<bool> label_cap_hit_ = false;  // label_cap_hit()
+    std::atomic<bool> label_cap_hit_ = false;   // label_cap_hit()
+    std::atomic<bool> memory_cap_hit_ = false;  // memory_cap_hit()
+    // Each pool's bytes() as its labelling thread last saw them, so the other
+    // direction of a parallel bidir solve reads them without touching the
+    // pool (max_label_bytes, #230). [0] is pool_, [1] bw_pool_.
+    std::array<std::atomic<std::size_t>, 2> pool_bytes_{};
     // Per direction (fw, bw): some bucket has two or more jump arcs for one
     // arc, so labelling may reach one path twice (select_and_realize, #164).
     std::array<std::atomic<bool>, 2> multi_jump_front_{};

@@ -47,6 +47,10 @@ Options:
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
                   not exact, and a warning on stderr says so
+  --max-label-mib N  Stop labelling once the label pools hold N MiB (default:
+                  no cap); the grid and the join come on top. A solve it
+                  cuts returns the paths found so far, is not exact, and a
+                  "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
                   each by its own); not with --max-paths 0, --mono or one
                   thread; which of equal-cost paths are returned may then

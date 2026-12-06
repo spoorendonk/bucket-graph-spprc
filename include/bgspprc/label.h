@@ -149,8 +149,11 @@ public:
     /// Labels allocated since the last resize() or clear(), released ones included.
     [[nodiscard]] std::size_t count() const { return count_; }
 
+    /// Bytes of the blocks held since the last resize() or clear() (#230).
+    [[nodiscard]] std::size_t bytes() const { return blocks_.size() * block_bytes(); }
+
 private:
-    static constexpr std::size_t kBlockLabels = 64;  // labels per block (~8KB)
+    static constexpr std::size_t kBlockLabels = 64;  // labels per block (4 KB at 64 B a label)
     static constexpr std::size_t kCacheLine = 64;
 
     struct BucketArena {
@@ -164,11 +167,18 @@ private:
         return (sz + 7) & ~std::size_t{7};
     }
 
+    static constexpr std::size_t block_alignment() {
+        return std::max(alignof(Label<Pack>), kCacheLine);
+    }
+
+    static constexpr std::size_t block_bytes() {
+        std::size_t alignment = block_alignment();
+        return (label_size() * kBlockLabels + alignment - 1) & ~(alignment - 1);
+    }
+
     void allocate_block(BucketArena& arena) {
-        std::size_t ls = label_size();
-        std::size_t bytes = ls * kBlockLabels;
-        std::size_t alignment = std::max(alignof(Label<Pack>), kCacheLine);
-        bytes = (bytes + alignment - 1) & ~(alignment - 1);
+        std::size_t bytes = block_bytes();
+        std::size_t alignment = block_alignment();
         // Its place first: growing blocks_ may throw, and would leak the block (#186).
         blocks_.push_back(nullptr);
         auto* block = static_cast<char*>(std::aligned_alloc(alignment, bytes));
