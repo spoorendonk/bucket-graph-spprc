@@ -1581,24 +1581,22 @@ private:
     using NgWord = detail::NgKeyTraits<NgKey>::Word;
     static constexpr std::size_t kNgWords = detail::NgKeyTraits<NgKey>::kWords;
 
-    struct BucketLabels {
-        std::vector<std::vector<Label<Pack>*>> labels;
-        std::vector<std::vector<double>> costs;
-        std::vector<std::vector<double>> q0;
-        // Sized like the others, but each bucket's stays empty with one
-        // main resource: read and write it only when n_main_ == 2 (#215).
-        std::vector<std::vector<double>> q1;
-        std::vector<detail::NgColumn<NgKey>> ng_bits;  // compressed ng states
+    /// Stands in for the ng column in a pack without ng: takes no space.
+    struct NoNgColumn {
+        void clear() noexcept {}
+    };
 
-        void resize(std::size_t n) {
-            labels.resize(n);
-            costs.resize(n);
-            q0.resize(n);
-            q1.resize(n);
-            if constexpr (has_ng_) {
-                ng_bits.resize(n);
-            }
-        }
+    /// One bucket's labels, SoA: entry i of every column is the same label.
+    struct BucketColumn {
+        std::vector<Label<Pack>*> labels;
+        std::vector<double> costs;
+        std::vector<double> q0;
+        // Stays empty with one main resource: read and write it only when
+        // n_main_ == 2 (#215).
+        std::vector<double> q1;
+        // Compressed ng states.
+        [[no_unique_address]] std::conditional_t<has_ng_, detail::NgColumn<NgKey>, NoNgColumn>
+            ng_bits;
 
         void clear() noexcept {
             labels.clear();
@@ -1607,8 +1605,77 @@ private:
             q1.clear();
             ng_bits.clear();
         }
+    };
 
-        [[nodiscard]] std::size_t size() const { return labels.size(); }
+    /// The label columns of every bucket in one direction. A bucket gets its
+    /// column on its first insert (`col`); until then it reads as empty
+    /// (`at`), and holds only its slot: most buckets of a large grid never
+    /// get a label (#230, #236). Columns live in fixed chunks, so a reference
+    /// to one stays valid while another bucket gets its first column.
+    /// Columns are made only by the thread labelling the direction; the
+    /// parallel sites only read, clear or compact existing ones.
+    class BucketLabels {
+    public:
+        /// n buckets, none with a column: drops every column.
+        void resize(std::size_t n) {
+            slot_.assign(n, kNoColumn);
+            chunks_.clear();
+            n_columns_ = 0;
+        }
+
+        void clear() noexcept {
+            slot_.clear();
+            chunks_.clear();
+            n_columns_ = 0;
+        }
+
+        [[nodiscard]] std::size_t size() const { return slot_.size(); }
+
+        /// Bucket bi's column, an empty one if it has none yet.
+        [[nodiscard]] const BucketColumn& at(int bi) const {
+            const int32_t s = slot_[static_cast<std::size_t>(bi)];
+            return s == kNoColumn ? empty_ : column(s);
+        }
+
+        /// Bucket bi's column, or nullptr if it has none yet.
+        [[nodiscard]] BucketColumn* find(int bi) {
+            const int32_t s = slot_[static_cast<std::size_t>(bi)];
+            return s == kNoColumn ? nullptr : &column(s);
+        }
+
+        /// Bucket bi's column, made on the first call. Throws
+        /// std::bad_alloc, with bi still without one, when a chunk cannot
+        /// be allocated.
+        BucketColumn& col(int bi) {
+            int32_t& s = slot_[static_cast<std::size_t>(bi)];
+            if (s == kNoColumn) [[unlikely]] {
+                if (static_cast<std::size_t>(n_columns_) == chunks_.size() * kChunkColumns) {
+                    chunks_.emplace_back(kChunkColumns);  // never resized: stays put
+                }
+                s = n_columns_++;
+            }
+            return column(s);
+        }
+
+        /// Columns made since the last resize() or clear(), by slot.
+        [[nodiscard]] int n_columns() const { return n_columns_; }
+        [[nodiscard]] BucketColumn& column(int32_t s) {
+            const auto u = static_cast<std::size_t>(s);
+            return chunks_[u / kChunkColumns][u % kChunkColumns];
+        }
+        [[nodiscard]] const BucketColumn& column(int32_t s) const {
+            const auto u = static_cast<std::size_t>(s);
+            return chunks_[u / kChunkColumns][u % kChunkColumns];
+        }
+
+    private:
+        static constexpr int32_t kNoColumn = -1;
+        static constexpr std::size_t kChunkColumns = 512;
+
+        std::vector<int32_t> slot_;                      // per bucket: its column, or kNoColumn
+        std::vector<std::vector<BucketColumn>> chunks_;  // kChunkColumns each
+        int32_t n_columns_ = 0;
+        BucketColumn empty_;  // what at() gives a bucket without a column
     };
 
     // ── Bucket construction ──
@@ -1810,6 +1877,9 @@ private:
         bw_c_best_.assign(n_total, INF);
         vertex_bucket_start_.assign(pv_.n_vertices, -1);
 
+        // Exact: growing by push_back left up to as much again unused (#236).
+        buckets_.shrink_to_fit();
+        buckets_.reserve(static_cast<std::size_t>(n_total));
         int total = 0;
         for (int v = 0; v < pv_.n_vertices; ++v) {
             vertex_bucket_start_[v] = total;
@@ -2455,27 +2525,29 @@ private:
 
     /// Appends L's entry to bucket bi, unsorted.
     void push_entry(BucketLabels& bl, int bi, Label<Pack>* L) const {
-        bl.labels[bi].push_back(L);
-        bl.costs[bi].push_back(L->cost);
-        bl.q0[bi].push_back(L->q[0]);
+        BucketColumn& col = bl.col(bi);
+        col.labels.push_back(L);
+        col.costs.push_back(L->cost);
+        col.q0.push_back(L->q[0]);
         if (n_main_ >= 2) {
-            bl.q1[bi].push_back(L->q[1]);
+            col.q1.push_back(L->q[1]);
         }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi].push_back(label_ng_bits(L));
+            col.ng_bits.push_back(label_ng_bits(L));
         }
     }
 
     /// Sets entry i of bucket bi to L's.
     void set_entry(BucketLabels& bl, int bi, std::size_t i, Label<Pack>* L) const {
-        bl.labels[bi][i] = L;
-        bl.costs[bi][i] = L->cost;
-        bl.q0[bi][i] = L->q[0];
+        BucketColumn& col = bl.col(bi);
+        col.labels[i] = L;
+        col.costs[i] = L->cost;
+        col.q0[i] = L->q[0];
         if (n_main_ >= 2) {
-            bl.q1[bi][i] = L->q[1];
+            col.q1[i] = L->q[1];
         }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi].set(i, label_ng_bits(L));
+            col.ng_bits.set(i, label_ng_bits(L));
         }
     }
 
@@ -2484,18 +2556,19 @@ private:
     /// pass, which keeps the bucket sorted. A dropped label is not released:
     /// it may be a parent.
     void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
-        auto& bucket_costs = bl.costs[bi];
+        BucketColumn& col = bl.col(bi);
+        auto& bucket_costs = col.costs;
         const auto idx = static_cast<std::size_t>(
             std::lower_bound(bucket_costs.begin(), bucket_costs.end(), L->cost) -
             bucket_costs.begin());
-        detail::splice(bl.labels[bi], idx, L, drops);
+        detail::splice(col.labels, idx, L, drops);
         detail::splice(bucket_costs, idx, L->cost, drops);
-        detail::splice(bl.q0[bi], idx, L->q[0], drops);
+        detail::splice(col.q0, idx, L->q[0], drops);
         if (n_main_ >= 2) {
-            detail::splice(bl.q1[bi], idx, L->q[1], drops);
+            detail::splice(col.q1, idx, L->q[1], drops);
         }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi].splice(idx, label_ng_bits(L), drops);
+            col.ng_bits.splice(idx, label_ng_bits(L), drops);
         }
     }
 
@@ -2549,16 +2622,17 @@ private:
         using simd_d = stdx::native_simd<double>;
         constexpr std::size_t W = simd_d::size();
 
-        auto& bucket = bl.labels[bi];
-        auto& bucket_costs = bl.costs[bi];
-        auto& bucket_q0 = bl.q0[bi];
-        auto& bucket_q1 = bl.q1[bi];
+        const BucketColumn& col = bl.at(bi);
+        const auto& bucket = col.labels;
+        const auto& bucket_costs = col.costs;
+        const auto& bucket_q0 = col.q0;
+        const auto& bucket_q1 = col.q1;
         const std::size_t n = bucket.size();
         const double threshold = L->cost + EPS;
 
         [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_col = &bl.ng_bits[bi];
+            ng_col = &col.ng_bits;
         }
 
         // In heuristic stages, ng checks are skipped (cost-only dominance)
@@ -2646,7 +2720,7 @@ private:
             if (!check_ng && i + 1 < n) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
+            if (!q_may_dominate(col, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2662,18 +2736,18 @@ private:
     }
 #endif
 
-    /// The scalar form of the scan's q filter: false when entry i of bucket
-    /// bi cannot dominate L on its main resources. dominates() compares them
-    /// exactly, so it rejects no dominator. The scalar tail and the non-SIMD
-    /// scan apply it as the SIMD chunks do, so n_dominance_checks does not
-    /// depend on how a bucket splits into chunks (#215).
-    bool q_may_dominate(const BucketLabels& bl, int bi, std::size_t i, const Label<Pack>* L,
+    /// The scalar form of the scan's q filter: false when entry i of a
+    /// bucket's column cannot dominate L on its main resources. dominates()
+    /// compares them exactly, so it rejects no dominator. The scalar tail and
+    /// the non-SIMD scan apply it as the SIMD chunks do, so n_dominance_checks
+    /// does not depend on how a bucket splits into chunks (#215).
+    bool q_may_dominate(const BucketColumn& col, std::size_t i, const Label<Pack>* L,
                         Direction dir) const {
         const bool fw = dir == Direction::Forward;
-        if (fw ? bl.q0[bi][i] > L->q[0] : bl.q0[bi][i] < L->q[0]) {
+        if (fw ? col.q0[i] > L->q[0] : col.q0[i] < L->q[0]) {
             return false;
         }
-        return n_main_ < 2 || (fw ? bl.q1[bi][i] <= L->q[1] : bl.q1[bi][i] >= L->q[1]);
+        return n_main_ < 2 || (fw ? col.q1[i] <= L->q[1] : col.q1[i] >= L->q[1]);
     }
 
     /// Whether a label of bucket bi dominates L, whose compressed ng bits
@@ -2684,12 +2758,13 @@ private:
         return dominated_in_bucket_simd(L, bi, dir, bl, new_ng);
 #else
         const double threshold = L->cost + EPS;
-        auto& bucket_costs = bl.costs[bi];
-        auto& bucket = bl.labels[bi];
+        const BucketColumn& col = bl.at(bi);
+        const auto& bucket_costs = col.costs;
+        const auto& bucket = col.labels;
 
         [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_col = &bl.ng_bits[bi];
+            ng_col = &col.ng_bits;
         }
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
@@ -2702,7 +2777,7 @@ private:
             if (i + 1 < bucket.size()) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
-            if (!q_may_dominate(bl, bi, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
+            if (!q_may_dominate(col, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
                 continue;
             }
             auto* existing = bucket[i];
@@ -2753,8 +2828,9 @@ private:
     void mark_dominated_by(const Label<Pack>* new_label, int bi, Direction dir,
                            const BucketLabels& bl, std::vector<uint32_t>* drops,
                            [[maybe_unused]] const NgKey& new_ng) {
-        const auto& bucket_costs = bl.costs[bi];
-        const auto& bucket = bl.labels[bi];
+        const BucketColumn& col = bl.at(bi);
+        const auto& bucket_costs = col.costs;
+        const auto& bucket = col.labels;
         const std::size_t n = bucket.size();
         // Costs are sorted ascending.  dominates(new, existing) requires
         // new->cost + dom_cost <= existing->cost + EPS for some dom_cost >=
@@ -2766,15 +2842,15 @@ private:
             bucket_costs.begin());
 
         // SoA pre-filter data (direction reversed vs dominated_in_bucket).
-        const double* q0 = bl.q0[bi].data();
-        const double* q1 = bl.q1[bi].data();
+        const double* q0 = col.q0.data();
+        const double* q1 = col.q1.data();
         const double new_q0 = new_label->q[0];
         const double new_q1 = new_label->q[1];
         const bool fw = dir == Direction::Forward;
         const bool two_main = n_main_ >= 2;
         [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
-            ng_col = &bl.ng_bits[bi];
+            ng_col = &col.ng_bits;
         }
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
@@ -2897,7 +2973,7 @@ private:
         const double threshold = L->cost + EPS;
         return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
             // Costs are sorted: the first is the bucket's cheapest.
-            const auto& costs = bl.costs[other];
+            const auto& costs = bl.at(other).costs;
             if (costs.empty() || costs.front() + min_dom_cost_ > threshold) {
                 return false;
             }
@@ -2914,7 +2990,7 @@ private:
         auto& drops = counters_for(dir).drops;
         const double min_victim_cost = L->cost + min_dom_cost_ - EPS;
         any_side_bucket(L->vertex, bi, dir, false, [&](int other) {
-            const auto& costs = bl.costs[other];
+            const auto& costs = bl.at(other).costs;
             if (costs.empty() || costs.back() < min_victim_cost) {
                 return false;
             }
@@ -2931,14 +3007,15 @@ private:
         if (drops.empty()) {
             return;
         }
-        detail::erase_at(bl.labels[bi], drops);
-        detail::erase_at(bl.costs[bi], drops);
-        detail::erase_at(bl.q0[bi], drops);
+        BucketColumn& col = bl.col(bi);  // there are entries to drop: it has one
+        detail::erase_at(col.labels, drops);
+        detail::erase_at(col.costs, drops);
+        detail::erase_at(col.q0, drops);
         if (n_main_ >= 2) {
-            detail::erase_at(bl.q1[bi], drops);
+            detail::erase_at(col.q1, drops);
         }
         if constexpr (has_ng_) {
-            bl.ng_bits[bi].erase_at(drops);
+            col.ng_bits.erase_at(drops);
         }
     }
 
@@ -2974,7 +3051,8 @@ private:
         // shared depot's buckets take the dominance path instead, which
         // keeps a tour from replacing the start label (#123).
         if (opts_.stage == Stage::Heuristic1 && !at_shared_depot(new_label)) {
-            auto& bucket = bl.labels[actual_bi];
+            // Read only before place_label, which may make the column.
+            const auto& bucket = bl.at(actual_bi).labels;
             if (bucket.empty()) {
                 place_label(bl, actual_bi, new_label, {});
                 ++label_count;
@@ -3112,8 +3190,10 @@ private:
 
         // 3. Fused single pass: each existing label loaded once, checked vs
         //    all batch survivors in both directions.
-        auto& bucket = bl.labels[target_bi];
-        auto& bucket_costs = bl.costs[target_bi];
+        // Read only up to step 4, whose place_label may make the column.
+        const BucketColumn& col = bl.at(target_bi);
+        const auto& bucket = col.labels;
+        const auto& bucket_costs = col.costs;
         auto& drops = counters_for(dir).drops;
         drops.clear();
         const bool may_drop = target_bi != live_bi;
@@ -3126,7 +3206,7 @@ private:
             [[maybe_unused]] NgWord existing_ng[kNgWords] = {};
             if constexpr (has_ng_) {
                 for (std::size_t w = 0; w < kNgWords; ++w) {
-                    existing_ng[w] = bl.ng_bits[target_bi].data(w)[ei];
+                    existing_ng[w] = col.ng_bits.data(w)[ei];
                 }
             }
             // (a) existing's key ⊆ survivor j's; (b) survivor j's ⊆ existing's.
@@ -3165,8 +3245,8 @@ private:
             // exhaustively, so no zero-init is needed.
             uint8_t pass_a[128];
             uint8_t pass_b[128];
-            const double existing_q0 = (n_main_ >= 1) ? bl.q0[target_bi][ei] : 0.0;
-            const double existing_q1 = (n_main_ >= 2) ? bl.q1[target_bi][ei] : 0.0;
+            const double existing_q0 = (n_main_ >= 1) ? col.q0[ei] : 0.0;
+            const double existing_q1 = (n_main_ >= 2) ? col.q1[ei] : 0.0;
 
             // Scalar form of the per-j filter (q0, q1, ng). Used by the #else
             // fallback and by the SIMD path's scalar tails so the semantics
@@ -3448,7 +3528,7 @@ private:
             if (fixed_.test(bi)) {
                 continue;
             }
-            for (const auto* label : bl.labels[bi]) {
+            for (const auto* label : bl.at(bi).labels) {
                 if (!label->extended && !label->dominated && !past_mid(label, dir, mid)) {
                     return true;
                 }
@@ -3519,7 +3599,8 @@ private:
                     break;
                 }
 
-                auto& bucket_labels = bl.labels[bi];
+                // Without a column the walk reads none; with one it stays put.
+                const auto& bucket_labels = bl.at(bi).labels;
                 int n_labels = static_cast<int>(bucket_labels.size());
                 for (int li = 0; li < n_labels; ++li) {
                     auto* label = bucket_labels[li];
@@ -3711,7 +3792,9 @@ private:
         // them by cost here, and the compaction rebuilds the SoA to match.
         if (enumerating) {
             for (int bi : scc_bs) {
-                std::ranges::stable_sort(bl.labels[bi], {}, &Label<Pack>::cost);
+                if (BucketColumn* col = bl.find(bi)) {
+                    std::ranges::stable_sort(col->labels, {}, &Label<Pack>::cost);
+                }
             }
         }
 
@@ -3729,10 +3812,10 @@ private:
 
         // First pass: c_best from labels in bucket. compact_labels() runs
         // immediately before update_c_best at the SCC boundary, so every
-        // entry in bl.labels[bi] is guaranteed non-dominated and the
-        // parallel cost SoA bl.costs[bi] is the authoritative view.
+        // entry in a bucket's labels is guaranteed non-dominated and the
+        // parallel cost SoA, its costs, is the authoritative view.
         for (int bi : scc_bs) {
-            const auto& bucket_costs = bl.costs[bi];
+            const auto& bucket_costs = bl.at(bi).costs;
             const std::size_t n = bucket_costs.size();
             double best = INF;
             std::size_t i = 0;
@@ -4336,7 +4419,7 @@ private:
             double arrival = vertex_min_fw_arrival_[v];
             auto [start, end] = vertex_bucket_range(v);
             for (int bi = start; bi < end; ++bi) {
-                for (auto* bw : bw_labels_.labels[bi]) {
+                for (auto* bw : bw_labels_.at(bi).labels) {
                     if (bw->dominated) {
                         continue;
                     }
@@ -4424,10 +4507,10 @@ private:
 
         // Check labels at b_tilde for θ-compatibility
         if (!((b_bar[b_tilde / 64] >> (b_tilde % 64)) & 1)) {
-            auto& opp_labels = (dir == Direction::Forward) ? bw_labels_.labels[b_tilde]
-                                                           : fw_labels_.labels[b_tilde];
-            auto& opp_costs =
-                (dir == Direction::Forward) ? bw_labels_.costs[b_tilde] : fw_labels_.costs[b_tilde];
+            const BucketColumn& opp =
+                (dir == Direction::Forward) ? bw_labels_.at(b_tilde) : fw_labels_.at(b_tilde);
+            const auto& opp_labels = opp.labels;
+            const auto& opp_costs = opp.costs;
             double base = L->cost + arc_cost;
             for (std::size_t idx = 0; idx < opp_labels.size(); ++idx) {
                 if (base + opp_costs[idx] + min_dom_cost_ >= theta) {
@@ -4513,8 +4596,8 @@ private:
         }
 
         // Get labels at bucket b
-        auto& labels_b =
-            (dir == Direction::Forward) ? fw_labels_.labels[bi] : bw_labels_.labels[bi];
+        const auto& labels_b =
+            (dir == Direction::Forward) ? fw_labels_.at(bi).labels : bw_labels_.at(bi).labels;
 
         // Helper: call update_buckets_set with vertex-local visited
         auto do_update = [&](const Label<Pack>* L, int arc_id, int arr_bi) {
@@ -4702,18 +4785,15 @@ private:
 
     // ── Label storage management ──
 
+    /// Empties every bucket. The columns stay, with their capacity, for the
+    /// next solve, unless the grid changed size (a rebuild drops them anyway,
+    /// abandon_solve too).
     void reset_label_storage(BucketLabels& bl) {
-        bl.resize(buckets_.size());
-        const int n = static_cast<int>(bl.size());
-        auto clear = [&](int i) {
-            bl.labels[i].clear();
-            bl.costs[i].clear();
-            bl.q0[i].clear();
-            bl.q1[i].clear();
-            if constexpr (has_ng_) {
-                bl.ng_bits[i].clear();
-            }
-        };
+        if (bl.size() != buckets_.size()) {
+            bl.resize(buckets_.size());
+        }
+        const int n = bl.n_columns();
+        auto clear = [&](int s) { bl.column(s).clear(); };
         if (n >= 1024) {
             executor_.parallel_for(0, n, clear);
         } else {
@@ -4725,10 +4805,14 @@ private:
 
     /// Compact a single bucket: remove dominated labels and rebuild SoA.
     void compact_bucket(BucketLabels& bl, int bi) {
-        std::erase_if(bl.labels[bi], [](const Label<Pack>* L) { return L->dominated; });
-        auto& surviving = bl.labels[bi];
-        auto& c = bl.costs[bi];
-        auto& q0 = bl.q0[bi];
+        BucketColumn* col = bl.find(bi);
+        if (col == nullptr) {
+            return;  // never had a label
+        }
+        std::erase_if(col->labels, [](const Label<Pack>* L) { return L->dominated; });
+        auto& surviving = col->labels;
+        auto& c = col->costs;
+        auto& q0 = col->q0;
         c.resize(surviving.size());
         q0.resize(surviving.size());
         for (std::size_t i = 0; i < surviving.size(); ++i) {
@@ -4736,14 +4820,14 @@ private:
             q0[i] = surviving[i]->q[0];
         }
         if (n_main_ >= 2) {
-            auto& q1 = bl.q1[bi];
+            auto& q1 = col->q1;
             q1.resize(surviving.size());
             for (std::size_t i = 0; i < surviving.size(); ++i) {
                 q1[i] = surviving[i]->q[1];
             }
         }
         if constexpr (has_ng_) {
-            auto& ng = bl.ng_bits[bi];
+            auto& ng = col->ng_bits;
             ng.resize(surviving.size());
             for (std::size_t i = 0; i < surviving.size(); ++i) {
                 ng.set(i, label_ng_bits(surviving[i]));
@@ -5227,7 +5311,7 @@ private:
     void collect_sink_candidates(std::vector<PathCandidate>& candidates, const BucketLabels& bl) {
         auto [start, end] = vertex_bucket_range(pv_.sink);
         for (int bi = start; bi < end; ++bi) {
-            for (const auto* L : bl.labels[bi]) {
+            for (const auto* L : bl.at(bi).labels) {
                 if (L->dominated) {
                     continue;
                 }
@@ -5381,14 +5465,15 @@ private:
                         continue;
                     }
 
-                    auto& fw_costs = fw_labels_.costs[fbi];
-                    for (std::size_t fi = 0; fi < fw_labels_.labels[fbi].size(); ++fi) {
+                    const BucketColumn& fw_col = fw_labels_.at(fbi);
+                    const auto& fw_costs = fw_col.costs;
+                    for (std::size_t fi = 0; fi < fw_col.labels.size(); ++fi) {
                         // Sorted fw cost break
                         if (fw_costs[fi] + arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_ >=
                             cur_bound()) {
                             break;
                         }
-                        const auto* fw = fw_labels_.labels[fbi][fi];
+                        const auto* fw = fw_col.labels[fi];
                         // An extended fw went on along a: the path is joined
                         // further on, or is a sink label.
                         if (fw->dominated || fw->extended ||
@@ -5485,16 +5570,14 @@ private:
                                     continue;
                                 }
 
-                                auto& bw_costs =
-                                    opts_.symmetric ? fw_labels_.costs[bbi] : bw_labels_.costs[bbi];
+                                const BucketColumn& bw_col =
+                                    opts_.symmetric ? fw_labels_.at(bbi) : bw_labels_.at(bbi);
+                                const auto& bw_costs = bw_col.costs;
 #ifdef BGSPPRC_HAS_SIMD
-                                auto& bw_q0 =
-                                    opts_.symmetric ? fw_labels_.q0[bbi] : bw_labels_.q0[bbi];
-                                auto& bw_q1 =
-                                    opts_.symmetric ? fw_labels_.q1[bbi] : bw_labels_.q1[bbi];
+                                const auto& bw_q0 = bw_col.q0;
+                                const auto& bw_q1 = bw_col.q1;
 #endif
-                                auto& bw_labels = opts_.symmetric ? fw_labels_.labels[bbi]
-                                                                  : bw_labels_.labels[bbi];
+                                const auto& bw_labels = bw_col.labels;
                                 const std::size_t n_bw = bw_labels.size();
 
                                 std::size_t li = 0;
@@ -5804,7 +5887,7 @@ private:
         // First pass: per-bucket min from labels
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
             double best = INF;
-            for (const auto* L : bw_labels_.labels[bi]) {
+            for (const auto* L : bw_labels_.at(bi).labels) {
                 best = std::min(best, L->cost);
             }
             bw_c_best_[bi] = best;
@@ -5986,8 +6069,9 @@ private:
     void collect_warm_labels(const BucketLabels& bl, double fraction) {
         // Gather all non-dominated labels
         std::vector<const Label<Pack>*> all_labels;
-        for (const auto& bucket : bl.labels) {
-            for (const auto* L : bucket) {
+        // By bucket, in index order, as before the columns were lazy (#236).
+        for (int bi = 0; bi < static_cast<int>(bl.size()); ++bi) {
+            for (const auto* L : bl.at(bi).labels) {
                 if (!L->dominated) {
                     all_labels.push_back(L);
                 }
