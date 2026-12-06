@@ -4373,30 +4373,28 @@ private:
                     changed = true;
                 }
             };
-            // A cyclic SCC's passes walk its edges, in for_each_completion_edge's
-            // order, from one contiguous array built once: rereading each
-            // bucket's vertex, grid shape and arc range every pass was most of
-            // the phase on large grids (#243). Same order, same bounds.
+            // The first pass walks the buckets' edges in place; in a cyclic
+            // SCC it also flattens them, in that order, into one contiguous
+            // array the later passes walk: rereading each bucket's vertex,
+            // grid shape and arc range every pass was most of the phase on
+            // large grids (#243). Same order, same bounds.
             if (has_cycle) {
                 cb_edges_.clear();
-                for (int bi : scc_bs) {
-                    for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
-                        cb_edges_.push_back({bi, to, cost});
-                    });
-                }
             }
-
             for (int iter = 0; iter < max_iters; ++iter) {
                 changed = false;
-                if (has_cycle) {
-                    for (const auto& e : cb_edges_) {
-                        relax(e.bucket, e.to, e.cost);
-                    }
-                } else {
+                if (iter == 0) {
                     for (int bi : scc_bs) {
                         for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
+                            if (has_cycle) {
+                                cb_edges_.push_back({bi, to, cost});
+                            }
                             relax(bi, to, cost);
                         });
+                    }
+                } else {
+                    for (const auto& e : cb_edges_) {
+                        relax(e.bucket, e.to, e.cost);
                     }
                 }
                 if (!changed) {
@@ -4415,6 +4413,8 @@ private:
                 }
             }
         }
+        // Not kept past the phase: the labelling's memory cap does not count it.
+        cb_edges_ = {};
 
         // Within-vertex propagation: lower resource bucket has more slack,
         // so its cost-to-go is at least as good as higher resource buckets.
@@ -6180,13 +6180,14 @@ private:
     std::vector<std::int64_t> cb_mark_;
     std::int64_t cb_walk_ = 0;
     // A cyclic SCC's completion edges, flattened once for its passes (#243):
-    // sized to the largest such SCC's edges and reused across SCCs.
-    struct CompletionEdge {
+    // grown to the largest such SCC's edges, reused across its SCCs and
+    // freed when compute_completion_bounds returns.
+    struct FlatCompletionEdge {
         int bucket;
         int to;
         double cost;
     };
-    std::vector<CompletionEdge> cb_edges_;
+    std::vector<FlatCompletionEdge> cb_edges_;
 
     // Label storage (forward and backward)
     BucketLabels fw_labels_;
