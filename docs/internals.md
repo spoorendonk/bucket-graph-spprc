@@ -54,7 +54,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | off | `--shrink-label-columns`; `Options::shrink_label_columns` |
-| [Release dominated parents](#labeling) | off | `--release-parents`; `Options::release_parents` |
+| [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
@@ -142,10 +142,10 @@ next label of that bucket reuses the slot: no label has it as a parent
 (`release_dominated`, on by default since #242). The parents of warm-started
 labels and labels dropped during warm injection stay, and one dropped from
 the bucket being walked goes back at the next compaction. An extended one
-stays in the pool, since it may be a parent; with `release_dominated` off,
-every dropped label does.
+may be a parent, so it goes back only through `release_parents`, below;
+with `release_dominated` off, every dropped label stays.
 
-With `release_parents` as well (opt-in, #240), each label counts its
+With `release_parents` as well (#240, on by default since #248), each label counts its
 children in buckets, and a dropped label goes back once that count is zero,
 extended or not; freeing it takes one from its parent's count, which frees
 the parent in turn when it is dropped too. A compaction that runs over its

@@ -447,19 +447,26 @@ check_shrink() {
 }
 run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
 
-# --release-parents (#240, opt-in): the same optimum and label counts as
-# release_dominated alone, and fewer slots. Only a cyclic SCC drops a label it
-# extended, so the grid is coarse: 5 cyclic SCCs a direction at step 20.
+# --release-parents (#240, on by default since #248): the same optimum and
+# label counts as --no-release-parents (release_dominated alone), and fewer
+# slots; the last flag wins. Only a cyclic SCC drops a label it extended, so
+# the grid is coarse: 5 cyclic SCCs a direction at step 20.
 check_release_parents() {
-  local on off
+  local on off dflt last_on last_off
   on=$(acyclic_stats --steps 20,1 --release-parents) || return 1
-  off=$(acyclic_stats --steps 20,1) || return 1
+  off=$(acyclic_stats --steps 20,1 --no-release-parents) || return 1
+  dflt=$(acyclic_stats --steps 20,1) || return 1
+  last_on=$(acyclic_stats --steps 20,1 --no-release-parents --release-parents) || return 1
+  last_off=$(acyclic_stats --steps 20,1 --release-parents --no-release-parents) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
-    [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]]
+    [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]] &&
+    same_stat n_label_slots "$on" "$dflt" &&
+    same_stat n_label_slots "$on" "$last_on" &&
+    same_stat n_label_slots "$off" "$last_off"
 }
-run_test "--release-parents → optimal, same labels, fewer slots" \
+run_test "--release-parents → optimal, same labels, fewer slots; on by default" \
   check_release_parents
 
 # A solve's sets hold 31 entries at most, and so do the ones written for it.

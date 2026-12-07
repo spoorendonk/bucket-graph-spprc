@@ -586,8 +586,8 @@ public:
         // childless. Same paths, costs and counts as release_dominated
         // alone; fewer label slots. A solve max_label_bytes cuts may get
         // further with it, so there they differ. Nothing in Stage::Enumerate,
-        // and nothing without release_dominated. Opt-in.
-        bool release_parents = false;
+        // and nothing without release_dominated. On by default (#248).
+        bool release_parents = true;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores

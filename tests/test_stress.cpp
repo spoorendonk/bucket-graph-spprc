@@ -4506,16 +4506,27 @@ TEST_CASE(
     CHECK_FALSE(par.label_cap_hit());
 }
 
+// The release settings an on=off comparison runs: neither, release_dominated
+// (#231), and release_dominated with release_parents (#240).
+struct ReleaseArm {
+    bool dominated;
+    bool parents;
+};
+constexpr std::array<ReleaseArm, 3> kReleaseArms = {{{.dominated = false, .parents = false},
+                                                     {.dominated = true, .parents = false},
+                                                     {.dominated = true, .parents = true}}};
+
 TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached changes nothing (#230)") {
     RandomTwInstance inst(104, 1);
-    auto run = [&]<typename Exec>(Exec exec, bool bidir, bool release) {
+    auto run = [&]<typename Exec>(Exec exec, bool bidir, const ReleaseArm& arm) {
         auto make = [&](std::size_t cap) {
             return BucketGraph<EmptyPack, Exec>(inst.pv, EmptyPack{},
                                                 {.bucket_steps = {2.0, 0.0},
                                                  .max_paths = 0,
                                                  .bidirectional = bidir,
                                                  .max_label_bytes = cap,
-                                                 .release_dominated = release},
+                                                 .release_dominated = arm.dominated,
+                                                 .release_parents = arm.parents},
                                                 exec);
         };
         auto uncapped = make(0);
@@ -4570,15 +4581,17 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
             CHECK_FALSE(capped.label_cap_hit());
         }
     };
-    // With release_dominated off and on (#242: on by default).
-    for (bool release : {false, true}) {
+    // Every release arm: release_dominated alone and with release_parents
+    // (#242, #248: both on by default), and neither.
+    for (const ReleaseArm& arm : kReleaseArms) {
         for (bool bidir : {false, true}) {
-            CAPTURE(release);
+            CAPTURE(arm.dominated);
+            CAPTURE(arm.parents);
             CAPTURE(bidir);
-            run(SequentialExecutor{}, bidir, release);
+            run(SequentialExecutor{}, bidir, arm);
             ThreadPool pool(4);
-            run(ThreadPoolExecutor(pool), bidir, release);
-            run(StdThreadExecutor{}, bidir, release);
+            run(ThreadPoolExecutor(pool), bidir, arm);
+            run(StdThreadExecutor{}, bidir, arm);
         }
     }
 
@@ -5563,23 +5576,13 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
-TEST_CASE("release_dominated is on by default (#242)") {
+TEST_CASE("release_dominated and release_parents are on by default (#242, #248)") {
     using Pack = ResourcePack<NgPathResource>;
     CHECK(BucketGraph<Pack>::Options{}.release_dominated);
     CHECK(Solver<Pack>::Options{}.release_dominated);
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.release_parents);  // opt-in (#240)
-    CHECK_FALSE(Solver<Pack>::Options{}.release_parents);
+    CHECK(BucketGraph<Pack>::Options{}.release_parents);
+    CHECK(Solver<Pack>::Options{}.release_parents);
 }
-
-// The release settings an on=off comparison runs: neither, release_dominated
-// (#231), and release_dominated with release_parents (#240).
-struct ReleaseArm {
-    bool dominated;
-    bool parents;
-};
-constexpr std::array<ReleaseArm, 3> kReleaseArms = {{{.dominated = false, .parents = false},
-                                                     {.dominated = true, .parents = false},
-                                                     {.dominated = true, .parents = true}}};
 
 TEST_CASE("release_dominated, release_parents: same paths and counts, fewer slots (#231, #240)") {
     using Pack = ResourcePack<NgPathResource>;

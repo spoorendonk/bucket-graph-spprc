@@ -76,9 +76,11 @@ Options:
                   results, less column memory (--stats: label_column_bytes)
   --release-parents  With --release-dominated, also give back a dominated
                   label that was extended once it has no child left in a
-                  bucket, and its parents in turn (default: off); same
+                  bucket, and its parents in turn (default: on); same
                   results, fewer label slots. Ignored with
                   --no-release-dominated
+  --no-release-parents  Keep extended dominated labels in the pool instead;
+                  the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

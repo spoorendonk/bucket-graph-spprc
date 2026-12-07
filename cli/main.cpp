@@ -92,7 +92,7 @@ struct Options {
     // Trim slack bucket columns at compaction (#234).
     bool shrink_label_columns = false;
     // Also free dominated parents through a child count (#240).
-    bool release_parents = false;
+    bool release_parents = true;
 };
 
 struct Result {
@@ -816,9 +816,11 @@ Options:
                   results, less column memory (--stats: label_column_bytes)
   --release-parents  With --release-dominated, also give back a dominated
                   label that was extended once it has no child left in a
-                  bucket, and its parents in turn (default: off); same
+                  bucket, and its parents in turn (default: on); same
                   results, fewer label slots. Ignored with
                   --no-release-dominated
+  --no-release-parents  Keep extended dominated labels in the pool instead;
+                  the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -949,6 +951,8 @@ static int run_main(int argc, char** argv) {
             opts.shrink_label_columns = true;
         } else if (std::strcmp(argv[i], "--release-parents") == 0) {
             opts.release_parents = true;
+        } else if (std::strcmp(argv[i], "--no-release-parents") == 0) {
+            opts.release_parents = false;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {
