@@ -416,10 +416,11 @@ same_stat() {
   [[ -n $a && $a -eq $b ]]
 }
 check_release() {
-  local on off dflt last_on last_off
+  local on off dflt_dom last_on last_off
   on=$(acyclic_stats --no-release-parents --release-dominated) || return 1
   off=$(acyclic_stats --no-release-parents --no-release-dominated) || return 1
-  dflt=$(acyclic_stats --no-release-parents) || return 1
+  # release_dominated's default, with parents off.
+  dflt_dom=$(acyclic_stats --no-release-parents) || return 1
   last_on=$(acyclic_stats --no-release-parents --no-release-dominated --release-dominated) ||
     return 1
   last_off=$(acyclic_stats --no-release-parents --release-dominated --no-release-dominated) ||
@@ -428,7 +429,7 @@ check_release() {
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
     [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]] &&
-    same_stat n_label_slots "$on" "$dflt" &&
+    same_stat n_label_slots "$on" "$dflt_dom" &&
     same_stat n_label_slots "$on" "$last_on" &&
     same_stat n_label_slots "$off" "$last_off"
 }
@@ -453,22 +454,26 @@ run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" c
 
 # --release-parents (#240, on by default since #248): the same optimum and
 # label counts as --no-release-parents (release_dominated alone), and fewer
-# slots; the last flag wins. Only a cyclic SCC drops a label it extended, so
-# the grid is coarse: 5 cyclic SCCs a direction at step 20.
+# slots; the last flag wins; nothing without --release-dominated. Only a
+# cyclic SCC drops a label it extended, so the grid is coarse: 5 cyclic SCCs a
+# direction at step 20.
 check_release_parents() {
-  local on off dflt last_on last_off
+  local on off dflt last_on last_off no_dom no_both
   on=$(acyclic_stats --steps 20,1 --release-parents) || return 1
   off=$(acyclic_stats --steps 20,1 --no-release-parents) || return 1
   dflt=$(acyclic_stats --steps 20,1) || return 1
   last_on=$(acyclic_stats --steps 20,1 --no-release-parents --release-parents) || return 1
   last_off=$(acyclic_stats --steps 20,1 --release-parents --no-release-parents) || return 1
+  no_dom=$(acyclic_stats --steps 20,1 --no-release-dominated) || return 1
+  no_both=$(acyclic_stats --steps 20,1 --no-release-dominated --no-release-parents) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
     [[ $(stat_of n_label_slots <<<"$on") -lt $(stat_of n_label_slots <<<"$off") ]] &&
     same_stat n_label_slots "$on" "$dflt" &&
     same_stat n_label_slots "$on" "$last_on" &&
-    same_stat n_label_slots "$off" "$last_off"
+    same_stat n_label_slots "$off" "$last_off" &&
+    same_stat n_label_slots "$no_dom" "$no_both"
 }
 run_test "--release-parents → optimal, same labels, fewer slots; on by default" \
   check_release_parents

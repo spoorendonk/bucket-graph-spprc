@@ -148,12 +148,12 @@ with `release_dominated` off, every dropped label stays.
 With `release_parents` as well (#240, on by default since #248), each label
 counts its children in buckets, and a dropped label goes back once that
 count is zero, extended or not; freeing it takes one from its parent's
-count, which frees the parent in turn when it is dropped too. A compaction that runs over its
-buckets in parallel frees nothing in its tasks: it moves the dropped labels
-to the end of each bucket, and the thread labelling the direction frees
-them afterwards, since a parent may sit in another bucket. Warm parents,
-labels dropped during warm injection, and enumeration keep their labels as
-above.
+count, which frees the parent in turn when it is dropped too. A compaction
+that runs over its buckets in parallel frees nothing in its tasks: it moves
+the dropped labels to the end of each bucket, and the thread labelling the
+direction frees them afterwards, since a parent may sit in another bucket.
+Warm parents, labels dropped during warm injection, and enumeration keep
+their labels as above.
 
 Compaction keeps a bucket's label columns' room, for the next solve to reuse.
 With `shrink_label_columns` (off by default, #234) it gives back that room
