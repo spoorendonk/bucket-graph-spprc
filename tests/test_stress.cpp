@@ -4318,9 +4318,9 @@ TEST_CASE("A zero-cost bucket cycle that rounding closes is no negative cycle (#
     // predecessor graph's cycle 1 2 1. Taken for a negative cycle, it sent the
     // SCC to the lap bound, and since arc 2 -> 1 takes no time at a negative
     // cost, to NEG_INF, which every SCC before it inherits: elimination then
-    // cut nothing. The cycle's arc costs sum to 0, so the relaxation goes on,
-    // gains nothing more, and the finite bounds cut arcs 0 and 4, on which no
-    // path is below theta.
+    // cut nothing. That gain is within the rounding tolerance, and the
+    // cycle's arc costs sum to 0 besides, so the bounds stay finite and cut
+    // arcs 0 and 4, on which no path is below theta.
     LapCycleInstance inst({1.0, 0.1, 0.0, 0.0, 1.0}, {}, 1, 10.0);
     std::ranges::copy(std::array{10.0, 7e-17, -7e-17, 1.0, 1000.0}, inst.cost);
     REQUIRE(-7e-17 + (7e-17 + 1.0) < 1.0);  // the rounding the test relies on
@@ -4333,6 +4333,66 @@ TEST_CASE("A zero-cost bucket cycle that rounding closes is no negative cycle (#
         bg.eliminate_arcs(-1e-6);
         CHECK_FALSE(source_keeps_arc(bg, 0));
         CHECK_FALSE(source_keeps_arc(bg, 4));
+    };
+    for (double step : {20.0, 1.0}) {
+        for (bool bidir : {false, true}) {
+            CAPTURE(step);
+            CAPTURE(bidir);
+            run(SequentialExecutor{}, bidir, step);
+            run(StdThreadExecutor{}, bidir, step);
+        }
+    }
+}
+
+TEST_CASE("A zero-cost bucket cycle that rounding drifts down is no negative cycle (#245)") {
+    // Ring 1 2 3 4 1 whose arc costs sum to exactly 0, yet each rounded lap
+    // from the exit cost 1.5 drops the bound an ulp, for thousands of laps.
+    // Counting any gain, every pass changed, the pass limit took the ring for
+    // a negative cycle, and arc 4 -> 1, taking no time at a negative cost,
+    // sent it to NEG_INF, which the source inherits: elimination cut nothing.
+    // A gain within the rounding tolerance does not count, so the bounds stay
+    // finite and cut arc 0, on which no path is below theta.
+    constexpr std::array<double, 4> kRing{4.716802985213581e-17, 4.497607667378235e-17,
+                                          9.294578725186844e-17, -1.850898937777866e-16};
+    {
+        double v = 1.5;  // the drift the test relies on
+        const double v0 = v;
+        for (double c : kRing) {
+            v = c + v;
+        }
+        REQUIRE(v < v0);
+    }
+    int from[6] = {0, 1, 2, 3, 4, 4};
+    int to[6] = {1, 2, 3, 4, 1, 5};
+    double cost[6] = {1000.0, kRing[0], kRing[1], kRing[2], kRing[3], 1.5};
+    double time[6] = {0.1, 0.1, 0.1, 0.1, 0.0, 0.1};
+    std::array<double, 6> lb{};
+    std::array<double, 6> ub{};
+    ub.fill(10.0);
+    const double* arc_res[1] = {time};
+    const double* v_lb[1] = {lb.data()};
+    const double* v_ub[1] = {ub.data()};
+    ProblemView pv;
+    pv.n_vertices = 6;
+    pv.source = 0;
+    pv.sink = 5;
+    pv.n_arcs = 6;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+    auto run = [&]<typename Exec>(Exec, bool bidir, double step) {
+        BucketGraph<EmptyPack, Exec> bg(pv, EmptyPack{},
+                                        {.bucket_steps = {step, 0.0}, .bidirectional = bidir});
+        bg.build();
+        CHECK(bg.solve().empty());
+        CHECK(bg.exact_complete());
+        bg.eliminate_arcs(-1e-6);
+        CHECK_FALSE(source_keeps_arc(bg, 0));
     };
     for (double step : {20.0, 1.0}) {
         for (bool bidir : {false, true}) {

@@ -4452,15 +4452,14 @@ private:
     /// completion(b) ≥ c + completion(p), since p only improved after b took
     /// the arc, and strictly on the arc into the bucket whose arc closed it
     /// (Cherkassky & Goldberg 1999, "Negative-cycle detection algorithms",
-    /// the walk-to-root test). In floating point a gain of one rounding can
-    /// close one around a zero-cost cycle, now that any gain counts (#245),
-    /// so a cycle counts only when its arc costs, summed compensated, are
-    /// below 0; the relaxation goes on past one that is not, and stops
-    /// once rounding gains no more, or takes the lap bound at the pass
-    /// limit. A NEG_INF bucket never takes a new arc, so it closes none.
-    /// O(|scc|): each bucket is walked once, a walk stopping at a bucket
-    /// seen before or outside the SCC (whose pointer is another SCC's,
-    /// stale), and each cycle summed once.
+    /// the walk-to-root test). In floating point a rounding gain could
+    /// close one around a zero-cost cycle, now that gains under EPS count
+    /// (#245); the relaxation's tolerance keeps those out, and as a
+    /// backstop a cycle counts only when its arc costs, summed compensated,
+    /// are not at or above 0, and the relaxation goes on past one that is. A NEG_INF bucket never
+    /// takes a new arc, so it closes none. O(|scc|): each bucket is walked once, a walk stopping at
+    /// a bucket seen before or outside the SCC (whose pointer is another SCC's, stale), and each
+    /// cycle summed once.
     bool parent_cycle(int scc, const std::vector<int>& scc_bs, const std::vector<int>& bucket_scc) {
         const std::int64_t base = cb_walk_ + 1;
         for (int b0 : scc_bs) {
@@ -4470,7 +4469,9 @@ private:
             const std::int64_t walk = ++cb_walk_;
             for (int b = b0; b >= 0 && bucket_scc[b] == scc; b = cb_parent_[b]) {
                 if (cb_mark_[b] == walk) {
-                    if (parent_cycle_cost(b) < 0.0) {
+                    // NaN (a sum past DBL_MAX) counts as negative: the lap
+                    // bound is safe where a missed cycle is not.
+                    if (!(parent_cycle_cost(b) >= 0.0)) {
                         return true;
                     }
                     break;  // closed by rounding alone
@@ -4485,7 +4486,8 @@ private:
     }
 
     /// The cost of the predecessor cycle through b, Neumaier-summed so a
-    /// cycle whose arc costs cancel sums to 0, not to a rounding below it.
+    /// short cycle whose arc costs cancel sums to 0, not to a rounding
+    /// below it.
     [[nodiscard]] double parent_cycle_cost(int b) const {
         double sum = 0.0;
         double comp = 0.0;
@@ -4546,13 +4548,12 @@ private:
         // settles in one pass. One with them is cyclic: several buckets, or
         // a lone bucket whose edges include itself (a self-loop arc consuming
         // under the step, #244). Relax it Bellman-Ford style: without a negative
-        // cycle, |scc| passes settle every bucket, so a change in pass
-        // |scc| + 1 means one (#115). Every bucket of the SCC reaches that
-        // cycle, so its cost-to-go over the bucket graph is unbounded below,
-        // but a real path laps it only as often as its main resource allows:
-        // lap_bounded_completion bounds that (#121). Where it cannot, the
-        // SCC gets NEG_INF, which the SCCs before it inherit and which
-        // prunes, eliminates and fixes nothing.
+        // cycle, |scc| passes settle every bucket, so a change (a gain over
+        // the rounding tolerance, #245) in pass |scc| + 1 means one (#115). Every bucket of the SCC
+        // reaches that cycle, so its cost-to-go over the bucket graph is unbounded below, but a
+        // real path laps it only as often as its main resource allows: lap_bounded_completion
+        // bounds that (#121). Where it cannot, the SCC gets NEG_INF, which the SCCs before it
+        // inherit and which prunes, eliminates and fixes nothing.
         for (int i = static_cast<int>(scc_topo.size()) - 1; i >= 0; --i) {
             int scc = scc_topo[i];
             auto& scc_bs = scc_buckets[scc];
@@ -4568,21 +4569,32 @@ private:
                 cb_parent_[bi] = -1;
             }
 
-            // Relax edge (bi, to): the one rule every pass applies. Any gain
-            // counts, not only one over EPS: a negative cycle gaining under
-            // EPS a lap then showed no change after a pass and kept a bound
-            // a path lapping it often undercuts by far more (#245). The
-            // relaxation stops only when no edge gains, so the bound is a
-            // lower bound up to the rounding of each path's own sum, or it
-            // finds a negative cycle, by the predecessor graph or the pass
-            // limit, and takes the lap bound, a lower bound in any case.
+            // Relax edge (bi, to): the one rule every pass applies. A gain
+            // counts once it is over the rounding a lap can make, not only
+            // over EPS: a negative cycle gaining under EPS a lap showed no
+            // change after a pass and kept a bound a path lapping it often
+            // undercuts by far more (#245). Nor any gain: rounding alone
+            // drifts a value down an ulp a lap around a cycle whose costs
+            // cancel, and every pass then changed up to the pass limit,
+            // which took a zero-cost cycle for a negative one. A lap of at
+            // most |scc| arcs rounds by under |scc| ulps of the values on
+            // it, so the tolerance is 2 |scc| DBL_EPSILON of this edge's
+            // magnitudes, capped at EPS. The relaxation stops when no edge
+            // gains more, so the bound is a lower bound up to that
+            // tolerance per arc of a path, a cycle gaining less a lap taken
+            // for none; or it finds a negative cycle, by the predecessor
+            // graph or the pass limit, and takes the lap bound.
+            const double round_tol =
+                2.0 * static_cast<double>(scc_bs.size()) * std::numeric_limits<double>::epsilon();
             bool changed = false;
             auto relax = [&](int bi, int to, double cost) {
                 if (completion[to] >= INF) {
                     return;
                 }
                 double candidate = cost + completion[to];
-                if (candidate < completion[bi]) {
+                const double tol =
+                    std::min(EPS, round_tol * (std::abs(cost) + std::abs(completion[to])));
+                if (candidate < completion[bi] - tol) {
                     completion[bi] = candidate;
                     cb_parent_[bi] = to;
                     cb_parent_cost_[bi] = cost;
