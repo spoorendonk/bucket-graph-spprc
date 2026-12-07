@@ -4162,6 +4162,140 @@ TEST_CASE("A lone bucket with a negative self-loop is relaxed as a cycle (#244)"
     }
 }
 
+TEST_CASE("Dominance keeps a path that gains under EPS per lap (#247)") {
+    // 0 -> 2, laps 2 -> 1 -> 2 costing -8e-10 each and taking 4e-3 of time
+    // 10, then 2 -> 3 (sink). Each lap's label at 2 is within EPS of the one
+    // before it, so EPS dominance cut every lap and the best path, 2250 laps
+    // at 1e-6 - 2250 * 8e-10 = -8e-7, was never built: c_best at 2 and at
+    // the sink stayed 1e-6, and fixing fixed the sink's bucket. The slack is
+    // a few ulps of the compared costs (cost_slack), so the laps are kept
+    // at every cost scale s, with the arcs out of the source lifted by an
+    // offset (labels costing 1e3 still keep laps gaining 8e-10), and next to
+    // a big-M arc, unused or into the source, which a tolerance taken from
+    // the largest arc cost let bring the chaining back.
+    struct Case {
+        double s;
+        double offset;
+        int extra_from;  // arc 5, costing 1e6, or none when -1
+        int extra_to;
+    };
+    int from[6] = {0, 1, 2, 2, 0, 0};
+    int to[6] = {1, 2, 1, 3, 2, 0};
+    const double base_cost[] = {1.0, -4e-10, -4e-10, 0.0, 1e-6};
+    double cost[6];
+    double time_d[] = {1.0, 2e-3, 2e-3, 0.0, 1.0, 1.0};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {10.0, 10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    // Mono sums the time of 2250 laps a rounding past 10 and stops at 2249.
+    auto run = [&]<typename Exec>(Exec, bool bidir, const Case& c) {
+        const double theta = c.offset + (-5e-7 * c.s);
+        const double best = c.offset + ((1e-6 - (2249 * 8e-10)) * c.s);
+        // Summing 2249 laps onto a cost of the offset's size rounds each.
+        const double slack =
+            (1e-15 * c.s) + (2249 * 2 * std::numeric_limits<double>::epsilon() * c.offset);
+        using BG = BucketGraph<EmptyPack, Exec>;
+        const typename BG::Options opts{
+            .bucket_steps = {20.0, 0.0}, .theta = theta, .bidirectional = bidir};
+        BG bg(pv, EmptyPack{}, opts);
+        bg.build();
+        auto check_best = [&](const auto& paths) {
+            CHECK(bg.exact_complete());
+            CHECK(best_reduced_cost(paths) <= best + slack);
+            CHECK(best_reduced_cost(paths) >= best - (8e-10 * c.s) - slack);
+        };
+        check_best(bg.solve());
+        // c_best and the completion bounds (#245) hold the laps, so fixing
+        // keeps every bucket, and a second solve finds the path again.
+        bg.fix_buckets(theta);
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            CAPTURE(bg.bucket(bi).vertex);
+            CHECK_FALSE(bg.is_bucket_fixed(bi));
+        }
+        check_best(bg.solve());
+    };
+    const Case cases[] = {
+        {.s = 1e-3, .offset = 0.0, .extra_from = -1, .extra_to = -1},
+        {.s = 1.0, .offset = 0.0, .extra_from = -1, .extra_to = -1},
+        {.s = 1e3, .offset = 0.0, .extra_from = -1, .extra_to = -1},
+        {.s = 1.0, .offset = 1e3, .extra_from = -1, .extra_to = -1},
+        {.s = 1.0, .offset = 0.0, .extra_from = 0, .extra_to = 3},
+        {.s = 1.0, .offset = 0.0, .extra_from = 2, .extra_to = 0},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.s);
+        CAPTURE(c.offset);
+        CAPTURE(c.extra_from);
+        std::ranges::transform(base_cost, cost, [&](double x) { return x * c.s; });
+        cost[0] += c.offset;
+        cost[4] += c.offset;
+        pv.n_arcs = c.extra_from < 0 ? 5 : 6;
+        from[5] = c.extra_from;
+        to[5] = c.extra_to;
+        cost[5] = 1e6;
+        for (bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            run(SequentialExecutor{}, bidir, c);
+            run(StdThreadExecutor{}, bidir, c);
+        }
+    }
+}
+
+TEST_CASE("Dominance takes a label within a rounding of the victim's cost (#247)") {
+    // 0 -> 1 -> 2 sums 0.1 + 0.2 = 0.30000000000000004 at time 0.8; 0 -> 2
+    // costs 0.3 at time 1.0. The first is an ulp costlier and earlier: an
+    // exact compare keeps both, the slack lets the first dominate, so one
+    // path reaches the sink.
+    int from[] = {0, 1, 0, 2};
+    int to[] = {1, 2, 2, 3};
+    double cost[] = {0.1, 0.2, 0.3, 0.0};
+    double time_d[] = {0.4, 0.4, 1.0, 0.0};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {10.0, 10.0, 10.0, 10.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+    REQUIRE(0.1 + 0.2 > 0.3);
+
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        BucketGraph<EmptyPack> bg(
+            pv, EmptyPack{}, {.bucket_steps = {20.0, 0.0}, .theta = 1.0, .bidirectional = bidir});
+        bg.build();
+        const auto paths = bg.solve();
+        CHECK(paths.size() == 1);
+    }
+}
+
 TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound (#129)") {
     // Source 0 -> ring 1 -> 2 -> ... -> kRing -> 1, exit 1 -> sink, and an
     // arc 0 -> 2 costing 1000 to eliminate. Every ring arc costs -1 and
@@ -4259,9 +4393,8 @@ TEST_CASE("A negative bucket cycle gaining under EPS a lap still gets the lap bo
     // times, to 1e-6 - 1.8e-6 = -8e-7, and the ~375 paths of over 1875 laps
     // are below theta. Arc 0 -> 1 costs 1, so no other path is. That bound
     // made Enumerate's completion prune drop the label after arc 4, and
-    // elimination cut arc 4. Dominance takes a gain under EPS for none, so
-    // only Enumerate, which has none, finds these paths, and an exact solve's
-    // c_best misses them: fixing is left out here (#247).
+    // elimination cut arc 4. Fixing on the same instance, with an exact
+    // solve's c_best, is the #247 test's.
     LapCycleInstance inst({1.0, 2e-3, 2e-3, 0.0, 1.0}, {}, 1, 10.0);
     constexpr double kGain = 4e-10;
     std::ranges::copy(std::array{1.0, -kGain, -kGain, 0.0, 1e-6}, inst.cost);

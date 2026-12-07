@@ -602,6 +602,12 @@ public:
     // How far under the least arc consumption acyclic_step() puts the step.
     static constexpr double kAcyclicStepMargin = 1e-9;
 
+    // Dominance's cost slack in unit roundoffs of the victim's cost
+    // (cost_slack, #247): 32 ulps. The least of 4, 16 and 64 that kept the
+    // rcspp ng8 label counts within 0.1% of the old EPS compare's (16 kept
+    // up to 0.14% more, 4 up to 2%, exact compare 14%).
+    static constexpr double kCostSlackK = 64.0;
+
     /// Standalone: builds and owns the CSR adjacency of `pv`'s arcs.
     BucketGraph(const ProblemView& pv, Pack pack, Options opts = {}, Exec executor = {})
         : pv_(pv), pack_(std::move(pack)), opts_(opts), executor_(std::move(executor)) {
@@ -972,7 +978,7 @@ public:
     /// path can have two labels (a bucket's jump arcs for one arc, #164), and
     /// every stage's result drops such repeats. When they were eliminated and
     /// fixed at a gap of at least theta under the current arc costs, that
-    /// is every such path up to the dominance tolerance of the solve that
+    /// is every such path, up to the dominance drift of the solve that
     /// eliminated or fixed them. Stage::Exact furnishes no such list
     /// (exact_complete()).
     bool enumeration_complete() const { return enum_complete_; }
@@ -1006,11 +1012,18 @@ public:
     ///   them when max_paths is set), not every such path. Its prunes
     ///   against theta (completion, bw partner) drop only labels that
     ///   cannot reach a path below theta. Dominance drops a label only for
-    ///   one whose every extension costs at most EPS (types.h) more than
-    ///   the dropped label's same extension, so a dropped path is covered by
-    ///   a kept one within EPS per dominance along it. So a non-empty result
-    ///   holds a path within that tolerance of the cheapest, and an empty
-    ///   one proves that no path costs below theta less that tolerance.
+    ///   one at most 32 ulps of the dropped label's cost costlier
+    ///   (cost_slack, #247), so a dropped path is covered by a kept one
+    ///   costlier by at most the sum of those steps along its chain of
+    ///   dominances. That chain is not bounded by the path's length (several
+    ///   arrivals in one bucket, laps of a cycle), and a cycle gaining under
+    ///   that slack a lap can still be cut, but no arc cost elsewhere widens
+    ///   it. So a non-empty result holds a path that close to the cheapest,
+    ///   and an empty one proves that no path costs below theta less that
+    ///   drift. The completion bounds likewise take a cycle gaining under
+    ///   the rounding of a lap (#245) for none, so the completion prunes
+    ///   (parallel bidir, Enumerate), fix_buckets() and bound-based
+    ///   eliminate_arcs() can cut paths lapping one.
     /// - Enumerate has no dominance, so its result is every path costing
     ///   below theta (enumeration_complete()), and an empty one proves there
     ///   is none.
@@ -2685,6 +2698,35 @@ private:
 
     // ── Dominance (direction-aware) ──
 
+    /// The most a dominator's cost (or domination cost) may be for a label
+    /// of cost c to fall to it (#247): c + kCostSlackK u |c|, u the unit
+    /// roundoff, so 32 ulps of the victim's own cost. A fixed EPS
+    /// chained: on a cycle gaining under it a lap, each lap's label fell to
+    /// the one before it, and a path lapping it many times was never built.
+    /// A global tolerance from the largest arc cost let one unused big-M arc
+    /// bring that back. Exact compare kept up to 14% more labels that
+    /// differed by rounding alone. Each step now drops a label only for one
+    /// at most 32 ulps costlier; the drift adds up along a chain of
+    /// dominances, which |P| does not bound (arrivals in one bucket, laps),
+    /// and a cycle gaining under the slack a lap can still be cut, within 32
+    /// ulps of what the cost sum itself represents. Increasing in c, so a
+    /// sorted cost column can be searched by it.
+    static constexpr double cost_slack(double c) {
+        constexpr double kRel = kCostSlackK * (std::numeric_limits<double>::epsilon() / 2);
+        return c + (kRel * (c < 0 ? -c : c));
+    }
+
+    /// The first entry of an ascending cost column that a dominator of
+    /// (domination) cost at least least_dom_cost may dominate: the first c
+    /// with cost_slack(c) >= least_dom_cost, all before it being too cheap.
+    template <typename Costs>
+    static std::size_t first_victim(const Costs& costs, double least_dom_cost) {
+        return static_cast<std::size_t>(
+            std::ranges::partition_point(costs,
+                                         [&](double c) { return cost_slack(c) < least_dom_cost; }) -
+            std::ranges::begin(costs));
+    }
+
     /// L is at the depot of a graph whose source is its sink (symmetric
     /// mode, #110). There the start label and a tour back at the depot never
     /// dominate each other (#123): the start label is the join's bw partner
@@ -2704,6 +2746,8 @@ private:
 
         // Main resources compare exactly: windows are checked without EPS, so
         // a dominator an EPS past L2 can be cut at a window L2 meets (#114).
+        // Cost compares within cost_slack() of L2's cost, a few ulps, not a
+        // fixed EPS, which chained (#247).
         for (int r = 0; r < n_main_; ++r) {
             if (main_nondisposable_[r]) {
                 // Non-disposable: require equality
@@ -2722,18 +2766,19 @@ private:
         }
 
         // Heuristic stages: cost-only dominance (ignore ng/R1C states)
+        const double victim_slack = cost_slack(L2->cost);
         if (opts_.stage == Stage::Heuristic1 || opts_.stage == Stage::Heuristic2) {
-            return L1->cost <= L2->cost + EPS;
+            return L1->cost <= victim_slack;
         }
 
         if constexpr (Pack::size == 0) {
-            return L1->cost <= L2->cost + EPS;
+            return L1->cost <= victim_slack;
         }
 
         // Cost pre-check: if L1->cost already exceeds L2->cost by more than the
         // maximum possible domination_cost reduction, L1 can never dominate.
         // Avoids expensive pack domination_cost() (ng bit ops, R1C state ops).
-        if (L1->cost > L2->cost + EPS - min_dom_cost_) {
+        if (L1->cost + min_dom_cost_ > victim_slack) {
             return false;
         }
 
@@ -2744,7 +2789,7 @@ private:
                 pack_.domination_cost(dir, L1->vertex, L1->resource_states, L2->resource_states);
         }
 
-        return dom_cost <= L2->cost + EPS;
+        return dom_cost <= victim_slack;
     }
 
     /// Extract a label's ng key (the compressed state, e.g. self bit stripped).
@@ -2874,7 +2919,7 @@ private:
         const auto& bucket_q0 = col.q0;
         const auto& bucket_q1 = col.q1;
         const std::size_t n = bucket.size();
-        const double threshold = L->cost + EPS;
+        const double threshold = cost_slack(L->cost);
 
         [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
@@ -3003,7 +3048,7 @@ private:
 #ifdef BGSPPRC_HAS_SIMD
         return dominated_in_bucket_simd(L, bi, dir, bl, new_ng);
 #else
-        const double threshold = L->cost + EPS;
+        const double threshold = cost_slack(L->cost);
         const BucketColumn& col = bl.at(bi);
         const auto& bucket_costs = col.costs;
         const auto& bucket = col.labels;
@@ -3053,7 +3098,7 @@ private:
         if constexpr (has_ng_) {
             new_ng = label_ng_bits(L);
         }
-        const double threshold = L->cost + EPS;
+        const double threshold = cost_slack(L->cost);
         const std::vector<double>& best = dir == Direction::Forward ? c_best_ : bw_c_best_;
         return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
             if (best[other] + min_dom_cost_ > threshold) {
@@ -3079,13 +3124,10 @@ private:
         const auto& bucket = col.labels;
         const std::size_t n = bucket.size();
         // Costs are sorted ascending.  dominates(new, existing) requires
-        // new->cost + dom_cost <= existing->cost + EPS for some dom_cost >=
-        // min_dom_cost_, so only labels with cost >= new->cost + min_dom_cost_ -
-        // EPS can possibly be dominated.
-        const double min_victim_cost = new_label->cost + min_dom_cost_ - EPS;
-        const auto start = static_cast<std::size_t>(
-            std::lower_bound(bucket_costs.begin(), bucket_costs.end(), min_victim_cost) -
-            bucket_costs.begin());
+        // new->cost + dom_cost <= cost_slack(existing->cost) for some
+        // dom_cost >= min_dom_cost_, so only labels from first_victim on can
+        // possibly be dominated.
+        const std::size_t start = first_victim(bucket_costs, new_label->cost + min_dom_cost_);
 
         // SoA pre-filter data (direction reversed vs dominated_in_bucket).
         const double* q0 = col.q0.data();
@@ -3216,7 +3258,7 @@ private:
     /// headed for bucket bi with compressed ng bits new_ng.
     bool dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
                              const NgKey& new_ng) const {
-        const double threshold = L->cost + EPS;
+        const double threshold = cost_slack(L->cost);
         return any_side_bucket(L->vertex, bi, dir, true, [&](int other) {
             // Costs are sorted: the first is the bucket's cheapest.
             const auto& costs = bl.at(other).costs;
@@ -3236,10 +3278,10 @@ private:
     void drop_dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, BucketLabels& bl,
                                   int live_bi, const NgKey& new_ng) {
         auto& drops = counters_for(dir).drops;
-        const double min_victim_cost = L->cost + min_dom_cost_ - EPS;
+        const double least_dom_cost = L->cost + min_dom_cost_;
         any_side_bucket(L->vertex, bi, dir, false, [&](int other) {
             const auto& costs = bl.at(other).costs;
-            if (costs.empty() || costs.back() < min_victim_cost) {
+            if (costs.empty() || cost_slack(costs.back()) < least_dom_cost) {
                 return false;
             }
             drops.clear();
@@ -3488,8 +3530,8 @@ private:
             // existing on cost. existing->dominated may flip mid-(a), but if it
             // was already set on entry, both branches skip — covered by may_a.
             const bool may_a =
-                (ec + min_dom_cost_ <= max_survivor_cost + EPS) && !existing->dominated;
-            const bool may_b = (min_survivor_cost + min_dom_cost_ <= ec + EPS);
+                (ec + min_dom_cost_ <= cost_slack(max_survivor_cost)) && !existing->dominated;
+            const bool may_b = (min_survivor_cost + min_dom_cost_ <= cost_slack(ec));
             if (!may_a && !may_b) {
                 continue;
             }
@@ -3634,8 +3676,8 @@ private:
 #endif
 
             // (a) Can existing dominate any survivor?
-            //     Early-exit: ec + min_dom_cost > max_survivor_cost + EPS
-            if (ec + min_dom_cost_ <= max_survivor_cost + EPS && !existing->dominated) {
+            //     Early-exit: ec + min_dom_cost > cost_slack(max_survivor_cost)
+            if (may_a && !existing->dominated) {
                 for (int j = 0; j < batch_size; ++j) {
                     if (!pass_a[j]) {
                         continue;
@@ -3643,7 +3685,7 @@ private:
                     if (batch[j]->dominated) {
                         continue;
                     }
-                    if (ec + min_dom_cost_ > batch[j]->cost + EPS) {
+                    if (ec + min_dom_cost_ > cost_slack(batch[j]->cost)) {
                         continue;
                     }
                     ++counters_for(dir).dominance_checks;
@@ -3661,9 +3703,10 @@ private:
                 }
                 continue;
             }
-            if (min_survivor_cost + min_dom_cost_ > ec + EPS) {
+            if (!may_b) {
                 continue;
             }
+            const double ec_slack = cost_slack(ec);
 
             for (int j = 0; j < batch_size; ++j) {
                 if (!pass_b[j]) {
@@ -3672,7 +3715,7 @@ private:
                 if (batch[j]->dominated) {
                     continue;
                 }
-                if (batch[j]->cost + min_dom_cost_ > ec + EPS) {
+                if (batch[j]->cost + min_dom_cost_ > ec_slack) {
                     continue;
                 }
                 ++counters_for(dir).dominance_checks;

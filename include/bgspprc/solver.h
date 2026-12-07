@@ -348,7 +348,8 @@ public:
     /// set_theta() changes theta() but not this bound), or `gap` for
     /// enumerate(gap). Exact pricing returns the paths below it that survive dominance (at most
     /// max_paths), not all of them, so an empty result proves no path costs
-    /// below it up to the dominance tolerance, over the arcs and buckets not
+    /// below it up to the dominance drift (rounding scale since #247; see
+    /// BucketGraph::exact_complete(), also for #245), over the arcs and buckets not
     /// eliminated or fixed; only an enumeration lists them all. False after
     /// one that threw (#183), and after build() or update_arc_costs(), until
     /// the next solve. See
