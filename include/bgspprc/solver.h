@@ -113,7 +113,8 @@ public:
         /// BucketGraph::Options::grow_label_blocks), so a bucket that holds
         /// few labels takes a small block. Off by default. The same paths,
         /// costs and label counts; label_pool_bytes() usually falls. A solve
-        /// max_label_bytes cuts may get further with it, so there they differ.
+        /// max_label_bytes cuts stops at another point with it, so there they
+        /// differ.
         bool grow_label_blocks = false;
     };
 
@@ -288,7 +289,9 @@ public:
 
     /// Bytes the label pools hold, from the last solve until the next
     /// (BucketGraph::label_pool_bytes()).
-    [[nodiscard]] std::size_t label_pool_bytes() const { return bg_.label_pool_bytes(); }
+    [[nodiscard]] int64_t label_pool_bytes() const {
+        return static_cast<int64_t>(bg_.label_pool_bytes());
+    }
 
     /// Labels the pools were given back during the last solve
     /// (BucketGraph::labels_released()).

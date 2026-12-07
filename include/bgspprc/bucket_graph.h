@@ -539,8 +539,8 @@ public:
         // warm labels are not charged. Checked before each label is
         // extended, so each direction passes its share by at most one
         // label's extensions, each of which may open a block of 64 labels
-        // in a bucket, or with grow_label_blocks a slab of up to 64 such blocks
-        // (label_pool_bytes()). Once over it every
+        // in a bucket (label_pool_bytes(); with grow_label_blocks it counts
+        // blocks as they open, not the slabs they come from). Once over it every
         // SCC stops at once: the join runs on the labels made so far, and a
         // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
         // not exact. It counts no grid, no bucket label vectors and no join.
@@ -608,8 +608,10 @@ public:
         // takes a small block; the blocks are carved from slabs of 16 KB,
         // doubling up to 256 KB (BucketLabelPool's growing blocks; at 64 B
         // a label). Same paths, costs and counts;
-        // label_pool_bytes() usually falls. A solve max_label_bytes cuts may
-        // get further with it, so there they differ. Off by default.
+        // label_pool_bytes() usually falls, but a bucket that ends with 57 to
+        // 64 labels takes 120 slots' room, not 64. A solve max_label_bytes
+        // cuts stops at another point with it, so there they differ. Off by
+        // default.
         bool grow_label_blocks = false;
     };
 
@@ -1022,9 +1024,9 @@ public:
     /// is then true as well, and every reset of it clears this one too.
     bool memory_cap_hit() const { return memory_cap_hit_.load(std::memory_order_relaxed); }
 
-    /// Bytes of the blocks the label pools hold (with grow_label_blocks, of
-    /// the slabs), from the last solve until the next (#230). Not safe to
-    /// call while a solve runs.
+    /// Bytes of the blocks the label pools hold (BucketLabelPool::bytes()),
+    /// from the last solve until the next (#230). Not safe to call while a
+    /// solve runs.
     std::size_t label_pool_bytes() const { return pool_.bytes() + bw_pool_.bytes(); }
 
     /// True when the last solve() ran Stage::Exact or Stage::Enumerate and

@@ -3770,9 +3770,22 @@ TEST_CASE("BucketLabelPool growing blocks: 8, 16, 32, then 64 labels a block (#2
     CHECK(pool.count() == 2 * kPerBucket);
     CHECK(pool.slots() == 2 * kPerBucket);
     // 23 KB of blocks: the first slab (16 KB) takes the blocks up to both
-    // buckets' first full one, the second (32 KB) the rest.
+    // buckets' first full one, the second the rest. bytes() counts the
+    // blocks and the first slab's 1 KB rest, not the second slab's.
     const std::size_t block = Pool::kBlockLabels * 64;
-    CHECK(pool.bytes() == (Pool::kFirstSlabBlocks + 2 * Pool::kFirstSlabBlocks) * block);
+    CHECK(pool.bytes() == (Pool::kFirstSlabBlocks + 2) * block);
+
+    // A move takes the blocks; the source is left empty, and a move
+    // assignment frees what its target held (ASan holds the leak).
+    Pool moved(std::move(pool));
+    CHECK(moved.bytes() == (Pool::kFirstSlabBlocks + 2) * block);
+    CHECK(pool.bytes() == 0);  // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    Pool other;
+    other.resize(1);
+    other.allocate(0);
+    other = std::move(moved);
+    CHECK(other.bytes() == (Pool::kFirstSlabBlocks + 2) * block);
+    pool = std::move(other);  // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
 
     // A released slot comes back to its own bucket, as without growth.
     pool.release(0, got[0][3]);
@@ -3803,15 +3816,9 @@ TEST_CASE("BucketLabelPool growing blocks: a small pool, slabs doubling to 256 K
         carved += first;
     }
     CHECK(fixed.bytes() == n * block);
-    // Slabs of 4, 8, 16, 32, 64 blocks, then 64 at a time; a new slab
-    // comes only when the next block does not fit, and 512 B blocks fill
-    // a slab exactly.
-    std::size_t room = 0;
-    for (std::size_t s = Pool::kFirstSlabBlocks; room < carved;
-         s = std::min(2 * s, Pool::kSlabBlocks)) {
-        room += s * block;
-    }
-    CHECK(grow.bytes() == room);
+    // 512 B blocks fill each slab exactly, so no slab leaves a rest, and
+    // bytes() is the blocks alone.
+    CHECK(grow.bytes() == carved);
     CHECK(grow.bytes() * 7 < fixed.bytes());
 
     // A larger label: every block, so each bucket's first label, starts on

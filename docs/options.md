@@ -85,7 +85,8 @@ Options:
                   the last of the two given wins
   --grow-label-blocks  Give a bucket's first label block room for 8 labels
                   and double each next one up to 64 (default: off); same
-                  results, smaller label pools (--stats: label_pool_bytes)
+                  results, usually smaller label pools (--stats:
+                  label_pool_bytes)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

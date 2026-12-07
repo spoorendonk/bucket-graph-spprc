@@ -116,8 +116,16 @@ public:
 
     BucketLabelPool(const BucketLabelPool&) = delete;
     BucketLabelPool& operator=(const BucketLabelPool&) = delete;
-    BucketLabelPool(BucketLabelPool&&) = default;
-    BucketLabelPool& operator=(BucketLabelPool&&) = default;
+    // By hand: a defaulted move assignment would leak the blocks this pool
+    // held, and leave the source pointing into the blocks it gave away.
+    BucketLabelPool(BucketLabelPool&& other) noexcept { take(other); }
+    BucketLabelPool& operator=(BucketLabelPool&& other) noexcept {
+        if (this != &other) {
+            clear();
+            take(other);
+        }
+        return *this;
+    }
 
     /// (Re-)initialize for n_buckets, with growing blocks or not. Clears all
     /// existing allocations.
@@ -184,8 +192,10 @@ public:
     /// Labels allocated since the last resize() or clear(), released ones included.
     [[nodiscard]] std::size_t count() const { return count_; }
 
-    /// Bytes of the blocks, or with growing blocks of the slabs, held since
-    /// the last resize() or clear() (#230).
+    /// Bytes of the blocks opened since the last resize() or clear() (#230),
+    /// each counted as it opens. With growing blocks a slab's rest, too small
+    /// for the next block, counts once a new slab replaces it; the current
+    /// slab's rest does not, so the pool holds up to one slab more.
     [[nodiscard]] std::size_t bytes() const { return bytes_; }
 
     /// Slots carved from blocks since the last resize() or clear(). A
@@ -247,6 +257,21 @@ private:
         return (label_size() * labels + alignment - 1) & ~(alignment - 1);
     }
 
+    /// Takes other's blocks and state into this pool, which must be empty
+    /// (cleared), and leaves other empty.
+    void take(BucketLabelPool& other) noexcept {
+        arenas_.swap(other.arenas_);
+        blocks_.swap(other.blocks_);
+        slab_pos_ = other.slab_pos_;
+        slab_left_ = other.slab_left_;
+        slab_blocks_ = other.slab_blocks_;
+        bytes_ = other.bytes_;
+        count_ = other.count_;
+        slots_ = other.slots_;
+        grow_blocks_ = other.grow_blocks_;
+        other.clear();  // its vectors hold this pool's empty ones now
+    }
+
     void allocate_block(BucketArena& arena) {
         if (grow_blocks_) {
             carve_block(arena);
@@ -269,8 +294,10 @@ private:
 
     /// A growing arena's next block, from the current slab, or from a new
     /// one when the current slab's rest is too small (that rest stays
-    /// unused). Throws std::bad_alloc, with the pool as it was, when a slab
-    /// cannot be allocated.
+    /// unused, and bytes() counts it then). bytes() counts each block as it
+    /// opens, as allocate_block does, so the memory cap moves by a block,
+    /// not a slab. Throws std::bad_alloc, with the pool as it was, when a
+    /// slab cannot be allocated.
     void carve_block(BucketArena& arena) {
         const std::size_t bytes = block_bytes(kFirstBlockLabels << arena.grow_step);
         if (slab_left_ < bytes) {
@@ -282,7 +309,7 @@ private:
                 throw std::bad_alloc();
             }
             blocks_.back() = block;
-            bytes_ += slab;
+            bytes_ += slab_left_;
             slab_pos_ = block;
             slab_left_ = slab;
             slab_blocks_ = std::min(2 * slab_blocks_, kSlabBlocks);
@@ -291,6 +318,7 @@ private:
         arena.block_end = slab_pos_ + bytes;
         slab_pos_ += bytes;
         slab_left_ -= bytes;
+        bytes_ += bytes;
         if (arena.grow_step < kMaxGrowSteps) {
             ++arena.grow_step;
         }
@@ -301,7 +329,7 @@ private:
     char* slab_pos_ = nullptr;                    // growing: the current slab's first free byte
     std::size_t slab_left_ = 0;                   // growing: bytes left in the current slab
     std::size_t slab_blocks_ = kFirstSlabBlocks;  // growing: the next slab, in full blocks
-    std::size_t bytes_ = 0;                       // bytes(): blocks_' sizes summed
+    std::size_t bytes_ = 0;                       // bytes()
     std::size_t count_ = 0;
     std::size_t slots_ = 0;
     bool grow_blocks_ = false;

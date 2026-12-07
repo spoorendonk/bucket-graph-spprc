@@ -114,9 +114,9 @@ struct Result {
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
     int64_t n_labels_created = 0;
-    int64_t n_label_slots = 0;         // slots the pools carved, in labels (#231)
-    int64_t label_column_bytes = 0;    // the bucket columns' capacity (#234)
-    std::size_t label_pool_bytes = 0;  // the label pools' blocks or slabs (#235)
+    int64_t n_label_slots = 0;       // slots the pools carved, in labels (#231)
+    int64_t label_column_bytes = 0;  // the bucket columns' capacity (#234)
+    int64_t label_pool_bytes = 0;    // the label pools' blocks (#235)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
     // Per-direction counters (fw / bw). bw is 0 for mono.
@@ -831,7 +831,8 @@ Options:
                   the last of the two given wins
   --grow-label-blocks  Give a bucket's first label block room for 8 labels
                   and double each next one up to 64 (default: off); same
-                  results, smaller label pools (--stats: label_pool_bytes)
+                  results, usually smaller label pools (--stats:
+                  label_pool_bytes)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
