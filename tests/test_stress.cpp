@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -5586,10 +5587,9 @@ TEST_CASE("release_dominated, release_parents: same paths and counts, fewer slot
     run(SequentialExecutor{}, false, false);
     run(SequentialExecutor{}, true, false);
     run(StdThreadExecutor{}, true, false);  // parallel bidir: bw labels in their own pool
-    run(SequentialExecutor{}, false, true);
-    run(SequentialExecutor{}, true, true);
-    CHECK(compared == 600);
-    CHECK(enumerated == 100);  // 5 seeds of 6 vertices, both n_main and eager, 5 runs
+    run(SequentialExecutor{}, true, true);  // symmetric labels bidirectionally anyway
+    CHECK(compared == 480);
+    CHECK(enumerated == 80);  // 5 seeds of 6 vertices, both n_main and eager, 4 runs
     CAPTURE(slots[0]);
     CAPTURE(slots[1]);
     CAPTURE(slots[2]);
@@ -5658,7 +5658,10 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
     using Pack = ResourcePack<NgPathResource>;
     for (int seed = 0; seed < 3; ++seed) {
         CAPTURE(seed);
-        RandomTwInstance inst(seed, 2, 30);
+        RandomTwInstance inst(seed, 1, 45);
+        // One wide window, so the grid passes 1024 buckets at a step of 2.5.
+        std::ranges::fill(inst.lb0, 0.0);
+        std::ranges::fill(inst.ub0, 60.0);
         const int n = inst.pv.n_vertices;
         std::vector<std::vector<int>> neighbors(n);
         for (int v = 0; v < n; ++v) {
@@ -5678,9 +5681,12 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
             int64_t released = 0;
         };
         auto solve = [&](bool parents) {
+            // Coarse steps, so SCCs are cyclic and dominance marks extended
+            // labels in the bucket being walked: they stay until compaction.
             BG bg(inst.pv, Pack(ng),
-                  {.bucket_steps = {1.0, 1.0},
-                   .theta = 1e9,
+                  {.bucket_steps = {2.5, 0.0},
+                   .max_paths = 50,  // of millions below theta
+                   .theta = 0.0,
                    .bidirectional = true,
                    .stage = Stage::Exact,
                    .release_parents = parents});
@@ -5697,8 +5703,8 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
         };
         const Run off = solve(false);
         const Run on = solve(true);
-        // The post-pass prunes extended bw labels too: their tails are
-        // freed with their children, which release_dominated keeps.
+        // Compaction takes out extended labels too, freed once childless,
+        // which release_dominated keeps.
         CHECK(on.released > off.released);
         REQUIRE(on.paths.size() == off.paths.size());
         for (std::size_t i = 0; i < off.paths.size(); ++i) {
@@ -5814,6 +5820,114 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
     CAPTURE(bytes_off);
     CAPTURE(bytes_on);
     CHECK(bytes_on < bytes_off);
+}
+
+TEST_CASE("release_dominated, release_parents: same results with rank-1 cuts (#240)") {
+    // R1C's domination cost is negative, so dominance and the frees it
+    // drives differ from ng alone.
+    using Res = BasicR1CResource<1>;
+    using Pack = ResourcePack<NgPathResource, Res>;
+    std::array<int64_t, kReleaseArms.size()> released{};
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int seed = 0; seed < 12; ++seed) {
+            CAPTURE(bidir);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, 1);
+            const int n = inst.pv.n_vertices;
+            std::vector<std::vector<int>> neighbors(n);
+            for (int v = 0; v < n; ++v) {
+                neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+            }
+            const NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                    neighbors);
+            // A few 3-SRCs over the customers 1..n-2, each remembering
+            // every other customer, at negative duals.
+            std::mt19937 rng(seed);
+            std::vector<R1VertexCut> cuts;
+            for (int c = 0; c < 4; ++c) {
+                std::vector<int> customers(n - 2);
+                std::ranges::iota(customers, 1);
+                std::ranges::shuffle(customers, rng);
+                R1VertexCut cut{.coefficients = {}, .denominator = 2, .memory = {}};
+                for (int i = 0; i < 3; ++i) {
+                    cut.coefficients.emplace_back(customers[i], 1);
+                }
+                cut.memory.assign(customers.begin() + 3, customers.end());
+                cut.dual = -1.0 - c;
+                cuts.push_back(std::move(cut));
+            }
+            std::vector<double> reduced = inst.cost_v;
+            std::uniform_real_distribution<double> U(0, 1);
+            std::vector<double> dual(n, 0.0);
+            for (int v = 1; v < n - 1; ++v) {
+                dual[v] = U(rng) * 15;
+            }
+            for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                reduced[a] -= dual[inst.to_v[a]];
+            }
+            // Odd seeds take coarse steps: cyclic SCCs (see above).
+            const std::array<double, 2> steps = {seed % 2 == 0 ? 1.0 : 6.0, 0.0};
+            using BG = BucketGraph<Pack, Exec>;
+            struct Run {
+                std::vector<typename BG::Path> paths;
+                int64_t created = 0;
+                int64_t kept = 0;
+                int64_t checks = 0;
+                int64_t slots = 0;
+                int64_t released = 0;
+            };
+            for (const Stage stage : {Stage::Exact, Stage::Heuristic2}) {
+                CAPTURE(static_cast<int>(stage));
+                std::array<Run, kReleaseArms.size()> arms;
+                for (std::size_t a = 0; a < kReleaseArms.size(); ++a) {
+                    BG bg(inst.pv, Pack(ng, Res{}),
+                          {.bucket_steps = steps,
+                           .theta = 1e9,
+                           .bidirectional = bidir,
+                           .stage = stage,
+                           .release_dominated = kReleaseArms[a].dominated,
+                           .release_parents = kReleaseArms[a].parents},
+                          exec);
+                    bg.template resource<Res>().set_cuts(cuts, inst.pv);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    Run& out = arms[a];
+                    out.paths = bg.solve();
+                    check_cost_of_paths(bg, out.paths, false);
+                    out.created = bg.labels_created();
+                    out.kept = bg.non_dominated_labels();
+                    out.checks = bg.dominance_checks();
+                    out.slots = bg.label_slots();
+                    out.released = bg.labels_released();
+                    released[a] += out.released;
+                }
+                const Run& off = arms[0];
+                for (std::size_t a = 1; a < kReleaseArms.size(); ++a) {
+                    CAPTURE(a);
+                    const Run& on = arms[a];
+                    REQUIRE(on.paths.size() == off.paths.size());
+                    for (std::size_t i = 0; i < off.paths.size(); ++i) {
+                        CHECK(on.paths[i].arcs == off.paths[i].arcs);
+                        CHECK(on.paths[i].reduced_cost == off.paths[i].reduced_cost);
+                    }
+                    CHECK(on.created == off.created);
+                    CHECK(on.kept == off.kept);
+                    CHECK(on.checks == off.checks);
+                    CHECK(on.slots <= arms[a - 1].slots);
+                    CHECK(on.released >= arms[a - 1].released);
+                }
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir
+    CHECK(compared == 72);
+    CAPTURE(released[1]);
+    CAPTURE(released[2]);
+    CHECK(released[2] > released[1]);
 }
 
 TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {

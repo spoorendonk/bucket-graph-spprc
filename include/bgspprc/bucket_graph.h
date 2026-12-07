@@ -2793,7 +2793,8 @@ private:
     /// cost, and takes out the entries at `drops` (ascending) in the same
     /// pass, which keeps the bucket sorted. A dropped label is released only
     /// when it was never extended (release_dropped): an extended one may be
-    /// a parent. bi is never the bucket process_scc walks (drops is empty
+    /// a parent, and is freed only once childless, with release_parents
+    /// (#240). bi is never the bucket process_scc walks (drops is empty
     /// there).
     void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
         BucketColumn& col = bl.col(bi);
@@ -3230,7 +3231,8 @@ private:
     /// other buckets of its vertex, and takes them out of their buckets but
     /// live_bi (see try_insert_label). Only those never extended are
     /// released (release_dropped): a cyclic SCC is not label-setting, so an
-    /// extended one may be a parent already.
+    /// extended one may be a parent already, freed only once childless with
+    /// release_parents (#240).
     void drop_dominated_at_vertex(const Label<Pack>* L, int bi, Direction dir, BucketLabels& bl,
                                   int live_bi, const NgKey& new_ng) {
         auto& drops = counters_for(dir).drops;
@@ -3249,7 +3251,8 @@ private:
     }
 
     /// Takes the entries at `drops` (ascending) out of bucket bi, which is
-    /// not the bucket process_scc walks, releasing those release_dropped may.
+    /// not the bucket process_scc walks, releasing those release_dropped may:
+    /// the never extended, and with release_parents the childless (#240).
     void erase_entries(BucketLabels& bl, int bi, std::span<const uint32_t> drops) {
         if (drops.empty()) {
             return;

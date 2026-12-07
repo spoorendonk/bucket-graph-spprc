@@ -27,8 +27,8 @@ namespace bgspprc {
 /// pool's 64-byte aligned blocks (#217; tests/test_bucket_graph.cpp holds it).
 ///
 /// The four flags are 1-bit fields of one byte, so they share one memory
-/// location: only the thread labelling the label's direction writes them,
-/// or the compaction task of the bucket that holds it (#239). `children`
+/// location: only the thread labelling the label's direction writes them;
+/// a parallel compaction task only reads `dominated` (#239). `children`
 /// is a plain member beside them, never in that location.
 template <typename Pack>
 struct Label {

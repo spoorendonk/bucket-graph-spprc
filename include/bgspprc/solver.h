@@ -278,6 +278,10 @@ public:
     /// (BucketGraph::label_column_bytes()).
     [[nodiscard]] int64_t label_column_bytes() const { return bg_.label_column_bytes(); }
 
+    /// Labels the pools were given back during the last solve
+    /// (BucketGraph::labels_released()).
+    [[nodiscard]] int64_t labels_released() const { return bg_.labels_released(); }
+
     /// Dominance comparisons performed in the last solve.
     [[nodiscard]] int64_t dominance_checks() const { return bg_.dominance_checks(); }
     [[nodiscard]] int64_t dominance_checks(Direction d) const { return bg_.dominance_checks(d); }
