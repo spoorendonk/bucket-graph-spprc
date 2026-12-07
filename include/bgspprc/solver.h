@@ -111,11 +111,11 @@ public:
         bool release_parents = true;
         /// A bucket's label blocks grow from 8 labels to 64 (#235;
         /// BucketGraph::Options::grow_label_blocks), so a bucket that holds
-        /// few labels takes a small block. Off by default. The same paths,
-        /// costs and label counts; label_pool_bytes() usually falls. A solve
-        /// max_label_bytes cuts stops at another point with it, so there they
-        /// differ.
-        bool grow_label_blocks = false;
+        /// few labels takes a small block. On by default (#250). The same
+        /// paths, costs and label counts; label_pool_bytes() usually falls. A
+        /// solve max_label_bytes cuts stops at another point with it, so there
+        /// they differ.
+        bool grow_label_blocks = true;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The

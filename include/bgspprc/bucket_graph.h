@@ -611,9 +611,9 @@ public:
         // a label). Same paths, costs and counts;
         // label_pool_bytes() usually falls, but a bucket that ends with 57 to
         // 64 labels takes 120 slots' room, not 64. A solve max_label_bytes
-        // cuts stops at another point with it, so there they differ. Off by
-        // default.
-        bool grow_label_blocks = false;
+        // cuts stops at another point with it, so there they differ. On by
+        // default (#250).
+        bool grow_label_blocks = true;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores

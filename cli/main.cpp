@@ -94,7 +94,7 @@ struct Options {
     // Also free dominated parents through a child count (#240).
     bool release_parents = true;
     // Label blocks grow from 8 labels to 64 (#235).
-    bool grow_label_blocks = false;
+    bool grow_label_blocks = true;
 };
 
 struct Result {
@@ -830,9 +830,11 @@ Options:
   --no-release-parents  Keep extended dominated labels in the pool instead;
                   the last of the two given wins
   --grow-label-blocks  Give a bucket's first label block room for 8 labels
-                  and double each next one up to 64 (default: off); same
+                  and double each next one up to 64 (default: on); same
                   results, usually smaller label pools (--stats:
                   label_pool_bytes)
+  --no-grow-label-blocks  Give every label block room for 64 labels instead;
+                  the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -969,6 +971,8 @@ static int run_main(int argc, char** argv) {
             opts.release_parents = false;
         } else if (std::strcmp(argv[i], "--grow-label-blocks") == 0) {
             opts.grow_label_blocks = true;
+        } else if (std::strcmp(argv[i], "--no-grow-label-blocks") == 0) {
+            opts.grow_label_blocks = false;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

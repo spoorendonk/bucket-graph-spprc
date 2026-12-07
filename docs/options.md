@@ -84,9 +84,11 @@ Options:
   --no-release-parents  Keep extended dominated labels in the pool instead;
                   the last of the two given wins
   --grow-label-blocks  Give a bucket's first label block room for 8 labels
-                  and double each next one up to 64 (default: off); same
+                  and double each next one up to 64 (default: on); same
                   results, usually smaller label pools (--stats:
                   label_pool_bytes)
+  --no-grow-label-blocks  Give every label block room for 64 labels instead;
+                  the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum

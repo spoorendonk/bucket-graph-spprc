@@ -4748,7 +4748,7 @@ constexpr std::array<ReleaseArm, 3> kReleaseArms = {{{.dominated = false, .paren
 
 TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached changes nothing (#230)") {
     RandomTwInstance inst(104, 1);
-    auto run = [&]<typename Exec>(Exec exec, bool bidir, const ReleaseArm& arm) {
+    auto run = [&]<typename Exec>(Exec exec, bool bidir, const ReleaseArm& arm, bool grow) {
         auto make = [&](std::size_t cap) {
             return BucketGraph<EmptyPack, Exec>(inst.pv, EmptyPack{},
                                                 {.bucket_steps = {2.0, 0.0},
@@ -4756,7 +4756,8 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
                                                  .bidirectional = bidir,
                                                  .max_label_bytes = cap,
                                                  .release_dominated = arm.dominated,
-                                                 .release_parents = arm.parents},
+                                                 .release_parents = arm.parents,
+                                                 .grow_label_blocks = grow},
                                                 exec);
         };
         auto uncapped = make(0);
@@ -4812,16 +4813,20 @@ TEST_CASE("max_label_bytes stops a solve cleanly, and a cap never reached change
         }
     };
     // Every release arm: release_dominated alone and with release_parents
-    // (#242, #248: both on by default), and neither.
+    // (#242, #248: both on by default), and neither; with growing label
+    // blocks (#250: on by default) and with blocks of 64.
     for (const ReleaseArm& arm : kReleaseArms) {
         for (bool bidir : {false, true}) {
-            CAPTURE(arm.dominated);
-            CAPTURE(arm.parents);
-            CAPTURE(bidir);
-            run(SequentialExecutor{}, bidir, arm);
-            ThreadPool pool(4);
-            run(ThreadPoolExecutor(pool), bidir, arm);
-            run(StdThreadExecutor{}, bidir, arm);
+            for (bool grow : {true, false}) {
+                CAPTURE(arm.dominated);
+                CAPTURE(arm.parents);
+                CAPTURE(bidir);
+                CAPTURE(grow);
+                run(SequentialExecutor{}, bidir, arm, grow);
+                ThreadPool pool(4);
+                run(ThreadPoolExecutor(pool), bidir, arm, grow);
+                run(StdThreadExecutor{}, bidir, arm, grow);
+            }
         }
     }
 
@@ -6223,8 +6228,9 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
 
 TEST_CASE("grow_label_blocks: same paths and counts, fewer pool bytes (#235)") {
     using Pack = ResourcePack<NgPathResource>;
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.grow_label_blocks);
-    CHECK_FALSE(Solver<Pack>::Options{}.grow_label_blocks);
+    // On by default since #250.
+    CHECK(BucketGraph<Pack>::Options{}.grow_label_blocks);
+    CHECK(Solver<Pack>::Options{}.grow_label_blocks);
     std::size_t bytes_off = 0;
     std::size_t bytes_on = 0;
     int compared = 0;

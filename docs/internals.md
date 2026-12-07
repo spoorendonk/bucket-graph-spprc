@@ -55,7 +55,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
-| [Growing label blocks](#labeling) | off | `--grow-label-blocks`; `Options::grow_label_blocks` |
+| [Growing label blocks](#labeling) | on | `--grow-label-blocks`, `--no-grow-label-blocks`; `Options::grow_label_blocks` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
@@ -162,12 +162,13 @@ default since #249); with `release_parents`, once the dropped labels at each
 bucket's end are freed. With `shrink_label_columns` off it keeps that room,
 for the next solve to reuse.
 
-The label pool gives each bucket blocks of 64 labels, so a bucket that holds
-a few labels leaves most of its block empty. With `grow_label_blocks` (off
-by default, #235) a bucket's first block holds 8 labels and each next one
-twice as many, up to 64. These blocks are carved from slabs the pool
-allocates, the first of 16 KB and each next one twice as large, up to
-256 KB (at 64 B a label), so the pool makes fewer allocations, not more.
+The label pool gives a bucket a first block of 8 labels and each next one
+twice as large, up to 64 (`grow_label_blocks`, #235, on by default since
+#250), so a bucket that holds a few labels takes a small block. These blocks
+are carved from slabs the pool allocates, the first of 16 KB and each next
+one twice as large, up to 256 KB (at 64 B a label), so the pool makes fewer
+allocations, not more. With `grow_label_blocks` off every block holds 64
+labels, and a bucket with a few leaves most of its block empty.
 
 - **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
   the standard library has `<experimental/simd>`.
