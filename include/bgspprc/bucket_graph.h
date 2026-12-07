@@ -4441,11 +4441,12 @@ private:
             int scc = scc_topo[i];
             auto& scc_bs = scc_buckets[scc];
 
-            // Several buckets always have inside edges (they are an SCC); a
-            // lone one has them only from a self-edge, which the first pass
-            // finds, so it is cyclic only once that pass has run.
+            // Cyclic only when inside edges remain, which the first pass
+            // finds: SCCs are built in build(), and elimination may since
+            // have cut every edge inside one of several buckets. A lone
+            // bucket's only inside edge is one to itself.
             const bool multi = (scc_bs.size() > 1);
-            bool has_cycle = multi;
+            bool has_cycle = false;
             const int max_iters = static_cast<int>(scc_bs.size()) + 1;
             for (int bi : scc_bs) {
                 cb_parent_[bi] = -1;
