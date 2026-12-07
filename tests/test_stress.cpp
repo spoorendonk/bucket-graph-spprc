@@ -4296,6 +4296,102 @@ TEST_CASE("Dominance takes a label within a rounding of the victim's cost (#247)
     }
 }
 
+TEST_CASE("A self-loop the ng pack refuses leaves the completion bounds alone (#246)") {
+    // 0 -> 1 -> 2 at -10, a self-loop 1 -> 1 at -1, and a detour 0 -> 3 -> 1
+    // at 1000. With 1 ∈ N(1) the ng pack refuses the loop, so it must not
+    // lower 1's completion: at zero time it has no lap bound and gave 1
+    // NEG_INF, which 3 inherited, so fixing kept 3's buckets and elimination
+    // kept 3 -> 1 (arc 4). With 1 ∉ N(1) the loop is allowed and must still
+    // count: at time 0.1 the best path laps 90 times after 0 -> 1, -100, and
+    // the lap bound (#244) still cuts the detour.
+    constexpr double kTheta = -1e-6;
+    int from[] = {0, 1, 1, 0, 3};
+    int to[] = {1, 1, 2, 3, 1};
+    double cost[] = {-10.0, -1.0, 0.0, 500.0, 500.0};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {10.0, 10.0, 10.0, 10.0};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    auto run = [&]<typename Ng, typename Exec>(Exec, bool refused, bool bidir, double step) {
+        double time_d[] = {1.0, refused ? 0.0 : 0.1, 0.0, 1.0, 1.0};
+        const double* arc_res[] = {time_d};
+        ProblemView pv;
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = 5;
+        pv.arc_from = from;
+        pv.arc_to = to;
+        pv.arc_base_cost = cost;
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+
+        const std::vector<std::vector<int>> neighbors =
+            refused ? std::vector<std::vector<int>>{{0}, {1}, {2}, {3}}
+                    : std::vector<std::vector<int>>(4);
+        const Ng ng(pv.n_vertices, pv.n_arcs, from, to, neighbors);
+        CHECK(ng.refuses_self_loop(1) == refused);
+        using Pack = ResourcePack<Ng>;
+        using BG = BucketGraph<Pack, Exec>;
+        const typename BG::Options opts{
+            .bucket_steps = {step, 0.0}, .theta = kTheta, .bidirectional = bidir};
+        auto enumerate = [](BG& bg) {
+            bg.set_stage(Stage::Enumerate);
+            std::vector<std::vector<int>> v;
+            for (const auto& p : bg.solve()) {
+                v.push_back(p.vertices);
+            }
+            CHECK(bg.enumeration_complete());
+            std::ranges::sort(v);
+            return v;
+        };
+        BG fresh(pv, Pack(ng), opts);
+        fresh.build();
+        const auto all = enumerate(fresh);
+        CHECK(all.size() == (refused ? 1U : 91U));
+
+        BG bg(pv, Pack(ng), opts);
+        bg.build();
+        for (int k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            auto paths = bg.solve();
+            CHECK(bg.exact_complete());
+            CHECK(best_reduced_cost(paths) == doctest::Approx(refused ? -10.0 : -100.0));
+            bg.eliminate_arcs(kTheta);
+            bg.fix_buckets(kTheta);
+        }
+        bool detour_cut = true;
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            if (bg.bucket(bi).vertex == 3 && !bg.is_bucket_fixed(bi) &&
+                std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), 4,
+                                      &BucketArc::arc_id)) {
+                detour_cut = false;
+            }
+        }
+        CHECK(detour_cut);
+        CHECK(enumerate(bg) == all);
+    };
+    for (double step : {20.0, 1.0, 0.3}) {
+        for (bool refused : {true, false}) {
+            for (bool bidir : {false, true}) {
+                CAPTURE(step);
+                CAPTURE(refused);
+                CAPTURE(bidir);
+                run.template operator()<NgPathResource>(SequentialExecutor{}, refused, bidir, step);
+                run.template operator()<NgPathResource>(StdThreadExecutor{}, refused, bidir, step);
+                run.template operator()<NgSetResource<1>>(SequentialExecutor{}, refused, bidir,
+                                                          step);
+                run.template operator()<NgSetResource<1>>(StdThreadExecutor{}, refused, bidir,
+                                                          step);
+            }
+        }
+    }
+}
+
 TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound (#129)") {
     // Source 0 -> ring 1 -> 2 -> ... -> kRing -> 1, exit 1 -> sink, and an
     // arc 0 -> 2 costing 1000 to eliminate. Every ring arc costs -1 and

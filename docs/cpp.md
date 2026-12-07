@@ -297,6 +297,15 @@ using MyPack = ResourcePack<StandardResource, MyResource>;
 Solver<MyPack> solver(pv, MyPack{std_res, my_res}, opts);
 ```
 
+A resource may also define `bool refuses_self_loop(int vertex) const`,
+true when it refuses every move along an arc vertex → vertex out of any
+state at that vertex. The engine then leaves such arcs out of its completion
+bounds, where a negative self-loop would otherwise count as a cycle and
+weaken elimination and fixing, down to nothing when the loop consumes no
+main resource. The ng resources define it, true when the vertex is in its
+own ng set. It is read at each solve, so it may follow a reconfigured
+resource; it must never be true for a loop the resource can take.
+
 ## Examples
 
 Two standalone programs in

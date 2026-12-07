@@ -239,6 +239,15 @@ public:
         return s & ~(uint32_t{1} << data_->self_bit_[vertex]);
     }
 
+    /// Whether every move vertex → vertex out of a state at vertex is
+    /// refused: when vertex is in its own ng set (within the first
+    /// kMaxNgNeighbors entries), since extend_to_vertex then sets the bit
+    /// the self-loop's check mask tests. Otherwise the loop is allowed.
+    /// BucketGraph leaves refused loops out of its completion bounds (#246).
+    [[nodiscard]] bool refuses_self_loop(int vertex) const {
+        return data_->bit_map[static_cast<size_t>(vertex) * data_->n_vertices_ + vertex] >= 0;
+    }
+
 private:
     const NgPathData* data_ = nullptr;  // not owned
 };
@@ -274,6 +283,9 @@ struct NgPathResource : NgPathData {
     }
     [[nodiscard]] uint32_t compress_state(State s, int vertex) const {
         return view().compress_state(s, vertex);
+    }
+    [[nodiscard]] bool refuses_self_loop(int vertex) const {
+        return view().refuses_self_loop(vertex);
     }
 };
 

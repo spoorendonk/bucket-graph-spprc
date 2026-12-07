@@ -112,6 +112,20 @@ struct NgResourceIndex<ResourcePack<Rs...>> {
     using Key = decltype(key_of<value>());
 };
 
+// Detect a resource that can say it refuses a vertex's self-loop for every
+// state at that vertex (refuses_self_loop, #246): ng, when v ∈ N(v).
+template <typename R>
+concept HasSelfLoopRefusal = requires(const R& r, int v) {
+    { r.refuses_self_loop(v) } -> std::same_as<bool>;
+};
+
+template <typename Pack>
+struct PackMayRefuseSelfLoops : std::false_type {};
+
+template <Resource... Rs>
+struct PackMayRefuseSelfLoops<ResourcePack<Rs...>>
+    : std::bool_constant<(HasSelfLoopRefusal<Rs> || ...)> {};
+
 // Detect an R1C resource via the is_r1c_resource tag.
 template <typename R>
 concept IsR1CResource = requires { requires R::is_r1c_resource; };
@@ -1795,6 +1809,7 @@ private:
     bool depot_is_empty_path() const { return pv_.source == pv_.sink && !opts_.symmetric; }
 
     static constexpr bool has_ng_ = detail::NgResourceIndex<Pack>::has_ng;
+    static constexpr bool may_refuse_self_loops_ = detail::PackMayRefuseSelfLoops<Pack>::value;
     static constexpr std::size_t ng_idx_ = detail::NgResourceIndex<Pack>::value;
     /// The ng key the SoA column holds: the ng resource's compressed state.
     using NgKey = detail::NgResourceIndex<Pack>::Key;
@@ -4263,10 +4278,29 @@ private:
     /// in the within-vertex pass after the SCCs: once elimination took arc a
     /// out of bi, bi reaches a only by a jump arc (#115). The SCC graph has
     /// these edges, so that bucket is final or in bi's SCC.
+    ///
+    /// A self-loop arc (to bi's own vertex) the pack refuses at that vertex
+    /// is left out (self_loop_refused_, #246): no label takes it, and as a
+    /// negative edge it would only weaken the bounds, to NEG_INF where it
+    /// consumes no main resource. compute_sccs keeps it, which changes no
+    /// SCC: its target is a bucket of the same vertex at or past bi in the
+    /// direction, which bi's jumps reach anyway.
     template <typename F>
     void for_each_completion_edge(int bi, Direction dir, F&& f) const {
         const CompletionEdges edges = completion_edges(bi, dir);
+        [[maybe_unused]] int refused_vertex = -1;
+        if constexpr (may_refuse_self_loops_) {
+            const int v = buckets_[bi].vertex;
+            if (self_loop_refused_[v] != 0) {
+                refused_vertex = v;
+            }
+        }
         for (const auto& ba : edges.arcs) {
+            if constexpr (may_refuse_self_loops_) {
+                if (ba.to_vertex == refused_vertex) {
+                    continue;
+                }
+            }
             f(ba.to_bucket, ba.cost, ba.resource);
         }
         for (int j = 0; j < edges.n_jumps; ++j) {
@@ -4545,6 +4579,27 @@ private:
         return sum + comp;
     }
 
+    /// Reads self_loop_refused_ from the pack's resources as they are now
+    /// (#246), so a resource reconfigured since build() is seen: a vertex
+    /// is refused when one resource refuses its self-loop. Compiled out for
+    /// a pack none of whose resources has refuses_self_loop.
+    void refresh_self_loop_refusals() {
+        if constexpr (may_refuse_self_loops_) {
+            self_loop_refused_.assign(static_cast<std::size_t>(pv_.n_vertices), 0);
+            const auto refuses = []<typename R>(const R& r, int v) {
+                if constexpr (detail::HasSelfLoopRefusal<R>) {
+                    return r.refuses_self_loop(v);
+                } else {
+                    return false;
+                }
+            };
+            for (int v = 0; v < pv_.n_vertices; ++v) {
+                self_loop_refused_[v] = static_cast<char>(std::apply(
+                    [&](const auto&... r) { return (refuses(r, v) || ...); }, pack_.resources));
+            }
+        }
+    }
+
     /// Compute backward completion bounds for arc elimination / bucket fixing.
     /// completion(b) = lower bound on cost from bucket b to the terminal
     ///   (sink for forward, source for backward).
@@ -4553,6 +4608,7 @@ private:
         int nb = static_cast<int>(buckets_.size());
         auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
         completion.assign(nb, INF);
+        refresh_self_loop_refusals();
 
         // Terminal buckets: cost-to-go = 0
         int terminal = (dir == Direction::Forward) ? pv_.sink : pv_.source;
@@ -6519,6 +6575,12 @@ private:
     std::vector<double> cb_parent_cost_;
     std::vector<std::int64_t> cb_mark_;
     std::int64_t cb_walk_ = 0;
+
+    // self_loop_refused_[v]: the pack refuses every move v -> v out of a
+    // state at v (#246), as its resources say at the last
+    // compute_completion_bounds, which refreshes it. Empty for a pack none
+    // of whose resources can say so.
+    std::vector<char> self_loop_refused_;
 
     // Label storage (forward and backward)
     BucketLabels fw_labels_;

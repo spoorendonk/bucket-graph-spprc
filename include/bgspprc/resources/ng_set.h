@@ -189,6 +189,12 @@ public:
     /// label at a vertex has that vertex's bit, so it changes no subset test.
     [[nodiscard]] State compress_state(const State& s, int /*vertex*/) const { return s; }
 
+    /// Whether every move vertex → vertex out of a state at vertex is
+    /// refused: when vertex ∈ N(vertex), as for NgPathView (#246).
+    [[nodiscard]] bool refuses_self_loop(int vertex) const {
+        return NgSetData<W>::test_bit(data_->ng_mask_[vertex], vertex);
+    }
+
 private:
     const NgSetData<W>* data_ = nullptr;  // not owned
 };
@@ -223,6 +229,9 @@ struct NgSetResource : NgSetData<W> {
     }
     [[nodiscard]] State compress_state(const State& s, int vertex) const {
         return view().compress_state(s, vertex);
+    }
+    [[nodiscard]] bool refuses_self_loop(int vertex) const {
+        return view().refuses_self_loop(vertex);
     }
 };
 
