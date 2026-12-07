@@ -90,7 +90,7 @@ struct Options {
     // Release labels dominated before their extension (#231).
     bool release_dominated = true;
     // Trim slack bucket columns at compaction (#234).
-    bool shrink_label_columns = false;
+    bool shrink_label_columns = true;
     // Also free dominated parents through a child count (#240).
     bool release_parents = true;
 };
@@ -812,8 +812,10 @@ Options:
   --no-release-dominated  Keep those labels in the pool instead; the last of
                   the two given wins
   --shrink-label-columns  Trim a bucket's label columns at compaction when
-                  they hold less than half their room (default: off); same
+                  they hold less than half their room (default: on); same
                   results, less column memory (--stats: label_column_bytes)
+  --no-shrink-label-columns  Keep the columns' room instead; the last of the
+                  two given wins
   --release-parents  With --release-dominated, also give back a dominated
                   label that was extended once it has no child left in a
                   bucket, and its parents in turn (default: on); same
@@ -949,6 +951,8 @@ static int run_main(int argc, char** argv) {
             opts.release_dominated = false;
         } else if (std::strcmp(argv[i], "--shrink-label-columns") == 0) {
             opts.shrink_label_columns = true;
+        } else if (std::strcmp(argv[i], "--no-shrink-label-columns") == 0) {
+            opts.shrink_label_columns = false;
         } else if (std::strcmp(argv[i], "--release-parents") == 0) {
             opts.release_parents = true;
         } else if (std::strcmp(argv[i], "--no-release-parents") == 0) {

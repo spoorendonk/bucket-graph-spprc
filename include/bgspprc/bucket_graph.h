@@ -591,8 +591,8 @@ public:
         // little above), at the price of reallocating each vector of a column
         // at every compaction that trims it (a bw column may be trimmed at its
         // SCC and again after the bw post-pass prune), and of its regrowth in
-        // the next solve. Off by default.
-        bool shrink_label_columns = false;
+        // the next solve. On by default (#249).
+        bool shrink_label_columns = true;
         // With release_dominated, also gives back a label out of its bucket
         // that was extended but has no live child (#240): each label counts
         // the children inserted with it as their parent, and freeing one

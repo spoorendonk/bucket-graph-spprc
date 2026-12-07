@@ -436,21 +436,30 @@ check_release() {
 run_test "--release-dominated → optimal, same labels, fewer slots; on by default" \
   check_release
 
-# --shrink-label-columns (#234): the same optimum and label counts, fewer
-# column bytes; off by default.
+# --shrink-label-columns (#234, on by default since #249): the same optimum
+# and label counts as --no-shrink-label-columns, fewer column bytes; the last
+# flag wins.
 check_shrink() {
-  local on off b_on b_off
+  local on off dflt last_on last_off b_on b_off
   on=$(acyclic_stats --shrink-label-columns) || return 1
-  off=$(acyclic_stats) || return 1
+  off=$(acyclic_stats --no-shrink-label-columns) || return 1
+  dflt=$(acyclic_stats) || return 1
+  last_on=$(acyclic_stats --no-shrink-label-columns --shrink-label-columns) || return 1
+  last_off=$(acyclic_stats --shrink-label-columns --no-shrink-label-columns) || return 1
   b_on=$(stat_of label_column_bytes <<<"$on")
   b_off=$(stat_of label_column_bytes <<<"$off")
   grep -q "cost=-135225.000" <<<"$on" &&
+    grep -q "cost=-135225.000" <<<"$off" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
     same_stat n_dominance_checks "$on" "$off" &&
-    [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]]
+    [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]] &&
+    same_stat label_column_bytes "$on" "$dflt" &&
+    same_stat label_column_bytes "$on" "$last_on" &&
+    same_stat label_column_bytes "$off" "$last_off"
 }
-run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
+run_test "--shrink-label-columns → optimal, same labels, fewer column bytes; on by default" \
+  check_shrink
 
 # --release-parents (#240, on by default since #248): the same optimum and
 # label counts as --no-release-parents (release_dominated alone), and fewer

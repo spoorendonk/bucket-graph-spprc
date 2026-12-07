@@ -53,7 +53,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
-| [Shrink label columns](#labeling) | off | `--shrink-label-columns`; `Options::shrink_label_columns` |
+| [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
 | [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
@@ -155,10 +155,11 @@ direction frees them afterwards, since a parent may sit in another bucket.
 Warm parents, labels dropped during warm injection, and enumeration keep
 their labels as above.
 
-Compaction keeps a bucket's label columns' room, for the next solve to reuse.
-With `shrink_label_columns` (off by default, #234) it gives back that room
-where a column holds less than half of it, from 8 entries up; with
-`release_parents`, once the dropped labels at each bucket's end are freed.
+Compaction gives back a bucket's label columns' room where a column holds
+less than half of it, from 8 entries up (`shrink_label_columns`, #234, on by
+default since #249); with `release_parents`, once the dropped labels at each
+bucket's end are freed. With `shrink_label_columns` off it keeps that room,
+for the next solve to reuse.
 
 - **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
   the standard library has `<experimental/simd>`.

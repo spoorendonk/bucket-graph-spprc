@@ -6106,8 +6106,9 @@ TEST_CASE("release_parents: same results through a parallel compaction (#240)") 
 
 TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234)") {
     using Pack = ResourcePack<NgPathResource>;
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.shrink_label_columns);
-    CHECK_FALSE(Solver<Pack>::Options{}.shrink_label_columns);
+    // On by default since #249.
+    CHECK(BucketGraph<Pack>::Options{}.shrink_label_columns);
+    CHECK(Solver<Pack>::Options{}.shrink_label_columns);
     int64_t bytes_off = 0;
     int64_t bytes_on = 0;
     int compared = 0;

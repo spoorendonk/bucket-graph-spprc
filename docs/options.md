@@ -72,8 +72,10 @@ Options:
   --no-release-dominated  Keep those labels in the pool instead; the last of
                   the two given wins
   --shrink-label-columns  Trim a bucket's label columns at compaction when
-                  they hold less than half their room (default: off); same
+                  they hold less than half their room (default: on); same
                   results, less column memory (--stats: label_column_bytes)
+  --no-shrink-label-columns  Keep the columns' room instead; the last of the
+                  two given wins
   --release-parents  With --release-dominated, also give back a dominated
                   label that was extended once it has no child left in a
                   bucket, and its parents in turn (default: on); same
