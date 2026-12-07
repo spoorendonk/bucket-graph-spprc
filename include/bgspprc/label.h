@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -99,6 +100,14 @@ struct Label {
 /// This improves cache locality during dominance checks and
 /// concatenation, where labels from the same bucket are accessed
 /// sequentially.
+///
+/// A bucket's blocks hold kBlockLabels labels each, or, with growing blocks
+/// (resize's grow_blocks, #235), kFirstBlockLabels in its first block and
+/// twice as many in each next one up to kBlockLabels, so a bucket that holds
+/// few labels takes a small block. Growing blocks are carved from
+/// pool-owned slabs, so they cost fewer allocations than full ones: the
+/// first slab holds kFirstSlabBlocks full blocks and each next one twice as
+/// many, up to kSlabBlocks, so a small solve keeps a small pool.
 template <typename Pack>
 class BucketLabelPool {
 public:
@@ -110,10 +119,12 @@ public:
     BucketLabelPool(BucketLabelPool&&) = default;
     BucketLabelPool& operator=(BucketLabelPool&&) = default;
 
-    /// (Re-)initialize for n_buckets. Clears all existing allocations.
-    void resize(int n_buckets) {
+    /// (Re-)initialize for n_buckets, with growing blocks or not. Clears all
+    /// existing allocations.
+    void resize(int n_buckets, bool grow_blocks = false) {
         clear();
         arenas_.assign(static_cast<std::size_t>(n_buckets), BucketArena{});
+        grow_blocks_ = grow_blocks;
     }
 
     /// Allocate a label from bucket bi's arena. Throws std::bad_alloc, with
@@ -162,6 +173,10 @@ public:
         }
         blocks_.clear();
         arenas_.clear();
+        slab_pos_ = nullptr;
+        slab_left_ = 0;
+        slab_blocks_ = kFirstSlabBlocks;
+        bytes_ = 0;
         count_ = 0;
         slots_ = 0;
     }
@@ -169,8 +184,9 @@ public:
     /// Labels allocated since the last resize() or clear(), released ones included.
     [[nodiscard]] std::size_t count() const { return count_; }
 
-    /// Bytes of the blocks held since the last resize() or clear() (#230).
-    [[nodiscard]] std::size_t bytes() const { return blocks_.size() * block_bytes(); }
+    /// Bytes of the blocks, or with growing blocks of the slabs, held since
+    /// the last resize() or clear() (#230).
+    [[nodiscard]] std::size_t bytes() const { return bytes_; }
 
     /// Slots carved from blocks since the last resize() or clear(). A
     /// released slot is reused only by its own bucket's arena and none goes
@@ -191,16 +207,31 @@ public:
         return n;
     }
 
-private:
     static constexpr std::size_t kBlockLabels = 64;  // labels per block (4 KB at 64 B a label)
-    static constexpr std::size_t kCacheLine = 64;
+    // A growing arena's first block (#235); each next one doubles, up to
+    // kBlockLabels.
+    static constexpr std::size_t kFirstBlockLabels = 8;
+    // Full blocks in the first slab growing blocks are carved from (16 KB at
+    // 64 B a label); each next slab doubles, up to kSlabBlocks (256 KB).
+    static constexpr std::size_t kFirstSlabBlocks = 4;
+    static constexpr std::size_t kSlabBlocks = 64;
 
+private:
+    static constexpr std::size_t kCacheLine = 64;
+    static constexpr unsigned kMaxGrowSteps = std::countr_zero(kBlockLabels / kFirstBlockLabels);
+    static_assert(std::has_single_bit(kBlockLabels / kFirstBlockLabels) &&
+                  kFirstBlockLabels <= kBlockLabels);
+    static_assert(kFirstSlabBlocks >= 1 && kFirstSlabBlocks <= kSlabBlocks);
+
+    // 32 bytes, one per bucket: the growth step shares released's word.
     struct BucketArena {
         char* free_pos = nullptr;
         char* block_end = nullptr;
-        char* free_head = nullptr;  // released slots, each holding the next one's address
-        std::size_t released = 0;   // release() calls (released())
+        char* free_head = nullptr;        // released slots, each holding the next one's address
+        std::uint64_t released : 59 = 0;  // release() calls (released())
+        std::uint64_t grow_step : 5 = 0;  // growing: the next block holds kFirstBlockLabels << it
     };
+    static_assert(kMaxGrowSteps < 32);
 
     static constexpr std::size_t label_size() {
         std::size_t sz = sizeof(Label<Pack>);
@@ -211,12 +242,16 @@ private:
         return std::max(alignof(Label<Pack>), kCacheLine);
     }
 
-    static constexpr std::size_t block_bytes() {
+    static constexpr std::size_t block_bytes(std::size_t labels = kBlockLabels) {
         std::size_t alignment = block_alignment();
-        return (label_size() * kBlockLabels + alignment - 1) & ~(alignment - 1);
+        return (label_size() * labels + alignment - 1) & ~(alignment - 1);
     }
 
     void allocate_block(BucketArena& arena) {
+        if (grow_blocks_) {
+            carve_block(arena);
+            return;
+        }
         std::size_t bytes = block_bytes();
         std::size_t alignment = block_alignment();
         // Its place first: growing blocks_ may throw, and would leak the block (#186).
@@ -227,14 +262,49 @@ private:
             throw std::bad_alloc();
         }
         blocks_.back() = block;
+        bytes_ += bytes;
         arena.free_pos = block;
         arena.block_end = block + bytes;
     }
 
+    /// A growing arena's next block, from the current slab, or from a new
+    /// one when the current slab's rest is too small (that rest stays
+    /// unused). Throws std::bad_alloc, with the pool as it was, when a slab
+    /// cannot be allocated.
+    void carve_block(BucketArena& arena) {
+        const std::size_t bytes = block_bytes(kFirstBlockLabels << arena.grow_step);
+        if (slab_left_ < bytes) {
+            const std::size_t slab = slab_blocks_ * block_bytes();
+            blocks_.push_back(nullptr);  // its place first, as in allocate_block (#186)
+            auto* block = static_cast<char*>(std::aligned_alloc(block_alignment(), slab));
+            if (block == nullptr) {
+                blocks_.pop_back();
+                throw std::bad_alloc();
+            }
+            blocks_.back() = block;
+            bytes_ += slab;
+            slab_pos_ = block;
+            slab_left_ = slab;
+            slab_blocks_ = std::min(2 * slab_blocks_, kSlabBlocks);
+        }
+        arena.free_pos = slab_pos_;
+        arena.block_end = slab_pos_ + bytes;
+        slab_pos_ += bytes;
+        slab_left_ -= bytes;
+        if (arena.grow_step < kMaxGrowSteps) {
+            ++arena.grow_step;
+        }
+    }
+
     std::vector<BucketArena> arenas_;
-    std::vector<char*> blocks_;  // all allocated blocks (for cleanup)
+    std::vector<char*> blocks_;                   // all allocated blocks, or slabs (for cleanup)
+    char* slab_pos_ = nullptr;                    // growing: the current slab's first free byte
+    std::size_t slab_left_ = 0;                   // growing: bytes left in the current slab
+    std::size_t slab_blocks_ = kFirstSlabBlocks;  // growing: the next slab, in full blocks
+    std::size_t bytes_ = 0;                       // bytes(): blocks_' sizes summed
     std::size_t count_ = 0;
     std::size_t slots_ = 0;
+    bool grow_blocks_ = false;
 };
 
 }  // namespace bgspprc

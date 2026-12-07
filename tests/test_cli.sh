@@ -487,6 +487,23 @@ check_release_parents() {
 run_test "--release-parents → optimal, same labels, fewer slots; on by default" \
   check_release_parents
 
+# --grow-label-blocks (#235, opt-in): the same optimum, label counts and
+# slots, fewer pool bytes.
+check_grow() {
+  local on off b_on b_off
+  on=$(acyclic_stats --grow-label-blocks) || return 1
+  off=$(acyclic_stats) || return 1
+  b_on=$(stat_of label_pool_bytes <<<"$on")
+  b_off=$(stat_of label_pool_bytes <<<"$off")
+  grep -q "cost=-135225.000" <<<"$on" &&
+    same_stat n_labels_created "$on" "$off" &&
+    same_stat n_non_dominated "$on" "$off" &&
+    same_stat n_dominance_checks "$on" "$off" &&
+    same_stat n_label_slots "$on" "$off" &&
+    [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]]
+}
+run_test "--grow-label-blocks → optimal, same labels, fewer pool bytes" check_grow
+
 # A solve's sets hold 31 entries at most, and so do the ones written for it.
 awk 'BEGIN {
   n = 40

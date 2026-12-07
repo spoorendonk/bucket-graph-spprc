@@ -539,7 +539,8 @@ public:
         // warm labels are not charged. Checked before each label is
         // extended, so each direction passes its share by at most one
         // label's extensions, each of which may open a block of 64 labels
-        // in a bucket (label_pool_bytes()). Once over it every
+        // in a bucket, or with grow_label_blocks a slab of up to 64 such blocks
+        // (label_pool_bytes()). Once over it every
         // SCC stops at once: the join runs on the labels made so far, and a
         // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
         // not exact. It counts no grid, no bucket label vectors and no join.
@@ -602,6 +603,14 @@ public:
         // further with it, so there they differ. Nothing in Stage::Enumerate,
         // and nothing without release_dominated. On by default (#248).
         bool release_parents = true;
+        // A bucket's first label block holds 8 labels and each next one
+        // twice as many, up to 64 (#235), so a bucket that holds few labels
+        // takes a small block; the blocks are carved from slabs of 16 KB,
+        // doubling up to 256 KB (BucketLabelPool's growing blocks; at 64 B
+        // a label). Same paths, costs and counts;
+        // label_pool_bytes() usually falls. A solve max_label_bytes cuts may
+        // get further with it, so there they differ. Off by default.
+        bool grow_label_blocks = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -1013,8 +1022,9 @@ public:
     /// is then true as well, and every reset of it clears this one too.
     bool memory_cap_hit() const { return memory_cap_hit_.load(std::memory_order_relaxed); }
 
-    /// Bytes of the blocks the label pools hold, from the last solve until
-    /// the next (#230). Not safe to call while a solve runs.
+    /// Bytes of the blocks the label pools hold (with grow_label_blocks, of
+    /// the slabs), from the last solve until the next (#230). Not safe to
+    /// call while a solve runs.
     std::size_t label_pool_bytes() const { return pool_.bytes() + bw_pool_.bytes(); }
 
     /// True when the last solve() ran Stage::Exact or Stage::Enumerate and
@@ -5448,7 +5458,7 @@ private:
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
-        pool_.resize(nb);
+        pool_.resize(nb, opts_.grow_label_blocks);
         reset_release_state(false);
         reset_label_storage(fw_labels_);
         reset_c_best();
@@ -5582,8 +5592,8 @@ private:
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
-        pool_.resize(nb);
-        bw_pool_.resize(nb);
+        pool_.resize(nb, opts_.grow_label_blocks);
+        bw_pool_.resize(nb, opts_.grow_label_blocks);
         reset_label_storage(fw_labels_);
         reset_label_storage(bw_labels_);
         reset_c_best();

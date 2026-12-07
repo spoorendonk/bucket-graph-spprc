@@ -109,6 +109,12 @@ public:
         /// Stage::Enumerate, and nothing without release_dominated. On by
         /// default (#248).
         bool release_parents = true;
+        /// A bucket's label blocks grow from 8 labels to 64 (#235;
+        /// BucketGraph::Options::grow_label_blocks), so a bucket that holds
+        /// few labels takes a small block. Off by default. The same paths,
+        /// costs and label counts; label_pool_bytes() usually falls. A solve
+        /// max_label_bytes cuts may get further with it, so there they differ.
+        bool grow_label_blocks = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -279,6 +285,10 @@ public:
     /// Heap bytes the buckets' label columns hold now, by capacity
     /// (BucketGraph::label_column_bytes()).
     [[nodiscard]] int64_t label_column_bytes() const { return bg_.label_column_bytes(); }
+
+    /// Bytes the label pools hold, from the last solve until the next
+    /// (BucketGraph::label_pool_bytes()).
+    [[nodiscard]] std::size_t label_pool_bytes() const { return bg_.label_pool_bytes(); }
 
     /// Labels the pools were given back during the last solve
     /// (BucketGraph::labels_released()).
@@ -542,6 +552,7 @@ private:
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,
             .release_parents = o.release_parents,
+            .grow_label_blocks = o.grow_label_blocks,
         };
     }
 

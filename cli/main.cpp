@@ -93,6 +93,8 @@ struct Options {
     bool shrink_label_columns = true;
     // Also free dominated parents through a child count (#240).
     bool release_parents = true;
+    // Label blocks grow from 8 labels to 64 (#235).
+    bool grow_label_blocks = false;
 };
 
 struct Result {
@@ -112,8 +114,9 @@ struct Result {
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
     int64_t n_labels_created = 0;
-    int64_t n_label_slots = 0;       // slots the pools carved, in labels (#231)
-    int64_t label_column_bytes = 0;  // the bucket columns' capacity (#234)
+    int64_t n_label_slots = 0;         // slots the pools carved, in labels (#231)
+    int64_t label_column_bytes = 0;    // the bucket columns' capacity (#234)
+    std::size_t label_pool_bytes = 0;  // the label pools' blocks or slabs (#235)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
     // Per-direction counters (fw / bw). bw is 0 for mono.
@@ -152,6 +155,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .release_dominated = opts.release_dominated,
         .shrink_label_columns = opts.shrink_label_columns,
         .release_parents = opts.release_parents,
+        .grow_label_blocks = opts.grow_label_blocks,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -190,6 +194,7 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_labels_created = solver.labels_created();
     r.n_label_slots = solver.label_slots();
     r.label_column_bytes = solver.label_column_bytes();
+    r.label_pool_bytes = solver.label_pool_bytes();
     r.n_dominance_checks = solver.dominance_checks();
     r.n_non_dominated = solver.non_dominated_labels();
     r.n_dom_fw = solver.dominance_checks(Direction::Forward);
@@ -618,7 +623,8 @@ static void print_result(const Result& r, const Options& opts) {
             "n_dominated_after_extension_bw={}  n_cyclic_sccs_fw={}  n_cyclic_sccs_bw={}",
             r.n_passes_fw, r.n_passes_bw, r.n_dom_after_ext_fw, r.n_dom_after_ext_bw,
             r.n_cyclic_sccs_fw, r.n_cyclic_sccs_bw);
-        std::println("  label_column_bytes={}", r.label_column_bytes);
+        std::println("  label_column_bytes={}  label_pool_bytes={}", r.label_column_bytes,
+                     r.label_pool_bytes);
     }
     if (opts.timing) {
         const auto& t = r.timings;
@@ -823,6 +829,9 @@ Options:
                   --no-release-dominated
   --no-release-parents  Keep extended dominated labels in the pool instead;
                   the last of the two given wins
+  --grow-label-blocks  Give a bucket's first label block room for 8 labels
+                  and double each next one up to 64 (default: off); same
+                  results, smaller label pools (--stats: label_pool_bytes)
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv); its sum
@@ -957,6 +966,8 @@ static int run_main(int argc, char** argv) {
             opts.release_parents = true;
         } else if (std::strcmp(argv[i], "--no-release-parents") == 0) {
             opts.release_parents = false;
+        } else if (std::strcmp(argv[i], "--grow-label-blocks") == 0) {
+            opts.grow_label_blocks = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

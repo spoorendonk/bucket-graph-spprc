@@ -3738,6 +3738,104 @@ TEST_CASE("BucketLabelPool with NgPathResource pack") {
     CHECK(L->q[0] == 5.0);
 }
 
+TEST_CASE("BucketLabelPool growing blocks: 8, 16, 32, then 64 labels a block (#235)") {
+    using Pack = ResourcePack<NgPathResource>;
+    using Pool = BucketLabelPool<Pack>;
+    static_assert(sizeof(Label<Pack>) == 64);
+    Pool pool;
+    pool.resize(2, true);
+    // Two buckets take turns, so a bucket's next block is never right
+    // behind its last one in the slab: a jump marks a block's start.
+    constexpr int kPerBucket = 8 + 16 + 32 + 64 + 64;
+    std::array<std::vector<Label<Pack>*>, 2> got;
+    for (int i = 0; i < kPerBucket; ++i) {
+        for (int b = 0; b < 2; ++b) {
+            auto* l = pool.allocate(b);
+            CHECK(reinterpret_cast<std::uintptr_t>(l) % 64 == 0);
+            l->cost = static_cast<double>(i);
+            got[b].push_back(l);
+        }
+    }
+    for (int b = 0; b < 2; ++b) {
+        CAPTURE(b);
+        std::vector<int> starts;
+        for (int i = 1; i < kPerBucket; ++i) {
+            if (reinterpret_cast<char*>(got[b][i]) - reinterpret_cast<char*>(got[b][i - 1]) != 64) {
+                starts.push_back(i);
+            }
+            CHECK(got[b][i]->cost == static_cast<double>(i));  // no slot handed out twice
+        }
+        CHECK(starts == std::vector<int>{8, 24, 56, 120});
+    }
+    CHECK(pool.count() == 2 * kPerBucket);
+    CHECK(pool.slots() == 2 * kPerBucket);
+    // 23 KB of blocks: the first slab (16 KB) takes the blocks up to both
+    // buckets' first full one, the second (32 KB) the rest.
+    const std::size_t block = Pool::kBlockLabels * 64;
+    CHECK(pool.bytes() == (Pool::kFirstSlabBlocks + 2 * Pool::kFirstSlabBlocks) * block);
+
+    // A released slot comes back to its own bucket, as without growth.
+    pool.release(0, got[0][3]);
+    CHECK(pool.allocate(0) == got[0][3]);
+    CHECK(pool.released() == 1);
+
+    pool.resize(1, true);
+    CHECK(pool.bytes() == 0);
+    CHECK(pool.count() == 0);
+}
+
+TEST_CASE("BucketLabelPool growing blocks: a small pool, slabs doubling to 256 KB (#235)") {
+    using Pack = ResourcePack<NgPathResource>;
+    using Pool = BucketLabelPool<Pack>;
+    const std::size_t block = Pool::kBlockLabels * 64;
+    const std::size_t first = Pool::kFirstBlockLabels * 64;
+    // One label in each of n buckets: one first block each, against one
+    // full block each without growth.
+    const int n = 4000;
+    Pool fixed;
+    fixed.resize(n);
+    Pool grow;
+    grow.resize(n, true);
+    std::size_t carved = 0;
+    for (int b = 0; b < n; ++b) {
+        fixed.allocate(b);
+        grow.allocate(b);
+        carved += first;
+    }
+    CHECK(fixed.bytes() == n * block);
+    // Slabs of 4, 8, 16, 32, 64 blocks, then 64 at a time; a new slab
+    // comes only when the next block does not fit, and 512 B blocks fill
+    // a slab exactly.
+    std::size_t room = 0;
+    for (std::size_t s = Pool::kFirstSlabBlocks; room < carved;
+         s = std::min(2 * s, Pool::kSlabBlocks)) {
+        room += s * block;
+    }
+    CHECK(grow.bytes() == room);
+    CHECK(grow.bytes() * 7 < fixed.bytes());
+
+    // A larger label: every block, so each bucket's first label, starts on
+    // a cache line, and the carving never hands out overlapping slots.
+    using BigPack = ResourcePack<NgPathResource, StandardResource, StandardResource>;
+    static_assert(sizeof(Label<BigPack>) % 64 != 0);
+    BucketLabelPool<BigPack> big;
+    big.resize(300, true);
+    std::vector<std::uintptr_t> at;
+    for (int b = 0; b < 300; ++b) {
+        for (int i = 0; i <= b % 70; ++i) {
+            auto* l = big.allocate(b);
+            if (i == 0) {
+                CHECK(reinterpret_cast<std::uintptr_t>(l) % 64 == 0);
+            }
+            at.push_back(reinterpret_cast<std::uintptr_t>(l));
+        }
+    }
+    std::ranges::sort(at);
+    for (std::size_t k = 1; k < at.size(); ++k) {
+        CHECK(at[k] - at[k - 1] >= sizeof(Label<BigPack>));
+    }
+}
+
 // ── Batch-extend tests ──
 
 TEST_CASE("Batch-extend: coarse steps produce same result as fine steps") {

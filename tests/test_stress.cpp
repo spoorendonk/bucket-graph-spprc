@@ -6221,6 +6221,94 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
     CHECK(bytes_on < bytes_off);
 }
 
+TEST_CASE("grow_label_blocks: same paths and counts, fewer pool bytes (#235)") {
+    using Pack = ResourcePack<NgPathResource>;
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.grow_label_blocks);
+    CHECK_FALSE(Solver<Pack>::Options{}.grow_label_blocks);
+    std::size_t bytes_off = 0;
+    std::size_t bytes_on = 0;
+    int compared = 0;
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 20; ++seed) {
+                CAPTURE(bidir);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                  neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> reduced = inst.cost_v;
+                for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                    reduced[a] -= U(rng) * 15;
+                }
+                using BG = BucketGraph<Pack, Exec>;
+                struct Run {
+                    std::vector<typename BG::Path> paths;
+                    int64_t created = 0;
+                    int64_t kept = 0;
+                    int64_t checks = 0;
+                    int64_t slots = 0;
+                    std::size_t bytes = 0;
+                };
+                auto solve = [&](bool grow, Stage stage, bool parents) {
+                    BG bg(inst.pv, Pack(ng),
+                          {.theta = 1e9,
+                           .bidirectional = bidir,
+                           .stage = stage,
+                           .release_parents = parents,
+                           .grow_label_blocks = grow},
+                          exec);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    Run out;
+                    out.paths = bg.solve();
+                    check_cost_of_paths(bg, out.paths, false);
+                    out.created = bg.labels_created();
+                    out.kept = bg.non_dominated_labels();
+                    out.checks = bg.dominance_checks();
+                    out.slots = bg.label_slots();
+                    out.bytes = bg.label_pool_bytes();
+                    return out;
+                };
+                for (const Stage stage : {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2}) {
+                    CAPTURE(static_cast<int>(stage));
+                    for (const bool parents : {false, true}) {
+                        CAPTURE(parents);
+                        const Run off = solve(false, stage, parents);
+                        const Run on = solve(true, stage, parents);
+                        REQUIRE(on.paths.size() == off.paths.size());
+                        for (std::size_t i = 0; i < off.paths.size(); ++i) {
+                            CHECK(on.paths[i].arcs == off.paths[i].arcs);
+                            CHECK(on.paths[i].reduced_cost == off.paths[i].reduced_cost);
+                        }
+                        CHECK(on.created == off.created);
+                        CHECK(on.kept == off.kept);
+                        CHECK(on.checks == off.checks);
+                        CHECK(on.slots == off.slots);
+                        bytes_off += off.bytes;
+                        bytes_on += on.bytes;
+                    }
+                }
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);
+    CHECK(compared == 120);
+    CAPTURE(bytes_off);
+    CAPTURE(bytes_on);
+    CHECK(bytes_on < bytes_off);
+}
+
 TEST_CASE("release_dominated, release_parents: same results with rank-1 cuts (#240)") {
     // R1C's domination cost is negative, so dominance and the frees it
     // drives differ from ng alone.
