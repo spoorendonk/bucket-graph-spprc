@@ -446,6 +446,7 @@ check_shrink() {
     [[ -n $b_on && -n $b_off && $b_on -lt $b_off ]]
 }
 run_test "--shrink-label-columns → optimal, same labels, fewer column bytes" check_shrink
+
 # --release-parents (#240, opt-in): the same optimum and label counts as
 # release_dominated alone, and fewer slots. Only a cyclic SCC drops a label it
 # extended, so the grid is coarse: 5 cyclic SCCs a direction at step 20.
