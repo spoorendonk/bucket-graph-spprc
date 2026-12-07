@@ -405,6 +405,8 @@ run_test "--no-eager-dominance → the default on one main resource; last flag w
 
 # --release-dominated (#231, on by default since #242): the same optimum and
 # label counts as --no-release-dominated, fewer slots; the last flag wins.
+# Without --release-parents (on by default since #248), whose cascade would
+# free these labels too.
 # stat_of prints nothing for a key --stats lacks: same_stat then fails.
 stat_of() { grep -o "$1=[0-9]*" | head -1 | cut -d= -f2; }
 same_stat() {
@@ -415,11 +417,13 @@ same_stat() {
 }
 check_release() {
   local on off dflt last_on last_off
-  on=$(acyclic_stats --release-dominated) || return 1
-  off=$(acyclic_stats --no-release-dominated) || return 1
-  dflt=$(acyclic_stats) || return 1
-  last_on=$(acyclic_stats --no-release-dominated --release-dominated) || return 1
-  last_off=$(acyclic_stats --release-dominated --no-release-dominated) || return 1
+  on=$(acyclic_stats --no-release-parents --release-dominated) || return 1
+  off=$(acyclic_stats --no-release-parents --no-release-dominated) || return 1
+  dflt=$(acyclic_stats --no-release-parents) || return 1
+  last_on=$(acyclic_stats --no-release-parents --no-release-dominated --release-dominated) ||
+    return 1
+  last_off=$(acyclic_stats --no-release-parents --release-dominated --no-release-dominated) ||
+    return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&

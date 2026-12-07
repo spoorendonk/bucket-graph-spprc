@@ -99,8 +99,9 @@ cheapest path whatever its cost). It is proof only of an exact solve:
 - **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
   label dominated before it was extended back to the pool, and
   `release_parents` (#240, on by default since #248) also one that was
-  extended, once no child of it is left in a bucket. Neither changes paths, costs or label counts, unless
-  `max_label_bytes` cuts the solve, which may then get further;
+  extended, once no child of it is left in a bucket. Neither changes paths,
+  costs or label counts, unless `max_label_bytes` cuts the solve, which may
+  then get further;
   `label_slots()` and `labels_released()` show what they saved.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
   after `update_arc_costs()`, though ruled out at their own call's costs.
