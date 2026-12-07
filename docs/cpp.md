@@ -303,8 +303,11 @@ state at that vertex. The engine then leaves such arcs out of its completion
 bounds, where a negative self-loop would otherwise count as a cycle and
 weaken elimination and fixing, down to nothing when the loop consumes no
 main resource. The ng resources define it, true when the vertex is in its
-own ng set. It is read at each solve, so it may follow a reconfigured
-resource; it must never be true for a loop the resource can take.
+own ng set. It must never be true for a loop the resource can take. It is
+read each time the bounds are computed, but arcs eliminated and buckets
+fixed on earlier bounds stay: after reconfiguring a resource so that a
+loop it refused becomes allowed, call `reset_elimination()` as well as
+`update_arc_costs()`.
 
 ## Examples
 

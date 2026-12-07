@@ -4313,7 +4313,8 @@ TEST_CASE("A self-loop the ng pack refuses leaves the completion bounds alone (#
     const double* v_lb[] = {tw_lb};
     const double* v_ub[] = {tw_ub};
 
-    auto run = [&]<typename Ng, typename Exec>(Exec, bool refused, bool bidir, double step) {
+    auto run = [&]<typename Ng, typename Exec>(std::type_identity<Ng>, Exec, bool refused,
+                                               bool bidir, double step) {
         double time_d[] = {1.0, refused ? 0.0 : 0.1, 0.0, 1.0, 1.0};
         const double* arc_res[] = {time_d};
         ProblemView pv;
@@ -4381,12 +4382,12 @@ TEST_CASE("A self-loop the ng pack refuses leaves the completion bounds alone (#
                 CAPTURE(step);
                 CAPTURE(refused);
                 CAPTURE(bidir);
-                run.template operator()<NgPathResource>(SequentialExecutor{}, refused, bidir, step);
-                run.template operator()<NgPathResource>(StdThreadExecutor{}, refused, bidir, step);
-                run.template operator()<NgSetResource<1>>(SequentialExecutor{}, refused, bidir,
-                                                          step);
-                run.template operator()<NgSetResource<1>>(StdThreadExecutor{}, refused, bidir,
-                                                          step);
+                const std::type_identity<NgPathResource> ng_path;
+                const std::type_identity<NgSetResource<1>> ng_set;
+                run(ng_path, SequentialExecutor{}, refused, bidir, step);
+                run(ng_path, StdThreadExecutor{}, refused, bidir, step);
+                run(ng_set, SequentialExecutor{}, refused, bidir, step);
+                run(ng_set, StdThreadExecutor{}, refused, bidir, step);
             }
         }
     }

@@ -4282,8 +4282,10 @@ private:
     /// A self-loop arc (to bi's own vertex) the pack refuses at that vertex
     /// is left out (self_loop_refused_, #246): no label takes it, and as a
     /// negative edge it would only weaken the bounds, to NEG_INF where it
-    /// consumes no main resource. compute_sccs keeps it, which changes no
-    /// SCC: its target is a bucket of the same vertex at or past bi in the
+    /// consumes no main resource. compute_sccs keeps it, which at most
+    /// makes an SCC coarser (any partition the SCC order respects gives
+    /// valid bounds): with a non-negative consumption it changes none, as
+    /// its target is a bucket of the same vertex at or past bi in the
     /// direction, which bi's jumps reach anyway.
     template <typename F>
     void for_each_completion_edge(int bi, Direction dir, F&& f) const {

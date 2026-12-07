@@ -190,9 +190,11 @@ public:
     [[nodiscard]] State compress_state(const State& s, int /*vertex*/) const { return s; }
 
     /// Whether every move vertex → vertex out of a state at vertex is
-    /// refused: when vertex ∈ N(vertex), as for NgPathView (#246).
+    /// refused: when vertex ∈ N(vertex), as for NgPathView (#246); never at
+    /// a vertex past the data.
     [[nodiscard]] bool refuses_self_loop(int vertex) const {
-        return NgSetData<W>::test_bit(data_->ng_mask_[vertex], vertex);
+        return vertex >= 0 && vertex < data_->n_vertices_ &&
+               NgSetData<W>::test_bit(data_->ng_mask_[vertex], vertex);
     }
 
 private:

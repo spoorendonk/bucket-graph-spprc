@@ -242,10 +242,12 @@ public:
     /// Whether every move vertex → vertex out of a state at vertex is
     /// refused: when vertex is in its own ng set (within the first
     /// kMaxNgNeighbors entries), since extend_to_vertex then sets the bit
-    /// the self-loop's check mask tests. Otherwise the loop is allowed.
-    /// BucketGraph leaves refused loops out of its completion bounds (#246).
+    /// the self-loop's check mask tests. Otherwise the loop is allowed, as
+    /// at a vertex past the data. BucketGraph leaves refused loops out of
+    /// its completion bounds (#246).
     [[nodiscard]] bool refuses_self_loop(int vertex) const {
-        return data_->bit_map[static_cast<size_t>(vertex) * data_->n_vertices_ + vertex] >= 0;
+        return vertex >= 0 && vertex < data_->n_vertices_ &&
+               data_->bit_map[static_cast<size_t>(vertex) * data_->n_vertices_ + vertex] >= 0;
     }
 
 private:
