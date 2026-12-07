@@ -538,13 +538,14 @@ public:
         // direction labelled first cannot starve the other; the seeds and
         // warm labels are not charged. Checked before each label is
         // extended, so each direction passes its share by at most one
-        // label's extensions, each of which may open a block of 64 labels
-        // in a bucket (label_pool_bytes(); with grow_label_blocks it counts
-        // blocks as they open, not the slabs they come from, so each pool
-        // also holds up to one uncounted slab rest, under 256 KB). Once over it every
-        // SCC stops at once: the join runs on the labels made so far, and a
-        // solve it cuts sets memory_cap_hit() and label_cap_hit(), so it is
-        // not exact. It counts no grid, no bucket label vectors and no join.
+        // label's extensions, each of which may open a block of up to 64
+        // labels in a bucket (label_pool_bytes(); with grow_label_blocks it
+        // counts blocks as they open, not the slabs they come from, so each
+        // pool also holds up to one uncounted slab rest, under 256 KB). Once
+        // over it every SCC stops at once: the join runs on the labels made
+        // so far, and a solve it cuts sets memory_cap_hit() and
+        // label_cap_hit(), so it is not exact. It counts no grid, no bucket
+        // label vectors and no join.
         std::size_t max_label_bytes = 0;
         // With max_paths set, the join's arc chunks prune by one shared bound,
         // the least of their max_paths-th cheapest joins, rather than each by

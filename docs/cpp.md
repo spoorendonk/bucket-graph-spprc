@@ -95,9 +95,11 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   `memory_cap_hit()` and `label_cap_hit()` are true, `exact_complete()` false.
   It counts the pools only, by the blocks they open (`label_pool_bytes()`):
   with `grow_label_blocks` (on by default) a pool also holds the unused rest
-  of its current slab, under 256 KB. The grid, the bucket label vectors and the join
-  come on top: on the large DIMACS graphs of #230 the pools were 45–66% of
-  the peak.
+  of its current slab, under 256 KB. The grid, the bucket label vectors and
+  the join come on top: on the large DIMACS graphs of #230 the pools were
+  45–66% of the peak with blocks of 64 labels (`grow_label_blocks` off), and
+  are a smaller share with growing blocks, which took them to 0.36× on
+  #229's rows (#235).
 - **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
   label dominated before it was extended back to the pool, and
   `release_parents` (#240, on by default since #248) also one that was

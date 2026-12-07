@@ -664,11 +664,15 @@ done
 
 # A solve the memory cap cut: exit 0, one "memory limit" warning on stderr
 # naming the file, no label-cap warning, nothing on stdout. 1 MiB is 256 of
-# the 4 KB pool blocks, fewer than B-n45-k6-54's exact ng-8 solve takes.
+# the 4 KB pool blocks of --no-grow-label-blocks, far fewer than
+# B-n45-k6-54's exact ng-8 solve takes (18 MB in parallel bidir); with the
+# default growing blocks (#250) it takes only about twice the cap, so these
+# runs pin the 64-label blocks. The stress tests cap growing blocks too.
 expect_memory_warning() {
   local file="$1" warnings
   shift
-  "$SOLVER" --max-label-mib 1 "$@" "$file" >"$TMP/out" 2>"$TMP/err" || return 1
+  "$SOLVER" --max-label-mib 1 --no-grow-label-blocks "$@" "$file" >"$TMP/out" 2>"$TMP/err" ||
+    return 1
   warnings=$(grep -c "warning: the memory limit stopped the solve" "$TMP/err") || return 1
   [ "$warnings" -eq 1 ] &&
     grep -qF "$file: warning: the memory limit" "$TMP/err" &&
@@ -688,7 +692,8 @@ run_test "--max-label-mib large enough → no warning" \
 
 check_memory_matcher() {
   local out
-  out=$("$SOLVER" --max-label-mib 1 --ng 8 "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1) || return 1
+  out=$("$SOLVER" --max-label-mib 1 --no-grow-label-blocks --ng 8 \
+    "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>&1) || return 1
   label_cap_hit "$out"
 }
 run_test "benchmark scripts' matcher knows a memory-limited solve" check_memory_matcher
