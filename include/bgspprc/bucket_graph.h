@@ -4540,14 +4540,21 @@ private:
                 cb_parent_[bi] = -1;
             }
 
-            // Relax edge (bi, to): the one rule every pass applies.
+            // Relax edge (bi, to): the one rule every pass applies. Any gain
+            // counts, not only one over EPS: a negative cycle gaining under
+            // EPS a lap then showed no change after a pass and kept a bound
+            // a path lapping it often undercuts by far more (#245). The
+            // relaxation stops only when no edge gains, so the bound is a
+            // lower bound up to the rounding of each path's own sum, or it
+            // finds the cycle, by the predecessor graph or the pass limit,
+            // and takes the lap bound, a lower bound in any case.
             bool changed = false;
             auto relax = [&](int bi, int to, double cost) {
                 if (completion[to] >= INF) {
                     return;
                 }
                 double candidate = cost + completion[to];
-                if (candidate < completion[bi] - EPS) {
+                if (candidate < completion[bi]) {
                     completion[bi] = candidate;
                     cb_parent_[bi] = to;
                     changed = true;
@@ -4559,7 +4566,7 @@ private:
             // vertex, grid shape and arc range every pass was most of the
             // phase on large grids (#243). An edge out of the SCC is not kept:
             // its target is settled, so after the first pass completion(bi)
-            // stays at or below its candidate + EPS and it never fires again.
+            // stays at or below its candidate and it never fires again.
             // Same order for every edge that can fire, so the same bounds.
             flat.clear();
             for (int iter = 0; iter < max_iters; ++iter) {
@@ -4598,8 +4605,8 @@ private:
 
         // Within-vertex propagation: lower resource bucket has more slack,
         // so its cost-to-go is at least as good as higher resource buckets.
-        // The relaxation above already bounds it so, but within EPS per step;
-        // this makes the min exact.
+        // The relaxation above already bounds it so where it settled; this
+        // covers the SCCs given the lap bound or NEG_INF instead.
         // Each vertex writes only its own bucket range, so vertices are independent.
         executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
             auto [start, end] = vertex_bucket_range(v);

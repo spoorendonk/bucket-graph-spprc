@@ -4250,6 +4250,60 @@ TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound
     }
 }
 
+TEST_CASE("A negative bucket cycle gaining under EPS a lap still gets the lap bound (#245)") {
+    // The #121 cycle with each cycle arc costing -4e-10, so a lap 2 1 2 gains
+    // 8e-10, under EPS: relaxation counted only gains over EPS, saw no change
+    // after a pass, and kept completion(2) at 0. But each arc takes 2e-3 of
+    // time 10, so after arc 4 (0 -> 2, cost 1e-6) a path laps up to 2250
+    // times, to 1e-6 - 1.8e-6 = -8e-7, and the ~375 paths of over 1875 laps
+    // are below theta. Arc 0 -> 1 costs 1, so no other path is. That bound
+    // made Enumerate's completion prune drop the label after arc 4, and
+    // elimination cut arc 4. Dominance takes a gain under EPS for none, so
+    // only Enumerate, which has none, finds these paths, and an exact solve's
+    // c_best misses them: fixing is left out here (#247).
+    LapCycleInstance inst({1.0, 2e-3, 2e-3, 0.0, 1.0}, {}, 1, 10.0);
+    constexpr double kGain = 4e-10;
+    std::ranges::copy(std::array{1.0, -kGain, -kGain, 0.0, 1e-6}, inst.cost);
+    constexpr double theta = -5e-7;
+    auto run = [&]<typename Exec>(Exec, bool bidir, double step) {
+        const typename BucketGraph<EmptyPack, Exec>::Options opts{
+            .bucket_steps = {step, 0.0}, .theta = theta, .bidirectional = bidir};
+        auto enumerate = [](BucketGraph<EmptyPack, Exec>& bg) {
+            bg.set_stage(Stage::Enumerate);
+            std::vector<std::vector<int>> v;
+            double best = INF;
+            for (const auto& p : bg.solve()) {
+                v.push_back(p.vertices);
+                best = std::min(best, p.reduced_cost);
+            }
+            CHECK(bg.enumeration_complete());
+            CHECK(best == doctest::Approx(1e-6 - (4500 * kGain)).epsilon(1e-2));
+            std::ranges::sort(v);
+            return v;
+        };
+        BucketGraph<EmptyPack, Exec> fresh(inst.pv, EmptyPack{}, opts);
+        fresh.build();
+        CHECK(enumerate(fresh).size() >= 370);
+
+        // The source's prefix bound is 0, exact, so whether arc 4 goes is
+        // the completion bound's call alone.
+        BucketGraph<EmptyPack, Exec> bg(inst.pv, EmptyPack{}, opts);
+        bg.build();
+        bg.solve();
+        CHECK(bg.exact_complete());
+        bg.eliminate_arcs(theta);
+        CHECK(source_keeps_arc4(bg));
+    };
+    for (double step : {20.0, 1.0}) {
+        for (bool bidir : {false, true}) {
+            CAPTURE(step);
+            CAPTURE(bidir);
+            run(SequentialExecutor{}, bidir, step);
+            run(StdThreadExecutor{}, bidir, step);
+        }
+    }
+}
+
 TEST_CASE(
     "exact_complete is false and label_cap_hit true after a label cap, and elimination waits "
     "(#115, #96)") {
