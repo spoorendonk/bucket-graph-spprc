@@ -5763,13 +5763,14 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
                     int64_t checks = 0;
                     int64_t bytes = 0;
                 };
-                auto solve = [&](bool shrink, Stage stage) {
+                auto solve = [&](bool shrink, Stage stage, bool parents = false) {
                     BG bg(inst.pv, Pack(ng),
                           {.bucket_steps = steps,
                            .theta = 1e9,
                            .bidirectional = bidir,
                            .stage = stage,
-                           .shrink_label_columns = shrink},
+                           .shrink_label_columns = shrink,
+                           .release_parents = parents},
                           exec);
                     bg.build();
                     std::vector<Run> runs;
@@ -5790,16 +5791,26 @@ TEST_CASE("shrink_label_columns: same paths and counts, fewer column bytes (#234
                     CAPTURE(static_cast<int>(stage));
                     const auto off = solve(false, stage);
                     const auto on = solve(true, stage);
+                    // With release_parents, compaction trims a column only
+                    // after freeing its tail (#240), to the same room.
+                    const auto on_rp = solve(true, stage, true);
                     for (std::size_t k = 0; k < off.size(); ++k) {
                         CAPTURE(k);
                         REQUIRE(on[k].paths.size() == off[k].paths.size());
+                        REQUIRE(on_rp[k].paths.size() == off[k].paths.size());
                         for (std::size_t i = 0; i < off[k].paths.size(); ++i) {
                             CHECK(on[k].paths[i].arcs == off[k].paths[i].arcs);
                             CHECK(on[k].paths[i].reduced_cost == off[k].paths[i].reduced_cost);
+                            CHECK(on_rp[k].paths[i].arcs == off[k].paths[i].arcs);
+                            CHECK(on_rp[k].paths[i].reduced_cost == off[k].paths[i].reduced_cost);
                         }
                         CHECK(on[k].created == off[k].created);
                         CHECK(on[k].kept == off[k].kept);
                         CHECK(on[k].checks == off[k].checks);
+                        CHECK(on_rp[k].created == off[k].created);
+                        CHECK(on_rp[k].kept == off[k].kept);
+                        CHECK(on_rp[k].checks == off[k].checks);
+                        CHECK(on_rp[k].bytes == on[k].bytes);
                         // Only the first solve: a trimmed column regrows by
                         // doubling and may pass the untrimmed one's room.
                         if (k == 0) {
