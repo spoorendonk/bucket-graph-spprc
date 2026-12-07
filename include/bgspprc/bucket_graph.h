@@ -4496,7 +4496,7 @@ private:
                 // A negative cycle is certain once the last pass changed and
                 // the predecessor graph has a cycle; without the check, every
                 // SCC holding one ran all |scc| + 1 passes to show it (#121).
-                if (has_cycle && (iter == max_iters - 1 || parent_cycle(scc, scc_bs, bucket_scc))) {
+                if (iter == max_iters - 1 || parent_cycle(scc, scc_bs, bucket_scc)) {
                     if (!lap_bounded_completion(scc, scc_bs, dir, completion)) {
                         for (int bi : scc_bs) {
                             completion[bi] = NEG_INF;
