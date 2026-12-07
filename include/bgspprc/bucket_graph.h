@@ -4447,14 +4447,20 @@ private:
 
     /// Whether the predecessor graph compute_completion_bounds keeps over
     /// scc_bs (cb_parent_: the arc each bucket's value came over, -1 for
-    /// none) has a cycle. One that does has negative total cost: on each of
-    /// its arcs b → p, completion(b) ≥ c + completion(p), since p only
-    /// improved after b took the arc, and strictly on the arc into the
-    /// bucket whose arc closed it (Cherkassky & Goldberg 1999, "Negative-
-    /// cycle detection algorithms", the walk-to-root test). A NEG_INF bucket
-    /// never takes a new arc, so it closes none. O(|scc|): each bucket is
-    /// walked once, a walk stopping at a bucket seen before or outside the
-    /// SCC (whose pointer is another SCC's, stale).
+    /// none, and cb_parent_cost_ its cost) has a negative cycle. In exact
+    /// arithmetic every cycle there is negative: on each of its arcs b → p,
+    /// completion(b) ≥ c + completion(p), since p only improved after b took
+    /// the arc, and strictly on the arc into the bucket whose arc closed it
+    /// (Cherkassky & Goldberg 1999, "Negative-cycle detection algorithms",
+    /// the walk-to-root test). In floating point a gain of one rounding can
+    /// close one around a zero-cost cycle, now that any gain counts (#245),
+    /// so a cycle counts only when its arc costs, summed compensated, are
+    /// below 0; the relaxation goes on past one that is not, and stops
+    /// once rounding gains no more, or takes the lap bound at the pass
+    /// limit. A NEG_INF bucket never takes a new arc, so it closes none.
+    /// O(|scc|): each bucket is walked once, a walk stopping at a bucket
+    /// seen before or outside the SCC (whose pointer is another SCC's,
+    /// stale), and each cycle summed once.
     bool parent_cycle(int scc, const std::vector<int>& scc_bs, const std::vector<int>& bucket_scc) {
         const std::int64_t base = cb_walk_ + 1;
         for (int b0 : scc_bs) {
@@ -4464,7 +4470,10 @@ private:
             const std::int64_t walk = ++cb_walk_;
             for (int b = b0; b >= 0 && bucket_scc[b] == scc; b = cb_parent_[b]) {
                 if (cb_mark_[b] == walk) {
-                    return true;
+                    if (parent_cycle_cost(b) < 0.0) {
+                        return true;
+                    }
+                    break;  // closed by rounding alone
                 }
                 if (cb_mark_[b] >= base) {
                     break;  // walked from an earlier start: no cycle there
@@ -4473,6 +4482,22 @@ private:
             }
         }
         return false;
+    }
+
+    /// The cost of the predecessor cycle through b, Neumaier-summed so a
+    /// cycle whose arc costs cancel sums to 0, not to a rounding below it.
+    [[nodiscard]] double parent_cycle_cost(int b) const {
+        double sum = 0.0;
+        double comp = 0.0;
+        int x = b;
+        do {
+            const double c = cb_parent_cost_[x];
+            const double t = sum + c;
+            comp += (std::abs(sum) >= std::abs(c)) ? (sum - t) + c : (c - t) + sum;
+            sum = t;
+            x = cb_parent_[x];
+        } while (x != b);
+        return sum + comp;
     }
 
     /// Compute backward completion bounds for arc elimination / bucket fixing.
@@ -4498,6 +4523,9 @@ private:
         // Each by its own size: the second may have thrown in an earlier solve.
         if (cb_parent_.size() != completion.size()) {
             cb_parent_.assign(completion.size(), -1);
+        }
+        if (cb_parent_cost_.size() != completion.size()) {
+            cb_parent_cost_.assign(completion.size(), 0.0);
         }
         if (cb_mark_.size() != completion.size()) {
             cb_mark_.assign(completion.size(), 0);
@@ -4546,8 +4574,8 @@ private:
             // a path lapping it often undercuts by far more (#245). The
             // relaxation stops only when no edge gains, so the bound is a
             // lower bound up to the rounding of each path's own sum, or it
-            // finds the cycle, by the predecessor graph or the pass limit,
-            // and takes the lap bound, a lower bound in any case.
+            // finds a negative cycle, by the predecessor graph or the pass
+            // limit, and takes the lap bound, a lower bound in any case.
             bool changed = false;
             auto relax = [&](int bi, int to, double cost) {
                 if (completion[to] >= INF) {
@@ -4557,6 +4585,7 @@ private:
                 if (candidate < completion[bi]) {
                     completion[bi] = candidate;
                     cb_parent_[bi] = to;
+                    cb_parent_cost_[bi] = cost;
                     changed = true;
                 }
             };
@@ -4590,8 +4619,9 @@ private:
                     break;
                 }
                 // A negative cycle is certain once the last pass changed and
-                // the predecessor graph has a cycle; without the check, every
-                // SCC holding one ran all |scc| + 1 passes to show it (#121).
+                // the predecessor graph has a cycle of negative cost; without
+                // the check, every SCC holding one ran all |scc| + 1 passes
+                // to show it (#121).
                 if (iter == max_iters - 1 || parent_cycle(scc, scc_bs, bucket_scc)) {
                     if (!lap_bounded_completion(scc, scc_bs, dir, completion)) {
                         for (int bi : scc_bs) {
@@ -6427,9 +6457,11 @@ private:
     std::vector<double> lap_dist_;
     std::vector<char> lap_settled_;
 
-    // compute_completion_bounds' predecessor graph and parent_cycle's walk
-    // marks (a walk id per bucket; cb_walk_ only grows, so no reset).
+    // compute_completion_bounds' predecessor graph (each bucket's parent and
+    // the cost of the edge to it) and parent_cycle's walk marks (a walk id
+    // per bucket; cb_walk_ only grows, so no reset).
     std::vector<int> cb_parent_;
+    std::vector<double> cb_parent_cost_;
     std::vector<std::int64_t> cb_mark_;
     std::int64_t cb_walk_ = 0;
 

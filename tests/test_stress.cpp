@@ -3957,12 +3957,13 @@ struct LapCycleInstance {
     }
 };
 
-/// True when some bucket of the source still has arc 4 (0 -> 2).
+/// True when some bucket of the source still has the arc (arc 4 is 0 -> 2).
 template <typename BG>
-bool source_keeps_arc4(const BG& bg) {
+bool source_keeps_arc(const BG& bg, int arc) {
     for (int bi = 0; bi < bg.n_buckets(); ++bi) {
         if (bg.bucket(bi).vertex == 0 &&
-            std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), 4, &BucketArc::arc_id)) {
+            std::ranges::contains(bg.bucket_arcs(bi, Direction::Forward), arc,
+                                  &BucketArc::arc_id)) {
             return true;
         }
     }
@@ -4023,7 +4024,7 @@ TEST_CASE("A negative bucket cycle gets a finite lap bound that still eliminates
                 bg.eliminate_arcs(theta);
                 bg.fix_buckets(theta);
             }
-            CHECK_FALSE(source_keeps_arc4(bg));
+            CHECK_FALSE(source_keeps_arc(bg, 4));
             CHECK(enumerate(bg) == all);
         };
         for (double step : {20.0, 1.0, 0.3}) {
@@ -4060,7 +4061,7 @@ TEST_CASE("A negative bucket cycle no resource bounds keeps NEG_INF (#121)") {
             bg.fix_buckets(-1e-6);
         }
         if (!bidir) {
-            CHECK(source_keeps_arc4(bg));
+            CHECK(source_keeps_arc(bg, 4));
         }
     };
     for (double step : {20.0, 1.0}) {
@@ -4277,22 +4278,61 @@ TEST_CASE("A negative bucket cycle gaining under EPS a lap still gets the lap bo
                 best = std::min(best, p.reduced_cost);
             }
             CHECK(bg.enumeration_complete());
-            CHECK(best == doctest::Approx(1e-6 - (4500 * kGain)).epsilon(1e-2));
+            // 2250 laps, or 2249 if rounding takes the last one past 10.
+            CHECK(best == doctest::Approx(1e-6 - (4500 * kGain)).epsilon(2e-3).scale(0.0));
             std::ranges::sort(v);
             return v;
         };
         BucketGraph<EmptyPack, Exec> fresh(inst.pv, EmptyPack{}, opts);
         fresh.build();
-        CHECK(enumerate(fresh).size() >= 370);
+        // 1876 to 2250 laps, give or take one at either end.
+        const auto n_paths = enumerate(fresh).size();
+        CHECK(n_paths >= 373);
+        CHECK(n_paths <= 376);
 
         // The source's prefix bound is 0, exact, so whether arc 4 goes is
-        // the completion bound's call alone.
+        // the completion bound's call alone. Arc 0 (0 -> 1, cost 1) goes on
+        // a finite bound, so it shows the SCC got the lap bound, not NEG_INF.
         BucketGraph<EmptyPack, Exec> bg(inst.pv, EmptyPack{}, opts);
         bg.build();
         bg.solve();
         CHECK(bg.exact_complete());
         bg.eliminate_arcs(theta);
-        CHECK(source_keeps_arc4(bg));
+        CHECK(source_keeps_arc(bg, 4));
+        CHECK_FALSE(source_keeps_arc(bg, 0));
+    };
+    for (double step : {20.0, 1.0}) {
+        for (bool bidir : {false, true}) {
+            CAPTURE(step);
+            CAPTURE(bidir);
+            run(SequentialExecutor{}, bidir, step);
+            run(StdThreadExecutor{}, bidir, step);
+        }
+    }
+}
+
+TEST_CASE("A zero-cost bucket cycle that rounding closes is no negative cycle (#245)") {
+    // Cycle 1 2 1 costs 7e-17 - 7e-17 = 0, and 2 exits at cost 1, so
+    // completion(1) = fl(7e-17 + 1) = 1, then completion(2) gains one rounding
+    // to fl(-7e-17 + 1) = 1 - 2^-53 over arc 2 -> 1. That closes the
+    // predecessor graph's cycle 1 2 1. Taken for a negative cycle, it sent the
+    // SCC to the lap bound, and since arc 2 -> 1 takes no time at a negative
+    // cost, to NEG_INF, which every SCC before it inherits: elimination then
+    // cut nothing. The cycle's arc costs sum to 0, so the relaxation goes on,
+    // gains nothing more, and the finite bounds cut arcs 0 and 4, on which no
+    // path is below theta.
+    LapCycleInstance inst({1.0, 0.1, 0.0, 0.0, 1.0}, {}, 1, 10.0);
+    std::ranges::copy(std::array{10.0, 7e-17, -7e-17, 1.0, 1000.0}, inst.cost);
+    REQUIRE(-7e-17 + (7e-17 + 1.0) < 1.0);  // the rounding the test relies on
+    auto run = [&]<typename Exec>(Exec, bool bidir, double step) {
+        BucketGraph<EmptyPack, Exec> bg(inst.pv, EmptyPack{},
+                                        {.bucket_steps = {step, 0.0}, .bidirectional = bidir});
+        bg.build();
+        CHECK(bg.solve().empty());
+        CHECK(bg.exact_complete());
+        bg.eliminate_arcs(-1e-6);
+        CHECK_FALSE(source_keeps_arc(bg, 0));
+        CHECK_FALSE(source_keeps_arc(bg, 4));
     };
     for (double step : {20.0, 1.0}) {
         for (bool bidir : {false, true}) {
