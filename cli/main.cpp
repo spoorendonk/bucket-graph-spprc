@@ -97,6 +97,8 @@ struct Options {
     bool grow_label_blocks = true;
     // fw and bw SCCs and completion bounds at once (#257).
     bool concurrent_setup = false;
+    // Bucket arcs laid at the current costs, no first refresh (#258).
+    bool arc_costs_at_build = false;
 };
 
 struct Result {
@@ -165,6 +167,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .release_parents = opts.release_parents,
         .grow_label_blocks = opts.grow_label_blocks,
         .concurrent_setup = opts.concurrent_setup,
+        .arc_costs_at_build = opts.arc_costs_at_build,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -867,6 +870,9 @@ Options:
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
                   once (default: one after the other); same results, not
                   with --mono or --no-parallel
+  --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
+                  first solve does not rewrite them (default: at the base
+                  costs, rewritten); same results
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the
@@ -1008,6 +1014,8 @@ static int run_main(int argc, char** argv) {
             opts.grow_label_blocks = false;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
             opts.concurrent_setup = true;
+        } else if (std::strcmp(argv[i], "--arc-costs-at-build") == 0) {
+            opts.arc_costs_at_build = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

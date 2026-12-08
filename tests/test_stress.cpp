@@ -6877,3 +6877,132 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
     }
     CHECK(cyclic_runs > 0);
 }
+
+TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
+    // With the option build() lays every bucket arc at the current costs and
+    // the first solve skips the refresh; what each solve reads must be as
+    // with it off: every bucket and jump arc's cost, the paths, elimination
+    // and fixing. Reduced costs are set before the build (laid then), after
+    // it (refreshed by the solve) or not at all (the base costs), then
+    // changed before a rebuild, and a reset_elimination() follows (#175).
+    using Pack = ResourcePack<NgPathResource>;
+    using BG = BucketGraph<Pack>;
+    enum class Costs : std::uint8_t { None, BeforeBuild, AfterBuild };
+    struct Run {
+        std::vector<double> arc_costs;  // bucket then jump arcs, fw then bw
+        std::vector<std::vector<int>> paths;
+        std::vector<double> path_costs;
+        int64_t eliminated = 0;
+        int fixed = 0;
+        int n_jump = 0;
+        bool operator==(const Run&) const = default;
+    };
+    // Every arc's cost, CHECKed against `current`, the costs it must have.
+    const auto arc_costs = [](const BG& bg, const double* current, int* n_jump = nullptr) {
+        std::vector<double> out;
+        int stale = 0;
+        for (Direction dir : {Direction::Forward, Direction::Backward}) {
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                for (const auto& ba : bg.bucket_arcs(bi, dir)) {
+                    stale += static_cast<int>(ba.cost != current[ba.arc_id]);
+                    out.push_back(ba.cost);
+                }
+                for (const auto& ja : bg.jump_arcs(bi, dir)) {
+                    stale += static_cast<int>(ja.cost != current[ja.arc_id]);
+                    out.push_back(ja.cost);
+                    if (n_jump != nullptr) {
+                        ++*n_jump;
+                    }
+                }
+            }
+        }
+        CHECK(stale == 0);
+        return out;
+    };
+    int jump_runs = 0;
+    for (int seed = 0; seed < 4; ++seed) {
+        for (int n_main : {1, 2}) {
+            RandomTwInstance inst(seed, n_main, 16);
+            const int n = inst.pv.n_vertices;
+            std::vector<std::vector<int>> neighbors(n);
+            for (int v = 0; v < n; ++v) {
+                neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+            }
+            NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(), neighbors);
+            std::vector<double> reduced = inst.cost_v;
+            for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                if (inst.to_v[a] != n - 1) {
+                    reduced[a] -= 15.0;  // past the longest arc, hypot(10, 10)
+                }
+            }
+            std::vector<double> reduced2 = reduced;
+            for (double& c : reduced2) {
+                c += 4.0;
+            }
+            for (bool bidir : {false, true}) {
+                for (Costs costs : {Costs::None, Costs::BeforeBuild, Costs::AfterBuild}) {
+                    CAPTURE(seed);
+                    CAPTURE(n_main);
+                    CAPTURE(bidir);
+                    CAPTURE(static_cast<int>(costs));
+                    auto solve = [&](bool at_build) {
+                        BG bg(inst.pv, Pack(ng),
+                              {.max_paths = 20,
+                               .theta = 0.0,
+                               .bidirectional = bidir,
+                               .stage = Stage::Exact,
+                               .arc_costs_at_build = at_build});
+                        std::vector<Run> runs;
+                        const double* current = inst.cost_v.data();
+                        const auto record = [&] {
+                            Run r;
+                            for (const auto& p : bg.solve()) {
+                                r.paths.push_back(p.arcs);
+                                r.path_costs.push_back(p.reduced_cost);
+                            }
+                            r.arc_costs = arc_costs(bg, current, &r.n_jump);
+                            bg.eliminate_arcs(50.0);
+                            bg.fix_buckets(50.0);
+                            r.eliminated = bg.eliminated_bucket_arcs();
+                            r.fixed = bg.n_fixed_buckets();
+                            runs.push_back(std::move(r));
+                        };
+                        if (costs == Costs::BeforeBuild) {
+                            bg.update_arc_costs(reduced.data());
+                            current = reduced.data();
+                        }
+                        bg.build();
+                        if (at_build) {
+                            (void)arc_costs(bg, current);  // laid at them
+                        }
+                        if (costs == Costs::AfterBuild) {
+                            bg.update_arc_costs(reduced.data());
+                            current = reduced.data();
+                        }
+                        record();
+                        record();  // after elimination: jump arcs
+                        bg.update_arc_costs(reduced2.data());
+                        current = reduced2.data();
+                        bg.build();
+                        if (at_build) {
+                            (void)arc_costs(bg, current);
+                        }
+                        record();
+                        bg.reset_elimination();
+                        record();
+                        return runs;
+                    };
+                    const std::vector<Run> off = solve(false);
+                    const std::vector<Run> on = solve(true);
+                    REQUIRE(on.size() == off.size());
+                    for (std::size_t i = 0; i < off.size(); ++i) {
+                        CAPTURE(i);
+                        CHECK(on[i] == off[i]);
+                    }
+                    jump_runs += static_cast<int>(off[1].n_jump > 0);
+                }
+            }
+        }
+    }
+    CHECK(jump_runs > 0);  // some elimination left jump arcs to check
+}

@@ -46,6 +46,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Acyclic steps](#bucket-graph) | off | `--acyclic-steps`; `Options::acyclic_steps` |
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
+| [Arc costs at build](#bucket-graph) | off; bucket arcs laid at the base costs and rewritten by the next solve | `--arc-costs-at-build`; `Options::arc_costs_at_build` |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |

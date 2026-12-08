@@ -648,6 +648,14 @@ public:
         // other (#257). Same SCCs, bounds and paths. No effect in mono mode
         // or with SequentialExecutor.
         bool concurrent_setup = false;
+        // Lays the bucket arcs at the current costs (the reduced costs
+        // update_arc_costs() last passed, else the base costs) rather than
+        // the base costs, so the first solve after a build() does not rewrite
+        // every arc's cost (#258). Same costs and paths. The reduced costs
+        // passed must then be alive at build() and reset_elimination() too,
+        // and a change made to them in place is seen only through
+        // update_arc_costs(), as always. Off by default.
+        bool arc_costs_at_build = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -858,6 +866,12 @@ public:
                 compute_sccs(Direction::Backward);
                 lap(build_timings_.sccs);
             }
+        }
+        // build_buckets released all four arc tables and each direction built
+        // here laid its bucket arcs at the current costs, with no jump arcs:
+        // nothing is left at stale costs (#258).
+        if (opts_.arc_costs_at_build) {
+            arc_costs_dirty_ = false;
         }
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
@@ -2310,9 +2324,12 @@ private:
 
     void build_bucket_arcs(Direction dir) {
         int nb = static_cast<int>(buckets_.size());
-        // The arcs below start at the base costs: the next solve must refresh
-        // them, or it labels at those instead of the reduced costs (#175).
+        // The arcs below start at the base costs, or with arc_costs_at_build
+        // at the current ones: either way the next solve refreshes them, or
+        // it labels at the base costs instead of the reduced ones (#175),
+        // unless build() clears this once every table is laid (#258).
         arc_costs_dirty_ = true;
+        const bool at_current_costs = opts_.arc_costs_at_build && reduced_costs_ != nullptr;
         // This clears dir's jump arcs, so their front flag goes too.
         multi_jump_front_[dir == Direction::Forward ? 0 : 1].store(false,
                                                                    std::memory_order_relaxed);
@@ -2390,7 +2407,8 @@ private:
                 ba.arc_id = a;
                 ba.to_vertex = other_v;
                 ba.real_cost = pv_.arc_base_cost[a];
-                ba.cost = ba.real_cost;  // refreshed before each solve
+                // Refreshed before each solve while arc_costs_dirty_.
+                ba.cost = at_current_costs ? reduced_costs_[a] : ba.real_cost;
                 ba.resource[0] = pv_.arc_resource[0][a];
                 ba.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
                 assert(out < range.data() + range.size());  // as counted
@@ -6669,7 +6687,8 @@ private:
     std::array<bool, 2> main_nondisposable_ = {false, false};
 
     const double* reduced_costs_ = nullptr;
-    // Set by update_arc_costs and build_bucket_arcs, cleared by refresh_arc_costs.
+    // Set by update_arc_costs and build_bucket_arcs, cleared by
+    // refresh_arc_costs, and by build() with arc_costs_at_build (#258).
     bool arc_costs_dirty_ = true;
 
     std::vector<Bucket> buckets_;

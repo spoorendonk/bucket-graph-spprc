@@ -122,6 +122,13 @@ public:
         /// SCCs, bounds and paths. No effect in mono mode or with the
         /// default SequentialExecutor.
         bool concurrent_setup = false;
+        /// Lays the bucket arcs at the current costs rather than the base
+        /// costs, so the first solve after a build does not rewrite them
+        /// (#258; BucketGraph::Options::arc_costs_at_build). Off by default.
+        /// The same costs and paths. The reduced costs passed to
+        /// update_arc_costs() must then be alive at build(),
+        /// adapt_bucket_steps(), reset_elimination() and an A+ refinement too.
+        bool arc_costs_at_build = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -566,6 +573,7 @@ private:
             .release_parents = o.release_parents,
             .grow_label_blocks = o.grow_label_blocks,
             .concurrent_setup = o.concurrent_setup,
+            .arc_costs_at_build = o.arc_costs_at_build,
         };
     }
 

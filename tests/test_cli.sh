@@ -162,6 +162,9 @@ run_test "--mono tiny.sppg → optimal cost=9.000" \
 run_test "--ng 2 tiny.sppg → optimal cost=9.000" \
   expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 --ng 2 "$FIXTURES/tiny.sppg"
 
+run_test "--arc-costs-at-build tiny.sppg → optimal cost=9.000 (#258)" \
+  expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 --arc-costs-at-build "$FIXTURES/tiny.sppg"
+
 run_test "tiny_side.sppg → non-main resource cuts to cost=10.000" \
   expect_exit_and_output 0 "cost=10.000" "$SOLVER" --theta 1e9 "$FIXTURES/tiny_side.sppg"
 

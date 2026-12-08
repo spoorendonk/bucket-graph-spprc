@@ -92,6 +92,9 @@ Options:
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
                   once (default: one after the other); same results, not
                   with --mono or --no-parallel
+  --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
+                  first solve does not rewrite them (default: at the base
+                  costs, rewritten); same results
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the

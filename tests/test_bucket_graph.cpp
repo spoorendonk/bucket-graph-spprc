@@ -1881,42 +1881,51 @@ void rebuild(Solver<EmptyPack>& solver, Rebuild how) {
 }  // namespace
 
 TEST_CASE("A rebuild keeps pricing at the reduced costs (#175)") {
-    for (bool bidir : {false, true}) {
-        for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
-            CAPTURE(bidir);
-            CAPTURE(static_cast<int>(how));
-            RebuildGraph g;
-            Solver<EmptyPack> solver(g.pv, EmptyPack{},
-                                     {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
-            solver.set_stage(Stage::Exact);
-            solver.build();
-            solver.update_arc_costs(g.rc);
-            REQUIRE(solver.solve().size() == 1);
+    // On and off alike (#258): laid at the current costs, a rebuild
+    // must still leave none at the base costs.
+    for (bool at_build : {false, true}) {
+        CAPTURE(at_build);
+        for (bool bidir : {false, true}) {
+            for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
+                CAPTURE(bidir);
+                CAPTURE(static_cast<int>(how));
+                RebuildGraph g;
+                Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                         {.bucket_steps = {5.0, 1.0},
+                                          .bidirectional = bidir,
+                                          .arc_costs_at_build = at_build});
+                solver.set_stage(Stage::Exact);
+                solver.build();
+                solver.update_arc_costs(g.rc);
+                REQUIRE(solver.solve().size() == 1);
 
-            rebuild(solver, how);
-            auto paths = solver.solve();
-            CHECK(best_cost(paths) == doctest::Approx(-10.0));
-            CHECK(solver.exact_complete());
-        }
-
-        // The same on BucketGraph, whose callers rebuild it themselves.
-        for (bool reset : {false, true}) {
-            CAPTURE(bidir);
-            CAPTURE(reset);
-            RebuildGraph g;
-            BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
-                                      {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
-            bg.build();
-            bg.update_arc_costs(g.rc);
-            REQUIRE(bg.solve().size() == 1);
-            if (reset) {
-                bg.reset_elimination();
-            } else {
-                bg.build();
+                rebuild(solver, how);
+                auto paths = solver.solve();
+                CHECK(best_cost(paths) == doctest::Approx(-10.0));
+                CHECK(solver.exact_complete());
             }
-            auto paths = bg.solve();
-            CHECK(best_cost(paths) == doctest::Approx(-10.0));
-            CHECK(bg.exact_complete());
+
+            // The same on BucketGraph, whose callers rebuild it themselves.
+            for (bool reset : {false, true}) {
+                CAPTURE(bidir);
+                CAPTURE(reset);
+                RebuildGraph g;
+                BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                                          {.bucket_steps = {5.0, 1.0},
+                                           .bidirectional = bidir,
+                                           .arc_costs_at_build = at_build});
+                bg.build();
+                bg.update_arc_costs(g.rc);
+                REQUIRE(bg.solve().size() == 1);
+                if (reset) {
+                    bg.reset_elimination();
+                } else {
+                    bg.build();
+                }
+                auto paths = bg.solve();
+                CHECK(best_cost(paths) == doctest::Approx(-10.0));
+                CHECK(bg.exact_complete());
+            }
         }
     }
 }
@@ -1925,44 +1934,51 @@ TEST_CASE("Elimination and fixing after a rebuild use the reduced costs (#175)")
     // At the base costs no path costs below 0, so bounds taken from them
     // would remove the arcs and buckets of the path at −10.
     enum class Prune : std::uint8_t { Bound, LabelBased, Fix };
-    for (bool bidir : {false, true}) {
-        for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
-            for (Prune prune : {Prune::Bound, Prune::LabelBased, Prune::Fix}) {
-                // After reset_elimination() the solver labels at the gap by
-                // itself, so there it can prune without a solve in between.
-                for (bool solve_between : {true, false}) {
-                    CAPTURE(bidir);
-                    CAPTURE(static_cast<int>(how));
-                    CAPTURE(static_cast<int>(prune));
-                    CAPTURE(solve_between);
-                    RebuildGraph g;
-                    Solver<EmptyPack> solver(g.pv, EmptyPack{},
-                                             {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
-                    solver.set_stage(Stage::Exact);
-                    solver.build();
-                    solver.update_arc_costs(g.rc);
-                    REQUIRE(solver.solve().size() == 1);
+    // On and off alike (#258): laid at the current costs, a rebuild
+    // must still leave none at the base costs.
+    for (bool at_build : {false, true}) {
+        CAPTURE(at_build);
+        for (bool bidir : {false, true}) {
+            for (Rebuild how : {Rebuild::Build, Rebuild::Adapt, Rebuild::Reset}) {
+                for (Prune prune : {Prune::Bound, Prune::LabelBased, Prune::Fix}) {
+                    // After reset_elimination() the solver labels at the gap by
+                    // itself, so there it can prune without a solve in between.
+                    for (bool solve_between : {true, false}) {
+                        CAPTURE(bidir);
+                        CAPTURE(static_cast<int>(how));
+                        CAPTURE(static_cast<int>(prune));
+                        CAPTURE(solve_between);
+                        RebuildGraph g;
+                        Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                                 {.bucket_steps = {5.0, 1.0},
+                                                  .bidirectional = bidir,
+                                                  .arc_costs_at_build = at_build});
+                        solver.set_stage(Stage::Exact);
+                        solver.build();
+                        solver.update_arc_costs(g.rc);
+                        REQUIRE(solver.solve().size() == 1);
 
-                    rebuild(solver, how);
-                    if (solve_between) {
-                        (void)solver.solve();
-                    }
-                    switch (prune) {
-                        case Prune::Bound:
-                            solver.eliminate_arcs(0.0);
-                            break;
-                        case Prune::LabelBased:
-                            solver.eliminate_arcs_label_based(0.0);
-                            break;
-                        case Prune::Fix:
-                            solver.fix_buckets(0.0);
-                            break;
-                    }
+                        rebuild(solver, how);
+                        if (solve_between) {
+                            (void)solver.solve();
+                        }
+                        switch (prune) {
+                            case Prune::Bound:
+                                solver.eliminate_arcs(0.0);
+                                break;
+                            case Prune::LabelBased:
+                                solver.eliminate_arcs_label_based(0.0);
+                                break;
+                            case Prune::Fix:
+                                solver.fix_buckets(0.0);
+                                break;
+                        }
 
-                    // The call that refreshed the costs before #175, so what
-                    // is checked is what pruning removed.
-                    solver.update_arc_costs(g.rc);
-                    CHECK(best_cost(solver.solve()) == doctest::Approx(-10.0));
+                        // The call that refreshed the costs before #175, so what
+                        // is checked is what pruning removed.
+                        solver.update_arc_costs(g.rc);
+                        CHECK(best_cost(solver.solve()) == doctest::Approx(-10.0));
+                    }
                 }
             }
         }
@@ -1970,43 +1986,50 @@ TEST_CASE("Elimination and fixing after a rebuild use the reduced costs (#175)")
 }
 
 TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
-    for (bool bidir : {false, true}) {
-        CAPTURE(bidir);
-        const Solver<EmptyPack>::Options opts{.bucket_steps = {10.0, 1.0}, .bidirectional = bidir};
+    // On and off alike (#258): laid at the current costs, a rebuild
+    // must still leave none at the base costs.
+    for (bool at_build : {false, true}) {
+        CAPTURE(at_build);
+        for (bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            const Solver<EmptyPack>::Options opts{.bucket_steps = {10.0, 1.0},
+                                                  .bidirectional = bidir,
+                                                  .arc_costs_at_build = at_build};
 
-        // Every path is cheap at the base costs only: the second solve must
-        // find none either, and it is the one exact_complete() describes.
-        RefineGraph cheap_base(-5.0, 1.0);
-        Solver<EmptyPack> solver(cheap_base.pv, EmptyPack{}, opts);
-        solver.set_stage(Stage::Exact);
-        solver.build();
-        solver.update_arc_costs(cheap_base.rc);
-        const double xi = solver.xi();
-        CHECK(solver.solve().empty());
-        REQUIRE(solver.xi() == doctest::Approx(2.0 * xi));  // it did refine
-        CHECK(solver.exact_complete());
+            // Every path is cheap at the base costs only: the second solve must
+            // find none either, and it is the one exact_complete() describes.
+            RefineGraph cheap_base(-5.0, 1.0);
+            Solver<EmptyPack> solver(cheap_base.pv, EmptyPack{}, opts);
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            solver.update_arc_costs(cheap_base.rc);
+            const double xi = solver.xi();
+            CHECK(solver.solve().empty());
+            REQUIRE(solver.xi() == doctest::Approx(2.0 * xi));  // it did refine
+            CHECK(solver.exact_complete());
 
-        // Pruning on that second solve: a path costs 2 at the reduced costs,
-        // within the gap, and 200 at the base costs.
-        for (int prune : {0, 1, 2}) {
-            CAPTURE(prune);
-            RefineGraph dear_base(100.0, 1.0);
-            Solver<EmptyPack> pruned(dear_base.pv, EmptyPack{}, opts);
-            pruned.set_stage(Stage::Exact);
-            pruned.build();
-            pruned.update_arc_costs(dear_base.rc);
-            CHECK(pruned.solve().empty());
-            REQUIRE(pruned.xi() == doctest::Approx(2.0 * xi));
-            if (prune == 0) {
-                pruned.eliminate_arcs(10.0);
-            } else if (prune == 1) {
-                pruned.eliminate_arcs_label_based(10.0);
-            } else {
-                pruned.fix_buckets(10.0);
+            // Pruning on that second solve: a path costs 2 at the reduced costs,
+            // within the gap, and 200 at the base costs.
+            for (int prune : {0, 1, 2}) {
+                CAPTURE(prune);
+                RefineGraph dear_base(100.0, 1.0);
+                Solver<EmptyPack> pruned(dear_base.pv, EmptyPack{}, opts);
+                pruned.set_stage(Stage::Exact);
+                pruned.build();
+                pruned.update_arc_costs(dear_base.rc);
+                CHECK(pruned.solve().empty());
+                REQUIRE(pruned.xi() == doctest::Approx(2.0 * xi));
+                if (prune == 0) {
+                    pruned.eliminate_arcs(10.0);
+                } else if (prune == 1) {
+                    pruned.eliminate_arcs_label_based(10.0);
+                } else {
+                    pruned.fix_buckets(10.0);
+                }
+                dear_base.rc.assign(dear_base.rc.size(), -1.0);
+                pruned.update_arc_costs(dear_base.rc);
+                CHECK(best_cost(pruned.solve()) == doctest::Approx(-2.0));
             }
-            dear_base.rc.assign(dear_base.rc.size(), -1.0);
-            pruned.update_arc_costs(dear_base.rc);
-            CHECK(best_cost(pruned.solve()) == doctest::Approx(-2.0));
         }
     }
 }
