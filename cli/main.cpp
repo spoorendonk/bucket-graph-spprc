@@ -867,7 +867,7 @@ Options:
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
                   once (default: one after the other); same results, not
                   with --mono or one thread
-  --stats        Print solve statistics after each instance
+  --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the
                   solver's construction, steps and build, then the solve's

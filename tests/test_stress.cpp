@@ -6778,14 +6778,14 @@ TEST_CASE("NgSetResource<2> solves as NgPathResource does past 64 vertices (#223
 
 TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
     // Each direction's SCCs and completion bounds under one parallel_invoke
-    // must match fw then bw: the same SCC ids and order, bitwise the same
-    // bounds, paths, elimination and fixing. Reduced costs of -8 an arc give
-    // negative cycles in cyclic SCCs (lap-bounded completions, #121), and ng
-    // refuses self-loops (#246), so every part of the bounds is exercised.
+    // must match fw then bw: the same SCC ids and order, the same bounds,
+    // paths, elimination and fixing. Coarse steps give cyclic SCCs (checked
+    // below), which reduced costs of -8 an arc may make negative cycles.
     using Pack = ResourcePack<NgPathResource>;
-    auto run = []<typename Exec>(Exec exec, const RandomTwInstance& inst, const NgPathResource& ng,
-                                 const std::vector<double>& reduced, Stage stage,
-                                 bool parallel_bidir) {
+    int cyclic_runs = 0;
+    auto run = [&cyclic_runs]<typename Exec>(
+                   Exec exec, const RandomTwInstance& inst, const NgPathResource& ng,
+                   const std::vector<double>& reduced, Stage stage, bool parallel_bidir) {
         using BG = BucketGraph<Pack, Exec>;
         struct Run {
             std::vector<int> fw_scc, bw_scc, fw_order, bw_order;
@@ -6793,6 +6793,7 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
             std::vector<typename BG::Path> paths;
             int64_t eliminated = 0;
             int fixed = 0;
+            int cyclic = 0;
         };
         auto solve = [&](bool concurrent) {
             BG bg(inst.pv, Pack(ng),
@@ -6813,6 +6814,8 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
             out.bw_scc = copy(bg.bucket_scc_ids(Direction::Backward));
             out.fw_order = copy(bg.scc_order(Direction::Forward));
             out.bw_order = copy(bg.scc_order(Direction::Backward));
+            out.cyclic =
+                bg.n_cyclic_sccs(Direction::Forward) + bg.n_cyclic_sccs(Direction::Backward);
             out.paths = bg.solve();
             out.fw_comp = copy(bg.completion_bounds(Direction::Forward));
             out.bw_comp = copy(bg.completion_bounds(Direction::Backward));
@@ -6837,9 +6840,11 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
         REQUIRE(on.paths.size() == off.paths.size());
         for (std::size_t i = 0; i < off.paths.size(); ++i) {
             CHECK(on.paths[i].reduced_cost == off.paths[i].reduced_cost);
+            CHECK(on.paths[i].arcs == off.paths[i].arcs);
         }
         CHECK(on.eliminated == off.eliminated);
         CHECK(on.fixed == off.fixed);
+        cyclic_runs += static_cast<int>(off.cyclic > 0);
     };
     ThreadPool pool(2);
     for (int seed = 0; seed < 6; ++seed) {
@@ -6864,4 +6869,5 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
             }
         }
     }
+    CHECK(cyclic_runs > 0);
 }
