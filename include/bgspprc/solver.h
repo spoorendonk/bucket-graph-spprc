@@ -385,8 +385,8 @@ public:
     /// Phase timing breakdown accumulated across all solve iterations
     /// (including A+ refinement retries).
     [[nodiscard]] const SolveTimings& solve_timings() const { return accumulated_timings_; }
-    /// Phase timing breakdown of the bucket graph's last build (#255): an A+
-    /// refinement's, when solve() refined.
+    /// Phase timing breakdown of the bucket graph's last build (#255), one in
+    /// solve() included: an A+ refinement's, or one after a build that threw.
     [[nodiscard]] const BuildTimings& build_timings() const { return bg_.build_timings(); }
 
     /// Stage management.

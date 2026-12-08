@@ -479,7 +479,8 @@ struct SolveTimings {
     /// Before the first labelling pass (#255): the cost refresh, the label
     /// pools' and columns' resets, c_best's reset, the initial and warm
     /// labels, and the completion bounds parallel bidir and Enumerate
-    /// compute before labelling.
+    /// compute before labelling; in sequential bidir also the time between
+    /// the bw and fw passes.
     Duration setup{};
     Duration forward_labeling{};
     Duration backward_labeling{};  // bidir only
