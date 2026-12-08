@@ -91,7 +91,7 @@ Options:
                   the last of the two given wins
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
                   once (default: one after the other); same results, not
-                  with --mono or one thread
+                  with --mono or --no-parallel
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the

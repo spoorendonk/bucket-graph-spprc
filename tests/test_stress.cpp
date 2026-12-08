@@ -6780,7 +6780,9 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
     // Each direction's SCCs and completion bounds under one parallel_invoke
     // must match fw then bw: the same SCC ids and order, the same bounds,
     // paths, elimination and fixing. Coarse steps give cyclic SCCs (checked
-    // below), which reduced costs of -8 an arc may make negative cycles.
+    // below), and every arc not into the sink has a negative reduced cost,
+    // so each holds a negative cycle: time, which every arc consumes, bounds
+    // its laps, and its completions come from lap_shortest_paths (#121).
     using Pack = ResourcePack<NgPathResource>;
     int cyclic_runs = 0;
     auto run = [&cyclic_runs]<typename Exec>(
@@ -6858,7 +6860,11 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
         NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(), neighbors);
         std::vector<double> reduced = inst.cost_v;
         for (int a = 0; a < inst.pv.n_arcs; ++a) {
-            reduced[a] -= 8.0 * (inst.to_v[a] != n - 1);
+            if (inst.to_v[a] != n - 1) {
+                reduced[a] -= 15.0;  // past the longest arc, hypot(10, 10)
+                REQUIRE(reduced[a] < 0.0);
+                REQUIRE(inst.time_v[a] > 0.0);
+            }
         }
         for (Stage stage : {Stage::Exact, Stage::Heuristic2, Stage::Enumerate}) {
             for (bool parallel_bidir : {false, true}) {
