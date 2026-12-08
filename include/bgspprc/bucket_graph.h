@@ -546,7 +546,13 @@ public:
         int max_paths = 0;  // 0 = unlimited
         double theta = -1e-6;
         bool bidirectional = false;
-        bool symmetric = false;      // skip backward labeling, use fw labels as bw; source == sink
+        // Skip backward labeling, use fw labels as bw; source == sink. A join's
+        // second half is a fw label's path reversed, each arc replaced by an
+        // arc back of its resource use and costs (mirror_arc, #253), so the
+        // pack must price that arc as it priced the one replaced: an R1C arc
+        // memory holding an arc holds its arc back, and among parallel arcs
+        // alike in the view, the lowest id, which mirror_arc takes.
+        bool symmetric = false;
         bool no_jump_arcs = false;   // disable jump arcs (for ablation studies)
         bool parallel_bidir = true;  // concurrent fw/bw labeling (requires parallel executor)
         Stage stage = Stage::Exact;
@@ -6500,7 +6506,9 @@ private:
     /// cost, so the path is priced as its label was. Symmetric data has one;
     /// otherwise the nearest, by resource use, then reduced, then original
     /// cost. Ties go to the lowest id, whatever order a borrowed CSR lists
-    /// the arcs in.
+    /// the arcs in. The pack is not consulted: one that tells arcs alike in
+    /// the view apart by id (R1C arc memory) must price the chosen one as
+    /// it priced a (Options::symmetric).
     int mirror_arc(int a) const {
         const int head = pv_.arc_to[a];
         const int tail = pv_.arc_from[a];
