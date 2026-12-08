@@ -91,8 +91,9 @@ Options:
                   the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
-  --timing        Print phase timing breakdown (ignored with --csv); its sum
-                  counts parallel fw and bw labeling twice
+  --timing        Print phase timing breakdown (ignored with --csv): the
+                  solver's construction, steps and build, then the solve's
+                  phases, whose sum counts parallel fw and bw labeling twice
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)

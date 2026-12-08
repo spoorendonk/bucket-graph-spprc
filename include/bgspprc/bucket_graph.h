@@ -476,6 +476,11 @@ template <typename Key>
 struct SolveTimings {
     using Duration = std::chrono::duration<double, std::milli>;
 
+    /// Before the first labelling pass (#255): the cost refresh, the label
+    /// pools' and columns' resets, c_best's reset, the initial and warm
+    /// labels, and the completion bounds parallel bidir and Enumerate
+    /// compute before labelling.
+    Duration setup{};
     Duration forward_labeling{};
     Duration backward_labeling{};  // bidir only
     Duration parallel_labeling{};  // wall-clock time of parallel fw+bw section
@@ -483,14 +488,15 @@ struct SolveTimings {
     Duration concatenation{};  // bidir only
     Duration path_extraction{};
 
-    /// Sum of all phase durations.
+    /// Sum of all phase durations (parallel fw and bw labelling both count).
     [[nodiscard]] Duration total() const {
-        return forward_labeling + backward_labeling + completion_bounds + concatenation +
+        return setup + forward_labeling + backward_labeling + completion_bounds + concatenation +
                path_extraction;
     }
 
     /// Add another timing's durations to this one.
     SolveTimings& operator+=(const SolveTimings& o) {
+        setup += o.setup;
         forward_labeling += o.forward_labeling;
         backward_labeling += o.backward_labeling;
         parallel_labeling += o.parallel_labeling;
@@ -502,6 +508,20 @@ struct SolveTimings {
 
     /// Reset all durations to zero.
     void reset() { *this = SolveTimings{}; }
+};
+
+/// Phase timing breakdown of the last build() (#255). A build that threw
+/// leaves the phases it got through.
+struct BuildTimings {
+    using Duration = SolveTimings::Duration;
+
+    Duration buckets{};      // sizing the grid and laying out its buckets
+    Duration bucket_arcs{};  // fw, and bw in bidir
+    Duration sccs{};         // fw, and bw in bidir
+    Duration arc_lookup{};   // symmetric only
+
+    /// Sum of all phase durations.
+    [[nodiscard]] Duration total() const { return buckets + bucket_arcs + sccs + arc_lookup; }
 };
 
 /// Eager dominance's default on a grid with two main resources (#226), for
@@ -794,18 +814,32 @@ public:
     /// built again by the next solve() first (#183), as is a first one that
     /// threw anywhere (#190).
     void build() {
+        build_timings_ = {};
+        auto t = Clock_::now();
+        // The time since t, added to `phase`; t moves to now.
+        const auto lap = [&t](BuildTimings::Duration& phase) {
+            const auto now = Clock_::now();
+            phase += now - t;
+            t = now;
+        };
         build_buckets();
+        lap(build_timings_.buckets);
         // build_buckets released the old grid's arc tables, and each
         // build_bucket_arcs below sizes its direction's for the new one.
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
         build_bucket_arcs(Direction::Forward);
+        lap(build_timings_.bucket_arcs);
         compute_sccs(Direction::Forward);
+        lap(build_timings_.sccs);
         if (opts_.bidirectional) {
             build_bucket_arcs(Direction::Backward);
+            lap(build_timings_.bucket_arcs);
             compute_sccs(Direction::Backward);
+            lap(build_timings_.sccs);
         }
         if (opts_.symmetric) {
             build_arc_lookup();
+            lap(build_timings_.arc_lookup);
         }
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
@@ -1111,6 +1145,8 @@ public:
 
     /// Phase timing breakdown from the last solve() call.
     const SolveTimings& solve_timings() const { return timings_; }
+    /// Phase timing breakdown from the last build(), a solve()'s own included.
+    const BuildTimings& build_timings() const { return build_timings_; }
 
     /// Save best labels for warm starting the next solve.
     /// Keeps the top `fraction` of non-dominated labels by cost, from the
@@ -5456,6 +5492,7 @@ private:
 
     std::vector<Path> solve_mono() {
         timings_.reset();
+        const auto t_setup_start = Clock_::now();
         refresh_arc_costs();
 
         dominance_checks_ = 0;
@@ -5510,6 +5547,7 @@ private:
 
         // Forward labeling
         auto t_fw_start = Clock_::now();
+        timings_.setup = t_fw_start - t_setup_start;
         start_label_memory(Direction::Forward);
         for (int scc : fw_scc_topo_order_) {
             process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
@@ -5590,6 +5628,9 @@ private:
 
     std::vector<Path> solve_bidirectional() {
         timings_.reset();
+        // Setup runs up to the first labelling pass, and in sequential bidir
+        // again from the end of the bw pass to the start of the fw one.
+        auto setup_from = Clock_::now();
         refresh_arc_costs();
 
         dominance_checks_ = 0;
@@ -5677,6 +5718,7 @@ private:
             }
 
             auto t_parallel_start = Clock_::now();
+            timings_.setup += t_parallel_start - setup_from;
 
             // Run forward and backward labeling via the executor. The midpoint
             // is fixed for the duration of the solve — adjusting µ mid-run
@@ -5723,11 +5765,13 @@ private:
 
             // Backward labeling
             auto t_bw_start = Clock_::now();
+            timings_.setup += t_bw_start - setup_from;
             start_label_memory(Direction::Backward);
             for (int scc : bw_scc_topo_order_) {
                 process_scc(scc, Direction::Backward, bw_scc_buckets_, bw_labels_);
             }
-            timings_.backward_labeling = Clock_::now() - t_bw_start;
+            setup_from = Clock_::now();
+            timings_.backward_labeling = setup_from - t_bw_start;
         }
 
         // Forward labeling (common to sequential-bidir and symmetric paths)
@@ -5747,6 +5791,7 @@ private:
             }
 
             auto t_fw_start = Clock_::now();
+            timings_.setup += t_fw_start - setup_from;
             start_label_memory(Direction::Forward);
             for (int scc : fw_scc_topo_order_) {
                 process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
@@ -6501,6 +6546,7 @@ private:
 
     using Clock_ = std::chrono::high_resolution_clock;
     SolveTimings timings_;
+    BuildTimings build_timings_;
 
     // ── Data ──
 

@@ -141,6 +141,9 @@ run_test "--csv produces data row" \
 run_test "--timing prints fw=" \
   expect_exit_and_output 0 "fw=" "$SOLVER" --timing "$FIXTURES/tiny.sppcc"
 
+run_test "--timing prints the build phases (#255)" \
+  expect_exit_and_output 0 "build:   construct=" "$SOLVER" --timing "$FIXTURES/tiny.sppcc"
+
 run_test "--no-jump-arcs exits 0" \
   expect_exit_and_output 0 "cost=" "$SOLVER" --no-jump-arcs "$FIXTURES/tiny.sppcc"
 

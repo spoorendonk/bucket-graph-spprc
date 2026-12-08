@@ -137,6 +137,12 @@ struct Result {
     int n_cyclic_sccs_bw = 0;
 
     SolveTimings timings;
+    // Before the solve (#255): options and the Solver constructor, the
+    // --auto-steps steps, and the build() call, whose phases are build_timings.
+    double construct_ms = 0.0;
+    double steps_ms = 0.0;
+    double build_ms = 0.0;
+    BuildTimings build_timings;
 };
 
 // ── Helpers ──
@@ -230,23 +236,34 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     r.n_verts = pv.n_vertices;
     r.n_arcs = pv.n_arcs;
 
-    auto t0 = std::chrono::high_resolution_clock::now();
+    using Clock = std::chrono::high_resolution_clock;
+    const auto ms_between = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    auto t0 = Clock::now();
     auto so = make_solver_opts<Pack, Exec>(s1, s2, opts);
     r.theta = so.theta;
     Solver<Pack, Exec> solver(pv, std::move(pack), so, executor);
+    const auto t_constructed = Clock::now();
     if (auto_steps) {
         apply_auto_steps(solver);
     }
+    const auto t_steps = Clock::now();
     solver.build();
+    const auto t_built = Clock::now();
+    r.build_timings = solver.build_timings();  // before solve(), which may rebuild
     solver.set_stage(opts.stage);
     auto paths = solver.solve();
-    auto t1 = std::chrono::high_resolution_clock::now();
+    auto t1 = Clock::now();
 
+    r.construct_ms = ms_between(t0, t_constructed);
+    r.steps_ms = ms_between(t_constructed, t_steps);
+    r.build_ms = ms_between(t_steps, t_built);
     r.timings = solver.solve_timings();
     r.label_cap_hit = solver.label_cap_hit();
     r.memory_cap_hit = solver.memory_cap_hit();
     r.n_paths = static_cast<int>(paths.size());
-    r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    r.ms = ms_between(t0, t1);
     if (!paths.empty()) {
         r.cost = paths[0].reduced_cost;
         r.best_path = paths[0].vertices;
@@ -627,12 +644,19 @@ static void print_result(const Result& r, const Options& opts) {
                      r.label_pool_bytes);
     }
     if (opts.timing) {
+        const auto& b = r.build_timings;
+        std::println(
+            "  build:   construct={:.3f}ms  steps={:.3f}ms  build={:.3f}ms  (buckets={:.3f}ms"
+            "  arcs={:.3f}ms  sccs={:.3f}ms  lookup={:.3f}ms)",
+            r.construct_ms, r.steps_ms, r.build_ms, b.buckets.count(), b.bucket_arcs.count(),
+            b.sccs.count(), b.arc_lookup.count());
         const auto& t = r.timings;
         std::println(
-            "  timing:  fw={:.3f}ms  bw={:.3f}ms  completion={:.3f}ms"
+            "  timing:  setup={:.3f}ms  fw={:.3f}ms  bw={:.3f}ms  completion={:.3f}ms"
             "  concat={:.3f}ms  paths={:.3f}ms  sum={:.3f}ms",
-            t.forward_labeling.count(), t.backward_labeling.count(), t.completion_bounds.count(),
-            t.concatenation.count(), t.path_extraction.count(), t.total().count());
+            t.setup.count(), t.forward_labeling.count(), t.backward_labeling.count(),
+            t.completion_bounds.count(), t.concatenation.count(), t.path_extraction.count(),
+            t.total().count());
     }
 }
 
@@ -839,8 +863,9 @@ Options:
                   the last of the two given wins
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
-  --timing        Print phase timing breakdown (ignored with --csv); its sum
-                  counts parallel fw and bw labeling twice
+  --timing        Print phase timing breakdown (ignored with --csv): the
+                  solver's construction, steps and build, then the solve's
+                  phases, whose sum counts parallel fw and bw labeling twice
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)

@@ -4041,6 +4041,19 @@ TEST_CASE("Dynamic midpoint: parallel bidir finds correct result") {
 
     // Parallel labeling timing should be populated
     CHECK(par.solve_timings().parallel_labeling.count() > 0.0);
+
+    // So should the build's and the solve's setup (#255).
+    for (const auto* bg : {&seq.build_timings(), &par.build_timings()}) {
+        CHECK(bg->buckets.count() > 0.0);
+        CHECK(bg->bucket_arcs.count() > 0.0);
+        CHECK(bg->sccs.count() > 0.0);
+        CHECK(bg->arc_lookup.count() == 0.0);  // symmetric only
+        CHECK(bg->total().count() ==
+              doctest::Approx((bg->buckets + bg->bucket_arcs + bg->sccs).count()));
+    }
+    CHECK(seq.solve_timings().setup.count() > 0.0);
+    CHECK(par.solve_timings().setup.count() > 0.0);
+    CHECK(par.solve_timings().total().count() >= par.solve_timings().setup.count());
 }
 
 TEST_CASE("Dynamic midpoint: midpoint adjusts under imbalance") {
