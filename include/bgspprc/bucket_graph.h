@@ -2406,12 +2406,14 @@ private:
                 BucketArc ba;
                 ba.to_bucket = vertex_bucket_index(other_v, q_target);
                 ba.arc_id = a;
+                // Refreshed before each solve while arc_costs_dirty_.
+                ba.cost = at_current_costs ? reduced_costs_[a] : pv_.arc_base_cost[a];
+#if !BGSPPRC_SLIM_BUCKET_ARC
                 ba.to_vertex = other_v;
                 ba.real_cost = pv_.arc_base_cost[a];
-                // Refreshed before each solve while arc_costs_dirty_.
-                ba.cost = at_current_costs ? reduced_costs_[a] : ba.real_cost;
                 ba.resource[0] = pv_.arc_resource[0][a];
                 ba.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
+#endif
                 assert(out < range.data() + range.size());  // as counted
                 *out++ = ba;
             });
@@ -2688,20 +2690,65 @@ private:
         });
     }
 
+    // ── Bucket arc fields (#259) ──
+    // Every reader of a bucket arc's head, base cost or main resource
+    // consumption goes through these: inline in the default arc, from the
+    // view by arc_id in a BGSPPRC_SLIM_BUCKET_ARC build, which has no such
+    // fields.
+
+    /// The vertex a label reaches along ba in direction dir.
+    int arc_to_vertex([[maybe_unused]] const BucketArc& ba, [[maybe_unused]] Direction dir) const {
+#if BGSPPRC_SLIM_BUCKET_ARC
+        return (dir == Direction::Forward) ? pv_.arc_to[ba.arc_id] : pv_.arc_from[ba.arc_id];
+#else
+        return ba.to_vertex;
+#endif
+    }
+
+    /// ba's base cost.
+    double arc_real_cost(const BucketArc& ba) const {
+#if BGSPPRC_SLIM_BUCKET_ARC
+        return pv_.arc_base_cost[ba.arc_id];
+#else
+        return ba.real_cost;
+#endif
+    }
+
+    /// ba's consumption of main resource r < n_main_.
+    double arc_resource(const BucketArc& ba, int r) const {
+#if BGSPPRC_SLIM_BUCKET_ARC
+        return pv_.arc_resource[r][ba.arc_id];
+#else
+        return ba.resource[r];
+#endif
+    }
+
+    /// ba's main resource consumption, 0 past n_main_, as the default arc
+    /// holds it.
+    std::array<double, 2> arc_resources(const BucketArc& ba) const {
+#if BGSPPRC_SLIM_BUCKET_ARC
+        return {pv_.arc_resource[0][ba.arc_id],
+                (n_main_ >= 2) ? pv_.arc_resource[1][ba.arc_id] : 0.0};
+#else
+        return {ba.resource[0], ba.resource[1]};
+#endif
+    }
+
     // ── Label extension (direction-aware) ──
 
-    /// Extend a label along a BucketArc. Reads inlined fields directly.
+    /// Extend a label along a BucketArc. Reads inlined fields directly (in a
+    /// BGSPPRC_SLIM_BUCKET_ARC build, the view's by arc_id, #259).
     Label<Pack>* extend_label(const Label<Pack>* parent, const BucketArc& arc, Direction dir) {
-        int new_v = arc.to_vertex;
+        int new_v = arc_to_vertex(arc, dir);
 
         // Cost — from inlined fields, no pointer chasing
         double new_cost = parent->cost + arc.cost;
-        double new_real_cost = parent->real_cost + arc.real_cost;
+        double new_real_cost = parent->real_cost + arc_real_cost(arc);
 
         // Main resource update
         std::array<double, 2> new_q{};
         for (int r = 0; r < n_main_; ++r) {
-            double d = arc.resource[r];
+            double d = arc_resource(arc, r);
             if (dir == Direction::Forward) {
                 new_q[r] = std::max(parent->q[r] + d, pv_.vertex_lb[r][new_v]);
                 if (new_q[r] > pv_.vertex_ub[r][new_v]) {
@@ -4411,11 +4458,16 @@ private:
         }
         for (const auto& ba : edges.arcs) {
             if constexpr (may_refuse_self_loops_) {
-                if (ba.to_vertex == refused_vertex) {
+                if (arc_to_vertex(ba, dir) == refused_vertex) {
                     continue;
                 }
             }
+#if BGSPPRC_SLIM_BUCKET_ARC
+            const std::array<double, 2> res = arc_resources(ba);
+            f(ba.to_bucket, ba.cost, res.data());
+#else
             f(ba.to_bucket, ba.cost, ba.resource);
+#endif
         }
         for (int j = 0; j < edges.n_jumps; ++j) {
             f(edges.jumps[j], 0.0, nullptr);
@@ -5057,14 +5109,14 @@ private:
     /// For forward: q_arr = max(src_lb + arc_resource, vertex_lb of head)
     ///   then find which backward bucket at head contains q_arr.
     /// Returns -1 if infeasible.
-    /// Uses inlined to_vertex and resource fields from the arc struct.
-    int compute_arrival_bucket(int src_bi, int to_vertex, const double (&arc_resource)[2],
+    /// Takes the arc's head and main resource consumption (consumption[r]).
+    int compute_arrival_bucket(int src_bi, int to_vertex, std::span<const double, 2> consumption,
                                Direction dir, bool is_jump, int jump_bi = -1) const {
         int head_v = to_vertex;
 
         std::array<double, 2> q_arr = {};
         for (int r = 0; r < n_main_; ++r) {
-            double d = arc_resource[r];
+            double d = consumption[r];
             double base_q;
             if (dir == Direction::Forward) {
                 base_q = is_jump ? buckets_[jump_bi].lb[r] : buckets_[src_bi].lb[r];
@@ -5233,7 +5285,8 @@ private:
         int write = 0;
         for (int read = 0; read < static_cast<int>(bucket_arcs.size()); ++read) {
             const auto& ba = bucket_arcs[read];
-            int arr_bi = compute_arrival_bucket(bi, ba.to_vertex, ba.resource, dir, false);
+            int arr_bi =
+                compute_arrival_bucket(bi, arc_to_vertex(ba, dir), arc_resources(ba), dir, false);
 
             bool eliminate = (arr_bi < 0);
             if (!eliminate) {

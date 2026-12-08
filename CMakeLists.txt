@@ -280,6 +280,19 @@ if(BGSPPRC_BUILD_TESTS)
     endforeach()
     target_compile_definitions(test_thread_start_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
 
+    # The bucket-graph and small-instance cases on the opt-in 16 B bucket
+    # arc (#259), whose labelling, elimination and completion bounds read
+    # the arc's head, base cost and consumption from the view. Both SIMD
+    # builds, as for every test target.
+    foreach(_variant slimarc slimarc_nosimd)
+        add_executable(test_${_variant} tests/test_main.cpp tests/test_bucket_graph.cpp
+            tests/test_small_instance.cpp)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc doctest::doctest)
+        target_compile_definitions(test_${_variant} PRIVATE BGSPPRC_SLIM_BUCKET_ARC=1)
+        add_test(NAME unit_tests_${_variant} COMMAND test_${_variant})
+    endforeach()
+    target_compile_definitions(test_slimarc_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
+
     # Grid sizing (#161) under the sanitizers that flag an unrepresentable
     # float-to-int cast or an int overflow, aborting on the first one. Both
     # SIMD builds, as for every test target. Skipped with a warning where the
@@ -342,6 +355,25 @@ if(BGSPPRC_BUILD_TESTS)
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_ng_fallback.sh
                 $<TARGET_FILE:bgspprc-solve> $<TARGET_FILE:bgspprc-solve-ng2>)
         set_tests_properties(cli_ng_fallback PROPERTIES TIMEOUT 60)
+
+        # A CLI on the opt-in 16 B bucket arc (#259), for timing it against
+        # the default one; cli_slimarc checks the two solve alike.
+        add_executable(bgspprc-solve-slimarc cli/main.cpp)
+        add_dependencies(bgspprc-solve-slimarc bgspprc_version)
+        target_link_libraries(bgspprc-solve-slimarc PRIVATE bgspprc)
+        target_include_directories(bgspprc-solve-slimarc PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/cli
+            ${CMAKE_CURRENT_BINARY_DIR}/generated)
+        target_compile_options(bgspprc-solve-slimarc PRIVATE
+            -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+        target_compile_definitions(bgspprc-solve-slimarc PRIVATE BGSPPRC_SLIM_BUCKET_ARC=1
+            BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
+        set_property(TARGET bgspprc-solve-slimarc PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
+        add_test(NAME cli_slimarc
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_slimarc.sh
+                $<TARGET_FILE:bgspprc-solve> $<TARGET_FILE:bgspprc-solve-slimarc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        set_tests_properties(cli_slimarc PROPERTIES TIMEOUT 60)
 
         # Two committed spprclib instances through the benchmark harness, so
         # the scripts behind the published tables keep working.
