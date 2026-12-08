@@ -23,7 +23,7 @@ benchmarks/
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
-│                          rerun below, not committed)
+│                          rerun below; the run of 2026-12-08 is committed)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
@@ -70,7 +70,7 @@ cmake --build build
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`summary`, `pathwyse`, `rcspp`, `modes`, `pathwyse11`), or `--check` or `--write` the pages that show them and their claims; joins `bgspprc.csv` + `pathwyse.csv` + `pull_algo_runtimes.csv` in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 
@@ -322,13 +322,14 @@ plus:
 | Column | Description |
 |--------|-------------|
 | `algo` | `PWDefault` or `PWBucket` |
-| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (PathWyse exited with rc) or `UNPARSED`; `cost`/`time_s` are empty unless `OK`. `compute_means.py pathwyse11` scores `TIMEOUT` as unsolved at 120 s and leaves out, on stderr, any instance a PathWyse or bgspprc run failed on or a bgspprc solve was capped on |
+| `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (PathWyse exited with rc) or `UNPARSED`; `cost`/`time_s` are empty unless `OK`. `compute_means.py pathwyse11` scores `TIMEOUT`, a solver's own failure (a bgspprc solve its label cap cut, `CAPPED`, or a run killed by a signal, `ERROR(rc)` with rc > 128) as unsolved at 120 s, and leaves out, on stderr, any instance a run failed on otherwise (`UNPARSED`, `ERROR(127)` for a missing binary) |
 | `parallel` | `algo/default/parallel`: 0 sequential, 1 forward and backward searches concurrent |
 | `time_s` | PathWyse's own `<algo> Time`: its search loop (labeling and join), not reading the instance or `initAlgorithm` |
 | `cost_scale` | Per-instance integer scaling (`--wide-costs`: 1 on `.sppcc`, 10⁶ on `.vrp`) |
 
 `pathwyse-1.1.0/bgspprc.csv` has the columns of `bgspprc.csv`, for modes
-`bidir_vec` and `para_bidir_vec`.
+`bidir_vec` (line `seq`), `para_bidir_vec` (`par`) and `para_bidir_vec-t2`
+(`t2`, `--threads 2`); the committed run has `par` and `t2` only.
 
 ### Per-row joins (`compute_means.py --rows`)
 

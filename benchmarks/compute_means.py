@@ -869,7 +869,8 @@ def summary_cells(
 
 
 def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
-    """The README's table: one row per `summary_cells` cell. In each row the
+    """The README's table until #156 (PathWyse 0.2.0, superseded by
+    `pathwyse11_summary`): one row per `summary_cells` cell. In each row the
     better sgm and solved count are bold, both on a tie: the rows cover
     different instances, so a column has no best."""
     lines = [

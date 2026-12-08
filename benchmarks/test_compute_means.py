@@ -386,6 +386,27 @@ class TestJoinPathwyse11:
         # Q's capped cost is no optimum: blank, not ne, for both algorithms.
         assert "cost agreement (PWBucket, n=2): eq=1  ne=0  blank=1" in err
 
+    def test_all_prints_the_published_tables(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # `all` (the default) prints the PathWyse 1.1.0 and pull labelling
+        # tables, from their own CSVs, and neither superseded one.
+        bg11, pw11 = _pw11_t2_fixture(tmp_path)
+        bg = _write(tmp_path, "bg.csv", BG_HEADER, ["A,ng8,8,para_bidir_vec,-1,1,1.000,t"])
+        paper = _write(tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000"])
+        missing = str(tmp_path / "no-pathwyse-0.2.0.csv")
+        argv = ["compute_means.py", "--bg", str(bg), "--pw", missing, "--paper", str(paper)]
+        argv += ["--bg11", str(bg11), "--pw11", str(pw11)]
+        monkeypatch.setattr(sys, "argv", argv)
+        assert main() == 0
+        out = capsys.readouterr().out
+        assert "### PathWyse 1.1.0 comparison" in out and "| t2   | bgspprc" in out
+        assert "### Paper comparison (rcspp)" in out
+        assert "mode/SIMD" not in out and "Pathwyse comparison" not in out
+
     def test_agreement_claim(self, tmp_path: Path) -> None:
         bg, pw = _pw11_fixture(tmp_path)
         # seq P agrees with both; seq Q is no comparison (bgspprc timed out);
