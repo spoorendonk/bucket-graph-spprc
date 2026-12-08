@@ -652,9 +652,10 @@ public:
         // update_arc_costs() last passed, else the base costs) rather than
         // the base costs, so the first solve after a build() does not rewrite
         // every arc's cost (#258). Same costs and paths. The reduced costs
-        // passed must then be alive at build() and reset_elimination() too,
-        // and a change made to them in place is seen only through
-        // update_arc_costs(), as always. Off by default.
+        // passed must then be alive at build() and reset_elimination() too.
+        // A change made to them in place is seen only through
+        // update_arc_costs(): with this on, not even by the first solve
+        // after a build(), which no longer refreshes. Off by default.
         bool arc_costs_at_build = false;
     };
 

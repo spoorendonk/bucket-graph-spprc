@@ -7006,3 +7006,41 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
     }
     CHECK(jump_runs > 0);  // some elimination left jump arcs to check
 }
+
+TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#258)") {
+    // Shown by a change made in place after build() with no
+    // update_arc_costs(), which the contract leaves unseen: off, the first
+    // solve's refresh still picks it up; on, there is none, and every arc
+    // keeps the cost build() laid.
+    RandomTwInstance inst(0, 1, 16);
+    for (bool bidir : {false, true}) {
+        for (bool at_build : {false, true}) {
+            CAPTURE(bidir);
+            CAPTURE(at_build);
+            std::vector<double> rc = inst.cost_v;
+            BucketGraph<ResourcePack<>> bg(
+                inst.pv, ResourcePack<>{},
+                {.bidirectional = bidir, .stage = Stage::Exact, .arc_costs_at_build = at_build});
+            bg.update_arc_costs(rc.data());
+            bg.build();
+            const std::vector<double> laid = rc;
+            for (double& c : rc) {
+                c -= 1.0;
+            }
+            (void)bg.solve();
+            const std::vector<double>& expected = at_build ? laid : rc;
+            int arcs = 0;
+            int other = 0;
+            for (Direction dir : {Direction::Forward, Direction::Backward}) {
+                for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                    for (const auto& ba : bg.bucket_arcs(bi, dir)) {
+                        ++arcs;
+                        other += static_cast<int>(ba.cost != expected[ba.arc_id]);
+                    }
+                }
+            }
+            REQUIRE(arcs > 0);
+            CHECK(other == 0);
+        }
+    }
+}

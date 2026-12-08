@@ -127,7 +127,9 @@ public:
         /// (#258; BucketGraph::Options::arc_costs_at_build). Off by default.
         /// The same costs and paths. The reduced costs passed to
         /// update_arc_costs() must then be alive at build(),
-        /// adapt_bucket_steps(), reset_elimination() and an A+ refinement too.
+        /// adapt_bucket_steps() and reset_elimination() too, and a change
+        /// made to them in place after a build is seen only through
+        /// update_arc_costs(), not by the next solve.
         bool arc_costs_at_build = false;
     };
 
