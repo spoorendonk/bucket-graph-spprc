@@ -745,11 +745,12 @@ static int run_path(const std::string& path, const Options& opts, ThreadPool* po
 
 // ── CLI parsing ──
 
-// kUsage's --eager-dominance default says off with two main resources (#226,
-// #251).
+// kUsage's --eager-dominance default says off with two main resources, and
+// --no-eager-dominance that off is the default (#226, #251).
 static_assert(!kEagerDominanceOn2d,
-              "kEagerDominanceOn2d turned on: update --eager-dominance's default in kUsage, "
-              "docs/options.md and docs/internals.md, then this assert");
+              "kEagerDominanceOn2d turned on: update --eager-dominance's default and "
+              "--no-eager-dominance's text in kUsage, docs/options.md, docs/internals.md, "
+              "the Options comments in bucket_graph.h and solver.h, then this assert");
 
 /// What `--help` prints on stdout, and a run without a path on stderr.
 /// docs/options.md shows it verbatim; tests/test_cli.sh checks that it does.
