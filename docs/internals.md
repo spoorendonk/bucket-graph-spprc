@@ -51,7 +51,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
-| [Eager dominance](#labeling) | off; unset, it follows the grid, off on both for now | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
+| [Eager dominance](#labeling) | off with one main resource and with two | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
@@ -185,8 +185,8 @@ labels, and a bucket with a few leaves most of its block empty.
   check before extension is skipped, and labels past the midpoint, which are
   never extended, reach the join filtered. Left unset, the option follows the
   grid: off with one main resource, and with two the
-  `kEagerDominanceOn2d` default, off until a timing shows a
-  gain there; a value set always wins.
+  `kEagerDominanceOn2d` default, also off, since a timing found it
+  about 5% slower there; a value set always wins.
 
 ## Bidirectional labeling and concatenation
 

@@ -505,8 +505,9 @@ struct SolveTimings {
 };
 
 /// Eager dominance's default on a grid with two main resources (#226), for
-/// an Options::eager_dominance left unset. Off until a timing shows it gains
-/// there; the CLI's --help says which, and checks it against this.
+/// an Options::eager_dominance left unset. Off: #226's timing found it about
+/// 5% slower there, with timeouts at ng 24 (#251). The CLI's --help says
+/// which, and checks it against this.
 inline constexpr bool kEagerDominanceOn2d = false;
 
 /// Core bucket graph engine for SPPRC labeling.
