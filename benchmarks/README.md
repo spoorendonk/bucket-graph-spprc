@@ -223,6 +223,12 @@ for mode in bidir_vec para_bidir_vec; do for ng in 8 16 24; do
   BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
     --mode $mode --ng $ng benchmarks/instances/spprclib benchmarks/instances/roberti
 done; done
+# the equal-threads line (t2): para_bidir_vec on two threads ↔ parallel 1
+for ng in 8 16 24; do
+  BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
+    --mode para_bidir_vec --threads 2 --ng $ng \
+    benchmarks/instances/spprclib benchmarks/instances/roberti
+done
 # PathWyse 1.1.0: both algorithms, both parallel settings
 for algo in PWDefault PWBucket; do for par in 0 1; do for ng in 8 16 24; do
   benchmarks/run_pathwyse.sh --algo $algo --parallel $par --ng $ng --skip-build \
@@ -237,6 +243,9 @@ sets into a run directory of its own, so concurrent invocations do not
 collide, and writes the ng sets afresh with this checkout's `bgspprc-solve`.
 The comparison expects equal costs, not just bgspprc ≤ PathWyse:
 `compute_means.py pathwyse11` tallies `eq`/`ne` per algorithm on stderr.
+Its `threads` column states each solver's threads per line: `all` is every
+hardware thread (bgspprc's default pool), and PathWyse's `parallel = 1` runs
+its two searches on two.
 
 The two solvers time slightly different work. bgspprc's `time_s` covers
 building the solver (bucket graph included) and solving, after the instance

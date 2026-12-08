@@ -18,7 +18,8 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
   pathwyse11 pathwyse-1.1.0/bgspprc.csv ⋈ pathwyse-1.1.0/pathwyse.csv on
              (instance, ng): bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
              per thread line (bidir_vec vs parallel=0, para_bidir_vec vs
-             parallel=1), with each PathWyse algorithm's time ratio to
+             parallel=1, para_bidir_vec-t2 vs parallel=1), with each
+             solver's threads, each PathWyse algorithm's time ratio to
              bgspprc and its spread. Not part of `all`.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only.
@@ -280,8 +281,16 @@ def join_pathwyse(
 
 # PathWyse 1.1.0 head-to-head (#153): each thread line pairs a bgspprc mode with
 # PathWyse's `algo/default/parallel` setting, and every line compares bgspprc
-# against both PathWyse algorithms on the same instances.
-PW11_LINES = (("seq", "bidir_vec", "0"), ("par", "para_bidir_vec", "1"))
+# against both PathWyse algorithms on the same instances. The last two fields
+# are the threads each side runs on, as the table states them: bgspprc's
+# `para_bidir_vec` takes every hardware thread ("all"), `--threads 2` two
+# with the caller (mode `para_bidir_vec-t2`, #206), and PathWyse's
+# `parallel = 1` runs its forward and backward searches on two.
+PW11_LINES = (
+    ("seq", "bidir_vec", "0", "1", "1"),
+    ("par", "para_bidir_vec", "1", "all", "2"),
+    ("t2", "para_bidir_vec-t2", "1", "2", "2"),
+)
 PW11_ALGOS = ("PWDefault", "PWBucket")
 PW11_DIR = ROOT / "pathwyse-1.1.0"
 
@@ -326,7 +335,7 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
             pw[(r["instance"], r["ng"], r["algo"], r["parallel"])] = r  # last wins
 
     rows = []
-    for line, mode, parallel in PW11_LINES:
+    for line, mode, parallel, _, _ in PW11_LINES:
         # Filter before sorting: only joined keys need an integer ng.
         keys = sorted(
             (
@@ -393,17 +402,18 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
         return tl if v == "" else float(v)
 
     lines = [
-        "| set      | ng | line | solver    | sgm (s) | solved | ratio | q1–q3       |",
-        "|----------|---:|------|-----------|--------:|-------:|------:|-------------|",
+        "| set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |",
+        "|----------|---:|------|-----------|--------:|--------:|-------:|------:|-------------|",
     ]
     for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
         for ng in NG_ORDER:
-            for line, _, _ in PW11_LINES:
+            for line, _, _, bg_threads, pw_threads in PW11_LINES:
                 rs = grouped.get((s, ng, line), [])
                 if not rs:
                     continue
                 bg_ts = [secs(r["bgspprc_s"]) for r in rs]
                 for solver in ("bgspprc", *PW11_ALGOS):
+                    threads = bg_threads if solver == "bgspprc" else pw_threads
                     col = f"{solver}_s"
                     ts = [secs(r[col]) for r in rs]
                     solved = sum(1 for r in rs if r[col] != "")
@@ -415,7 +425,7 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
                         ratio = f"{shifted_geomean(rel, 0.0):.2f}"
                         spread = f"{q1:.2f}–{q3:.2f}"
                     lines.append(
-                        f"| {s:<8} | {int(ng):>2} | {line:<4} | {solver:<9} | "
+                        f"| {s:<8} | {int(ng):>2} | {line:<4} | {solver:<9} | {threads:>7} | "
                         f"{shifted_geomean(ts, shift):>7.3f} | "
                         f"{solved:>3}/{len(rs):<3} | {ratio:>5} | {spread:<11} |"
                     )

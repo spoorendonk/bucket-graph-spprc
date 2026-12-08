@@ -297,13 +297,17 @@ class TestJoinPathwyse11:
         # seq: P (bg 1 s, PWDefault 3 s) and Q (bg TL, PWDefault 1 s):
         # ratios (3+1)/(1+1) = 2 and (1+1)/(120+1); geomean sqrt(2*2/121).
         cells = [c.strip() for c in lines[("seq", "PWDefault")].split("|")]
-        assert cells[6] == "2/2"
-        assert cells[7] == f"{math.sqrt(4 / 121):.2f}"
-        assert [c.strip() for c in lines[("seq", "bgspprc")].split("|")][6] == "1/2"
-        assert [c.strip() for c in lines[("seq", "PWBucket")].split("|")][6] == "1/2"
+        assert cells[7] == "2/2"
+        assert cells[8] == f"{math.sqrt(4 / 121):.2f}"
+        assert [c.strip() for c in lines[("seq", "bgspprc")].split("|")][7] == "1/2"
+        assert [c.strip() for c in lines[("seq", "PWBucket")].split("|")][7] == "1/2"
         # par: one instance, so the ratio is its own spread.
         par = [c.strip() for c in lines[("par", "PWBucket")].split("|")]
-        assert par[7] == "1.00" and par[8] == "1.00–1.00"
+        assert par[8] == "1.00" and par[9] == "1.00–1.00"
+        # each line states its solvers' threads
+        threads = {k: [c.strip() for c in ln.split("|")][5] for k, ln in lines.items()}
+        assert threads[("seq", "bgspprc")] == "1" and threads[("seq", "PWBucket")] == "1"
+        assert threads[("par", "bgspprc")] == "all" and threads[("par", "PWDefault")] == "2"
         err = capsys.readouterr().err
         assert "cost agreement (PWBucket, n=3): eq=1  ne=1  blank=1" in err
         assert "cost agreement (PWDefault, n=3): eq=2  ne=0  blank=1" in err
@@ -361,7 +365,7 @@ class TestJoinPathwyse11:
         )
         out = pathwyse11_table(bg, pw)
         cells = [c.strip() for c in out.splitlines()[2].split("|")]
-        assert cells[4] == "bgspprc" and cells[6] == "1/2"  # P solved, R timed out
+        assert cells[4] == "bgspprc" and cells[7] == "1/2"  # P solved, R timed out
         err = capsys.readouterr().err
         assert "excluded (no result): Q ng8 seq: bgspprc ERROR(134)" in err
         assert " P ng8" not in err and " R ng8" not in err
@@ -383,6 +387,37 @@ class TestJoinPathwyse11:
             ],
         )
         assert [r["instance"] for r in join_pathwyse11(bg, pw)] == ["P"]
+
+    def test_two_thread_line(self, tmp_path: Path) -> None:
+        # `run_benchmarks.sh --threads 2` rows (mode para_bidir_vec-t2) form
+        # their own line against parallel=1, apart from the default threads.
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_HEADER,
+            [
+                "P,spprclib,24,para_bidir_vec,-10,1,1.000,t",
+                "P,spprclib,24,para_bidir_vec-t2,-10,1,3.000,t",
+            ],
+        )
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW11_HEADER,
+            [
+                "P,spprclib,24,PWDefault,1,OK,-10,1.000,1,t",
+                "P,spprclib,24,PWBucket,1,OK,-10,1.000,1,t",
+            ],
+        )
+        rows = join_pathwyse11(bg, pw)
+        assert [(r["line"], r["bgspprc_s"]) for r in rows] == [
+            ("par", "1.000"),
+            ("t2", "3.000"),
+        ]
+        out = pathwyse11_table(bg, pw)
+        t2 = next(ln for ln in out.splitlines() if "| t2 " in ln and "bgspprc" in ln)
+        cells = [c.strip() for c in t2.split("|")]
+        assert cells[5] == "2" and cells[6] == "3.000"
 
 
 class TestBgStatus:
