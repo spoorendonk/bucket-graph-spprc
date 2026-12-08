@@ -5,10 +5,10 @@ Reads the source CSVs directly and joins them in-memory — there are no
 intermediate `comparison_*.csv` files. The joins reproduce the ones that
 `run_comparison.sh` and `build_comparison_pathwyse.py` used to materialise:
 
-  summary    the README's table: per (set, ng), bgspprc's and Pathwyse's sgm
-             from the `pathwyse` join, their ratio with its paired-bootstrap
-             95% CI, bgspprc's faster / tied / slower instance counts and
-             both solved counts.
+  summary    the README's table until #156 (PathWyse 0.2.0, superseded): per
+             (set, ng), bgspprc's and Pathwyse's sgm from the `pathwyse`
+             join, their ratio with its paired-bootstrap 95% CI, bgspprc's
+             faster / tied / slower instance counts and both solved counts.
   pathwyse   bgspprc.csv (mode=para_bidir_vec, set∈{spprclib,roberti})
              ⋈ pathwyse.csv (PathWyse 0.2.0, patched) on (instance, ng);
              sgm shift = 1 s. Also prints
@@ -20,19 +20,23 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              per thread line (bidir_vec vs parallel=0, para_bidir_vec vs
              parallel=1, para_bidir_vec-t2 vs parallel=1), with each
              solver's threads, each PathWyse algorithm's time ratio to
-             bgspprc and its spread. Not part of `all`.
+             bgspprc and its spread. On the results page.
   pathwyse11-summary
              the README's table: pathwyse11's two-thread line (`t2`), one row
              per (set, ng), both PathWyse algorithms side by side.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
-             bgspprc-only.
+             bgspprc-only; on no page since #156.
+
+`all` prints the published tables: pathwyse11 and rcspp.
 
 Each row reports `sgm (s)` (shifted geometric mean, `exp(mean(log(t + s))) − s`,
 with `s` = 1 s), `mean (s)` (arithmetic mean), and `solved` (count of instances
 completed within the 120 s timeout). Timeouts substitute as 120 s in both means
 (never dropped). A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
 PathWyse 1.1.0) and a bgspprc solve its label cap cut (`CAPPED`) are no
-result: the row is left out of the table and named on stderr. Each table is
+result: the row is left out of the table and named on stderr; except in the
+pathwyse11 tables, where a solver's own failure (`solver_failure`: CAPPED, or
+killed by a signal) counts as unsolved at 120 s. Each table is
 printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
@@ -51,10 +55,11 @@ and every claim it marks inside a line of prose, between
 `<!-- compute_means: NAME -->` and `<!-- compute_means: end -->` on that line,
 and fails, with a diff, where the file shows something else; `--write`
 rewrites them instead. A broken mark fails both. Besides the tables above, a
-block `coverage` (the known-issue lines on instances a failed run cuts, empty
-when none is) and the claims `pathwyse-claim`, `pathwyse11-claim` and
-`pull-claim` (the README's ranges against PathWyse 0.2.0, PathWyse 1.1.0 and
-pull labelling). ctest runs `--check` on
+block `coverage` (the lines on rcspp instances a failed run cuts from the pull
+labelling table, empty when none is) and the claims `pathwyse-claim`,
+`pathwyse11-claim` and `pull-claim` (the README's ranges against PathWyse
+0.2.0, PathWyse 1.1.0 and pull labelling) and `pathwyse11-agreement` (the
+results page's cost agreement). ctest runs `--check` on
 README.md and docs/results.md.
 """
 
@@ -305,17 +310,23 @@ PW11_DIR = ROOT / "pathwyse-1.1.0"
 INTEGER_COST_SETS = {"spprclib"}
 
 
-def costs_agree(bg_cost: str, pw_cost: str, cost_scale: int, integer_costs: bool) -> str:
+def costs_agree(
+    bg_cost: str, pw_cost: str, cost_scale: int, integer_costs: bool, bg_paths: str = ""
+) -> str:
     """Return eq / ne / '' for a bgspprc and a PathWyse 1.1.0 cost.
 
     Both solve the same pure ng relaxation over the same ng sets, so their
     optima must match, not merely order: within 1e-3, the 3-decimal quantum
     of bgspprc.csv, widened to 100/cost_scale for the per-arc integer
     rounding of the converted instance unless its costs are integers.
+    bgspprc returns only paths of negative cost: with none (`bg_paths` "0",
+    cost 0) it agrees with any PathWyse optimum that is not negative.
     '' when either side has no cost (a timeout)."""
     if not bg_cost or not pw_cost:
         return ""
     tol = 1e-3 if integer_costs else max(1e-3, 100.0 / cost_scale)
+    if bg_paths == "0":
+        return "eq" if float(pw_cost) >= -tol else "ne"
     return "eq" if abs(float(bg_cost) - float(pw_cost)) <= tol else "ne"
 
 
@@ -370,7 +381,11 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
                 row[f"{a}_s"] = p["time_s"] if p["cost"] else ""
                 row[f"{a}_cost"] = p["cost"]
                 row[f"{a}_agree"] = costs_agree(
-                    b["cost"], p["cost"], cost_scale, b["set"] in INTEGER_COST_SETS
+                    b["cost"],
+                    p["cost"],
+                    cost_scale,
+                    b["set"] in INTEGER_COST_SETS,
+                    b.get("paths", ""),
                 )
             rows.append(row)
     return rows
@@ -514,6 +529,26 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
             file=sys.stderr,
         )
     return "\n".join(lines)
+
+
+def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
+    """The results page's claim on costs, a sentence: whether bgspprc and
+    each PathWyse algorithm agree on every optimum both found
+    (`costs_agree`), over every line of the table."""
+    rows = pathwyse11_rows(bg_path, pw_path)
+    ne = {a: sum(1 for r in rows if r[f"{a}_agree"] == "ne") for a in PW11_ALGOS}
+    eq = sum(1 for r in rows for a in PW11_ALGOS if r[f"{a}_agree"] == "eq")
+    # One comparison per (instance, ng, line, algorithm) both solved.
+    if not any(ne.values()):
+        return (
+            f"bgspprc and PathWyse agree in all {eq} comparisons"
+            " (instance, ng, line, algorithm) where both found an optimum"
+        )
+    parts = " and ".join(f"{a} in {n}" for a, n in ne.items() if n)
+    return (
+        f"bgspprc disagrees with {parts} of the {eq + sum(ne.values())} comparisons"
+        " (instance, ng, line, algorithm) where both found an optimum"
+    )
 
 
 # The README's PathWyse 1.1.0 line: two threads on each side (#206).
@@ -981,43 +1016,30 @@ def instance_ranges(names: list[str]) -> str:
 
 
 def coverage_lines(csv_path: Path) -> str:
-    """docs/results.md's known issue per (set, ng) of the modes table that a
-    failed run cuts: its instances leave every mode of that (set, ng)
-    (`modes_table`), so the line says how many are left and which mode had no
-    result for which. A failed `BG_MODE` rcspp run also leaves the pull
-    labelling table (`drop_failed`), and the line says so. No line when
-    every run has a result."""
+    """docs/results.md's note under the pull labelling table, per ng that a
+    failed `BG_MODE` rcspp run cuts: `drop_failed` leaves those instances
+    out of the table, so the line says how many are left and which. No line
+    when every run has a result. (The PathWyse table reads its own CSVs and
+    names its exclusions on stderr; no page shows the other modes.)"""
     with open(csv_path) as f:
-        rows = list(csv.DictReader(f))
-    instances: dict[tuple[str, str], set[str]] = defaultdict(set)
-    failed: dict[tuple[str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        rows = [r for r in csv.DictReader(f) if SET_DISPLAY.get(r["set"]) == "rcspp"]
+    instances: dict[str, set[str]] = defaultdict(set)
+    failed: dict[str, list[str]] = defaultdict(list)
     for r in rows:
-        key = (SET_DISPLAY.get(r["set"], r["set"]), r["ng"])
-        instances[key].add(r["instance"])
+        if r["mode"] != BG_MODE:
+            continue
+        instances[r["ng"]].add(r["instance"])
         if bg_status(r) not in RESULT_STATUSES:
-            failed[key][r["mode"]].append(r["instance"])
+            failed[r["ng"]].append(r["instance"])
     lines = []
-    for s in SET_ORDER:
-        for ng in NG_ORDER:
-            by_mode = failed.get((s, ng))
-            if not by_mode:
-                continue
-            total = len(instances[(s, ng)])
-            cut = {i for names in by_mode.values() for i in names}
-            rank = {m: i for i, m in enumerate(MODE_ORDER)}
-            modes = sorted(by_mode, key=lambda m: (rank.get(m, len(rank)), m))
-            # The pull labelling table reads these rows; the PathWyse table
-            # its own CSVs (`pathwyse11`).
-            also = ", which the pull labelling table uses too," if s == "rcspp" else ""
-            what = "; ".join(
-                f"`{m}`{also if m == BG_MODE else ''}"
-                f" has no result for {instance_ranges(by_mode[m])}"
-                for m in modes
-            )
-            lines.append(
-                f"- The {s} ng = {ng} mode rows cover {total - len(cut)} of {total} "
-                f"instances: {what}."
-            )
+    for ng in NG_ORDER:
+        if not failed.get(ng):
+            continue
+        total = len(instances[ng])
+        lines.append(
+            f"- At ng = {ng} the table covers {total - len(set(failed[ng]))} of {total}"
+            f" instances: `{BG_MODE}` has no result for {instance_ranges(failed[ng])}."
+        )
     return "\n".join(lines)
 
 
@@ -1191,8 +1213,10 @@ def main() -> int:
         needed.update(pw=pw, paper=paper, bg11=bg11, pw11=pw11)
     elif args.table in ("pathwyse11", "pathwyse11-summary"):
         needed = {"bg11": bg11, "pw11": pw11}
-    if args.table in ("summary", "pathwyse", "all"):
+    if args.table in ("summary", "pathwyse"):
         needed["pw"] = pw
+    if args.table == "all":
+        needed.update(bg11=bg11, pw11=pw11)
     if args.table in ("rcspp", "all"):
         needed["paper"] = paper
     hint = {
@@ -1217,6 +1241,7 @@ def main() -> int:
                 "pathwyse11": lambda: pathwyse11_table(bg11, pw11),
                 "pathwyse11-summary": lambda: pathwyse11_summary(bg11, pw11),
                 "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11),
+                "pathwyse11-agreement": lambda: pathwyse11_agreement(bg11, pw11),
                 "rcspp": lambda: rcspp_table(bg, paper),
                 "modes": lambda: modes_table(bg),
                 "coverage": lambda: coverage_lines(bg),
@@ -1274,24 +1299,21 @@ def main() -> int:
         print(summary_table(bg, pw))
         return 0
 
-    if args.table in ("pathwyse", "all"):
-        if args.table == "all":
-            print("### Pathwyse comparison (sppcc + vrp)\n")
+    if args.table == "pathwyse":
         print(pathwyse_table(bg, pw))
-        if args.table == "all":
-            print()
 
-    if args.table in ("rcspp", "all"):
-        if args.table == "all":
-            print("### Paper comparison (rcspp)\n")
-        print(rcspp_table(bg, paper))
-        if args.table == "all":
-            print()
-
-    if args.table in ("modes", "all"):
-        if args.table == "all":
-            print("### bgspprc mode/SIMD ablation\n")
+    if args.table == "modes":
         print(modes_table(bg))
+
+    if args.table == "rcspp":
+        print(rcspp_table(bg, paper))
+
+    # `all`: the published tables, as the pages show them.
+    if args.table == "all":
+        print("### PathWyse 1.1.0 comparison (sppcc + vrp)\n")
+        print(pathwyse11_table(bg11, pw11))
+        print("\n### Paper comparison (rcspp)\n")
+        print(rcspp_table(bg, paper))
 
     return 0
 

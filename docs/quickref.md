@@ -26,7 +26,7 @@ cmake -B build && cmake --build build
 ./build/bgspprc-solve --version
 
 # The README's results table, from the committed CSVs
-python3 benchmarks/compute_means.py summary
+python3 benchmarks/compute_means.py pathwyse11-summary
 ```
 
 - **Output** on stdout, per instance: name, type, vertices, arcs, θ, best

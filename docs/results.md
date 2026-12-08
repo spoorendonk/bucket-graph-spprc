@@ -2,8 +2,9 @@
 
 - **Instances**: 45 spprclib (`.sppcc`) and 31 Roberti (`.vrp`) from
   [cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
-  from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset), each at
-  ng = 8, 16 and 24; 120 s per instance.
+  from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset); 120 s
+  per instance. The PathWyse table runs spprclib and Roberti at ng = 8 and
+  24, the pull labelling table rcspp at ng = 8, 16 and 24.
 - **Machine**: a 16-core desktop (AMD Ryzen 9 3950X, 32 threads, 128 GB).
 - **Code**: the PathWyse table is bgspprc at
   [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d),
@@ -44,7 +45,9 @@ runs: `par`, `para_bidir_vec` on every hardware thread (32), and `t2`, the
 same on two threads, which the README shows. The setup in full:
 [benchmarks/README.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md#pathwyse-110-comparison).
 
-All solvers agree on every optimum both found. A solver's own failure counts
+On cost, <!-- compute_means: pathwyse11-agreement -->bgspprc and PathWyse agree in all 560 comparisons (instance, ng, line, algorithm) where both found an optimum<!-- compute_means: end -->;
+where no route has a negative cost bgspprc returns none, and PathWyse its
+cheapest, which counts as agreeing. A solver's own failure counts
 as unsolved at 120 s, like a timeout: on G-n262-k25-316, at both ng, bgspprc's
 label cap cut its solve and PWBucket crashed (SIGFPE), and PWDefault timed
 out. A failure of the harness (a missing binary, an unparsed log) would leave
@@ -91,9 +94,12 @@ vectorised pull labelling) published by
 [Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397), §6, on
 the same machine with 32 threads and a 120 s limit, but from other code, a
 build and a date of their own; not rerun here. Unlike the PathWyse table,
-this one has no paired statistics (95% CI, faster / tied / slower): that
-difference between the setups is in every pair, and a CI over the instances
-does not cover it.
+this one has no per-instance ratios or their spread: that difference between
+the setups is in every pair, and a spread over the instances does not cover
+it.
+
+<!-- compute_means: coverage -->
+<!-- compute_means: end -->
 
 <!-- compute_means: rcspp -->
 | ng | solver   |    sgm (s) |   mean (s) |    solved |

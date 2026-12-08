@@ -243,6 +243,9 @@ sets into a run directory of its own, so concurrent invocations do not
 collide, and writes the ng sets afresh with this checkout's `bgspprc-solve`.
 The comparison expects equal costs, not just bgspprc ≤ PathWyse:
 `compute_means.py pathwyse11` tallies `eq`/`ne` per algorithm on stderr.
+Where no path costs less than 0, bgspprc returns none (cost 0, 0 paths) and
+PathWyse its cheapest; any PathWyse cost that is not negative agrees then
+(F-n72-k4_a at ng 8).
 Its `threads` column states each solver's threads per line: `all` is every
 hardware thread (bgspprc's default pool), and PathWyse's `parallel = 1` runs
 its two searches on two.
@@ -269,9 +272,11 @@ The tables, their setup and the metric are on the docs site's
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
 shows a table or claim other than the one it generates. The claims are the
-README's ranges against PathWyse and pull labelling, each between inline
+README's ranges against PathWyse and pull labelling and the results page's
+cost agreement, each between inline
 `<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` marks on one
-line; the coverage lines under known issues are a block mark, like a table.
+line; the coverage lines under the pull labelling table are a block mark,
+like a table.
 After a run that changes a CSV, `compute_means.py --write README.md
 docs/results.md` rewrites every marked table and claim.
 

@@ -182,16 +182,16 @@ field and may pack differently from its `R1VertexCut` twin.
 The benchmark tables in the README and on the results page come solely from
 `benchmarks/compute_means.py`, which reads the source CSVs (`bgspprc.csv`,
 `pathwyse.csv`, `pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
-`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, which a rerun writes and the
-repository does not hold) and joins them in memory; there are no committed
+`pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, committed since #156, so `--check`
+needs them) and joins them in memory; there are no committed
 `comparison_*.csv` files. It uses shift = 1 s and TL → 120 s for every table;
 `--rows` dumps the per-row joins for spot-checking, and `--check` fails where
 a page's marked table or claim differs from what it generates now; `--write`
 rewrites them. A claim is a number from runs inside prose (the README's ranges
-against PathWyse and pull labelling), worded by the script so that it stays
-true whatever the rows say, between inline marks on one line; the results
-page's coverage lines are a block mark like a table's, empty when every run
-has a result. Put no other number from runs in prose: point at the table. A materialized join CSV would go stale against `bgspprc.csv`.
+against PathWyse and pull labelling, the results page's cost agreement),
+worded by the script so that it stays true whatever the rows say, between
+inline marks on one line; the coverage lines under the pull labelling table
+are a block mark like a table's, empty when every run has a result. Put no other number from runs in prose: point at the table. A materialized join CSV would go stale against `bgspprc.csv`.
 
 `bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
 directory). Canonicalize to a single `rcspp` bucket before grouping by set

@@ -29,6 +29,7 @@ from compute_means import (
     join_rcspp,
     main,
     modes_table,
+    pathwyse11_agreement,
     pathwyse11_claim,
     pathwyse11_summary,
     pathwyse11_table,
@@ -231,6 +232,11 @@ class TestCostsAgree:
         assert costs_agree("-11", "-10", 1, False) == "eq"
 
     def test_blank_on_timeout(self) -> None:
+        # bgspprc returns no path when none costs less than 0 (F-n72-k4_a
+        # ng8: PathWyse's best is +0.136107): that agrees, a negative one not.
+        assert costs_agree("0.000", "0.136107", 1_000_000, False, "0") == "eq"
+        assert costs_agree("0.000", "-0.5", 1_000_000, False, "0") == "ne"
+        assert costs_agree("0.000", "0.136107", 1_000_000, False, "1") == "ne"
         assert costs_agree("", "-3", 1_000_000, False) == ""
         assert costs_agree("-3", "", 1_000_000, False) == ""
 
@@ -379,6 +385,18 @@ class TestJoinPathwyse11:
         assert "excluded" not in err
         # Q's capped cost is no optimum: blank, not ne, for both algorithms.
         assert "cost agreement (PWBucket, n=2): eq=1  ne=0  blank=1" in err
+
+    def test_agreement_claim(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_fixture(tmp_path)
+        # seq P agrees with both; seq Q is no comparison (bgspprc timed out);
+        # par P agrees with PWDefault, and its PWBucket cost -11 is not -10.
+        assert pathwyse11_agreement(bg, pw) == (
+            "bgspprc disagrees with PWBucket in 1 of the 4 comparisons"
+            " (instance, ng, line, algorithm) where both found an optimum"
+        )
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        # 3 per line (P with both, Q with PWDefault), on `par` and on `t2`
+        assert pathwyse11_agreement(bg, pw).startswith("bgspprc and PathWyse agree in all 6 ")
 
     def test_solver_failure(self) -> None:
         assert solver_failure("CAPPED") and solver_failure("ERROR(136)")
@@ -962,7 +980,7 @@ class TestClaims:
         rows = [
             f"{i},ng8,8,{m},-1,1,1.000,t,OK"
             for i in ("R1", "R2", "R3", "R4")
-            for m in ("mono_base", "para_bidir_base")
+            for m in ("mono_base", "para_bidir_vec")
         ]
         bg = _write(tmp_path, "ok.csv", BG_STATUS_HEADER, rows)
         assert coverage_lines(bg) == ""
@@ -974,27 +992,23 @@ class TestClaims:
         ]
         bg = _write(tmp_path, "failed.csv", BG_STATUS_HEADER, failed)
         assert coverage_lines(bg) == (
-            "- The rcspp ng = 8 mode rows cover 2 of 4 instances:"
-            " `para_bidir_base` has no result for R2–R3."
+            "- At ng = 8 the table covers 2 of 4 instances:"
+            " `para_bidir_vec` has no result for R2–R3."
         )
 
-    def test_coverage_names_no_other_table_outside_rcspp(self, tmp_path: Path) -> None:
-        # The PathWyse table reads its own CSVs, not these rows.
+    def test_coverage_reads_only_the_pull_tables_rows(self, tmp_path: Path) -> None:
+        # Another mode on rcspp, and any spprclib row, is on no page.
         bg = _write(
             tmp_path,
             "bgspprc.csv",
             BG_STATUS_HEADER,
             [
-                "A,spprclib,8,mono_base,,,,t,ERROR(1)",
+                "R1,ng8,8,mono_base,,,,t,ERROR(1)",
+                "R1,ng8,8,para_bidir_vec,-1,1,1.000,t,OK",
                 "A,spprclib,8,para_bidir_vec,,,,t,ERROR(1)",
-                "B,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK",
-                "C,spprclib,8,para_bidir_vec,,,,t,UNPARSED",
             ],
         )
-        assert coverage_lines(bg) == (
-            "- The spprclib ng = 8 mode rows cover 1 of 3 instances:"
-            " `mono_base` has no result for A; `para_bidir_vec` has no result for A and C."
-        )
+        assert coverage_lines(bg) == ""
 
 
 class TestInlineAndWrite:
