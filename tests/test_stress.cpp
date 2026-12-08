@@ -6775,3 +6775,93 @@ TEST_CASE("NgSetResource<2> solves as NgPathResource does past 64 vertices (#223
         }
     }
 }
+
+TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
+    // Each direction's SCCs and completion bounds under one parallel_invoke
+    // must match fw then bw: the same SCC ids and order, bitwise the same
+    // bounds, paths, elimination and fixing. Reduced costs of -8 an arc give
+    // negative cycles in cyclic SCCs (lap-bounded completions, #121), and ng
+    // refuses self-loops (#246), so every part of the bounds is exercised.
+    using Pack = ResourcePack<NgPathResource>;
+    auto run = []<typename Exec>(Exec exec, const RandomTwInstance& inst, const NgPathResource& ng,
+                                 const std::vector<double>& reduced, Stage stage,
+                                 bool parallel_bidir) {
+        using BG = BucketGraph<Pack, Exec>;
+        struct Run {
+            std::vector<int> fw_scc, bw_scc, fw_order, bw_order;
+            std::vector<double> fw_comp, bw_comp;
+            std::vector<typename BG::Path> paths;
+            int64_t eliminated = 0;
+            int fixed = 0;
+        };
+        auto solve = [&](bool concurrent) {
+            BG bg(inst.pv, Pack(ng),
+                  {.bucket_steps = {4.0, 0.0},
+                   .max_paths = 20,
+                   .theta = 0.0,
+                   .bidirectional = true,
+                   .parallel_bidir = parallel_bidir,
+                   .stage = stage,
+                   .max_enum_labels = 20000,  // a cut enumeration is still deterministic
+                   .concurrent_setup = concurrent},
+                  exec);
+            bg.build();
+            bg.update_arc_costs(reduced.data());
+            Run out;
+            const auto copy = [](auto span) { return std::vector(span.begin(), span.end()); };
+            out.fw_scc = copy(bg.bucket_scc_ids(Direction::Forward));
+            out.bw_scc = copy(bg.bucket_scc_ids(Direction::Backward));
+            out.fw_order = copy(bg.scc_order(Direction::Forward));
+            out.bw_order = copy(bg.scc_order(Direction::Backward));
+            out.paths = bg.solve();
+            out.fw_comp = copy(bg.completion_bounds(Direction::Forward));
+            out.bw_comp = copy(bg.completion_bounds(Direction::Backward));
+            if (stage != Stage::Enumerate) {
+                bg.eliminate_arcs(50.0);
+                bg.fix_buckets(50.0);
+                out.eliminated = bg.eliminated_bucket_arcs();
+                out.fixed = bg.n_fixed_buckets();
+            }
+            return out;
+        };
+        const Run off = solve(false);
+        const Run on = solve(true);
+        CHECK(on.fw_scc == off.fw_scc);
+        CHECK(on.bw_scc == off.bw_scc);
+        CHECK(on.fw_order == off.fw_order);
+        CHECK(on.bw_order == off.bw_order);
+        REQUIRE_FALSE(off.fw_comp.empty());
+        REQUIRE_FALSE(off.bw_comp.empty());
+        CHECK(on.fw_comp == off.fw_comp);
+        CHECK(on.bw_comp == off.bw_comp);
+        REQUIRE(on.paths.size() == off.paths.size());
+        for (std::size_t i = 0; i < off.paths.size(); ++i) {
+            CHECK(on.paths[i].reduced_cost == off.paths[i].reduced_cost);
+        }
+        CHECK(on.eliminated == off.eliminated);
+        CHECK(on.fixed == off.fixed);
+    };
+    ThreadPool pool(2);
+    for (int seed = 0; seed < 6; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1, 25);
+        const int n = inst.pv.n_vertices;
+        std::vector<std::vector<int>> neighbors(n);
+        for (int v = 0; v < n; ++v) {
+            neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+        }
+        NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(), neighbors);
+        std::vector<double> reduced = inst.cost_v;
+        for (int a = 0; a < inst.pv.n_arcs; ++a) {
+            reduced[a] -= 8.0 * (inst.to_v[a] != n - 1);
+        }
+        for (Stage stage : {Stage::Exact, Stage::Heuristic2, Stage::Enumerate}) {
+            for (bool parallel_bidir : {false, true}) {
+                CAPTURE(static_cast<int>(stage));
+                CAPTURE(parallel_bidir);
+                run(StdThreadExecutor{}, inst, ng, reduced, stage, parallel_bidir);
+                run(ThreadPoolExecutor(pool), inst, ng, reduced, stage, parallel_bidir);
+            }
+        }
+    }
+}

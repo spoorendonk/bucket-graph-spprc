@@ -49,6 +49,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
+| [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | off with one main resource and with two | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |

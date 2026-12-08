@@ -95,6 +95,8 @@ struct Options {
     bool release_parents = true;
     // Label blocks grow from 8 labels to 64 (#235).
     bool grow_label_blocks = true;
+    // fw and bw SCCs and completion bounds at once (#257).
+    bool concurrent_setup = false;
 };
 
 struct Result {
@@ -162,6 +164,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .shrink_label_columns = opts.shrink_label_columns,
         .release_parents = opts.release_parents,
         .grow_label_blocks = opts.grow_label_blocks,
+        .concurrent_setup = opts.concurrent_setup,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -861,7 +864,10 @@ Options:
                   label_pool_bytes)
   --no-grow-label-blocks  Give every label block room for 64 labels instead;
                   the last of the two given wins
-  --stats         Print solve statistics after each instance
+  --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
+                  once (default: one after the other); same results, not
+                  with --mono or one thread
+  --stats        Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the
                   solver's construction, steps and build, then the solve's
@@ -1000,6 +1006,8 @@ static int run_main(int argc, char** argv) {
             opts.grow_label_blocks = true;
         } else if (std::strcmp(argv[i], "--no-grow-label-blocks") == 0) {
             opts.grow_label_blocks = false;
+        } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
+            opts.concurrent_setup = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

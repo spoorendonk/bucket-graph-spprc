@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Concurrent setup, opt-in** (#257, part of #255): `Options::concurrent_setup` (`BucketGraph` and `Solver`; CLI `--concurrent-setup`) computes a bidirectional graph's forward and backward SCCs in `build()`, and a bidirectional solve's two directions' completion bounds, under one `parallel_invoke` rather than one after the other. The SCCs, bounds and paths are the same. No effect in mono mode or with `SequentialExecutor`. Off by default.
+
 - **Memory cap, opt-in** (#230): `Options::max_label_bytes` (`BucketGraph` and `Solver`; CLI `--max-label-mib N`) stops labelling once the label pools' blocks hold that many bytes (half for each direction of a bidirectional solve), so a large graph ends its solve with the best paths found so far instead of being killed by the kernel. A solve it cuts sets `memory_cap_hit()` and `label_cap_hit()`, `exact_complete()` is false, and the CLI warns "the memory limit stopped the solve" on stderr. It counts only the pools, which made up 45–66% of the peak on #230's DIMACS graphs with blocks of 64 labels, and less with growing label blocks (#235, on by default since #250); the grid, the bucket label vectors and the join come on top. Off (0) by default.
 
 - **Per-solve cutoff** (#228): `Solver::set_theta(theta)` moves the reduced-cost cutoff for the next `solve()` without a rebuild, and `theta()` reads it; `Options::theta` is where it starts. A column generation caller keeps its subproblem dual π off the source arcs, sets the cutoff to `theta0 + π`, adds π to every gap it passes to elimination, fixing and `enumerate`, and subtracts π from a returned path's `reduced_cost`. `set_theta()` refuses a NaN with `std::invalid_argument`.

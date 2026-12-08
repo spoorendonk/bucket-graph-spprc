@@ -116,6 +116,12 @@ public:
         /// solve max_label_bytes cuts stops at another point with it, so there
         /// they differ.
         bool grow_label_blocks = true;
+        /// Computes the forward and backward SCCs and completion bounds at
+        /// once rather than one after the other (#257;
+        /// BucketGraph::Options::concurrent_setup). Off by default. The same
+        /// SCCs, bounds and paths. No effect in mono mode or with the
+        /// default SequentialExecutor.
+        bool concurrent_setup = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -559,6 +565,7 @@ private:
             .shrink_label_columns = o.shrink_label_columns,
             .release_parents = o.release_parents,
             .grow_label_blocks = o.grow_label_blocks,
+            .concurrent_setup = o.concurrent_setup,
         };
     }
 

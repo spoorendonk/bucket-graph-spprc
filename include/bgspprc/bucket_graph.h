@@ -642,6 +642,12 @@ public:
         // cuts stops at another point with it, so there they differ. On by
         // default (#250).
         bool grow_label_blocks = true;
+        // Computes the forward and backward SCCs in build(), and the two
+        // directions' completion bounds in a bidirectional solve, at once
+        // under the executor's parallel_invoke rather than one after the
+        // other (#257). Same SCCs, bounds and paths. No effect in mono mode
+        // or with SequentialExecutor.
+        bool concurrent_setup = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -835,13 +841,23 @@ public:
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
         build_bucket_arcs(Direction::Forward);
         lap(build_timings_.bucket_arcs);
-        compute_sccs(Direction::Forward);
-        lap(build_timings_.sccs);
-        if (opts_.bidirectional) {
+        if (concurrent_setup_active()) {
+            // Each direction's SCCs read only the bucket arc tables and
+            // write only that direction's SCC vectors (#257).
             build_bucket_arcs(Direction::Backward);
             lap(build_timings_.bucket_arcs);
-            compute_sccs(Direction::Backward);
+            executor_.parallel_invoke([this] { compute_sccs(Direction::Forward); },
+                                      [this] { compute_sccs(Direction::Backward); });
             lap(build_timings_.sccs);
+        } else {
+            compute_sccs(Direction::Forward);
+            lap(build_timings_.sccs);
+            if (opts_.bidirectional) {
+                build_bucket_arcs(Direction::Backward);
+                lap(build_timings_.bucket_arcs);
+                compute_sccs(Direction::Backward);
+                lap(build_timings_.sccs);
+            }
         }
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
@@ -1231,6 +1247,23 @@ public:
         const auto& sccs = (d == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
         return static_cast<int>(
             std::ranges::count_if(sccs, [](const auto& s) { return s.size() > 1; }));
+    }
+
+    /// Each bucket's SCC id in d's bucket graph, as last built, and the SCCs
+    /// in the order labelling visits them (#257). Backward ones exist only
+    /// in bidirectional mode.
+    [[nodiscard]] std::span<const int> bucket_scc_ids(Direction d) const {
+        return (d == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
+    }
+    [[nodiscard]] std::span<const int> scc_order(Direction d) const {
+        return (d == Direction::Forward) ? fw_scc_topo_order_ : bw_scc_topo_order_;
+    }
+
+    /// Each bucket's completion bound in d, as the last solve computed it
+    /// (#257): a lower bound on the cost from it to the sink (fw) or the
+    /// source (bw); empty until a solve computes it.
+    [[nodiscard]] std::span<const double> completion_bounds(Direction d) const {
+        return (d == Direction::Forward) ? fw_completion_ : bw_completion_;
     }
 
     /// Total labels allocated by the pool(s) during the last solve.
@@ -3281,6 +3314,13 @@ private:
         }
     }
 
+    /// Whether build() and a bidirectional solve run the two directions'
+    /// SCCs and completion bounds under one parallel_invoke (#257).
+    [[nodiscard]] bool concurrent_setup_active() const {
+        return !std::is_same_v<Exec, SequentialExecutor> && opts_.concurrent_setup &&
+               opts_.bidirectional;
+    }
+
     // ── Node-wide dominance at insertion (eager_dominance, #222) ──
 
     /// Whether this solve's insertions check the vertex's other buckets and
@@ -4492,6 +4532,25 @@ private:
         return true;
     }
 
+    /// compute_completion_bounds' scratch for one direction (#257).
+    struct CompletionScratch {
+        // lap_shortest_paths'. lap_local maps a bucket to its index in the
+        // SCC, -1 outside a call.
+        std::vector<int> lap_local;
+        std::vector<int> lap_rev_start;
+        std::vector<int> lap_rev_fill;
+        std::vector<std::pair<int, double>> lap_rev;
+        std::vector<double> lap_dist;
+        std::vector<char> lap_settled;
+        // The predecessor graph (each bucket's parent and the cost of the
+        // edge to it) and parent_cycle's walk marks (a walk id per bucket;
+        // walk only grows, so no reset).
+        std::vector<int> parent;
+        std::vector<double> parent_cost;
+        std::vector<std::int64_t> mark;
+        std::int64_t walk = 0;
+    };
+
     /// dist'(b) for lap_bounded_completion: the cost-to-go from b with arcs
     /// inside the SCC priced c' = c − λ·d[r] ≥ 0 and arcs out of it at c plus
     /// their target's completion, which is settled (a later SCC in the
@@ -4507,79 +4566,80 @@ private:
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
         const int terminal = (dir == Direction::Forward) ? pv_.sink : pv_.source;
         const int n = static_cast<int>(scc_bs.size());
-        if (lap_local_.size() != buckets_.size()) {
-            lap_local_.assign(buckets_.size(), -1);
+        auto& s = completion_scratch(dir);
+        if (s.lap_local.size() != buckets_.size()) {
+            s.lap_local.assign(buckets_.size(), -1);
         }
         for (int i = 0; i < n; ++i) {
-            lap_local_[scc_bs[i]] = i;
+            s.lap_local[scc_bs[i]] = i;
         }
 
         // Reversed inside arcs as CSR: for inside target t, the (source,
         // c') pairs of the arcs into it. Exits seed the source's distance.
-        lap_rev_start_.assign(n + 1, 0);
-        lap_rev_.clear();
-        lap_dist_.assign(n, INF);
+        s.lap_rev_start.assign(n + 1, 0);
+        s.lap_rev.clear();
+        s.lap_dist.assign(n, INF);
         for (int i = 0; i < n; ++i) {
             const int bi = scc_bs[i];
             if (buckets_[bi].vertex == terminal) {
-                lap_dist_[i] = 0.0;
+                s.lap_dist[i] = 0.0;
             }
             for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
                 if (bucket_scc[to] == scc) {
-                    ++lap_rev_start_[lap_local_[to] + 1];
+                    ++s.lap_rev_start[s.lap_local[to] + 1];
                 } else if (completion[to] < INF) {
-                    lap_dist_[i] = std::min(lap_dist_[i], cost + completion[to]);
+                    s.lap_dist[i] = std::min(s.lap_dist[i], cost + completion[to]);
                 }
             });
         }
         for (int i = 0; i < n; ++i) {
-            lap_rev_start_[i + 1] += lap_rev_start_[i];
+            s.lap_rev_start[i + 1] += s.lap_rev_start[i];
         }
-        lap_rev_.resize(lap_rev_start_[n]);
-        lap_rev_fill_.assign(lap_rev_start_.begin(), lap_rev_start_.end() - 1);
+        s.lap_rev.resize(s.lap_rev_start[n]);
+        s.lap_rev_fill.assign(s.lap_rev_start.begin(), s.lap_rev_start.end() - 1);
         for (int i = 0; i < n; ++i) {
             for_each_completion_edge(scc_bs[i], dir, [&](int to, double cost, const double* res) {
                 if (bucket_scc[to] != scc) {
                     return;
                 }
                 const double c = (res != nullptr) ? cost - lambda * res[r] : cost;
-                lap_rev_[lap_rev_fill_[lap_local_[to]]++] = {i, std::max(0.0, c)};
+                s.lap_rev[s.lap_rev_fill[s.lap_local[to]]++] = {i, std::max(0.0, c)};
             });
         }
 
         using Entry = std::pair<double, int>;
         std::priority_queue<Entry, std::vector<Entry>, std::greater<>> heap;
-        lap_settled_.assign(n, 0);
+        s.lap_settled.assign(n, 0);
         for (int i = 0; i < n; ++i) {
-            if (lap_dist_[i] < INF) {
-                heap.emplace(lap_dist_[i], i);
+            if (s.lap_dist[i] < INF) {
+                heap.emplace(s.lap_dist[i], i);
             }
         }
         while (!heap.empty()) {
             const auto [d, t] = heap.top();
             heap.pop();
-            if (lap_settled_[t] != 0 || d > lap_dist_[t]) {
+            if (s.lap_settled[t] != 0 || d > s.lap_dist[t]) {
                 continue;
             }
-            lap_settled_[t] = 1;
-            for (int k = lap_rev_start_[t]; k < lap_rev_start_[t + 1]; ++k) {
-                const auto [s, c] = lap_rev_[k];
-                if (lap_settled_[s] == 0 && d + c < lap_dist_[s]) {
-                    lap_dist_[s] = d + c;
-                    heap.emplace(lap_dist_[s], s);
+            s.lap_settled[t] = 1;
+            for (int k = s.lap_rev_start[t]; k < s.lap_rev_start[t + 1]; ++k) {
+                const auto [from, c] = s.lap_rev[k];
+                if (s.lap_settled[from] == 0 && d + c < s.lap_dist[from]) {
+                    s.lap_dist[from] = d + c;
+                    heap.emplace(s.lap_dist[from], from);
                 }
             }
         }
 
         for (int i = 0; i < n; ++i) {
-            completion[scc_bs[i]] = lap_dist_[i];
-            lap_local_[scc_bs[i]] = -1;
+            completion[scc_bs[i]] = s.lap_dist[i];
+            s.lap_local[scc_bs[i]] = -1;
         }
     }
 
     /// Whether the predecessor graph compute_completion_bounds keeps over
-    /// scc_bs (cb_parent_: the arc each bucket's value came over, -1 for
-    /// none, and cb_parent_cost_ its cost) has a negative cycle. In exact
+    /// scc_bs in s (parent: the arc each bucket's value came over, -1 for
+    /// none, and parent_cost its cost) has a negative cycle. In exact
     /// arithmetic every cycle there is negative: on each of its arcs b → p,
     /// completion(b) ≥ c + completion(p), since p only improved after b took
     /// the arc, and strictly on the arc into the bucket whose arc closed it
@@ -4592,26 +4652,27 @@ private:
     /// takes a new arc, so it closes none. O(|scc|): each bucket is walked once, a walk stopping at
     /// a bucket seen before or outside the SCC (whose pointer is another SCC's, stale), and each
     /// cycle summed once.
-    bool parent_cycle(int scc, const std::vector<int>& scc_bs, const std::vector<int>& bucket_scc) {
-        const std::int64_t base = cb_walk_ + 1;
+    static bool parent_cycle(CompletionScratch& s, int scc, const std::vector<int>& scc_bs,
+                             const std::vector<int>& bucket_scc) {
+        const std::int64_t base = s.walk + 1;
         for (int b0 : scc_bs) {
-            if (cb_mark_[b0] >= base) {
+            if (s.mark[b0] >= base) {
                 continue;
             }
-            const std::int64_t walk = ++cb_walk_;
-            for (int b = b0; b >= 0 && bucket_scc[b] == scc; b = cb_parent_[b]) {
-                if (cb_mark_[b] == walk) {
+            const std::int64_t walk = ++s.walk;
+            for (int b = b0; b >= 0 && bucket_scc[b] == scc; b = s.parent[b]) {
+                if (s.mark[b] == walk) {
                     // NaN (a sum past DBL_MAX) counts as negative: the lap
                     // bound is safe where a missed cycle is not.
-                    if (!(parent_cycle_cost(b) >= 0.0)) {
+                    if (!(parent_cycle_cost(s, b) >= 0.0)) {
                         return true;
                     }
                     break;  // closed by rounding alone
                 }
-                if (cb_mark_[b] >= base) {
+                if (s.mark[b] >= base) {
                     break;  // walked from an earlier start: no cycle there
                 }
-                cb_mark_[b] = walk;
+                s.mark[b] = walk;
             }
         }
         return false;
@@ -4620,16 +4681,16 @@ private:
     /// The cost of the predecessor cycle through b, Neumaier-summed so a
     /// short cycle whose arc costs cancel sums to 0, not to a rounding
     /// below it.
-    [[nodiscard]] double parent_cycle_cost(int b) const {
+    [[nodiscard]] static double parent_cycle_cost(const CompletionScratch& s, int b) {
         double sum = 0.0;
         double comp = 0.0;
         int x = b;
         do {
-            const double c = cb_parent_cost_[x];
+            const double c = s.parent_cost[x];
             const double t = sum + c;
             comp += (std::abs(sum) >= std::abs(c)) ? (sum - t) + c : (c - t) + sum;
             sum = t;
-            x = cb_parent_[x];
+            x = s.parent[x];
         } while (x != b);
         return sum + comp;
     }
@@ -4660,10 +4721,33 @@ private:
     ///   (sink for forward, source for backward).
     /// Uses reverse topological order on the DAG of SCCs.
     void compute_completion_bounds(Direction dir) {
+        refresh_self_loop_refusals();
+        completion_bounds_pass(dir);
+    }
+
+    /// Both directions' completion bounds, fw then bw; with concurrent_setup
+    /// under one parallel_invoke (#257). Each direction writes only its own
+    /// completion vector and scratch, and reads the self-loop refusals,
+    /// refreshed once before, and the bucket arc tables, which nothing
+    /// changes meanwhile; so the bounds are the same either way.
+    void compute_completion_bounds_both() {
+        refresh_self_loop_refusals();
+        if (concurrent_setup_active()) {
+            executor_.parallel_invoke([this] { completion_bounds_pass(Direction::Forward); },
+                                      [this] { completion_bounds_pass(Direction::Backward); });
+        } else {
+            completion_bounds_pass(Direction::Forward);
+            completion_bounds_pass(Direction::Backward);
+        }
+    }
+
+    /// compute_completion_bounds without the refresh of the self-loop
+    /// refusals, which it reads as they are.
+    void completion_bounds_pass(Direction dir) {
         int nb = static_cast<int>(buckets_.size());
         auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
         completion.assign(nb, INF);
-        refresh_self_loop_refusals();
+        auto& s = completion_scratch(dir);
 
         // Terminal buckets: cost-to-go = 0
         int terminal = (dir == Direction::Forward) ? pv_.sink : pv_.source;
@@ -4677,14 +4761,14 @@ private:
         const auto& bucket_scc =
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
         // Each by its own size: the second may have thrown in an earlier solve.
-        if (cb_parent_.size() != completion.size()) {
-            cb_parent_.assign(completion.size(), -1);
+        if (s.parent.size() != completion.size()) {
+            s.parent.assign(completion.size(), -1);
         }
-        if (cb_parent_cost_.size() != completion.size()) {
-            cb_parent_cost_.assign(completion.size(), 0.0);
+        if (s.parent_cost.size() != completion.size()) {
+            s.parent_cost.assign(completion.size(), 0.0);
         }
-        if (cb_mark_.size() != completion.size()) {
-            cb_mark_.assign(completion.size(), 0);
+        if (s.mark.size() != completion.size()) {
+            s.mark.assign(completion.size(), 0);
         }
         // A cyclic SCC's inside edges, flattened for its later passes (#243):
         // grown to the largest one's and reused across SCCs, and local, so
@@ -4720,7 +4804,7 @@ private:
             bool has_cycle = false;
             const int max_iters = static_cast<int>(scc_bs.size()) + 1;
             for (int bi : scc_bs) {
-                cb_parent_[bi] = -1;
+                s.parent[bi] = -1;
             }
 
             // Relax edge (bi, to): the one rule every pass applies. A gain
@@ -4750,8 +4834,8 @@ private:
                     std::min(EPS, round_tol * (std::abs(cost) + std::abs(completion[to])));
                 if (candidate < completion[bi] - tol) {
                     completion[bi] = candidate;
-                    cb_parent_[bi] = to;
-                    cb_parent_cost_[bi] = cost;
+                    s.parent[bi] = to;
+                    s.parent_cost[bi] = cost;
                     changed = true;
                 }
             };
@@ -4788,7 +4872,7 @@ private:
                 // the predecessor graph has a cycle of negative cost; without
                 // the check, every SCC holding one ran all |scc| + 1 passes
                 // to show it (#121).
-                if (iter == max_iters - 1 || parent_cycle(scc, scc_bs, bucket_scc)) {
+                if (iter == max_iters - 1 || parent_cycle(s, scc, scc_bs, bucket_scc)) {
                     if (!lap_bounded_completion(scc, scc_bs, dir, completion)) {
                         for (int bi : scc_bs) {
                             completion[bi] = NEG_INF;
@@ -5665,8 +5749,7 @@ private:
         reset_release_state(run_parallel);
 
         if (opts_.stage == Stage::Enumerate) {
-            compute_completion_bounds(Direction::Forward);
-            compute_completion_bounds(Direction::Backward);
+            compute_completion_bounds_both();
             if (fixed_.n_fixed() > 0 && std::abs(opts_.theta - fixing_theta_) > EPS) {
                 fprintf(stderr,
                         "bgspprc: warning: enumerating with gap=%.6g but "
@@ -5680,8 +5763,7 @@ private:
         // so process_scc can use them for pruning in lieu of
         // has_compatible_opposite()
         if (run_parallel && opts_.stage != Stage::Enumerate) {
-            compute_completion_bounds(Direction::Forward);
-            compute_completion_bounds(Direction::Backward);
+            compute_completion_bounds_both();
         }
         // Both prune labels by cost + completion against theta (#116).
         if (run_parallel || opts_.stage == Stage::Enumerate) {
@@ -5814,8 +5896,7 @@ private:
             // Recompute completion bounds using actual c_best from labels.
             // (In parallel mode, structural bounds were pre-computed before
             // labeling; now recompute with label-informed c_best.)
-            compute_completion_bounds(Direction::Forward);
-            compute_completion_bounds(Direction::Backward);
+            compute_completion_bounds_both();
         }
         // c_best of a heuristic or capped solve misses labels it dropped.
         completion_ready_ = exact_complete();
@@ -6643,22 +6724,12 @@ private:
     std::vector<int> bw_bucket_scc_id_;
     std::vector<std::vector<int>> bw_scc_vertices_;
 
-    // lap_shortest_paths scratch, kept to reuse its allocations. lap_local_
-    // maps a bucket to its index in the SCC, -1 outside a call.
-    std::vector<int> lap_local_;
-    std::vector<int> lap_rev_start_;
-    std::vector<int> lap_rev_fill_;
-    std::vector<std::pair<int, double>> lap_rev_;
-    std::vector<double> lap_dist_;
-    std::vector<char> lap_settled_;
-
-    // compute_completion_bounds' predecessor graph (each bucket's parent and
-    // the cost of the edge to it) and parent_cycle's walk marks (a walk id
-    // per bucket; cb_walk_ only grows, so no reset).
-    std::vector<int> cb_parent_;
-    std::vector<double> cb_parent_cost_;
-    std::vector<std::int64_t> cb_mark_;
-    std::int64_t cb_walk_ = 0;
+    // compute_completion_bounds' scratch, one per direction so the two can
+    // run concurrently (#257), kept to reuse its allocations.
+    std::array<CompletionScratch, 2> completion_scratch_;
+    CompletionScratch& completion_scratch(Direction dir) {
+        return completion_scratch_[dir == Direction::Forward ? 0 : 1];
+    }
 
     // self_loop_refused_[v]: the pack refuses every move v -> v out of a
     // state at v (#246), as its resources say at the last
