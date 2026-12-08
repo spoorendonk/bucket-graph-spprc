@@ -21,6 +21,9 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              parallel=1, para_bidir_vec-t2 vs parallel=1), with each
              solver's threads, each PathWyse algorithm's time ratio to
              bgspprc and its spread. Not part of `all`.
+  pathwyse11-summary
+             the README's table: pathwyse11's two-thread line (`t2`), one row
+             per (set, ng), both PathWyse algorithms side by side.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only.
 
@@ -33,13 +36,14 @@ result: the row is left out of the table and named on stderr. Each table is
 printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
-    python3 benchmarks/compute_means.py [summary|pathwyse|pathwyse11|rcspp|modes|all] [--rows]
+    python3 benchmarks/compute_means.py [TABLE] [--rows]
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
 
-Defaults to `all`. `--rows` dumps the per-row joined data as CSV (the
-spot-check replacement for the former comparison_*.csv files) instead of the
-aggregate tables; it applies to the `pathwyse` and `rcspp` joins.
+TABLE is one of the tables above or `all`, the default. `--rows` dumps the
+per-row joined data as CSV (the spot-check replacement for the former
+comparison_*.csv files) instead of the aggregate tables; it applies to the
+`pathwyse`, `pathwyse11` and `rcspp` joins.
 
 `--check` regenerates every block a FILE marks, between a line
 `<!-- compute_means: NAME -->` and the next `<!-- compute_means: end -->`,
@@ -48,8 +52,9 @@ and every claim it marks inside a line of prose, between
 and fails, with a diff, where the file shows something else; `--write`
 rewrites them instead. A broken mark fails both. Besides the tables above, a
 block `coverage` (the known-issue lines on instances a failed run cuts, empty
-when none is) and the claims `pathwyse-claim` and `pull-claim` (the README's
-ranges against PathWyse and pull labelling). ctest runs `--check` on
+when none is) and the claims `pathwyse-claim`, `pathwyse11-claim` and
+`pull-claim` (the README's ranges against PathWyse 0.2.0, PathWyse 1.1.0 and
+pull labelling). ctest runs `--check` on
 README.md and docs/results.md.
 """
 
@@ -379,21 +384,60 @@ def quartiles(values: list[float]) -> tuple[float, float, float]:
     return q1, q2, q3
 
 
-def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
-    """bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket, one row per (set, ng,
-    line, solver). Timeouts substitute as `tl` seconds. `ratio` is the
-    solver's time over bgspprc's as a shifted geometric mean of the
-    per-instance ratios (t + shift) / (t_bg + shift), so > 1 means bgspprc is
-    faster; `q1–q3` is the interquartile range of those per-instance ratios,
-    the spread laptop timings call for. Cost agreement goes to stderr."""
-    # A failed run of any solver leaves its (instance, ng, line) out, so every
-    # solver in a table line still covers the same instances.
-    rows = drop_failed(
-        join_pathwyse11(bg_path, pw_path),
+class Pw11Cell(NamedTuple):
+    """One (set, ng, line) of the PathWyse 1.1.0 comparison."""
+
+    set: str
+    ng: str
+    line: str
+    instances: int
+    sgm: dict[str, float]  # per solver: "bgspprc" and each of PW11_ALGOS
+    solved: dict[str, int]
+    # Per PathWyse algorithm: the sgm of the per-instance ratios
+    # (t + shift) / (t_bg + shift), above 1 where bgspprc is faster, and their
+    # q1 and q3.
+    ratio: dict[str, tuple[float, float, float]]
+
+
+def solver_failure(status: str) -> bool:
+    """Whether a status is the solver's own failure, not the harness's: a
+    bgspprc solve its label cap cut (`CAPPED`), or a solver killed by a
+    signal (`ERROR(rc)`, rc > 128, e.g. PathWyse's SIGFPE, 136)."""
+    if status == "CAPPED":
+        return True
+    m = re.fullmatch(r"ERROR\((\d+)\)", status)
+    return m is not None and int(m[1]) > 128
+
+
+def pathwyse11_rows(bg_path: Path, pw_path: Path) -> list[Row]:
+    """`join_pathwyse11`, a solver's own failure (`solver_failure`) scored as
+    unsolved, like a timeout: the instance stays in, at the time limit for
+    that solver. Any other failure (a missing binary, an unparsed log) leaves
+    its (instance, ng, line) out, so every solver in a line covers the same
+    instances (named on stderr)."""
+    rows = join_pathwyse11(bg_path, pw_path)
+    for r in rows:
+        for s in ("bgspprc", *PW11_ALGOS):
+            if solver_failure(r[f"{s}_status"]):
+                print(
+                    f"unsolved: {r['instance']} ng{r['ng']} {r['line']}: {s} {r[f'{s}_status']}",
+                    file=sys.stderr,
+                )
+                r[f"{s}_status"], r[f"{s}_s"] = "TIMEOUT", ""
+                # Its cost, if any, is no optimum to agree on.
+                for a in PW11_ALGOS if s == "bgspprc" else (s,):
+                    r[f"{a}_agree"] = ""
+    return drop_failed(
+        rows,
         ("bgspprc", *PW11_ALGOS),
         lambda r: f"{r['instance']} ng{r['ng']} {r['line']}",
     )
 
+
+def pathwyse11_cells(rows: list[Row], shift: float = 1.0, tl: float = TIMEOUT) -> list[Pw11Cell]:
+    """Per (set, ng, line) of `rows` (`pathwyse11_rows`), in table order: each
+    solver's sgm and solved count, and each PathWyse algorithm's ratio to
+    bgspprc with its interquartile range. Timeouts substitute as `tl`."""
     grouped: dict[tuple[str, str, str], list[Row]] = defaultdict(list)
     for r in rows:
         grouped[(r["set"], r["ng"], r["line"])].append(r)
@@ -401,34 +445,66 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
     def secs(v: str) -> float:
         return tl if v == "" else float(v)
 
+    cells = []
+    for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
+        for ng in NG_ORDER:
+            for line, *_ in PW11_LINES:
+                rs = grouped.get((s, ng, line), [])
+                if not rs:
+                    continue
+                times = {
+                    solver: [secs(r[f"{solver}_s"]) for r in rs]
+                    for solver in ("bgspprc", *PW11_ALGOS)
+                }
+                ratio = {}
+                for a in PW11_ALGOS:
+                    rel = [
+                        (t + shift) / (b + shift)
+                        for t, b in zip(times[a], times["bgspprc"], strict=True)
+                    ]
+                    q1, _, q3 = quartiles(rel)
+                    ratio[a] = (shifted_geomean(rel, 0.0), q1, q3)
+                cells.append(
+                    Pw11Cell(
+                        s,
+                        ng,
+                        line,
+                        len(rs),
+                        {k: shifted_geomean(ts, shift) for k, ts in times.items()},
+                        {k: sum(1 for r in rs if r[f"{k}_s"] != "") for k in times},
+                        ratio,
+                    )
+                )
+    return cells
+
+
+def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
+    """bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket, one row per (set, ng,
+    line, solver). Timeouts substitute as `tl` seconds. `ratio` is the
+    solver's time over bgspprc's as a shifted geometric mean of the
+    per-instance ratios (t + shift) / (t_bg + shift), so > 1 means bgspprc is
+    faster; `q1–q3` is the interquartile range of those per-instance ratios,
+    the spread unpinned timings call for. Cost agreement goes to stderr."""
+    rows = pathwyse11_rows(bg_path, pw_path)
+    threads = {line: (bg_t, pw_t) for line, _, _, bg_t, pw_t in PW11_LINES}
+
     lines = [
         "| set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |",
         "|----------|---:|------|-----------|--------:|--------:|-------:|------:|-------------|",
     ]
-    for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
-        for ng in NG_ORDER:
-            for line, _, _, bg_threads, pw_threads in PW11_LINES:
-                rs = grouped.get((s, ng, line), [])
-                if not rs:
-                    continue
-                bg_ts = [secs(r["bgspprc_s"]) for r in rs]
-                for solver in ("bgspprc", *PW11_ALGOS):
-                    threads = bg_threads if solver == "bgspprc" else pw_threads
-                    col = f"{solver}_s"
-                    ts = [secs(r[col]) for r in rs]
-                    solved = sum(1 for r in rs if r[col] != "")
-                    if solver == "bgspprc":
-                        ratio, spread = "", ""
-                    else:
-                        rel = [(t + shift) / (b + shift) for t, b in zip(ts, bg_ts, strict=True)]
-                        q1, _, q3 = quartiles(rel)
-                        ratio = f"{shifted_geomean(rel, 0.0):.2f}"
-                        spread = f"{q1:.2f}–{q3:.2f}"
-                    lines.append(
-                        f"| {s:<8} | {int(ng):>2} | {line:<4} | {solver:<9} | {threads:>7} | "
-                        f"{shifted_geomean(ts, shift):>7.3f} | "
-                        f"{solved:>3}/{len(rs):<3} | {ratio:>5} | {spread:<11} |"
-                    )
+    for c in pathwyse11_cells(rows, shift, tl):
+        bg_threads, pw_threads = threads[c.line]
+        for solver in ("bgspprc", *PW11_ALGOS):
+            if solver == "bgspprc":
+                n_threads, ratio, spread = bg_threads, "", ""
+            else:
+                r, q1, q3 = c.ratio[solver]
+                n_threads, ratio, spread = pw_threads, f"{r:.2f}", f"{q1:.2f}–{q3:.2f}"
+            lines.append(
+                f"| {c.set:<8} | {int(c.ng):>2} | {c.line:<4} | {solver:<9} | {n_threads:>7} | "
+                f"{c.sgm[solver]:>7.3f} | "
+                f"{c.solved[solver]:>3}/{c.instances:<3} | {ratio:>5} | {spread:<11} |"
+            )
 
     for a in PW11_ALGOS:
         tags = Counter(r[f"{a}_agree"] for r in rows)
@@ -438,6 +514,62 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
             file=sys.stderr,
         )
     return "\n".join(lines)
+
+
+# The README's PathWyse 1.1.0 line: two threads on each side (#206).
+PW11_README_LINE = "t2"
+
+
+def pathwyse11_summary(bg_path: Path, pw_path: Path) -> str:
+    """The README's table: `PW11_README_LINE`'s cells of `pathwyse11_table`,
+    one row per (set, ng), both PathWyse algorithms side by side. In each row
+    the best sgm and solved count are bold, all of them on a tie."""
+    algos = " / ".join(PW11_ALGOS)
+    lines = [
+        "| set      | ng | bgspprc sgm (s) | PWDefault sgm (s) | PWBucket sgm (s) "
+        f"| vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / {algos}) |",
+        "|----------|---:|----------------:|------------------:|-----------------:"
+        f"|---------------------:|--------------------:|{'-' * 40}:|",
+    ]
+    for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path)):
+        if c.line != PW11_README_LINE:
+            continue
+        solvers = ("bgspprc", *PW11_ALGOS)
+        sgm = {k: f"{c.sgm[k]:.3f}" for k in solvers}
+        best_sgm = min(float(v) for v in sgm.values())
+        best_n = max(c.solved.values())
+        shown = [bold_if(sgm[k], float(sgm[k]) == best_sgm) for k in solvers]
+        ratios = [
+            f"{c.ratio[a][0]:.2f}× ({c.ratio[a][1]:.2f}–{c.ratio[a][2]:.2f})" for a in PW11_ALGOS
+        ]
+        solved = " / ".join(bold_if(str(c.solved[k]), c.solved[k] == best_n) for k in solvers)
+        lines.append(
+            f"| {c.set:<8} | {int(c.ng):>2} | {shown[0]:>15} | {shown[1]:>17} | "
+            f"{shown[2]:>16} | {ratios[0]:>20} | {ratios[1]:>19} | "
+            f"{solved + f' of {c.instances}':>39} |"
+        )
+    return "\n".join(lines)
+
+
+def pathwyse11_claim(bg_path: Path, pw_path: Path) -> str:
+    """The README's claim against PathWyse 1.1.0, after "bgspprc is": how its
+    sgm compares (`speed_claim`) over the summary's cells, one per (set, ng,
+    PathWyse algorithm), the range of its leads, and where it solves fewer."""
+    cells = [
+        c for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path)) if c.line == PW11_README_LINE
+    ]
+    if not cells:
+        raise ValueError("no PathWyse 1.1.0 cells")
+    leads = [c.ratio[a][0] for c in cells for a in PW11_ALGOS]
+    speed = speed_claim(leads, "PathWyse 1.1.0", "in", "cell", "cells")
+    # A claim that is not the same everywhere names no ratio: give their range.
+    if "every" not in speed:
+        speed += f" (ratios {ratio_range(leads)})"
+    fewer = sum(1 for c in cells for a in PW11_ALGOS if c.solved["bgspprc"] < c.solved[a])
+    joint = ", and" if " and " in speed else " and"
+    if not fewer:
+        return f"{speed}{joint} solves at least as many instances in each"
+    return f"{speed}{joint} solves fewer instances in {fewer} of {len(leads)}"
 
 
 def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
@@ -852,8 +984,8 @@ def coverage_lines(csv_path: Path) -> str:
     """docs/results.md's known issue per (set, ng) of the modes table that a
     failed run cuts: its instances leave every mode of that (set, ng)
     (`modes_table`), so the line says how many are left and which mode had no
-    result for which. A failed `BG_MODE` run also leaves the PathWyse or the
-    pull labelling table (`drop_failed`), and the line says so. No line when
+    result for which. A failed `BG_MODE` rcspp run also leaves the pull
+    labelling table (`drop_failed`), and the line says so. No line when
     every run has a result."""
     with open(csv_path) as f:
         rows = list(csv.DictReader(f))
@@ -874,9 +1006,11 @@ def coverage_lines(csv_path: Path) -> str:
             cut = {i for names in by_mode.values() for i in names}
             rank = {m: i for i, m in enumerate(MODE_ORDER)}
             modes = sorted(by_mode, key=lambda m: (rank.get(m, len(rank)), m))
-            table = "pull labelling" if s == "rcspp" else "PathWyse"
+            # The pull labelling table reads these rows; the PathWyse table
+            # its own CSVs (`pathwyse11`).
+            also = ", which the pull labelling table uses too," if s == "rcspp" else ""
             what = "; ".join(
-                f"`{m}`{f', which the {table} table uses too,' if m == BG_MODE else ''}"
+                f"`{m}`{also if m == BG_MODE else ''}"
                 f" has no result for {instance_ranges(by_mode[m])}"
                 for m in modes
             )
@@ -1009,7 +1143,15 @@ def main() -> int:
     ap.add_argument(
         "table",
         nargs="?",
-        choices=["summary", "pathwyse", "pathwyse11", "rcspp", "modes", "all"],
+        choices=[
+            "summary",
+            "pathwyse",
+            "pathwyse11",
+            "pathwyse11-summary",
+            "rcspp",
+            "modes",
+            "all",
+        ],
     )
     pages_mode = ap.add_mutually_exclusive_group()
     pages_mode.add_argument(
@@ -1046,8 +1188,8 @@ def main() -> int:
     # generate each one — beats a raw FileNotFoundError traceback.
     needed = {"bg": bg}
     if pages:
-        needed.update(pw=pw, paper=paper)
-    elif args.table == "pathwyse11":
+        needed.update(pw=pw, paper=paper, bg11=bg11, pw11=pw11)
+    elif args.table in ("pathwyse11", "pathwyse11-summary"):
         needed = {"bg11": bg11, "pw11": pw11}
     if args.table in ("summary", "pathwyse", "all"):
         needed["pw"] = pw
@@ -1072,6 +1214,9 @@ def main() -> int:
             {
                 "summary": lambda: summary_table(bg, pw),
                 "pathwyse": lambda: pathwyse_table(bg, pw),
+                "pathwyse11": lambda: pathwyse11_table(bg11, pw11),
+                "pathwyse11-summary": lambda: pathwyse11_summary(bg11, pw11),
+                "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11),
                 "rcspp": lambda: rcspp_table(bg, paper),
                 "modes": lambda: modes_table(bg),
                 "coverage": lambda: coverage_lines(bg),
@@ -1119,6 +1264,10 @@ def main() -> int:
 
     if args.table == "pathwyse11":
         print(pathwyse11_table(bg11, pw11))
+        return 0
+
+    if args.table == "pathwyse11-summary":
+        print(pathwyse11_summary(bg11, pw11))
         return 0
 
     if args.table == "summary":

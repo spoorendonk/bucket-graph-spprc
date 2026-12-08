@@ -67,27 +67,27 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 
 ## Results
 
-<!-- compute_means: summary -->
-| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     | bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |
-|----------|---:|----------------:|-----------------:|-------------------:|-------------------------------:|----------------------------:|
-| spprclib |  8 |       **0.917** |            1.522 |  1.32× (1.16–1.55) |                    31 / 12 / 2 |           **44** / 42 of 45 |
-| spprclib | 16 |       **2.048** |            4.284 |  1.73× (1.45–2.11) |                    34 / 11 / 0 |           **40** / 38 of 45 |
-| spprclib | 24 |       **5.838** |           10.590 |  1.69× (1.41–2.06) |                    29 / 14 / 2 |           **38** / 31 of 45 |
-| roberti  |  8 |       **0.551** |            2.330 |  2.15× (1.58–3.05) |                     28 / 2 / 1 |           **31** / 30 of 31 |
-| roberti  | 16 |       **3.176** |            8.796 |  2.35× (1.91–2.88) |                     28 / 3 / 0 |       **28** / **28** of 31 |
-| roberti  | 24 |      **14.813** |           26.824 |  1.76× (1.43–2.22) |                    19 / 11 / 1 |           **23** / 19 of 31 |
+<!-- compute_means: pathwyse11-summary -->
+| set      | ng | bgspprc sgm (s) | PWDefault sgm (s) | PWBucket sgm (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) |
+|----------|---:|----------------:|------------------:|-----------------:|---------------------:|--------------------:|----------------------------------------:|
+| spprclib |  8 |       **0.246** |             0.499 |            0.250 |    1.20× (0.98–1.03) |   1.00× (0.98–0.99) |          **44** / **44** / **44** of 45 |
+| spprclib | 24 |       **0.742** |             3.579 |            2.208 |    2.63× (1.11–6.47) |   1.84× (1.11–2.34) |                  **44** / 39 / 43 of 45 |
+| roberti  |  8 |       **0.245** |             0.521 |            0.396 |    1.22× (0.98–1.22) |   1.12× (0.98–1.15) |          **31** / **31** / **31** of 31 |
+| roberti  | 24 |       **2.589** |             9.078 |           18.905 |    2.81× (1.38–6.36) |  5.55× (1.90–15.13) |                  **28** / 26 / 22 of 31 |
 <!-- compute_means: end -->
 
-Setup: 45 spprclib and 31 Roberti instances, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.2.0 on
-32 threads, PathWyse 0.2.0 on one, patched to the same ng-relaxation; ratio above 1: bgspprc
-faster ([metrics](docs/results.md)).
-The defaults have since moved to ξ = 100 buckets per vertex, a midpoint fixed in the middle and a symmetric backward stopping rule, in the library and so in the CLI
-([#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326), [#224](https://github.com/spoorendonk/bucket-graph-spprc/issues/224#issuecomment-7425023925)).
+Setup: 45 spprclib and 31 Roberti instances, 120 s each (a label-capped or crashed solve
+counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
+[c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d) (`para_bidir_vec`,
+default settings) and PathWyse 1.1.0's two algorithms, both on **two threads** and on the same
+pure ng-relaxation with the same ng sets; ratio above 1: bgspprc faster, q1–q3 the spread of
+the per-instance ratios ([metrics](docs/results.md); the
+[full table](docs/results.md#pathwyse) adds bgspprc on all 32 threads).
 
-bgspprc is <!-- compute_means: pathwyse-claim -->1.32×–2.35× faster than PathWyse in every cell and solves at least as many instances in each<!-- compute_means: end -->;
-it is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
+At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 7 of 8 cells and tied in 1 (ratios 1.00×–5.55×), and solves at least as many instances in each<!-- compute_means: end -->.
+On 32 threads, v0.2.0 is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
 on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, not rerun here.
-[Results](docs/results.md): that comparison, the mode ablation and the commands for every table.
+[Results](docs/results.md): both comparisons in full and the commands for every table.
 
 Known issue: v0.2.0 prices at the base costs after a bucket-arc rebuild ([known issues](docs/results.md#known-issues)).
 

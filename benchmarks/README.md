@@ -254,6 +254,13 @@ search loop after its own setup (which reads the ng sets). bgspprc's
 interval is the wider one, so the ratios lean, if anything, in PathWyse's
 favour.
 
+The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-08
+([#206](https://github.com/spoorendonk/bucket-graph-spprc/issues/206)):
+bgspprc at c629c6d, ng 8 and 24, the `par` and `t2` lines (PathWyse
+`--parallel 1` only), 120 s, each cell once and unpinned, on the AMD Ryzen 9
+3950X. They replace the 0.2.0 comparison on the README and the results page;
+`pathwyse.csv` and `compute_means.py summary` keep it reproducible.
+
 ## Results
 
 The tables, their setup and the metric are on the docs site's

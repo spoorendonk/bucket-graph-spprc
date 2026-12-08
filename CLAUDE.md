@@ -27,11 +27,12 @@ ctest --test-dir build --output-on-failure -j"$(nproc)"   # the gate's tests; -L
 ./build/bgspprc-solve --help                          # every option; docs/options.md shows it
 .venv/bin/python -m sphinx -W -E -q -b html docs build/docs/html        # the docs site
 ctest --test-dir build -R 'benchmark_smoke|results_tables'              # benchmark smoke, tables
-python3 benchmarks/compute_means.py summary           # the README's results table
+python3 benchmarks/compute_means.py pathwyse11-summary  # the README's results table
 ```
 
-Results live in `benchmarks/bgspprc.csv`, `pathwyse.csv` and
-`pull_algo_runtimes.csv`; the README and `docs/results.md` show them, and
+Results live in `benchmarks/bgspprc.csv`, `pathwyse.csv`,
+`pull_algo_runtimes.csv` and `pathwyse-1.1.0/` (the PathWyse table since
+#156); the README and `docs/results.md` show them, and
 `benchmarks/README.md` has the full runs, which take hours. `docs/` holds
 only user-facing pages; tests, macOS, the docs build and the instance
 grammars are in `dev/`.

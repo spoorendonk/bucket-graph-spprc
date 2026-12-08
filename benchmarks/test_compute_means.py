@@ -29,6 +29,8 @@ from compute_means import (
     join_rcspp,
     main,
     modes_table,
+    pathwyse11_claim,
+    pathwyse11_summary,
     pathwyse11_table,
     pathwyse_claim,
     pathwyse_table,
@@ -38,6 +40,7 @@ from compute_means import (
     ratio_range,
     rcspp_table,
     shifted_geomean,
+    solver_failure,
     speed_claim,
     summary_table,
 )
@@ -312,7 +315,7 @@ class TestJoinPathwyse11:
         assert "cost agreement (PWBucket, n=3): eq=1  ne=1  blank=1" in err
         assert "cost agreement (PWDefault, n=3): eq=2  ne=0  blank=1" in err
 
-    def test_failed_pathwyse_run_is_excluded_not_a_timeout(
+    def test_harness_failure_of_pathwyse_is_excluded_not_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         bg = _write(
@@ -326,7 +329,7 @@ class TestJoinPathwyse11:
             "pathwyse.csv",
             PW11_HEADER,
             [
-                "P,spprclib,8,PWDefault,0,ERROR(134),,,1,t",
+                "P,spprclib,8,PWDefault,0,ERROR(127),,,1,t",
                 "P,spprclib,8,PWBucket,0,OK,-10,1.000,1,t",
                 "Q,spprclib,8,PWDefault,0,OK,-7,1.000,1,t",
                 "Q,spprclib,8,PWBucket,0,UNPARSED,,,1,t",
@@ -336,11 +339,53 @@ class TestJoinPathwyse11:
         assert len(out.splitlines()) == 2  # header only: both instances failed
         err = capsys.readouterr().err
         assert (
-            "excluded (no result): P ng8 seq: bgspprc OK, PWDefault ERROR(134), PWBucket OK" in err
+            "excluded (no result): P ng8 seq: bgspprc OK, PWDefault ERROR(127), PWBucket OK" in err
         )
         assert "excluded (no result): Q ng8 seq: bgspprc OK, PWDefault OK, PWBucket UNPARSED" in err
 
-    def test_failed_bgspprc_run_is_excluded_not_a_timeout(
+    def test_solver_failure_counts_as_unsolved(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # A crash (killed by a signal, rc > 128) and a label-capped bgspprc
+        # solve stay in, unsolved at the time limit, and agree on no cost.
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_STATUS_HEADER,
+            [
+                "P,spprclib,8,bidir_vec,-10,1,1.000,t,OK",
+                "Q,spprclib,8,bidir_vec,-6,1,2.000,t,CAPPED",
+            ],
+        )
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW11_HEADER,
+            [
+                "P,spprclib,8,PWDefault,0,ERROR(136),,,1,t",
+                "P,spprclib,8,PWBucket,0,OK,-10,1.000,1,t",
+                "Q,spprclib,8,PWDefault,0,OK,-7,1.000,1,t",
+                "Q,spprclib,8,PWBucket,0,OK,-7,1.000,1,t",
+            ],
+        )
+        out = pathwyse11_table(bg, pw)
+        solved = {
+            c[4]: c[7] for c in ([x.strip() for x in ln.split("|")] for ln in out.splitlines()[2:])
+        }
+        assert solved == {"bgspprc": "1/2", "PWDefault": "1/2", "PWBucket": "2/2"}
+        err = capsys.readouterr().err
+        assert "unsolved: P ng8 seq: PWDefault ERROR(136)" in err
+        assert "unsolved: Q ng8 seq: bgspprc CAPPED" in err
+        assert "excluded" not in err
+        # Q's capped cost is no optimum: blank, not ne, for both algorithms.
+        assert "cost agreement (PWBucket, n=2): eq=1  ne=0  blank=1" in err
+
+    def test_solver_failure(self) -> None:
+        assert solver_failure("CAPPED") and solver_failure("ERROR(136)")
+        assert not solver_failure("ERROR(127)") and not solver_failure("ERROR(1)")
+        assert not solver_failure("UNPARSED") and not solver_failure("TIMEOUT")
+
+    def test_harness_failure_of_bgspprc_is_excluded_not_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         bg = _write(
@@ -349,7 +394,7 @@ class TestJoinPathwyse11:
             BG_STATUS_HEADER,
             [
                 "P,spprclib,8,bidir_vec,-10,1,1.000,t,OK",
-                "Q,spprclib,8,bidir_vec,,,,t,ERROR(134)",
+                "Q,spprclib,8,bidir_vec,,,,t,ERROR(127)",
                 "R,spprclib,8,bidir_vec,,,,t,TIMEOUT",
             ],
         )
@@ -367,7 +412,7 @@ class TestJoinPathwyse11:
         cells = [c.strip() for c in out.splitlines()[2].split("|")]
         assert cells[4] == "bgspprc" and cells[7] == "1/2"  # P solved, R timed out
         err = capsys.readouterr().err
-        assert "excluded (no result): Q ng8 seq: bgspprc ERROR(134)" in err
+        assert "excluded (no result): Q ng8 seq: bgspprc ERROR(127)" in err
         assert " P ng8" not in err and " R ng8" not in err
 
     def test_bgspprc_row_without_ng_does_not_break_the_join(self, tmp_path: Path) -> None:
@@ -418,6 +463,68 @@ class TestJoinPathwyse11:
         t2 = next(ln for ln in out.splitlines() if "| t2 " in ln and "bgspprc" in ln)
         cells = [c.strip() for c in t2.split("|")]
         assert cells[5] == "2" and cells[6] == "3.000"
+
+
+def _pw11_t2_fixture(tmp_path: Path, bg_q: str = "1.000") -> tuple[Path, Path]:
+    """Two spprclib ng24 instances on every line; on `t2` bgspprc takes 1 s
+    on P and `bg_q` on Q ('' for a timeout), PWDefault 3 s on both and
+    PWBucket 1 s on P and a timeout on Q."""
+    q = f"-7,1,{bg_q}" if bg_q else ",,"
+    bg = _write(
+        tmp_path,
+        "bgspprc.csv",
+        BG_HEADER,
+        [
+            "P,spprclib,24,para_bidir_vec,-10,1,0.100,t",
+            "Q,spprclib,24,para_bidir_vec,-7,1,0.100,t",
+            "P,spprclib,24,para_bidir_vec-t2,-10,1,1.000,t",
+            f"Q,spprclib,24,para_bidir_vec-t2,{q},t",
+        ],
+    )
+    pw = _write(
+        tmp_path,
+        "pathwyse.csv",
+        PW11_HEADER,
+        [
+            "P,spprclib,24,PWDefault,1,OK,-10,3.000,1,t",
+            "Q,spprclib,24,PWDefault,1,OK,-7,3.000,1,t",
+            "P,spprclib,24,PWBucket,1,OK,-10,1.000,1,t",
+            "Q,spprclib,24,PWBucket,1,TIMEOUT,,,1,t",
+        ],
+    )
+    return bg, pw
+
+
+class TestPathwyse11Summary:
+    def test_summary_shows_the_two_thread_line(self, tmp_path: Path) -> None:
+        out = pathwyse11_summary(*_pw11_t2_fixture(tmp_path))
+        rows = out.splitlines()[2:]
+        assert len(rows) == 1  # the `par` line is not shown
+        cells = [c.strip() for c in rows[0].split("|")]
+        # bgspprc 1 s on both: sgm 1.000, bold as the best
+        assert cells[3] == "**1.000**" and cells[4] == "3.000"
+        # PWDefault: (3+1)/(1+1) = 2 on both instances
+        assert cells[6] == "2.00× (2.00–2.00)"
+        # PWBucket: ratios 1 and 121/2; sgm sqrt(60.5)
+        assert cells[7].startswith(f"{math.sqrt(60.5):.2f}× ")
+        assert cells[8] == "**2** / **2** / 1 of 2"
+
+    def test_claim_faster_everywhere(self, tmp_path: Path) -> None:
+        claim = pathwyse11_claim(*_pw11_t2_fixture(tmp_path))
+        assert claim == (
+            f"2.00×–{math.sqrt(60.5):.2f}× faster than PathWyse 1.1.0 in every cell"
+            " and solves at least as many instances in each"
+        )
+
+    def test_claim_mixed_names_the_range_and_fewer_solved(self, tmp_path: Path) -> None:
+        # bgspprc times out on Q: slower than PWDefault there.
+        claim = pathwyse11_claim(*_pw11_t2_fixture(tmp_path, bg_q=""))
+        # PWDefault: ratios 2 and 4/121, lead sqrt(8/121) = 0.26, slower;
+        # PWBucket: 1 and 1 (both time out on Q), a tie.
+        assert claim == (
+            "slower than PathWyse 1.1.0 in 1 of 2 cells and tied in 1"
+            " (ratios 0.26×–1.00×), and solves fewer instances in 1 of 2"
+        )
 
 
 class TestBgStatus:
@@ -871,7 +978,8 @@ class TestClaims:
             " `para_bidir_base` has no result for R2–R3."
         )
 
-    def test_coverage_names_the_other_table_for_the_default_mode(self, tmp_path: Path) -> None:
+    def test_coverage_names_no_other_table_outside_rcspp(self, tmp_path: Path) -> None:
+        # The PathWyse table reads its own CSVs, not these rows.
         bg = _write(
             tmp_path,
             "bgspprc.csv",
@@ -885,8 +993,7 @@ class TestClaims:
         )
         assert coverage_lines(bg) == (
             "- The spprclib ng = 8 mode rows cover 1 of 3 instances:"
-            " `mono_base` has no result for A; `para_bidir_vec`, which the PathWyse"
-            " table uses too, has no result for A and C."
+            " `mono_base` has no result for A; `para_bidir_vec` has no result for A and C."
         )
 
 

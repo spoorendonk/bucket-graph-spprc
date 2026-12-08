@@ -5,52 +5,83 @@
   from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset), each at
   ng = 8, 16 and 24; 120 s per instance.
 - **Machine**: a 16-core desktop (AMD Ryzen 9 3950X, 32 threads, 128 GB).
-  bgspprc runs on a 32-thread pool in every mode, PathWyse on one thread.
-- **Code**: bgspprc v0.2.0's CSVs, default build (`para_bidir_vec`) unless a
-  table names the mode, at v0.2.0's CLI defaults (steps 10,1 for `.sppcc` and
-  `.vrp`, a moving midpoint). The current defaults (ξ = 100, the midpoint
-  fixed in the middle, a symmetric backward stopping rule) were compared
-  with them in
-  [#211](https://github.com/spoorendonk/bucket-graph-spprc/issues/211#issuecomment-7422487326)
-  and [#224](https://github.com/spoorendonk/bucket-graph-spprc/issues/224#issuecomment-7425023925).
+- **Code**: the PathWyse table is bgspprc at
+  [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d),
+  run 2026-12-08 at its CLI defaults (ξ = 100, the midpoint fixed in the
+  middle, a symmetric backward stopping rule), against PathWyse 1.1.0. The
+  pull labelling table is v0.2.0's CSV, at v0.2.0's CLI defaults (steps 10,1
+  for `.sppcc` and `.vrp`, a moving midpoint), the default build
+  (`para_bidir_vec`) on a 32-thread pool.
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
   timeout counted as 120 s; mean, their arithmetic mean; a lead is
-  (slower sgm + 1) / (faster sgm + 1). A failed or label-capped bgspprc run
-  is left out; PathWyse's CSV records no status, so a PathWyse failure counts
-  as a timeout. Bold marks the better sgm and solved count in each row of
-  the PathWyse table, and the best sgm, mean and solved count per ng of the
-  pull labelling table and per set and ng of the modes table; all of them on
-  a tie.
-- **PathWyse pairs**: ratio = (PathWyse sgm + 1) / (bgspprc sgm + 1), above
-  1 where bgspprc is faster; its 95% CI is the percentile interval of 10,000
-  seeded paired bootstrap resamples of the instances. Faster / tied / slower
-  counts instances: a solve beats a timeout, and shifted times within 5% of
-  each other tie.
+  (slower sgm + 1) / (faster sgm + 1). In the PathWyse table a label-capped
+  or crashed solve counts as unsolved; elsewhere it, and in every table a
+  failed run of the harness, is left out, of every solver on that instance.
+  Bold marks the best sgm and solved
+  count in each row of the README's PathWyse table, and the best sgm, mean
+  and solved count per ng of the pull labelling table; all of them on a tie.
+- **PathWyse pairs**: ratio = the sgm of the per-instance ratios
+  (PathWyse time + 1) / (bgspprc time + 1), which equals
+  (PathWyse sgm + 1) / (bgspprc sgm + 1), above 1 where bgspprc is faster;
+  q1–q3 is the interquartile range of those per-instance ratios. Each cell
+  ran once, unpinned: the two-thread runs leave most cores idle, so boost
+  clocks favour them over the 32-thread line.
 
 ## Known issues
 
 - v0.2.0 prices at the base costs once its bucket arcs are rebuilt; the workaround and the other issues: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
 - v0.2.0 lacks the rank-1 cut API this site documents: pin `GIT_TAG` to a commit of `main`.
-  <!-- compute_means: coverage -->
-- The rcspp ng = 8 mode rows cover 37 of 56 instances: `para_bidir_base` has no result for R209–R211, RC101–RC108 and RC201–RC208.
-  <!-- compute_means: end -->
 
 ## PathWyse
 
-PathWyse 0.2.0 (Salani, Basso and Giuffrida, 2024) with the
-two patches in `benchmarks/patches/` (no 2-cycle elimination; ng sets built as
-bgspprc's), so both compute the same pure ng-relaxation; `.graph` left out.
+[PathWyse 1.1.0](https://github.com/idea-idsia/pathwyse/releases/tag/1.1.0)
+(Salani, Basso and Giuffrida), unpatched, both its algorithms: PWDefault and
+PWBucket, each with `parallel = 1`, its forward and backward searches on two
+threads. Configured to the same pure ng-relaxation as bgspprc (2-cycle
+elimination and DSSR off) and reading bgspprc's own ng sets; `.graph` left
+out; ng = 8 and 24. Two bgspprc lines are compared with the same PathWyse
+runs: `par`, `para_bidir_vec` on every hardware thread (32), and `t2`, the
+same on two threads, which the README shows. The setup in full:
+[benchmarks/README.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md#pathwyse-110-comparison).
 
-<!-- compute_means: summary -->
-| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     | bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |
-|----------|---:|----------------:|-----------------:|-------------------:|-------------------------------:|----------------------------:|
-| spprclib |  8 |       **0.917** |            1.522 |  1.32× (1.16–1.55) |                    31 / 12 / 2 |           **44** / 42 of 45 |
-| spprclib | 16 |       **2.048** |            4.284 |  1.73× (1.45–2.11) |                    34 / 11 / 0 |           **40** / 38 of 45 |
-| spprclib | 24 |       **5.838** |           10.590 |  1.69× (1.41–2.06) |                    29 / 14 / 2 |           **38** / 31 of 45 |
-| roberti  |  8 |       **0.551** |            2.330 |  2.15× (1.58–3.05) |                     28 / 2 / 1 |           **31** / 30 of 31 |
-| roberti  | 16 |       **3.176** |            8.796 |  2.35× (1.91–2.88) |                     28 / 3 / 0 |       **28** / **28** of 31 |
-| roberti  | 24 |      **14.813** |           26.824 |  1.76× (1.43–2.22) |                    19 / 11 / 1 |           **23** / 19 of 31 |
+All solvers agree on every optimum both found. A solver's own failure counts
+as unsolved at 120 s, like a timeout: on G-n262-k25-316, at both ng, bgspprc's
+label cap cut its solve and PWBucket crashed (SIGFPE), and PWDefault timed
+out. A failure of the harness (a missing binary, an unparsed log) would leave
+the instance out for every solver, named on stderr.
+
+<!-- compute_means: pathwyse11 -->
+| set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |
+|----------|---:|------|-----------|--------:|--------:|-------:|------:|-------------|
+| spprclib |  8 | par  | bgspprc   |     all |   0.225 |  44/45  |       |             |
+| spprclib |  8 | par  | PWDefault |       2 |   0.499 |  44/45  |  1.22 | 0.99–1.04   |
+| spprclib |  8 | par  | PWBucket  |       2 |   0.250 |  44/45  |  1.02 | 0.99–1.00   |
+| spprclib |  8 | t2   | bgspprc   |       2 |   0.246 |  44/45  |       |             |
+| spprclib |  8 | t2   | PWDefault |       2 |   0.499 |  44/45  |  1.20 | 0.98–1.03   |
+| spprclib |  8 | t2   | PWBucket  |       2 |   0.250 |  44/45  |  1.00 | 0.98–0.99   |
+| spprclib | 24 | par  | bgspprc   |     all |   0.716 |  44/45  |       |             |
+| spprclib | 24 | par  | PWDefault |       2 |   3.579 |  39/45  |  2.67 | 1.11–6.62   |
+| spprclib | 24 | par  | PWBucket  |       2 |   2.208 |  43/45  |  1.87 | 1.13–2.58   |
+| spprclib | 24 | t2   | bgspprc   |       2 |   0.742 |  44/45  |       |             |
+| spprclib | 24 | t2   | PWDefault |       2 |   3.579 |  39/45  |  2.63 | 1.11–6.47   |
+| spprclib | 24 | t2   | PWBucket  |       2 |   2.208 |  43/45  |  1.84 | 1.11–2.34   |
+| roberti  |  8 | par  | bgspprc   |     all |   0.206 |  31/31  |       |             |
+| roberti  |  8 | par  | PWDefault |       2 |   0.521 |  31/31  |  1.26 | 0.99–1.27   |
+| roberti  |  8 | par  | PWBucket  |       2 |   0.396 |  31/31  |  1.16 | 0.99–1.22   |
+| roberti  |  8 | t2   | bgspprc   |       2 |   0.245 |  31/31  |       |             |
+| roberti  |  8 | t2   | PWDefault |       2 |   0.521 |  31/31  |  1.22 | 0.98–1.22   |
+| roberti  |  8 | t2   | PWBucket  |       2 |   0.396 |  31/31  |  1.12 | 0.98–1.15   |
+| roberti  | 24 | par  | bgspprc   |     all |   2.553 |  28/31  |       |             |
+| roberti  | 24 | par  | PWDefault |       2 |   9.078 |  26/31  |  2.84 | 1.40–6.18   |
+| roberti  | 24 | par  | PWBucket  |       2 |  18.905 |  22/31  |  5.60 | 1.93–15.61  |
+| roberti  | 24 | t2   | bgspprc   |       2 |   2.589 |  28/31  |       |             |
+| roberti  | 24 | t2   | PWDefault |       2 |   9.078 |  26/31  |  2.81 | 1.38–6.36   |
+| roberti  | 24 | t2   | PWBucket  |       2 |  18.905 |  22/31  |  5.55 | 1.90–15.13  |
 <!-- compute_means: end -->
+
+These numbers replace the PathWyse 0.2.0 comparison against bgspprc v0.2.0
+(both on one machine, PathWyse on one thread), which `compute_means.py
+summary` still prints from `benchmarks/pathwyse.csv`.
 
 ## Parallel pull labelling
 
@@ -75,81 +106,16 @@ does not cover it.
 | 24 | paper    |  **0.873** |  **9.123** | **53/56** |
 <!-- compute_means: end -->
 
-## Modes and SIMD
-
-bgspprc per labeling mode: mono, `bidir` (forward and backward in turn) and
-`para_bidir` (at once), with SIMD dominance (`_vec`) or without (`_base`).
-
-<!-- compute_means: modes -->
-| set       | ng | mode             |    sgm (s) |   mean (s) |    solved |
-|-----------|---:|------------------|-----------:|-----------:|----------:|
-| spprclib  |  8 | mono_base        |  **0.390** |  **3.026** | **44/45** |
-| spprclib  |  8 | mono_vec         |      0.429 |      3.094 | **44/45** |
-| spprclib  |  8 | bidir_base       |      0.922 |      7.170 | **44/45** |
-| spprclib  |  8 | bidir_vec        |      0.941 |      7.309 | **44/45** |
-| spprclib  |  8 | para_bidir_base  |      0.905 |      7.169 | **44/45** |
-| spprclib  |  8 | para_bidir_vec   |      0.917 |      7.238 | **44/45** |
-| spprclib  | 16 | mono_base        |      2.354 |  **7.058** | **44/45** |
-| spprclib  | 16 | mono_vec         |      3.336 |      9.628 | **44/45** |
-| spprclib  | 16 | bidir_base       |      1.997 |     15.773 |     40/45 |
-| spprclib  | 16 | bidir_vec        |      2.224 |     16.100 |     40/45 |
-| spprclib  | 16 | para_bidir_base  |  **1.875** |     15.586 |     40/45 |
-| spprclib  | 16 | para_bidir_vec   |      2.048 |     15.801 |     40/45 |
-| spprclib  | 24 | mono_base        |     16.323 |     46.133 |     34/45 |
-| spprclib  | 24 | mono_vec         |     22.270 |     55.078 |     30/45 |
-| spprclib  | 24 | bidir_base       |      5.286 |     25.308 | **38/45** |
-| spprclib  | 24 | bidir_vec        |      6.533 |     27.552 | **38/45** |
-| spprclib  | 24 | para_bidir_base  |  **4.869** | **24.788** | **38/45** |
-| spprclib  | 24 | para_bidir_vec   |      5.838 |     26.725 | **38/45** |
-| roberti   |  8 | mono_base        |      0.880 |      1.470 | **31/31** |
-| roberti   |  8 | mono_vec         |      1.022 |      1.774 | **31/31** |
-| roberti   |  8 | bidir_base       |      0.636 |      1.133 | **31/31** |
-| roberti   |  8 | bidir_vec        |      0.697 |      1.246 | **31/31** |
-| roberti   |  8 | para_bidir_base  |  **0.511** |  **0.851** | **31/31** |
-| roberti   |  8 | para_bidir_vec   |      0.551 |      0.911 | **31/31** |
-| roberti   | 16 | mono_base        |      7.750 |     28.426 |     27/31 |
-| roberti   | 16 | mono_vec         |     10.484 |     32.769 |     25/31 |
-| roberti   | 16 | bidir_base       |      3.239 |     15.128 | **28/31** |
-| roberti   | 16 | bidir_vec        |      3.981 |     16.270 | **28/31** |
-| roberti   | 16 | para_bidir_base  |  **2.649** | **14.165** | **28/31** |
-| roberti   | 16 | para_bidir_vec   |      3.176 |     15.003 | **28/31** |
-| roberti   | 24 | mono_base        |     43.841 |     70.594 |     17/31 |
-| roberti   | 24 | mono_vec         |     57.345 |     79.861 |     15/31 |
-| roberti   | 24 | bidir_base       |     14.247 |     42.547 |     24/31 |
-| roberti   | 24 | bidir_vec        |     19.242 |     48.893 |     23/31 |
-| roberti   | 24 | para_bidir_base  | **11.300** | **38.679** | **25/31** |
-| roberti   | 24 | para_bidir_vec   |     14.813 |     44.346 |     23/31 |
-| rcspp     |  8 | mono_base        |      1.100 |      2.627 | **37/37** |
-| rcspp     |  8 | mono_vec         |  **1.090** |  **2.584** | **37/37** |
-| rcspp     |  8 | bidir_base       |      2.015 |      7.497 | **37/37** |
-| rcspp     |  8 | bidir_vec        |      2.071 |      7.654 | **37/37** |
-| rcspp     |  8 | para_bidir_base  |      1.695 |      5.918 | **37/37** |
-| rcspp     |  8 | para_bidir_vec   |      1.617 |      5.387 | **37/37** |
-| rcspp     | 16 | mono_base        |  **1.578** |  **4.979** | **56/56** |
-| rcspp     | 16 | mono_vec         |      1.598 |      5.134 | **56/56** |
-| rcspp     | 16 | bidir_base       |      2.824 |     12.800 |     55/56 |
-| rcspp     | 16 | bidir_vec        |      2.855 |     12.952 |     55/56 |
-| rcspp     | 16 | para_bidir_base  |      2.222 |      8.913 | **56/56** |
-| rcspp     | 16 | para_bidir_vec   |      2.200 |      8.783 | **56/56** |
-| rcspp     | 24 | mono_base        |  **1.940** | **11.005** | **54/56** |
-| rcspp     | 24 | mono_vec         |      1.974 |     11.567 | **54/56** |
-| rcspp     | 24 | bidir_base       |      3.156 |     17.821 |     51/56 |
-| rcspp     | 24 | bidir_vec        |      3.222 |     18.443 |     51/56 |
-| rcspp     | 24 | para_bidir_base  |      2.532 |     14.792 |     52/56 |
-| rcspp     | 24 | para_bidir_vec   |      2.588 |     15.433 |     52/56 |
-<!-- compute_means: end -->
-
 ## Reproduce
 
 ```bash
-# PathWyse table, as on the README
-python3 benchmarks/compute_means.py summary
-# PathWyse and bgspprc times per instance, as CSV
-python3 benchmarks/compute_means.py pathwyse --rows
+# PathWyse 1.1.0 table, as on the README, and in full
+python3 benchmarks/compute_means.py pathwyse11-summary
+python3 benchmarks/compute_means.py pathwyse11
+# PathWyse and bgspprc times and costs per instance, as CSV
+python3 benchmarks/compute_means.py pathwyse11 --rows
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
-# Modes and SIMD table
-python3 benchmarks/compute_means.py modes
 # Check every marked table and claim on the README and this page
 python3 benchmarks/compute_means.py --check README.md docs/results.md
 # Rewrite them from the CSVs after a rerun
@@ -158,9 +124,8 @@ python3 benchmarks/compute_means.py --write README.md docs/results.md
 benchmarks/fetch_instances.sh
 # Rerun bgspprc, every mode, set and ng (hours)
 benchmarks/regen_all_modes.sh
-# Rerun PathWyse 0.2.0
-for ng in 8 16 24; do
-  benchmarks/run_pathwyse.sh --pathwyse 0.2.0 --ng "$ng" --timeout 120 --append \
-    benchmarks/instances/spprclib benchmarks/instances/roberti
-done
 ```
+
+The PathWyse 1.1.0 rerun (bgspprc's two lines, then both PathWyse
+algorithms) is in
+[benchmarks/README.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md#pathwyse-110-comparison).
