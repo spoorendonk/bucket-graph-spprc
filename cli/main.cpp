@@ -647,9 +647,9 @@ static void print_result(const Result& r, const Options& opts) {
         const auto& b = r.build_timings;
         std::println(
             "  build:   construct={:.3f}ms  steps={:.3f}ms  build={:.3f}ms  (buckets={:.3f}ms"
-            "  arcs={:.3f}ms  sccs={:.3f}ms  lookup={:.3f}ms)",
+            "  arcs={:.3f}ms  sccs={:.3f}ms)",
             r.construct_ms, r.steps_ms, r.build_ms, b.buckets.count(), b.bucket_arcs.count(),
-            b.sccs.count(), b.arc_lookup.count());
+            b.sccs.count());
         const auto& t = r.timings;
         std::println(
             "  timing:  setup={:.3f}ms  fw={:.3f}ms  bw={:.3f}ms  completion={:.3f}ms"

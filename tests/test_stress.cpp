@@ -2238,6 +2238,134 @@ TEST_CASE("cost_of matches labelling on random instances with ng-paths") {
     CHECK(checked > 1000);
 }
 
+// A depot graph whose every edge {u, v} has one to three parallel copies, each
+// a pair of opposite arcs of one cost and load, all listed in a shuffled
+// order. Loads are symmetric ((dem u + dem v) / 2), as are the duals in the
+// reduced costs, so symmetric mode applies. With `split` the arcs into the
+// depot go to a sink copy instead, for the modes that need source != sink.
+struct ParallelArcInstance {
+    std::vector<int> from_v;
+    std::vector<int> to_v;
+    std::vector<double> cost_v;
+    std::vector<double> reduced_v;
+    std::vector<double> load_v;
+    std::vector<double> lb;
+    std::vector<double> ub;
+    std::array<const double*, 1> arc_res{};
+    std::array<const double*, 1> v_lb{};
+    std::array<const double*, 1> v_ub{};
+    ProblemView pv;
+
+    ParallelArcInstance(int seed, bool split) {
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        const int n = 4 + seed % 4;  // depot and customers
+        std::vector<double> x(n);
+        std::vector<double> y(n);
+        std::vector<double> dem(n, 0.0);
+        std::vector<double> dual(n, 0.0);
+        for (int v = 0; v < n; ++v) {
+            x[v] = U(rng) * 10;
+            y[v] = U(rng) * 10;
+            if (v > 0) {
+                dem[v] = 1 + static_cast<int>(U(rng) * 3);
+                dual[v] = U(rng) * 15;
+            }
+        }
+        struct Arc {
+            int from;
+            int to;
+            double cost;
+            double reduced;
+            double load;
+        };
+        std::vector<Arc> arcs;
+        for (int u = 0; u < n; ++u) {
+            for (int v = u + 1; v < n; ++v) {
+                const double d = std::hypot(x[u] - x[v], y[u] - y[v]);
+                const int copies = 1 + static_cast<int>(U(rng) * 3);
+                for (int k = 0; k < copies; ++k) {
+                    const double c = d * (0.3 + U(rng) * 2);
+                    const double rc = c - (dual[u] + dual[v]) / 2;
+                    const double load = (dem[u] + dem[v]) / 2;
+                    arcs.push_back({.from = u, .to = v, .cost = c, .reduced = rc, .load = load});
+                    arcs.push_back({.from = v, .to = u, .cost = c, .reduced = rc, .load = load});
+                }
+            }
+        }
+        std::ranges::shuffle(arcs, rng);
+        const int sink = split ? n : 0;
+        for (const Arc& a : arcs) {
+            from_v.push_back(a.from);
+            to_v.push_back(a.to == 0 ? sink : a.to);
+            cost_v.push_back(a.cost);
+            reduced_v.push_back(a.reduced);
+            load_v.push_back(a.load);
+        }
+        const int n_vertices = split ? n + 1 : n;
+        lb.assign(n_vertices, 0.0);
+        ub.assign(n_vertices, 6 + static_cast<int>(U(rng) * 6));
+        arc_res = {load_v.data()};
+        v_lb = {lb.data()};
+        v_ub = {ub.data()};
+
+        pv.n_vertices = n_vertices;
+        pv.source = 0;
+        pv.sink = sink;
+        pv.n_arcs = static_cast<int>(from_v.size());
+        pv.arc_from = from_v.data();
+        pv.arc_to = to_v.data();
+        pv.arc_base_cost = cost_v.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = 1;
+    }
+};
+
+TEST_CASE("Parallel arcs: every returned path is priced by its own arcs (#253)") {
+    // A symmetric join appends its second half reversed; with parallel arcs
+    // it must take the opposite of the arc each label priced, not any arc
+    // between the same vertices. Every mode's paths reprice to their
+    // reported costs, and all modes find the same best tour.
+    int checked = 0;
+    for (int seed = 0; seed < 100; ++seed) {
+        CAPTURE(seed);
+        ParallelArcInstance depot(seed, false);
+        ParallelArcInstance split(seed, true);
+        auto run = [&]<typename Exec>(Exec exec, const ParallelArcInstance& inst, bool bidir,
+                                      bool symmetric) {
+            CAPTURE(bidir);
+            CAPTURE(symmetric);
+            BucketGraph<EmptyPack, Exec> bg(inst.pv, EmptyPack{},
+                                            {.bucket_steps = {1.0, 0.0},
+                                             .max_paths = 50,
+                                             .theta = 1e9,
+                                             .bidirectional = bidir,
+                                             .symmetric = symmetric},
+                                            std::move(exec));
+            bg.build();
+            bg.update_arc_costs(inst.reduced_v.data());
+            auto paths = bg.solve();
+            // A symmetric path's reversed half is summed in the other order.
+            check_cost_of_paths(bg, paths, !bidir && !symmetric);
+            checked += static_cast<int>(paths.size());
+            return best_reduced_cost(paths);
+        };
+        const double mono = run(SequentialExecutor{}, split, false, false);
+        REQUIRE(mono < INF);
+        CHECK(run(SequentialExecutor{}, split, true, false) == doctest::Approx(mono));
+        CHECK(run(StdThreadExecutor{}, split, true, false) == doctest::Approx(mono));
+        // A symmetric depot also has the empty tour, at cost 0.
+        const double tour = std::min(mono, 0.0);
+        CHECK(run(SequentialExecutor{}, depot, false, true) == doctest::Approx(tour));
+        CHECK(run(SequentialExecutor{}, depot, true, true) == doctest::Approx(tour));
+        CHECK(run(StdThreadExecutor{}, depot, true, true) == doctest::Approx(tour));
+    }
+    CHECK(checked > 1000);
+}
+
 // The jump arcs of BG2021 §4.1 straight from the definition, as
 // obtain_jump_arcs built them before #128: for each unfixed bucket b and each
 // arc a at its vertex that b lacks, the component-wise minimal (fw) / maximal

@@ -519,10 +519,9 @@ struct BuildTimings {
     Duration buckets{};      // sizing the grid and laying out its buckets
     Duration bucket_arcs{};  // fw, and bw in bidir
     Duration sccs{};         // fw, and bw in bidir
-    Duration arc_lookup{};   // symmetric only
 
     /// Sum of all phase durations.
-    [[nodiscard]] Duration total() const { return buckets + bucket_arcs + sccs + arc_lookup; }
+    [[nodiscard]] Duration total() const { return buckets + bucket_arcs + sccs; }
 };
 
 /// Eager dominance's default on a grid with two main resources (#226), for
@@ -837,10 +836,6 @@ public:
             lap(build_timings_.bucket_arcs);
             compute_sccs(Direction::Backward);
             lap(build_timings_.sccs);
-        }
-        if (opts_.symmetric) {
-            build_arc_lookup();
-            lap(build_timings_.arc_lookup);
         }
         midpoint_initialized_ = false;
         initial_bucket_arc_count_ = current_bucket_arc_count();
@@ -6498,20 +6493,38 @@ private:
         }
     }
 
-    /// Build arc lookup table for symmetric path reconstruction.
-    void build_arc_lookup() {
-        arc_lookup_.clear();
-        arc_lookup_.reserve(pv_.n_arcs);
-        for (int a = 0; a < pv_.n_arcs; ++a) {
-            int64_t key = static_cast<int64_t>(pv_.arc_from[a]) * pv_.n_vertices + pv_.arc_to[a];
-            arc_lookup_[key] = a;
+    /// The arc back over arc a (head to tail) that a symmetric join's
+    /// reversed half takes for it, or -1 when there is none. With parallel
+    /// arcs a vertex pair names no arc (#253): it is the opposite of a
+    /// itself, an arc back with a's resource use, reduced cost and original
+    /// cost, so the path is priced as its label was. Symmetric data has one;
+    /// otherwise the nearest, by resource use, then reduced, then original
+    /// cost. Ties go to the lowest id, whatever order a borrowed CSR lists
+    /// the arcs in.
+    int mirror_arc(int a) const {
+        const int head = pv_.arc_to[a];
+        const int tail = pv_.arc_from[a];
+        const double rc = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
+        // (resources differ, |reduced cost difference|, |original cost difference|, id)
+        using Key = std::tuple<bool, double, double, int>;
+        std::optional<Key> best;
+        for (int b : adj_.view().outgoing(head)) {
+            if (pv_.arc_to[b] != tail) {
+                continue;
+            }
+            bool resources_differ = false;
+            for (int r = 0; r < pv_.n_resources; ++r) {
+                resources_differ =
+                    resources_differ || pv_.arc_resource[r][b] != pv_.arc_resource[r][a];
+            }
+            const double brc = reduced_costs_ ? reduced_costs_[b] : pv_.arc_base_cost[b];
+            const Key key{resources_differ, std::abs(brc - rc),
+                          std::abs(pv_.arc_base_cost[b] - pv_.arc_base_cost[a]), b};
+            if (!best || key < *best) {
+                best = key;
+            }
         }
-    }
-
-    /// Find arc id for (from, to). Returns -1 if not found.
-    int find_arc(int from, int to) const {
-        auto it = arc_lookup_.find(static_cast<int64_t>(from) * pv_.n_vertices + to);
-        return (it != arc_lookup_.end()) ? it->second : -1;
+        return best ? std::get<3>(*best) : -1;
     }
 
     /// Append backward label's subpath (forward order, skipping first vertex
@@ -6528,16 +6541,18 @@ private:
 
     /// Append the reversed forward path of a symmetric "bw" label.
     /// The bw label is actually a forward label; we reverse its path
-    /// and look up opposite arcs.
+    /// and take the arc back over each of its arcs (mirror_arc).
     void append_symmetric_bw_subpath(Path& p, const Label<Pack>* bw) {
         scratch_path_verts_.clear();
         scratch_path_arcs_.clear();
         bw->get_path(scratch_path_verts_, scratch_path_arcs_);
-        // scratch_path_verts_ = [source, ..., j], we need j→...→source reversed
-        // j is already appended, so start from index size()-2
+        assert(scratch_path_arcs_.size() + 1 == scratch_path_verts_.size());
+        // scratch_path_verts_ = [source, ..., j], we need j→...→source reversed;
+        // j is already appended, so start from index size()-2. Arc k runs
+        // from vertex k to vertex k+1.
         for (int k = static_cast<int>(scratch_path_verts_.size()) - 2; k >= 0; --k) {
             p.vertices.push_back(scratch_path_verts_[k]);
-            int opp = find_arc(scratch_path_verts_[k + 1], scratch_path_verts_[k]);
+            const int opp = mirror_arc(scratch_path_arcs_[k]);
             assert(opp >= 0 && "symmetric mode requires opposite arc for every arc");
             p.arcs.push_back(opp);
         }
@@ -6601,9 +6616,6 @@ private:
     bool bounds_only_ = false;  // label_bounds(): stop before concatenation
     std::vector<int> vertex_bucket_start_;
     std::vector<std::array<int, 2>> vertex_n_buckets_;
-
-    // Arc lookup for symmetric path reconstruction: (from*V + to) → arc_id
-    std::unordered_map<int64_t, int> arc_lookup_;
 
     // Per-vertex min c_best / bw_c_best caches
     std::vector<double> vertex_min_c_best_;
