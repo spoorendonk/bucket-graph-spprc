@@ -1875,14 +1875,17 @@ TEST_CASE("CumulativeCostResource: domination_cost forward") {
     double wt[] = {2.0};
     CumulativeCostResource res(travel, wt, 10.0, 20.0, 1);
 
-    // Forward: (S1-S2) + max(0, T1-T2) * W_max
-    // s1={S=5, T=3}, s2={S=2, T=1}: (5-2) + max(0,3-1)*10 = 3 + 20 = 23
+    // Forward: max(0, T1-T2) * W_max. S is in the label costs already, so
+    // it is not compared (#252).
+    // s1={S=5, T=3}, s2={S=2, T=1}: max(0,3-1)*10 = 20
     CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {2.0, 1.0}) ==
-          doctest::Approx(23.0));
+          doctest::Approx(20.0));
 
-    // When T1 < T2: max(0, T1-T2)*W_max = 0
+    // When T1 < T2: max(0, T1-T2)*W_max = 0, whatever S1 - S2
     CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 1.0}, {2.0, 3.0}) ==
-          doctest::Approx(3.0));
+          doctest::Approx(0.0));
+    CHECK(res.domination_cost(Direction::Forward, 0, {0.0, 1.0}, {2.0, 1.0}) ==
+          doctest::Approx(0.0));
 
     // Equal states → 0
     CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {5.0, 3.0}) ==
@@ -1894,10 +1897,12 @@ TEST_CASE("CumulativeCostResource: domination_cost backward") {
     double wt[] = {2.0};
     CumulativeCostResource res(travel, wt, 10.0, 20.0, 1);
 
-    // Backward: (S1-S2) + max(0, W1-W2) * T_max
-    // s1={S=5, W=3}, s2={S=2, W=1}: (5-2) + max(0,3-1)*20 = 3 + 40 = 43
+    // Backward: max(0, W1-W2) * T_max
+    // s1={S=5, W=3}, s2={S=2, W=1}: max(0,3-1)*20 = 40
     CHECK(res.domination_cost(Direction::Backward, 0, {5.0, 3.0}, {2.0, 1.0}) ==
-          doctest::Approx(43.0));
+          doctest::Approx(40.0));
+    CHECK(res.domination_cost(Direction::Backward, 0, {0.0, 1.0}, {2.0, 3.0}) ==
+          doctest::Approx(0.0));
 }
 
 TEST_CASE("CumulativeCostResource: concatenation_cost") {
@@ -1926,10 +1931,10 @@ TEST_CASE("ResourcePack<CumulativeCostResource> extend + domination") {
     CHECK(c1 == doctest::Approx(6.0));
     CHECK(std::get<0>(s1).S == doctest::Approx(6.0));
 
-    // Domination: init (0,0) vs extended (6,3) → (0-6) + max(0,0-3)*10 = -6
-    CHECK(pack.domination_cost(Direction::Forward, 0, states, s1) == doctest::Approx(-6.0));
-    // Extended vs init → (6-0) + max(0,3-0)*10 = 6 + 30 = 36
-    CHECK(pack.domination_cost(Direction::Forward, 0, s1, states) == doctest::Approx(36.0));
+    // Domination: init (0,0) vs extended (6,3) → max(0,0-3)*10 = 0
+    CHECK(pack.domination_cost(Direction::Forward, 0, states, s1) == doctest::Approx(0.0));
+    // Extended vs init → max(0,3-0)*10 = 30
+    CHECK(pack.domination_cost(Direction::Forward, 0, s1, states) == doctest::Approx(30.0));
 }
 
 // ════════════════════════════════════════════════════════════════

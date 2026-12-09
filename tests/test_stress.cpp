@@ -2366,6 +2366,223 @@ TEST_CASE("Parallel arcs: every returned path is priced by its own arcs (#253)")
     CHECK(checked > 1000);
 }
 
+namespace {
+
+/// A graph on `n` vertices (source 0, sink n-1) priced with a
+/// `CumulativeCostResource`. The main resource is a load apart from the
+/// travel times, so a label that dominates by load can arrive later: T and W
+/// then decide the domination. `best()` enumerates every source-sink path
+/// within the load windows.
+struct CumulativeCostInstance {
+    int n = 0;
+    std::vector<int> from, to;
+    std::vector<double> cost, travel, weight, load;
+    std::vector<double> tw_lb, tw_ub;
+    const double* arc_res[1] = {};
+    const double* v_lb[1] = {};
+    const double* v_ub[1] = {};
+    ProblemView pv;
+    // Bounds on the weight a forward label can still collect and the time a
+    // backward one can still be put back; finish_view() computes them when
+    // left negative.
+    double w_max = -1.0;
+    double t_max = -1.0;
+
+    CumulativeCostInstance() = default;
+    CumulativeCostInstance(const CumulativeCostInstance&) = delete;
+    CumulativeCostInstance& operator=(const CumulativeCostInstance&) = delete;
+
+    void add_arc(int i, int j, double c, double l, double w, double q) {
+        from.push_back(i);
+        to.push_back(j);
+        cost.push_back(c);
+        travel.push_back(l);
+        weight.push_back(w);
+        load.push_back(q);
+    }
+
+    void finish_view(double capacity) {
+        tw_lb.assign(static_cast<std::size_t>(n), 0.0);
+        tw_ub.assign(static_cast<std::size_t>(n), capacity);
+        arc_res[0] = load.data();
+        v_lb[0] = tw_lb.data();
+        v_ub[0] = tw_ub.data();
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = n - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+        if (w_max < 0.0 || t_max < 0.0) {
+            tight_bounds();
+        }
+    }
+
+    /// The tightest valid bounds on a DAG whose arcs go i → j > i: W_max the
+    /// heaviest path to the sink from any vertex but the source, T_max the
+    /// longest path from the source to any vertex but the sink (the source
+    /// and sink hold one label each, which nothing is compared with). Loose
+    /// bounds hide a domination that overprices nothing, so these are what
+    /// tests one.
+    void tight_bounds() {
+        const auto un = static_cast<std::size_t>(n);
+        std::vector<double> suffix(un, 0.0);
+        std::vector<double> prefix(un, 0.0);
+        for (std::size_t a = from.size(); a-- > 0;) {  // descending tails
+            const auto i = static_cast<std::size_t>(from[a]);
+            suffix[i] = std::max(suffix[i], weight[a] + suffix[static_cast<std::size_t>(to[a])]);
+        }
+        for (std::size_t a = 0; a < from.size(); ++a) {  // ascending tails
+            const auto j = static_cast<std::size_t>(to[a]);
+            prefix[j] = std::max(prefix[j], prefix[static_cast<std::size_t>(from[a])] + travel[a]);
+        }
+        w_max = *std::max_element(suffix.begin() + 1, suffix.end());
+        t_max = *std::max_element(prefix.begin(), prefix.end() - 1);
+    }
+
+    [[nodiscard]] CumulativeCostResource resource() const {
+        return {travel.data(), weight.data(), w_max, t_max, static_cast<int>(from.size())};
+    }
+
+    /// Min cost over every source-sink path within the windows: base costs
+    /// plus Σ w_a · (arrival time at a's head).
+    [[nodiscard]] double best() const {
+        double out = INF;
+        auto dfs = [&](auto&& self, int v, double t, double q, double c) -> void {
+            if (v == n - 1) {
+                out = std::min(out, c);
+                return;
+            }
+            for (std::size_t a = 0; a < from.size(); ++a) {
+                if (from[a] != v) {
+                    continue;
+                }
+                const double t2 = t + travel[a];
+                const double q2 = q + load[a];
+                if (q2 <= tw_ub[static_cast<std::size_t>(to[a])]) {
+                    self(self, to[a], t2, q2, c + cost[a] + weight[a] * t2);
+                }
+            }
+        };
+        dfs(dfs, 0, 0.0, 0.0, 0.0);
+        return out;
+    }
+};
+
+/// Solves `inst` mono, bidir and parallel bidir in the exact stage, and
+/// checks each finds `want` as its best, completely, with every path costing
+/// under `cost_of` what labelling gave it.
+void check_cumulative_cost_modes(const CumulativeCostInstance& inst, double want) {
+    using Pack = ResourcePack<CumulativeCostResource>;
+    auto check = [&](auto& bg, bool exact) {
+        bg.build();
+        const auto paths = bg.solve();
+        CHECK(bg.exact_complete());
+        CHECK(best_reduced_cost(paths) == doctest::Approx(want));
+        check_cost_of_paths(bg, paths, exact);
+    };
+    {
+        INFO("mono");
+        BucketGraph<Pack> bg(inst.pv, Pack(inst.resource()),
+                             {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .stage = Stage::Exact});
+        check(bg, true);
+    }
+    {
+        INFO("bidir");
+        BucketGraph<Pack> bg(inst.pv, Pack(inst.resource()),
+                             {.bucket_steps = {1.0, 1.0},
+                              .theta = 1e9,
+                              .bidirectional = true,
+                              .stage = Stage::Exact});
+        check(bg, false);
+    }
+    {
+        INFO("parallel bidir");
+        BucketGraph<Pack, StdThreadExecutor> bg(inst.pv, Pack(inst.resource()),
+                                                {.bucket_steps = {1.0, 1.0},
+                                                 .theta = 1e9,
+                                                 .bidirectional = true,
+                                                 .stage = Stage::Exact});
+        check(bg, false);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("CumulativeCostResource: the cheaper of two routes is found in every mode (#252)") {
+    // Two routes, arcs (cost, travel l, weight w, load):
+    //   A: 0→1 (−2.5, 1.5, 0, 0), 1→3 (0, 1, 1, 0): −2.5 + 1 · 2.5 = 0
+    //   B: 0→2 (−3.5, 0.25, 4, 0.5), 2→1 (0, 0.25, 0, 0.5), 1→3:
+    //      −3.5 + 4 · 0.25 + 1 · 1.5 = −1
+    // At vertex 1 both cost −2.5; A has load 0, T 1.5, S 0 and B load 1,
+    // T 0.5, S 1. With W_max = 1, A costs up to (1.5 − 0.5) · 1 more than B
+    // on any completion, so neither dominates. Counting S1 − S2 on top of
+    // costs that hold S let A dominate B: −2.5 − 1 + 1 ≤ −2.5.
+    CumulativeCostInstance inst;
+    inst.n = 4;
+    inst.add_arc(0, 1, -2.5, 1.5, 0.0, 0.0);
+    inst.add_arc(0, 2, -3.5, 0.25, 4.0, 0.5);
+    inst.add_arc(2, 1, 0.0, 0.25, 0.0, 0.5);
+    inst.add_arc(1, 3, 0.0, 1.0, 1.0, 0.0);
+    // Heaviest path to the sink from 1 or 2: 1; longest from 0 to 0-2: 1.5.
+    inst.w_max = 1.0;
+    inst.t_max = 1.5;
+    inst.finish_view(10.0);
+    REQUIRE(inst.best() == -1.0);
+    check_cumulative_cost_modes(inst, -1.0);
+}
+
+TEST_CASE("CumulativeCostResource: labelling finds the brute-force best path (#252)") {
+    // Every arc into the sink weighs 3, so a completion's weight is W_max,
+    // and only arcs out of the source weigh otherwise: S then differs between
+    // labels that meet, where a domination that counts it shows. The old
+    // S1 − S2 term missed the best path on 6 of these 400 seeds (libstdc++;
+    // 113 have a negative best there, and libc++ draws other instances).
+    constexpr int N = 8;
+    int negative = 0;
+    for (unsigned seed = 1; seed <= 400; ++seed) {
+        CAPTURE(seed);
+        CumulativeCostInstance inst;
+        inst.n = N;
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> small(0, 3);
+        std::uniform_int_distribution<int> base(-8, 0);
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        for (int i = 0; i < N - 1; ++i) {
+            for (int j = i + 1; j < N; ++j) {
+                if (j != i + 1 && unit(rng) >= 0.5) {
+                    continue;
+                }
+                const double c = base(rng);
+                const double l = 1.0 + small(rng);
+                double w = 0.0;
+                if (j == N - 1) {
+                    w = 3.0;
+                } else if (i == 0) {
+                    w = 1.0 + small(rng);
+                }
+                const double q = small(rng) == 3 ? 1.0 : 0.0;
+                inst.add_arc(i, j, c, l, w, q);
+            }
+        }
+        // Some paths overrun the load.
+        inst.finish_view(1.0 + small(rng));
+        const double want = inst.best();
+        if (want == INF) {
+            continue;
+        }
+        negative += want < 0.0 ? 1 : 0;
+        check_cumulative_cost_modes(inst, want);
+    }
+    CHECK(negative >= 50);
+}
+
 // The jump arcs of BG2021 §4.1 straight from the definition, as
 // obtain_jump_arcs built them before #128: for each unfixed bucket b and each
 // arc a at its vertex that b lacks, the component-wise minimal (fw) / maximal

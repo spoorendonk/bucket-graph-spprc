@@ -14,10 +14,12 @@ namespace bgspprc {
 /// (cumulative_cost S, cumulative_weight W).
 ///
 /// Key property: extend_along_arc returns non-zero cost deltas,
-/// exercising ResourcePack cost accumulation.
+/// exercising ResourcePack cost accumulation. A label's cost therefore
+/// already holds S, so no rule reads S again: domination and concatenation
+/// price only what the rest of the path adds, through T or W (#252).
 struct CumulativeCostResource {
     struct State {
-        double S;       // cumulative cost
+        double S;       // cumulative cost: what this resource added to the label's cost
         double T_or_W;  // forward: arrival time T; backward: cumulative weight W
     };
 
@@ -61,19 +63,20 @@ struct CumulativeCostResource {
         return {s, 0.0};
     }
 
-    /// Forward: (S1 - S2) + max(0, T1 - T2) * W_max
-    /// Backward: (S1 - S2) + max(0, W1 - W2) * T_max
+    /// Forward: max(0, T1 - T2) * W_max
+    /// Backward: max(0, W1 - W2) * T_max
+    ///
+    /// A forward suffix of weight W ∈ [0, W_max] adds T · W to a label at time
+    /// T, a backward prefix of time T ∈ [0, T_max] adds W · T, so L1 costs at
+    /// most this much more than L2 on any completion. S is not compared: the
+    /// label costs hold it, and an S1 − S2 term counted it twice, letting a
+    /// dearer label of smaller S dominate a cheaper one (#252).
     [[nodiscard]] double domination_cost(Direction dir, int /*vertex*/, State s1, State s2) const {
-        double cost_gap = s1.S - s2.S;
-        if (dir == Direction::Forward) {
-            return cost_gap + std::max(0.0, s1.T_or_W - s2.T_or_W) * W_max;
-        }
-        return cost_gap + std::max(0.0, s1.T_or_W - s2.T_or_W) * T_max;
+        const double bound = dir == Direction::Forward ? W_max : T_max;
+        return std::max(0.0, s1.T_or_W - s2.T_or_W) * bound;
     }
 
-    /// Conservative lower bound on domination_cost across all state pairs.
-    /// The actual minimum can be negative (e.g. s1.S < s2.S), but 0 is a safe
-    /// bound for c_best pruning.
+    /// domination_cost is never negative.
     [[nodiscard]] double min_domination_cost() const { return 0.0; }
 
     /// Cross-product: T_fw * W_bw.
