@@ -65,13 +65,6 @@ Its CMake options, by default:
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
 | `BGSPPRC_NG_WORDS` | 0 | 0 | the CLI's ng memory: 0 the local remap, `W` (1 to 99) the global set of `W` words ([ng memory](#ng-memory-local-remap-or-global-set)) |
 
-The preprocessor macro `BGSPPRC_SLIM_BUCKET_ARC=1` (default 0, not a CMake
-option) shrinks `BucketArc` to 16 B: its head, base cost and main resource
-consumption are then read from the `ProblemView` by arc id (#259). It changes
-a public type's layout, so define it for every translation unit of a program
-or for none. The CLI built so is `bgspprc-solve-slimarc`, made when both
-`BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` are on.
-
 ## Bucket steps
 
 A step left at 0 is derived from `.xi`, the buckets per vertex (default 100,

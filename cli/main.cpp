@@ -46,15 +46,11 @@ constexpr std::size_t kNgWords = BGSPPRC_NG_WORDS;
 constexpr std::size_t kNgSetWords = kNgWords > 0 ? kNgWords : 1;
 
 /// The banner of --version and of every run: a build on the global ng set
-/// says so, since with ng sets past 31 entries its costs differ, and so
-/// does one on the slim bucket arc (#259), so timings name their layout.
+/// says so, since with ng sets past 31 entries its costs differ.
 static std::string version_line() {
     std::string s = std::format("bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
     if constexpr (kNgWords > 0) {
         s += std::format(" [ng set: {} words]", kNgWords);
-    }
-    if constexpr (bgspprc::kSlimBucketArc) {
-        s += " [slim bucket arc]";
     }
     return s;
 }

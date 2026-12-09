@@ -2408,12 +2408,6 @@ private:
                 ba.arc_id = a;
                 // Refreshed before each solve while arc_costs_dirty_.
                 ba.cost = at_current_costs ? reduced_costs_[a] : pv_.arc_base_cost[a];
-#if !BGSPPRC_SLIM_BUCKET_ARC
-                ba.to_vertex = other_v;
-                ba.real_cost = pv_.arc_base_cost[a];
-                ba.resource[0] = pv_.arc_resource[0][a];
-                ba.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
-#endif
                 assert(out < range.data() + range.size());  // as counted
                 *out++ = ba;
             });
@@ -2691,57 +2685,33 @@ private:
     }
 
     // ── Bucket arc fields (#259) ──
-    // Every reader of a bucket arc's head, base cost or main resource
-    // consumption goes through these: inline in the default arc, from the
-    // view by arc_id in a BGSPPRC_SLIM_BUCKET_ARC build, which has no such
-    // fields.
+    // A bucket arc holds no head, base cost or main resource consumption
+    // (16 B, #260): these read them from the view by arc_id.
 
     /// The vertex a label reaches along ba in direction dir.
-    int arc_to_vertex([[maybe_unused]] const BucketArc& ba, [[maybe_unused]] Direction dir) const {
-#if BGSPPRC_SLIM_BUCKET_ARC
+    int arc_to_vertex(const BucketArc& ba, Direction dir) const {
         return (dir == Direction::Forward) ? pv_.arc_to[ba.arc_id] : pv_.arc_from[ba.arc_id];
-#else
-        return ba.to_vertex;
-#endif
     }
 
     /// ba's base cost.
-    double arc_real_cost(const BucketArc& ba) const {
-#if BGSPPRC_SLIM_BUCKET_ARC
-        return pv_.arc_base_cost[ba.arc_id];
-#else
-        return ba.real_cost;
-#endif
-    }
+    double arc_real_cost(const BucketArc& ba) const { return pv_.arc_base_cost[ba.arc_id]; }
 
     /// ba's consumption of main resource r < n_main_.
-    double arc_resource(const BucketArc& ba, int r) const {
-#if BGSPPRC_SLIM_BUCKET_ARC
-        return pv_.arc_resource[r][ba.arc_id];
-#else
-        return ba.resource[r];
-#endif
-    }
+    double arc_resource(const BucketArc& ba, int r) const { return pv_.arc_resource[r][ba.arc_id]; }
 
-    /// ba's main resource consumption, 0 past n_main_, as the default arc
-    /// holds it.
+    /// ba's main resource consumption, 0 past n_main_.
     std::array<double, 2> arc_resources(const BucketArc& ba) const {
-#if BGSPPRC_SLIM_BUCKET_ARC
         return {pv_.arc_resource[0][ba.arc_id],
                 (n_main_ >= 2) ? pv_.arc_resource[1][ba.arc_id] : 0.0};
-#else
-        return {ba.resource[0], ba.resource[1]};
-#endif
     }
 
     // ── Label extension (direction-aware) ──
 
-    /// Extend a label along a BucketArc. Reads inlined fields directly (in a
-    /// BGSPPRC_SLIM_BUCKET_ARC build, the view's by arc_id, #259).
+    /// Extend a label along a BucketArc: its reduced cost inline, the rest
+    /// from the view by arc_id (#259).
     Label<Pack>* extend_label(const Label<Pack>* parent, const BucketArc& arc, Direction dir) {
         int new_v = arc_to_vertex(arc, dir);
 
-        // Cost — from inlined fields, no pointer chasing
         double new_cost = parent->cost + arc.cost;
         double new_real_cost = parent->real_cost + arc_real_cost(arc);
 
@@ -4434,8 +4404,7 @@ private:
     /// that the completion bounds cover: its bucket arcs, with the arc's main
     /// resource consumption, and the jumps to the next bucket of its vertex,
     /// with cost 0 and resource nullptr. The resource pointer is valid only
-    /// during the call: a BGSPPRC_SLIM_BUCKET_ARC build (#259) hands out a
-    /// local copy. Bound by the jumps here and not only
+    /// during the call: it is a local copy (#259). Bound by the jumps here and not only
     /// in the within-vertex pass after the SCCs: once elimination took arc a
     /// out of bi, bi reaches a only by a jump arc (#115). The SCC graph has
     /// these edges, so that bucket is final or in bi's SCC.
@@ -4464,12 +4433,8 @@ private:
                     continue;
                 }
             }
-#if BGSPPRC_SLIM_BUCKET_ARC
             const std::array<double, 2> res = arc_resources(ba);
             f(ba.to_bucket, ba.cost, res.data());
-#else
-            f(ba.to_bucket, ba.cost, ba.resource);
-#endif
         }
         for (int j = 0; j < edges.n_jumps; ++j) {
             f(edges.jumps[j], 0.0, nullptr);
