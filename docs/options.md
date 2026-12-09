@@ -95,6 +95,18 @@ Options:
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
+  --gap G         After the solve, fix buckets and eliminate bucket arcs at gap
+                  G, then solve again at the same costs and theta, and print
+                  the times, the fixed buckets and eliminated arcs (count and
+                  share) and the second solve's cost and labels (default:
+                  off). G is the cutoff on a path's reduced cost, UB - LB +
+                  min(0, z) (BG2021 eq. 16); exact stage only. check=ok says
+                  both best costs agree, none that neither solve found a path:
+                  give --theta above the optimum to compare them
+  --gap-label-based  With --gap, eliminate arcs from the labels rather than
+                  from the completion bounds
+  --enumerate     With --gap and --max-paths 0, then enumerate the paths
+                  below G, under the label caps
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the

@@ -73,6 +73,7 @@ cmake --build build
 | `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
+| `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
 
 ## How to reproduce
 
@@ -263,6 +264,52 @@ bgspprc at c629c6d, ng 8 and 24, the `par` and `t2` lines (PathWyse
 `--parallel 1` only), 120 s, each cell once and unpinned, on the AMD Ryzen 9
 3950X. They replace the 0.2.0 comparison on the README and the results page;
 `pathwyse.csv` and `compute_means.py summary` keep it reproducible.
+
+### Fixing and elimination at the root gap (rcspp)
+
+The rcspp instances are the root pricing problems of a Solomon VRPTW ng-route
+column generation, taken at convergence, where branch-cut-and-price fixes
+buckets and eliminates arcs at the gap θ = UB − LB (BG2021 eq. 16, z* = 0;
+[#264](https://github.com/spoorendonk/bucket-graph-spprc/issues/264)).
+`root_bounds.py` writes that gap per instance and ng to `root_bounds.csv`:
+
+```bash
+python3 benchmarks/root_bounds.py
+# instance,ng,ub,lb,gap,gap_pct,theta
+#   ub: the optimum in solomon_optima.csv, CVRPLIB's 56 100-customer VRPTW
+#       optima (https://galgos.inf.puc-rio.br/cvrplib/en/vrptw/instances;
+#       Solomon 1987, doi:10.1287/opre.35.2.254), distances truncated to one
+#       decimal.
+#   lb: the root LP value, the sum of the customers' duals, recovered from the
+#       instance's reduced costs and arc times (no coordinates needed); every
+#       arc is checked against them, and LB <= UB.
+#   theta: 10 * gap, in the instances' cost units: what --gap takes.
+```
+
+| ng | instances | min | median | max | zero gap |
+|---|---:|---:|---:|---:|---:|
+| 8 | 56 | 0.00 | 1.36 | 7.46 | 16 |
+| 16 | 56 | 0.00 | 1.28 | 6.19 | 16 |
+| 24 | 52 | 0.00 | 1.11 | 4.15 | 17 |
+
+(gap as % of UB; at ng 24, C204, R204 and RC204 were captured before
+convergence and R208 timed out in every mode, so they are left out.)
+
+`bgspprc-solve --gap G` then fixes and eliminates at G after the solve and
+solves again, reporting the shares fixed and eliminated, the times and
+`check=ok` when both solves find the same best cost. The instances' optimum
+is a reduced cost of 0, which the default theta (−1e-6) leaves out, so give
+`--theta 1e-3` for both solves to return it:
+
+```bash
+./build/bgspprc-solve --gap 65.5 --theta 1e-3 benchmarks/instances/rcspp/ng8/R101.graph
+#   fixed_buckets=58/2666 (2.2%)  eliminated_arcs=143928/168625 (85.4%)
+#   resolve: cost=0.000  paths=1 ... check=ok
+```
+
+`--csv` adds the study's columns to each row; `--gap-label-based` eliminates
+from the labels instead of the completion bounds, and `--enumerate` (with
+`--max-paths 0`) lists the paths below the gap.
 
 ## Results
 

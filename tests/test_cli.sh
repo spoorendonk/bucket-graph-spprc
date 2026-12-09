@@ -844,6 +844,51 @@ for f in B-n45-k6-54 B-n50-k8-40; do
   done
 done
 
+# --gap (#264): fix and eliminate at the gap after the solve, then solve again;
+# the second solve finds the first's best cost. A gap of -135000 is above
+# B-n45's optimum, -135225, so the cut leaves the best path.
+check_gap() {
+  local out
+  out=$("$SOLVER" --ng 8 --gap -135000 "$@" "$B45" 2>&1) || return 1
+  echo "$out" | grep -q "gap=-135000  exact=yes" || return 1
+  echo "$out" | grep -q -E "fixed_buckets=[1-9][0-9]*/" || return 1
+  echo "$out" | grep -q -E "eliminated_arcs=[1-9][0-9]*/" || return 1
+  echo "$out" | grep -q "resolve: cost=-135225.000  paths=1 .*check=ok" || return 1
+  ! echo "$out" | grep -q "warning"
+}
+run_test "--gap: fixes, eliminates, solves again to the same cost (#264)" check_gap
+check_gap_label_based() {
+  check_gap --gap-label-based || return 1
+  "$SOLVER" --ng 8 --gap -135000 --gap-label-based "$B45" 2>&1 | grep -q "ms (label-based)"
+}
+run_test "--gap --gap-label-based: the same cost (#264)" check_gap_label_based
+run_test "--gap --enumerate: every path below the gap (#264)" \
+  expect_exit_and_output 0 "enumerate: paths=4  complete=yes" \
+  "$SOLVER" --gap 20 --theta 100 --enumerate --max-paths 0 "$FIXTURES/tiny.graph"
+check_gap_csv() {
+  local header row
+  "$SOLVER" --ng 8 --gap -135000 --csv "$B45" >"$TMP/gap.csv" 2>&1 || return 1
+  header=$(grep "^name," "$TMP/gap.csv")
+  row=$(grep "^B-n45-k6-54," "$TMP/gap.csv")
+  [ "$(echo "$header" | tr ',' '\n' | wc -l)" = "$(echo "$row" | tr ',' '\n' | wc -l)" ] || return 1
+  echo "$header" | grep -q ",gap,gap_exact,.*,cost_check,enum_paths,enum_ms,enum_complete$" || return 1
+  echo "$row" | grep -q ",ok,,,$"
+}
+run_test "--gap --csv: its columns, one per header field (#264)" check_gap_csv
+run_test "--gap: no extra CSV columns without it (#264)" \
+  expect_exit_and_output 0 "n_label_slots$" "$SOLVER" --ng 8 --csv "$B45"
+run_test "--enumerate without --gap → exit 1" \
+  expect_exit_and_output 1 "act after --gap G" "$SOLVER" --enumerate "$B45"
+run_test "--gap-label-based without --gap → exit 1" \
+  expect_exit_and_output 1 "act after --gap G" "$SOLVER" --gap-label-based "$B45"
+run_test "--gap --enumerate without --max-paths 0 → exit 1" \
+  expect_exit_and_output 1 "give --max-paths 0" "$SOLVER" --gap 1 --enumerate "$B45"
+run_test "--gap at a heuristic stage → exit 1" \
+  expect_exit_and_output 1 "drop --stage" "$SOLVER" --gap 1 --stage heuristic1 "$B45"
+for g in nan inf x; do
+  run_test "--gap $g → exit 1" expect_exit_and_output 1 "Invalid gap" "$SOLVER" --gap "$g" "$B45"
+done
+
 # ── Summary ──
 
 echo ""

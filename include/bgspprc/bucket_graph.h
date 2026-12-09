@@ -1323,6 +1323,11 @@ public:
         return initial_bucket_arc_count_ - current_bucket_arc_count();
     }
 
+    /// Bucket arcs left, jump arcs not counted, of both directions in bidir
+    /// (the forward ones in mono): those of the last build less
+    /// eliminated_bucket_arcs().
+    int64_t n_bucket_arcs() const { return current_bucket_arc_count(); }
+
     /// Count of non-fixed bucket arcs (including jump arcs), both directions.
     int64_t non_fixed_arc_count() const {
         int64_t count = 0;
