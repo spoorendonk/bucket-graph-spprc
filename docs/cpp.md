@@ -69,7 +69,8 @@ The preprocessor macro `BGSPPRC_SLIM_BUCKET_ARC=1` (default 0, not a CMake
 option) shrinks `BucketArc` to 16 B: its head, base cost and main resource
 consumption are then read from the `ProblemView` by arc id (#259). It changes
 a public type's layout, so define it for every translation unit of a program
-or for none. The CLI built so is `bgspprc-solve-slimarc`.
+or for none. The CLI built so is `bgspprc-solve-slimarc`, made when both
+`BGSPPRC_BUILD_CLI` and `BGSPPRC_BUILD_TESTS` are on.
 
 ## Bucket steps
 

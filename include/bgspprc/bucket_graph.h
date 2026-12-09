@@ -4433,7 +4433,9 @@ private:
     /// Calls f(to, cost, resource) for each move of a label out of bucket bi
     /// that the completion bounds cover: its bucket arcs, with the arc's main
     /// resource consumption, and the jumps to the next bucket of its vertex,
-    /// with cost 0 and resource nullptr. Bound by the jumps here and not only
+    /// with cost 0 and resource nullptr. The resource pointer is valid only
+    /// during the call: a BGSPPRC_SLIM_BUCKET_ARC build (#259) hands out a
+    /// local copy. Bound by the jumps here and not only
     /// in the within-vertex pass after the SCCs: once elimination took arc a
     /// out of bi, bi reaches a only by a jump arc (#115). The SCC graph has
     /// these edges, so that bucket is final or in bi's SCC.

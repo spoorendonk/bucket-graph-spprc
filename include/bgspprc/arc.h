@@ -38,7 +38,8 @@ struct BucketArc {
 };
 #endif
 
-/// Jump arc with inlined hot fields — same layout as BucketArc for shared fields.
+/// Jump arc with inlined hot fields — the default BucketArc's layout for
+/// shared fields; the slim build (#259) keeps every field here.
 struct JumpArc {
     int jump_bucket;     // 4B
     int arc_id;          // 4B — kept for pack_.extend_along_arc() and path reconstruction
