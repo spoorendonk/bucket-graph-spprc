@@ -47,7 +47,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
 | [Arc costs at build](#bucket-graph) | off; bucket arcs laid at the base costs and rewritten by the next solve | `--arc-costs-at-build`; `Options::arc_costs_at_build` |
-| [Slim bucket arc](#bucket-graph) | off; a 48 B bucket arc holds its head, base cost and consumption | compile with `-DBGSPPRC_SLIM_BUCKET_ARC=1` (16 B, read from the view); the CLI `bgspprc-solve-slimarc`, built with the tests |
+| [Slim bucket arc](#bucket-graph) | off; a 48 B bucket arc holds its head, base cost and consumption | compile with `-DBGSPPRC_SLIM_BUCKET_ARC=1` (16 B, read from the view); the CLI `bgspprc-solve-slimarc`, built with the CLI and the tests |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
