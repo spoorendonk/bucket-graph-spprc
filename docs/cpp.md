@@ -117,7 +117,8 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   it was.
 - **ξ-doubling.** An exact solve that finds nothing may rebuild the grid and
   solve again at the same costs; `exact_complete()` then describes the second
-  solve.
+  solve. It does not refine while any bucket is fixed or arc eliminated: call
+  `reset_elimination()` first to allow it.
 
 ## Cost changes
 

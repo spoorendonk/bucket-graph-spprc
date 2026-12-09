@@ -215,7 +215,9 @@ public:
     /// ξ-doubling: on CG convergence (empty exact pricing), checks if finer
     /// buckets would help and retries if so. A finer grid past INT_MAX
     /// buckets is refused (BucketGraph::build(), #161): then there is no
-    /// refinement, and the old grid, ξ and steps stay.
+    /// refinement, and the old grid, ξ and steps stay. Nor is there one
+    /// while any bucket is fixed or bucket arc eliminated, which a rebuild
+    /// would undo (#267): reset_elimination() first allows it again.
     std::vector<Path> solve() {
         forget_last_solve();
         accumulated_timings_.reset();
@@ -539,6 +541,13 @@ private:
         total_dom_checks_ = 0;
         total_nondom_labels_ = 0;
         exact_pricing_calls_ = 0;
+
+        // A rebuild would drop the fixing and elimination in force, and the
+        // solve again would then run on the whole graph (#267). Refining
+        // only speeds up later rounds, so it waits for reset_elimination().
+        if (bg_.n_fixed_buckets() > 0 || bg_.eliminated_bucket_arcs() > 0) {
+            return false;
+        }
 
         if (avg_ratio > 500.0 && arcs_per_vertex < 10000.0) {
             bg_.double_xi();

@@ -2034,6 +2034,103 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
     }
 }
 
+/// RefineGraph's 0 → 1 → 2 paths, which cost 2, and a detour 0 → 3 → 2
+/// costing 6, which fixing and elimination at a gap of 3 rule out.
+struct DetourRefineGraph {
+    static constexpr int kArcs = RefineGraph::kArcs;
+    std::vector<int> from = std::vector<int>(kArcs + 3, 0);
+    std::vector<int> to = std::vector<int>(kArcs + 3, 1);
+    std::vector<double> rc = std::vector<double>(kArcs + 3, 1.0);
+    std::vector<double> td = std::vector<double>(kArcs + 3, 1.0);
+    double lb[4] = {0.0, 0.0, 0.0, 0.0};
+    double ub[4] = {10.0, 10.0, 10.0, 10.0};
+    const double* ar[1] = {td.data()};
+    const double* vl[1] = {lb};
+    const double* vu[1] = {ub};
+    ProblemView pv;
+
+    DetourRefineGraph() {
+        from[kArcs] = 1;  // 1 → 2
+        to[kArcs] = 2;
+        to[kArcs + 1] = 3;  // 0 → 3
+        rc[kArcs + 1] = 5.0;
+        from[kArcs + 2] = 3;  // 3 → 2
+        to[kArcs + 2] = 2;
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = kArcs + 3;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = rc.data();
+        pv.n_resources = 1;
+        pv.arc_resource = ar;
+        pv.vertex_lb = vl;
+        pv.vertex_ub = vu;
+        pv.n_main_resources = 1;
+    }
+    // pv points into the members.
+    DetourRefineGraph(const DetourRefineGraph&) = delete;
+    DetourRefineGraph& operator=(const DetourRefineGraph&) = delete;
+};
+
+TEST_CASE("No A+ refinement while buckets are fixed or arcs eliminated (#267)") {
+    // A refinement rebuilds the grid, which drops fixing and elimination, so
+    // the solve again would run on the whole graph.
+    enum class Prune : std::uint8_t { Fix, Eliminate, EliminateLabels };
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        for (Prune prune : {Prune::Fix, Prune::Eliminate, Prune::EliminateLabels}) {
+            CAPTURE(static_cast<int>(prune));
+            DetourRefineGraph g;
+            Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                     {.bucket_steps = {10.0, 1.0}, .bidirectional = bidir});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            solver.update_arc_costs(g.rc);
+            const double xi0 = solver.xi();
+            CHECK(solver.solve().empty());
+            REQUIRE(solver.xi() == doctest::Approx(2.0 * xi0));  // refined unpruned
+
+            switch (prune) {
+                case Prune::Fix:
+                    solver.fix_buckets(3.0);
+                    REQUIRE(solver.n_fixed_buckets() > 0);
+                    break;
+                case Prune::Eliminate:
+                    solver.eliminate_arcs(3.0);
+                    REQUIRE(solver.eliminated_bucket_arcs() > 0);
+                    break;
+                case Prune::EliminateLabels:
+                    solver.eliminate_arcs_label_based(3.0);
+                    REQUIRE(solver.eliminated_bucket_arcs() > 0);
+                    break;
+            }
+            const double xi = solver.xi();
+            const int n_buckets = solver.n_buckets();
+            const int n_fixed = solver.n_fixed_buckets();
+            const int64_t n_eliminated = solver.eliminated_bucket_arcs();
+
+            CHECK(solver.solve().empty());
+            // The solve's statistics alone pass the A+ test, so only the
+            // pruning in force kept it from refining.
+            REQUIRE(solver.dominance_checks() > 500 * solver.non_dominated_labels());
+            CHECK(solver.exact_complete());
+            CHECK(solver.xi() == xi);
+            CHECK(solver.n_buckets() == n_buckets);
+            CHECK(solver.n_fixed_buckets() == n_fixed);
+            CHECK(solver.eliminated_bucket_arcs() == n_eliminated);
+
+            // reset_elimination() allows it again.
+            solver.reset_elimination();
+            solver.update_arc_costs(g.rc);
+            CHECK(solver.solve().empty());
+            CHECK(solver.xi() == doctest::Approx(2.0 * xi));
+            CHECK(solver.exact_complete());
+        }
+    }
+}
+
 TEST_CASE("Diamond graph: multiple equal-cost paths") {
     // 0 → 1 → 3
     // 0 → 2 → 3 (same cost)

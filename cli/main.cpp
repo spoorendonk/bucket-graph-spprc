@@ -122,7 +122,7 @@ struct GapResult {
     int64_t n_labels_created = 0;
     int64_t n_non_dominated = 0;
     int64_t n_dominance_checks = 0;
-    bool rebuilt = false;  // the solve again rebuilt the grid (A+): fixing and elimination are gone
+    bool rebuilt = false;  // the solve again rebuilt the grid (A+): only with nothing fixed (#267)
     std::string check;     // ok, differ, or none: both solves found no path below theta
     bool enumerated = false;
     int64_t n_enum_paths = 0;
@@ -311,8 +311,8 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
     g.n_eliminated = solver.eliminated_bucket_arcs();
 
     // A solve without a path may refine the grid (A+) and so rebuild it,
-    // which drops the fixing and the elimination: then the re-solve ran on
-    // the whole graph, and says so.
+    // but not while a bucket is fixed or an arc eliminated (#267): it does
+    // only when the gap fixed and eliminated nothing, and says so.
     solver.set_stage(opts.stage);
     t = Clock::now();
     auto paths = solver.solve();
@@ -841,7 +841,8 @@ static void flush_stdout() {
 
 /// --gap's warnings on stderr (#264), after the result: a solve that was not
 /// exact, so fixing and elimination did nothing; a solve again that rebuilt
-/// the grid, so they were undone; and best costs that differ.
+/// the grid, so it ran on another one (only when they did nothing, #267);
+/// and best costs that differ.
 static void warn_gap(const std::string& path, const GapResult& g) {
     if (!g.on) {
         return;
@@ -854,8 +855,8 @@ static void warn_gap(const std::string& path, const GapResult& g) {
     }
     if (g.rebuilt) {
         std::println(stderr,
-                     "{}: warning: the solve again refined the grid, which undid the fixing and "
-                     "elimination",
+                     "{}: warning: the solve again refined the grid, as --gap fixed and "
+                     "eliminated nothing",
                      path);
     }
     if (g.check == "differ") {
