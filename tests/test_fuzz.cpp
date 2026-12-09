@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <filesystem>
@@ -814,6 +815,18 @@ struct Stats {
     int64_t complete_enumerations = 0;
     int64_t paths = 0;
     int64_t eliminations = 0;
+
+    Stats& operator+=(const Stats& o) {
+        scenarios += o.scenarios;
+        refused += o.refused;
+        overflow += o.overflow;
+        solves += o.solves;
+        complete_solves += o.complete_solves;
+        complete_enumerations += o.complete_enumerations;
+        paths += o.paths;
+        eliminations += o.eliminations;
+        return *this;
+    }
 };
 
 Stats& stats() {
@@ -1074,7 +1087,11 @@ public:
             }
             return Failure{.kind = "throw",
                            .message = std::format("constructor threw: {}", e.what())};
+        } catch (const std::exception& e) {
+            return Failure{.kind = "throw",
+                           .message = std::format("constructor threw: {}", e.what())};
         }
+        theta_ = o.theta;
         if (refusal_expected(sc_)) {
             return Failure{.kind = "refusal",
                            .message = "acyclic_steps accepted an arc consuming nothing"};
@@ -1176,8 +1193,15 @@ private:
                     solver.set_stage(static_cast<Stage>(s.stage));
                 }
                 const Stage stage = solver.current_stage();
+                // The cutoff the harness set, not the solver's own word for
+                // it: a solver that lost a set_theta would agree with itself.
+                if (solver.theta() != theta_) {
+                    return Failure{
+                        .kind = "theta",
+                        .message = std::format("solver theta {}, set {}", solver.theta(), theta_)};
+                }
                 auto paths = solver.solve();
-                return check(solver, paths, stage, solver.theta(), sym);
+                return check(solver, paths, stage, theta_, sym);
             }
             case kDuals:
                 costs_.push_back(reduced_costs(g_, sym, s.seed));
@@ -1191,7 +1215,8 @@ private:
                 }
                 return std::nullopt;
             case kTheta:
-                solver.set_theta(value(s));
+                theta_ = value(s);
+                solver.set_theta(theta_);
                 return std::nullopt;
             case kElim: {
                 const bool complete = solver.exact_complete();
@@ -1321,9 +1346,9 @@ private:
                 best_walk = w;
             }
         }
-        if (stage == Stage::Exact) {
-            ++stats().complete_solves;
-            if (best_kept < theta - kTol && !(min_cost <= best_kept + kTol)) {
+        if (stage == Stage::Exact && best_kept < theta - kTol) {
+            ++stats().complete_solves;  // one with a best to find
+            if (!(min_cost <= best_kept + kTol)) {
                 return Failure{
                     .kind = "missed_best",
                     .message = std::format(
@@ -1334,16 +1359,22 @@ private:
         }
         // (d) Every path below theta that elimination and fixing kept.
         if (stage == Stage::Enumerate) {
-            ++stats().complete_enumerations;
+            bool required = false;  // counted only with a walk to return
             for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
                 const auto& arcs = oracle_.walks[static_cast<std::size_t>(w)].arcs;
-                if (protected_[static_cast<std::size_t>(w)] != 0 && cost(w) < theta - kTol &&
-                    !seen_tours.contains(sym ? canonical(arcs) : arcs)) {
+                if (protected_[static_cast<std::size_t>(w)] == 0 || !(cost(w) < theta - kTol)) {
+                    continue;
+                }
+                required = true;
+                if (!seen_tours.contains(sym ? canonical(arcs) : arcs)) {
                     return Failure{
                         .kind = "missed_enum",
                         .message = std::format("enumeration (theta {}, {} paths) misses {} at {}",
                                                theta, paths.size(), arcs_text(arcs), cost(w))};
                 }
+            }
+            if (required) {
+                ++stats().complete_enumerations;
             }
         }
         return std::nullopt;
@@ -1385,6 +1416,7 @@ private:
     std::vector<double> duals_;
     std::vector<char> protected_;  // walks elimination and fixing must keep
     int step_ = 0;
+    double theta_ = 0.0;  // the cutoff the options and kTheta steps set
 };
 
 bgspprc::ThreadPool& thread_pool() {
@@ -1435,7 +1467,8 @@ std::optional<Failure> run_here(const Scenario& sc) {
 
 /// --isolate: each scenario runs in a forked child, so an assertion or a
 /// crash is a failure (kind "abort") the shrinker can reduce rather than the
-/// end of the sweep. The child's counts are lost, so the summary undercounts.
+/// end of the sweep. The child sends its counts up the pipe ahead of any
+/// failure text; a child that died sends none, and counts as one scenario.
 bool& isolate() {
     static bool on = false;
     return on;
@@ -1453,8 +1486,13 @@ std::optional<Failure> run_isolated(const Scenario& sc) {
     }
     if (pid == 0) {
         close(fds[0]);
+        stats() = Stats{};
         const auto f = run_here(sc);
-        const std::string out = f ? f->kind + '\n' + f->message : std::string();
+        std::string out(sizeof(Stats), '\0');
+        std::memcpy(out.data(), &stats(), sizeof(Stats));
+        if (f) {
+            out += f->kind + '\n' + f->message;
+        }
         std::size_t done = 0;
         while (done < out.size()) {
             const ssize_t n = write(fds[1], out.data() + done, out.size() - done);
@@ -1474,7 +1512,14 @@ std::optional<Failure> run_isolated(const Scenario& sc) {
     close(fds[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    ++stats().scenarios;
+    if (got.size() < sizeof(Stats)) {
+        ++stats().scenarios;
+    } else {
+        Stats child{};
+        std::memcpy(&child, got.data(), sizeof(Stats));
+        got.erase(0, sizeof(Stats));
+        stats() += child;
+    }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         return Failure{.kind = "abort",
                        .message = WIFSIGNALED(status)
@@ -2037,8 +2082,9 @@ int main_impl(const Args& args) {
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::println(
-        "{} scenarios ({} refused, {} too big for the oracle), {} solves ({} exact complete, {} "
-        "complete enumerations), {} paths checked, {} eliminations/fixings; {} failures; {:.1f} s",
+        "{} scenarios ({} refused, {} too big for the oracle), {} solves ({} complete exact with a "
+        "best below theta, {} complete enumerations with a path to return), {} paths checked, {} "
+        "eliminations/fixings; {} failures; {:.1f} s",
         s.scenarios, s.refused, s.overflow, s.solves, s.complete_solves, s.complete_enumerations,
         s.paths, s.eliminations, failures, secs);
     if (args.sweep) {

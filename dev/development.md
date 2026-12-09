@@ -66,8 +66,10 @@ resources' documented semantics: a complete solve has the oracle's best
 cost, every path is feasible and priced as `cost_of()` and the oracle price
 it, enumeration returns the oracle's set once each, and an incomplete solve
 says so. A failure is shrunk to a minimal case and printed in a text form
-that `--replay` runs again. ctest runs 300 seeds (`fuzz_smoke`, and
-`fuzz_nosimd_smoke` without SIMD), a few seconds.
+that `--replay` runs again. A sweep of 100 seeds or more also fails when it
+checked nothing: no complete exact solve with a path below theta, no
+complete enumeration with one to return, or no path at all. ctest runs 300
+seeds (`fuzz_smoke`, and `fuzz_nosimd_smoke` without SIMD), a few seconds.
 
 ```bash
 ./build/test_fuzz                                # the gate's 300 seeds

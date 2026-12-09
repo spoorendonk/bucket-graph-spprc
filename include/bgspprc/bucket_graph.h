@@ -6933,6 +6933,11 @@ private:
             if (node.saved || beyond) {
                 try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
             }
+            // Only a node at or below this solve's midpoint becomes a parent,
+            // and labelling uses the same midpoint, so every warm parent in
+            // a bucket is one labelling extends: warm_extended skips no join
+            // that an uncapped solve covers no other way, even after the
+            // midpoint moved since the labels were saved.
             if (!beyond) {
                 reached[i] = L;
             }
