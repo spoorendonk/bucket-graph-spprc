@@ -55,6 +55,30 @@ committed optima), the benchmark tooling's pytest suite, `results_tables`
 (`CITATION.cff` and the FetchContent tag in [`docs/cpp.md`](../docs/cpp.md)
 name `project(VERSION)`), and the docs checks below.
 
+### Randomized harness
+
+`test_fuzz` (`tests/test_fuzz.cpp`, #262) generates small random instances
+from a seed, solves each through a random sequence of the calls column
+generation makes (duals, cuts, theta, elimination, fixing, warm labels,
+rebuilds, enumeration) under a random mix of resources, modes and options,
+and checks every solve against a brute-force oracle written from the
+resources' documented semantics: a complete solve has the oracle's best
+cost, every path is feasible and priced as `cost_of()` and the oracle price
+it, enumeration returns the oracle's set once each, and an incomplete solve
+says so. A failure is shrunk to a minimal case and printed in a text form
+that `--replay` runs again. ctest runs 300 seeds (`fuzz_smoke`, and
+`fuzz_nosimd_smoke` without SIMD), a few seconds.
+
+```bash
+./build/test_fuzz                                # the gate's 300 seeds
+./build/test_fuzz --seeds 0:100000 --no-shrink   # a longer sweep, about 1 min
+./build/test_fuzz --replay case.txt              # one case, from a failure's text
+```
+
+`--out DIR` writes each failure's case to `DIR`, `--verbose` names each seed
+before it runs, and `--isolate` runs each case in a child process, so an
+assertion abort is a failure the shrinker reduces too.
+
 ## Build and gate
 
 The local gate is the three blocks under `## Build & Test` in

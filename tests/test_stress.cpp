@@ -2357,11 +2357,10 @@ TEST_CASE("Parallel arcs: every returned path is priced by its own arcs (#253)")
         REQUIRE(mono < INF);
         CHECK(run(SequentialExecutor{}, split, true, false) == doctest::Approx(mono));
         CHECK(run(StdThreadExecutor{}, split, true, false) == doctest::Approx(mono));
-        // A symmetric depot also has the empty tour, at cost 0.
-        const double tour = std::min(mono, 0.0);
-        CHECK(run(SequentialExecutor{}, depot, false, true) == doctest::Approx(tour));
-        CHECK(run(SequentialExecutor{}, depot, true, true) == doctest::Approx(tour));
-        CHECK(run(StdThreadExecutor{}, depot, true, true) == doctest::Approx(tour));
+        // A symmetric depot has the same tours, and no empty one (#263).
+        CHECK(run(SequentialExecutor{}, depot, false, true) == doctest::Approx(mono));
+        CHECK(run(SequentialExecutor{}, depot, true, true) == doctest::Approx(mono));
+        CHECK(run(StdThreadExecutor{}, depot, true, true) == doctest::Approx(mono));
     }
     CHECK(checked > 1000);
 }
@@ -7260,4 +7259,99 @@ TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#
             CHECK(other == 0);
         }
     }
+}
+
+TEST_CASE("Symmetric mode returns no empty depot path under a positive theta (#263)") {
+    // Depot 0 (source == sink) and vertex 1: the one tour is 0→1→0 at 28.
+    // The start label at the depot costs 0, and was returned as a path []
+    // whenever theta > 0.
+    int from[] = {0, 1};
+    int to[] = {1, 0};
+    double cost[] = {14.0, 14.0};
+    double time_d[] = {1.0, 1.0};
+    double tw_lb[] = {0.0, 0.0};
+    double tw_ub[] = {14.0, 14.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 2;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 2;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    for (double theta : {27.125, 30.0}) {
+        CAPTURE(theta);
+        BucketGraph<EmptyPack> bg(
+            pv, EmptyPack{},
+            {.theta = theta, .bidirectional = true, .symmetric = true, .stage = Stage::Exact});
+        bg.build();
+        const auto paths = bg.solve();
+        for (const auto& p : paths) {
+            CHECK(!p.arcs.empty());
+        }
+        CHECK(paths.size() == (theta > 28.0 ? 1U : 0U));
+    }
+}
+
+TEST_CASE("Symmetric 2D solve after save_warm_labels returns each tour once (#266)") {
+    // Depot 2 (source == sink), vertices 0 and 1; tours 2→0→2 at 12 and
+    // 2→1→2 at 38. A 2048-byte memory cap stops labelling before it extends
+    // the warm labels; warm injection extended them along their warm arcs
+    // without marking them extended, so the join took the start label
+    // across 2→0 and the label at 0 across 0→2, each besides the warm sink
+    // label: one tour three times.
+    int from[] = {0, 2, 1, 2};
+    int to[] = {2, 0, 2, 1};
+    double cost[] = {6.0, 6.0, 19.0, 19.0};
+    double r0[] = {1.0, 1.0, 2.0, 2.0};
+    double r1[] = {0.0, 0.0, 0.0, 0.0};
+    double lb[] = {0.0, 0.0, 0.0};
+    double ub0[] = {11.0, 11.0, 11.0};
+    double ub1[] = {7.0, 7.0, 7.0};
+    const double* arc_res[] = {r0, r1};
+    const double* v_lb[] = {lb, lb};
+    const double* v_ub[] = {ub0, ub1};
+
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 2;
+    pv.sink = 2;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 2;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 2;
+
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.theta = 15.125,
+                               .bidirectional = true,
+                               .symmetric = true,
+                               .parallel_bidir = false,
+                               .stage = Stage::Exact,
+                               .max_label_bytes = 2048,
+                               .grow_label_blocks = false});
+    bg.build();
+    const auto first = bg.solve();
+    REQUIRE(first.size() == 1);
+    CHECK(first[0].reduced_cost == doctest::Approx(12.0));
+    bg.save_warm_labels(0.7);
+    const auto second = bg.solve();
+    CHECK(bg.memory_cap_hit());
+    REQUIRE(second.size() == 1);
+    CHECK(second[0].arcs == std::vector<int>{1, 0});
+    CHECK(second[0].reduced_cost == doctest::Approx(12.0));
 }

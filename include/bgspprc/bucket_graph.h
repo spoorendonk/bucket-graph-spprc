@@ -1866,7 +1866,22 @@ private:
     }
 
     bool is_warm_parent(const Label<Pack>* label) const {
-        return !warm_parents_.empty() && std::ranges::binary_search(warm_parents_, label);
+        if (warm_parents_.empty()) {
+            return false;
+        }
+        const auto it =
+            std::ranges::lower_bound(warm_parents_, label, std::less<const Label<Pack>*>{},
+                                     &std::pair<const Label<Pack>*, int>::first);
+        return it != warm_parents_.end() && it->first == label;
+    }
+
+    /// Whether warm injection extended `label` along arc `a`. Labelling
+    /// marks a label extended only when it extends it, so a warm parent a
+    /// label cap left unextended would otherwise be joined across `a` too,
+    /// and return its warm child's paths twice (#266).
+    bool warm_extended(const Label<Pack>* label, int a) const {
+        return !warm_parents_.empty() &&
+               std::ranges::binary_search(warm_parents_, std::pair{label, a});
     }
 
     /// Per-direction counter struct for the given direction.
@@ -6022,6 +6037,12 @@ private:
                 if (L->dominated) {
                     continue;
                 }
+                // A symmetric depot's start label is no tour: cost_of refuses
+                // the empty walk there, and under a positive theta it was
+                // returned as one (#263).
+                if (opts_.symmetric && L->parent == nullptr) {
+                    continue;
+                }
                 if (L->cost < opts_.theta) {
                     candidates.push_back({L->cost, L->real_cost, L, nullptr, -1});
                 }
@@ -6183,7 +6204,7 @@ private:
                         const auto* fw = fw_col.labels[fi];
                         // An extended fw went on along a: the path is joined
                         // further on, or is a sink label.
-                        if (fw->dominated || fw->extended ||
+                        if (fw->dominated || fw->extended || warm_extended(fw, a) ||
                             (from_source && !never_left(fw, pv_.source))) {
                             continue;
                         }
@@ -6797,9 +6818,10 @@ private:
         bool saved;  // a saved label rather than only a prefix of one
     };
     std::vector<WarmNode> warm_labels_;
-    // The labels the solve's warm injection extended, sorted: unextended,
-    // yet parents, so release_dropped keeps them. Only with release_dominated.
-    std::vector<const Label<Pack>*> warm_parents_;
+    // Each label the solve's warm injection extended, with the arc it
+    // extended it along, sorted: unextended, yet parents, so release_dropped
+    // keeps them, and the join does not join one across that arc (#266).
+    std::vector<std::pair<const Label<Pack>*, int>> warm_parents_;
     // This solve's bw labels come from bw_pool_ (parallel bidir) rather
     // than pool_.
     bool bw_own_pool_ = false;
@@ -6880,8 +6902,9 @@ private:
     /// in a fixed bucket, is dropped with its subtree. Enumerate keeps every
     /// label without dominance, so there a warm label would only return its
     /// paths twice: it injects none. The labels it extends are parents that
-    /// labelling has not extended, so with release_dominated it lists them in
-    /// warm_parents_, which release_dropped then keeps. An insertion here may
+    /// labelling has not extended, so it lists them, each with its arc, in
+    /// warm_parents_: release_dropped keeps them, and the join skips them
+    /// across that arc (warm_extended). An insertion here may
     /// drop a warm label before its child is extended from it, so nothing is
     /// released until the injection ends (holding_releases_); a label it
     /// drops stays in the pool, as every dropped label did before #231.
@@ -6905,9 +6928,7 @@ private:
             if (!L || fixed_.test(L->bucket)) {
                 continue;
             }
-            if (opts_.release_dominated) {
-                warm_parents_.push_back(parent);
-            }
+            warm_parents_.emplace_back(parent, node.arc);
             const bool beyond = past_mid(L, Direction::Forward, mid);
             if (node.saved || beyond) {
                 try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);

@@ -280,6 +280,19 @@ if(BGSPPRC_BUILD_TESTS)
     endforeach()
     target_compile_definitions(test_thread_start_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
 
+    # Randomized brute-force harness (#262): seeded scenarios checked against
+    # an independent oracle. Its own main; with no arguments it runs the
+    # gate's seed range (fuzz_smoke), and `test_fuzz --seeds A:B` the long
+    # sweep. Both SIMD builds, as for every test target.
+    foreach(_variant fuzz fuzz_nosimd)
+        add_executable(test_${_variant} tests/test_fuzz.cpp)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc)
+        set_property(TARGET test_${_variant} PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
+        add_test(NAME ${_variant}_smoke COMMAND test_${_variant})
+        set_tests_properties(${_variant}_smoke PROPERTIES TIMEOUT 120)
+    endforeach()
+    target_compile_definitions(test_fuzz_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
+
     # Grid sizing (#161) under the sanitizers that flag an unrepresentable
     # float-to-int cast or an int overflow, aborting on the first one. Both
     # SIMD builds, as for every test target. Skipped with a warning where the
@@ -464,7 +477,7 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
-        tests/test_thread_start.cpp docs/figures/bucket_graph.cpp)
+        tests/test_thread_start.cpp tests/test_fuzz.cpp docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp)
     endif()
