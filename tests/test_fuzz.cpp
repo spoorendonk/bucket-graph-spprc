@@ -1263,11 +1263,14 @@ private:
                                                   complete, capped, solver.enumeration_complete())};
         }
         // (b), (c) Every path.
+        // Keyed by the arcs as returned: symmetric labelling returns a tour
+        // in both orientations, each once.
         std::set<std::vector<int>> seen;
         std::set<std::vector<int>> seen_tours;
         double min_cost = bgspprc::INF;
         for (const auto& p : paths) {
             const std::string at = arcs_text(p.arcs);
+            seen_tours.insert(sym ? canonical(p.arcs) : p.arcs);
             if (!seen.insert(p.arcs).second) {
                 return Failure{.kind = "duplicate",
                                .message = std::format("path {} returned twice", at)};
@@ -1305,7 +1308,6 @@ private:
                                                       p.reduced_cost, theta)};
             }
             min_cost = std::min(min_cost, p.reduced_cost);
-            seen_tours.insert(sym ? canonical(p.arcs) : p.arcs);
         }
         if (!complete) {
             return std::nullopt;
@@ -2044,6 +2046,15 @@ int main_impl(const Args& args) {
         std::println("option pairs never run together: {}", missing.size());
         for (std::size_t i = 0; i < std::min<std::size_t>(missing.size(), 20); ++i) {
             std::println("  {}", missing[i]);
+        }
+        // Checks (a) and (d) run only on solves that report themselves
+        // complete: a sweep where none does, say because every solve claims
+        // a cap, would pass them all unchecked.
+        constexpr uint64_t kVacuousSweep = 100;
+        if (args.last - args.first >= kVacuousSweep &&
+            (s.complete_solves == 0 || s.complete_enumerations == 0 || s.paths == 0)) {
+            std::println(stderr, "FAIL: no complete solve, complete enumeration or path checked");
+            ++failures;
         }
     }
     return failures == 0 ? 0 : 1;
