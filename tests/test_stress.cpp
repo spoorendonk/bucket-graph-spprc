@@ -7539,3 +7539,85 @@ TEST_CASE("Symmetric tours over alike parallel arcs stay apart when canonical (#
         CHECK(got == std::set<std::vector<int>>{{0, 1}, {0, 3}, {2, 3}});
     }
 }
+
+TEST_CASE("Symmetric joins reach every tour over alike parallel arcs once (#268)") {
+    // Depot 0, customers 1 and 2: two alike arcs each way between the depot
+    // and each customer, one each way between the customers. Arc 2k and
+    // 2k+1 are each other's reverse. A join's reversed half took the lowest
+    // id for every arc back, so tour [2 8 7] (0→1 by arc 2, 2→0 by 7) was
+    // never returned and others came back four times. Classes, keyed by
+    // arcs and reverse: 0→1→0 and 0→2→0 three each, 0→1→2→0 four.
+    int from[] = {0, 1, 0, 1, 0, 2, 0, 2, 1, 2};
+    int to[] = {1, 0, 1, 0, 2, 0, 2, 0, 2, 1};
+    double cost[] = {-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0};
+    double time_d[] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    double tw_lb[] = {0.0, 0.0, 0.0};
+    double tw_ub[] = {3.0, 3.0, 3.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 10;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    auto key = [](const std::vector<int>& arcs) {
+        std::vector<int> back;
+        for (int a : std::views::reverse(arcs)) {
+            back.push_back(a ^ 1);
+        }
+        return std::min(arcs, back);
+    };
+    // Reduced costs equal to the base ones, but an arc's reverse an ulp
+    // apart, as duals summed in the other order may make them.
+    double rc[10];
+    for (int a = 0; a < 10; ++a) {
+        rc[a] = (a % 2 == 0) ? -1.0 : std::nextafter(-1.0, 0.0);
+    }
+    for (const bool rounded : {false, true}) {
+        for (const bool bidir : {false, true}) {
+            for (const int max_paths : {0, 3}) {
+                CAPTURE(rounded);
+                CAPTURE(bidir);
+                CAPTURE(max_paths);
+                BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                          {.bucket_steps = {1.0, 1.0},
+                                           .max_paths = max_paths,
+                                           .theta = 0.0,
+                                           .bidirectional = bidir,
+                                           .symmetric = true,
+                                           .stage = Stage::Enumerate});
+                bg.build();
+                if (rounded) {
+                    bg.update_arc_costs(rc);
+                }
+                std::set<std::vector<int>> got;
+                for (const auto& p : bg.solve()) {
+                    CHECK(got.insert(key(p.arcs)).second);
+                    CHECK(!std::ranges::lexicographical_compare(std::views::reverse(p.vertices),
+                                                                p.vertices));
+                }
+                if (max_paths == 0) {
+                    CHECK(bg.enumeration_complete());
+                    CHECK(got.size() == 10U);
+                } else {
+                    // A cut enumeration, not the cheapest, but three
+                    // distinct: a tour has two copies at most, so the 2K
+                    // kept hold K distinct.
+                    CHECK(!bg.enumeration_complete());
+                    CHECK(got.size() == 3U);
+                }
+            }
+        }
+    }
+}

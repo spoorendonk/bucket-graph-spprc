@@ -122,7 +122,11 @@ cheapest path whatever its cost). It is proof only of an exact solve:
 
 In symmetric mode a tour and its reverse are one path: it is returned once,
 in the orientation whose vertex sequence is lexicographically smaller, and
-counts once toward `max_paths` and enumeration (#268).
+counts once toward `max_paths` and enumeration (#268). The reverse takes
+for each arc an arc back alike in resource use and original cost, with a
+reduced cost within 1e-9 relative (rounding apart); for a tour over an arc
+without one, symmetric data is not what the solver was given, and both
+orientations may come back.
 
 ## Cost changes
 

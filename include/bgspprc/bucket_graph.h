@@ -548,12 +548,15 @@ public:
         bool bidirectional = false;
         // Skip backward labeling, use fw labels as bw; source == sink. A join's
         // second half is a fw label's path reversed, each arc replaced by an
-        // arc back of its resource use and costs (mirror_arc, #253), so the
-        // pack must price that arc as it priced the one replaced: an R1C arc
-        // memory holding an arc holds its arc back, and among parallel arcs
-        // alike in the view, the lowest id, which mirror_arc takes. A tour
-        // and its reverse are one path, returned once in the orientation
-        // whose vertex sequence is lexicographically smaller (#268).
+        // arc back of its resource use and costs (paired_arc, #268, else
+        // mirror_arc, #253), so the pack must price that arc as it priced
+        // the one replaced: an R1C arc memory holding an arc holds its arc
+        // back, and among parallel arcs alike in the view, the k-th lowest id
+        // back for the k-th lowest along. A tour and its reverse are one
+        // path, returned once in the orientation whose vertex sequence is
+        // lexicographically smaller (#268); that needs each arc's reduced
+        // cost to match its arc back's within 1e-9 relative, else the tour
+        // may come back in both.
         bool symmetric = false;
         bool no_jump_arcs = false;   // disable jump arcs (for ablation studies)
         bool parallel_bidir = true;  // concurrent fw/bw labeling (requires parallel executor)
@@ -6640,18 +6643,31 @@ private:
     }
 
     /// The arc a tour's reverse takes for arc a (#268), or -1 when there is
-    /// none: among the arcs back over a (head to tail) exactly alike it in
-    /// resource use, reduced and original cost, the one whose rank by id
-    /// is a's among the arcs along a alike it. Unlike mirror_arc, which
-    /// gives parallel arcs alike one arc back, the pairing is an involution:
-    /// a tour turned around twice is itself, so two tours never turn into
-    /// one. Ranked by id, whatever order a borrowed CSR lists the arcs in.
+    /// none: among the arcs back over a (head to tail) alike it, the one
+    /// whose rank by id is a's among the arcs along a alike it. Alike is the
+    /// same resource use and original cost, and a reduced cost within
+    /// kPairedCostTol of a's relative to the larger magnitude, since a
+    /// caller's duals may price an arc and its arc back apart by rounding.
+    /// Unlike mirror_arc, which gives parallel arcs alike one arc back, the
+    /// pairing is an involution, checked: a tour turned around twice is
+    /// itself, so two tours never turn into one. Ranked by id, whatever
+    /// order a borrowed CSR lists the arcs in.
     int paired_arc(int a) const {
+        const int b = rank_paired_arc(a);
+        return b >= 0 && rank_paired_arc(b) == a ? b : -1;
+    }
+
+    static constexpr double kPairedCostTol = 1e-9;
+
+    /// paired_arc before its involution check.
+    int rank_paired_arc(int a) const {
         const int tail = pv_.arc_from[a];
         const int head = pv_.arc_to[a];
         const double rc = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
         auto alike = [&](int b) {
-            if ((reduced_costs_ ? reduced_costs_[b] : pv_.arc_base_cost[b]) != rc ||
+            const double brc = reduced_costs_ ? reduced_costs_[b] : pv_.arc_base_cost[b];
+            if (!(std::abs(brc - rc) <=
+                  kPairedCostTol * std::max({1.0, std::abs(brc), std::abs(rc)})) ||
                 pv_.arc_base_cost[b] != pv_.arc_base_cost[a]) {
                 return false;
             }
@@ -6758,7 +6774,8 @@ private:
     }
 
     /// The arc back over arc a (head to tail) that a symmetric join's
-    /// reversed half takes for it, or -1 when there is none. With parallel
+    /// reversed half takes for it when a has no paired_arc, or -1 when
+    /// there is none. With parallel
     /// arcs a vertex pair names no arc (#253): it is the opposite of a
     /// itself, an arc back with a's resource use, reduced cost and original
     /// cost, so the path is priced as its label was. Symmetric data has one;
@@ -6807,7 +6824,9 @@ private:
 
     /// Append the reversed forward path of a symmetric "bw" label.
     /// The bw label is actually a forward label; we reverse its path
-    /// and take the arc back over each of its arcs (mirror_arc).
+    /// and take the arc back over each of its arcs: its paired_arc, so the
+    /// join reaches every pairing of alike parallel arcs and the tour's
+    /// other orientation turns into this one (#268), else mirror_arc.
     void append_symmetric_bw_subpath(Path& p, const Label<Pack>* bw) {
         scratch_path_verts_.clear();
         scratch_path_arcs_.clear();
@@ -6818,7 +6837,9 @@ private:
         // from vertex k to vertex k+1.
         for (int k = static_cast<int>(scratch_path_verts_.size()) - 2; k >= 0; --k) {
             p.vertices.push_back(scratch_path_verts_[k]);
-            const int opp = mirror_arc(scratch_path_arcs_[k]);
+            const int a = scratch_path_arcs_[k];
+            const int paired = paired_arc(a);
+            const int opp = paired >= 0 ? paired : mirror_arc(a);
             assert(opp >= 0 && "symmetric mode requires opposite arc for every arc");
             p.arcs.push_back(opp);
         }
