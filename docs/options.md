@@ -43,7 +43,8 @@ Options:
                   bucket is swept once (default: off); the second step is
                   --steps 0,S2's or the xi rule's; not with a first step or
                   --auto-steps
-  --no-jump-arcs  Disable jump arcs (for ablation studies)
+  --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
+                  keeps the arcs they would stand in for
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
@@ -99,7 +100,8 @@ Options:
                   costs, rewritten); same results
   --gap G         After the solve, fix buckets and eliminate bucket arcs at gap
                   G, then solve again at the same costs and theta, and print
-                  the times, the fixed buckets and eliminated arcs (count and
+                  the times, the fixed buckets (and those closed to forward and
+                  to backward labels) and eliminated arcs (count and
                   share) and the second solve's cost and labels (default:
                   off). G is the cutoff on a path's reduced cost, UB - LB +
                   min(0, z) (BG2021 eq. 16); exact stage only. check=ok says

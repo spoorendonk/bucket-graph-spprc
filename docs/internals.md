@@ -101,7 +101,7 @@ buckets.
 \begin{algorithmic}
 \If{an exact solve, not cut by the label or memory cap, finds nothing}
   \State $\rho \gets$ dominance checks per kept label, over the exact solves since the last check
-  \State $\alpha \gets$ bucket and jump arcs of the unfixed buckets, both directions if bidirectional, per vertex
+  \State $\alpha \gets$ bucket and jump arcs of the buckets not closed, both directions if bidirectional, per vertex
   \If{$\rho > 500$ and $\alpha < 10000$}
     \State $\xi \gets 2\xi$ (steps $\div 2$ in 1D, $\div \sqrt{2}$ in 2D); rebuild the grid; solve again
   \EndIf
@@ -284,6 +284,7 @@ only if it lies at or above.
   \State $p \gets c^{\text{bw}}_{\text{best}}(b)$ if $b$ lies at or above $\mu$, else $\min\lbrace c^{\text{bw}}_{\text{best}}(b), \mathrm{fw}(b) \rbrace$
   \State eliminate it if $p + \bar c_a + \mathrm{bw}(b') > g$
 \EndFor
+\State close $b$ to forward labels if every $b' \succeq b$ of its vertex is fixed, to backward labels if every $b' \preceq b$ is
 \State add jump arcs for the arcs a bucket lost and a later bucket of its vertex kept
 \end{algorithmic}
 \end{algorithm}
@@ -293,7 +294,20 @@ only if it lies at or above.
   an arc $(b, a, b')$ crossing $\mu$ stays only if a label of a bucket
   $\preceq b$, taken along $a$, joins below $g$ an opposite label of a bucket
   $\succeq b'$ [1, §4.2]; other arcs go by the bounds above.
-- Fixed buckets and eliminated arcs stay out of later solves; a change of
+- **Closed buckets.** Labelling keeps out of a bucket only once it is closed
+  to its direction. Fixing is proven at one solve's costs and kept at later
+  ones, where a label may dominate one of a path that cost $g$ or less. The
+  dominator lies in the same or an earlier bucket (backward: later), and so
+  do its extensions along that path. If such a bucket could be fixed and shut
+  while the path's own stays open, the dominator would be dropped there and
+  the path lost with it. With closed buckets every dominator of the path's
+  labels, in either direction, keeps an open bucket. So a later solve finds a
+  path at most as costly as the best of those within every gap so far.
+- **Jump arcs** do the same for eliminated arcs: the dominator jumps to a
+  bucket that kept the arc. Without them (`no_jump_arcs`) elimination
+  puts an arc back in a bucket while a later open bucket of its vertex
+  (backward: an earlier one) keeps it, so it eliminates less.
+- Closed buckets and eliminated arcs stay out of later solves; a change of
   costs keeps them but proves nothing new until the next exact solve.
 
 Every solve returns only paths below the threshold θ.

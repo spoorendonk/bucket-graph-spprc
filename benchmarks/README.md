@@ -303,7 +303,7 @@ is a reduced cost of 0, which the default theta (−1e-6) leaves out, so give
 
 ```bash
 ./build/bgspprc-solve --gap 65.5 --theta 1e-3 benchmarks/instances/rcspp/ng8/R101.graph
-#   fixed_buckets=58/2666 (2.2%)  eliminated_arcs=143928/168625 (85.4%)
+#   fixed_buckets=58/2666 (2.2%)  closed_fw=55  closed_bw=3  eliminated_arcs=143928/168625 (85.4%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ```
 

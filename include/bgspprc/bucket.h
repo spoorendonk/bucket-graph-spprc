@@ -156,6 +156,13 @@ public:
                  static_cast<int>(std::remove_if(live.begin(), live.end(), pred) - live.begin()));
     }
 
+    /// Give bi these arcs, some of those it was laid out with, after
+    /// erase_if() or truncate() dropped too many.
+    void put_back(int bi, std::span<const T> arcs_of_bi) {
+        truncate(bi, static_cast<int>(arcs_of_bi.size()));
+        std::ranges::copy(arcs_of_bi, arcs(bi).begin());
+    }
+
     /// Every slot, live or past a count (for refreshing inlined costs).
     [[nodiscard]] std::span<T> slots() { return {data_.get(), n_slots_}; }
 

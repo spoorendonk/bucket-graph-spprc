@@ -111,7 +111,11 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   of 8, 16, 32, then 64 labels, so a bucket with few labels takes less room;
   it changes no label count either, and `label_pool_bytes()` shows the bytes.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
-  after `update_arc_costs()`, though ruled out at their own call's costs.
+  after `update_arc_costs()`, though ruled out at their own call's costs: a
+  later solve finds a path at most as costly as the best of those that cost
+  the gap or less then, not always the best of all. `n_fixed_buckets()`
+  counts the buckets ruled out, `n_closed_buckets(dir)` those labelling
+  keeps out of, which can be fewer.
   `reset_elimination()` or a grid rebuild brings them back; unlike a rebuild
   or `update_arc_costs()`, `reset_elimination()` leaves `exact_complete()` as
   it was.

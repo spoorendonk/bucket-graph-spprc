@@ -302,6 +302,9 @@ public:
     /// Number of fixed buckets.
     [[nodiscard]] int n_fixed_buckets() const { return bg_.n_fixed_buckets(); }
 
+    /// Number of fixed buckets closed to labels of direction dir (#273).
+    [[nodiscard]] int n_closed_buckets(Direction dir) const { return bg_.n_closed_buckets(dir); }
+
     // ── Solve statistics ──
 
     /// Total bucket count.

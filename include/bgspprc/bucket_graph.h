@@ -1361,15 +1361,15 @@ public:
     /// eliminated_bucket_arcs().
     int64_t n_bucket_arcs() const { return current_bucket_arc_count(); }
 
-    /// Count of non-fixed bucket arcs (including jump arcs), both directions.
+    /// Count of bucket arcs (including jump arcs) of the buckets labels may
+    /// still enter, both directions.
     int64_t non_fixed_arc_count() const {
         int64_t count = 0;
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
-            if (fixed_.test(bi)) {
-                continue;
+            if (!closed_to(Direction::Forward).test(bi)) {
+                count += static_cast<int64_t>(fw_bucket_arcs_.size(bi)) + fw_jump_arcs_.size(bi);
             }
-            count += static_cast<int64_t>(fw_bucket_arcs_.size(bi)) + fw_jump_arcs_.size(bi);
-            if (opts_.bidirectional) {
+            if (opts_.bidirectional && !closed_to(Direction::Backward).test(bi)) {
                 count += static_cast<int64_t>(bw_bucket_arcs_.size(bi)) + bw_jump_arcs_.size(bi);
             }
         }
@@ -1524,6 +1524,8 @@ public:
     /// Uses a bound on the cost to b (fw_prefix_bound / bw_suffix_bound) +
     /// completion (cost-to-go to the terminal).
     /// Then generates jump arcs to maintain reachability.
+    /// With Options::no_jump_arcs it keeps an arc while a later bucket of the
+    /// vertex does instead (restore_needed_arcs, #274).
     /// Does nothing unless the last solve() covers theta (bounds_cover_gap).
     /// When the executor or an allocation throws, arcs may be gone without
     /// the jump arcs that stand in for them. The exception is passed on, the
@@ -1536,20 +1538,22 @@ public:
         }
         change_arcs([&] {
             int nb = static_cast<int>(buckets_.size());
-            executor_.parallel_for(0, nb, [&](int bi) {
-                fw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
-                    return arc_bound_exceeds(bi, ba, Direction::Forward, theta);
-                });
-            });
-            obtain_jump_arcs(Direction::Forward);
-
-            if (opts_.bidirectional) {
+            eliminate_and_repair(Direction::Forward, [&] {
                 executor_.parallel_for(0, nb, [&](int bi) {
-                    bw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
-                        return arc_bound_exceeds(bi, ba, Direction::Backward, theta);
+                    fw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
+                        return arc_bound_exceeds(bi, ba, Direction::Forward, theta);
                     });
                 });
-                obtain_jump_arcs(Direction::Backward);
+            });
+
+            if (opts_.bidirectional) {
+                eliminate_and_repair(Direction::Backward, [&] {
+                    executor_.parallel_for(0, nb, [&](int bi) {
+                        bw_bucket_arcs_.erase_if(bi, [&](const BucketArc& ba) {
+                            return arc_bound_exceeds(bi, ba, Direction::Backward, theta);
+                        });
+                    });
+                });
             }
         });
     }
@@ -1577,15 +1581,13 @@ public:
             obtain_jump_arcs(Direction::Forward);
             obtain_jump_arcs(Direction::Backward);
 
-            // Phase 2: forward elimination
-            bucket_arc_elimination(theta, Direction::Forward);
+            // Phase 2: forward elimination, then its jump arcs again
+            eliminate_and_repair(Direction::Forward,
+                                 [&] { bucket_arc_elimination(theta, Direction::Forward); });
 
-            // Phase 3: backward elimination
-            bucket_arc_elimination(theta, Direction::Backward);
-
-            // Phase 4: recompute jump arcs after elimination
-            obtain_jump_arcs(Direction::Forward);
-            obtain_jump_arcs(Direction::Backward);
+            // Phase 3: backward elimination, likewise
+            eliminate_and_repair(Direction::Backward,
+                                 [&] { bucket_arc_elimination(theta, Direction::Backward); });
         });
     }
 
@@ -1599,15 +1601,75 @@ public:
     /// midpoint of the last solve, and bw_c_best only those at or above it
     /// (#111), so a bucket is fixed only when both bounds rule it out.
     ///
+    /// A fixed bucket still takes labels of a direction until it is closed to
+    /// it: forward once every later bucket of its vertex is fixed too,
+    /// backward once every earlier one is (close_buckets, #273). Only then is
+    /// a later solve at other arc costs sure to find the paths within theta.
+    ///
     /// Returns number of newly fixed buckets. When the executor throws, the
     /// buckets fixed before it stay fixed, each proven at theta, and are
-    /// counted in n_fixed_buckets(); the exception is passed on (#190).
+    /// counted in n_fixed_buckets(), but close none until the next call; the
+    /// exception is passed on (#190).
     int fix_buckets(double theta) {
         if (!bounds_cover_gap(theta)) {
             return 0;
         }
         fixing_theta_ = theta;
+        const int newly_fixed = mark_fixed_buckets(theta);
+        close_buckets();
+        return newly_fixed;
+    }
 
+    /// Query whether a bucket is fixed: no path within the gap passes it.
+    bool is_bucket_fixed(int bi) const { return fixed_.test(bi); }
+
+    /// Number of fixed buckets.
+    int n_fixed_buckets() const { return fixed_.n_fixed(); }
+
+    /// Query whether labelling in direction dir keeps out of a bucket
+    /// (fix_buckets). Outside bidir nothing is labelled backward.
+    bool is_bucket_closed(int bi, Direction dir) const { return closed_to(dir).test(bi); }
+
+    /// Number of buckets labelling in direction dir keeps out of, at most
+    /// n_fixed_buckets().
+    int n_closed_buckets(Direction dir) const { return closed_to(dir).n_fixed(); }
+
+    /// Number of bw labels pruned by post-pass exact completion bounds.
+    int n_bw_labels_pruned() const { return bw_labels_pruned_; }
+
+    /// Bring back all eliminated arcs and fixed buckets. Elimination and
+    /// fixing do nothing until the next solve(); exact_complete() stays as it
+    /// was. When the executor or an allocation throws, the exception is
+    /// passed on, exact_complete() is false too, and the next solve() resets
+    /// again first (#186). Does nothing on a grid a build() left half done,
+    /// which the next solve() builds anew.
+    void reset_elimination() {
+        if (!grid_whole_) {
+            return;
+        }
+        change_arcs([&] {
+            fixed_.clear();
+            for (auto& closed : closed_) {
+                closed.clear();
+            }
+            fixing_theta_ = INF;
+            fw_completion_.clear();
+            bw_completion_.clear();
+            completion_ready_ = false;
+            clear_jump_arcs(Direction::Forward);
+            clear_jump_arcs(Direction::Backward);
+            clear_multi_jump_fronts();
+            build_bucket_arcs(Direction::Forward);
+            if (opts_.bidirectional) {
+                build_bucket_arcs(Direction::Backward);
+            }
+        });
+    }
+
+private:
+    /// fix_buckets' pass: fix each bucket its bounds rule out at theta.
+    /// Returns how many it fixed; a throw leaves those counted.
+    int mark_fixed_buckets(double theta) {
         int nb = static_cast<int>(buckets_.size());
         bool bidir = opts_.bidirectional;
 
@@ -1679,42 +1741,59 @@ public:
         return newly_fixed;
     }
 
-    /// Query whether a bucket is fixed.
-    bool is_bucket_fixed(int bi) const { return fixed_.test(bi); }
-
-    /// Number of fixed buckets.
-    int n_fixed_buckets() const { return fixed_.n_fixed(); }
-
-    /// Number of bw labels pruned by post-pass exact completion bounds.
-    int n_bw_labels_pruned() const { return bw_labels_pruned_; }
-
-    /// Bring back all eliminated arcs and fixed buckets. Elimination and
-    /// fixing do nothing until the next solve(); exact_complete() stays as it
-    /// was. When the executor or an allocation throws, the exception is
-    /// passed on, exact_complete() is false too, and the next solve() resets
-    /// again first (#186). Does nothing on a grid a build() left half done,
-    /// which the next solve() builds anew.
-    void reset_elimination() {
-        if (!grid_whole_) {
-            return;
-        }
-        change_arcs([&] {
-            fixed_.clear();
-            fixing_theta_ = INF;
-            fw_completion_.clear();
-            bw_completion_.clear();
-            completion_ready_ = false;
-            clear_jump_arcs(Direction::Forward);
-            clear_jump_arcs(Direction::Backward);
-            clear_multi_jump_fronts();
-            build_bucket_arcs(Direction::Forward);
-            if (opts_.bidirectional) {
-                build_bucket_arcs(Direction::Backward);
-            }
-        });
+    /// The buckets labelling in direction dir keeps out of.
+    const BucketFixBitmap& closed_to(Direction dir) const {
+        return closed_[dir == Direction::Forward ? 0 : 1];
     }
 
-private:
+    /// Close to each direction the fixed buckets whose dominators it cannot
+    /// miss (#273). A bucket b is fixed on bounds at the costs of the solve,
+    /// but stays so at later costs. There a label in b may dominate one of a
+    /// path within the gap, whose own bucket, component-wise later (forward)
+    /// or earlier (backward), is not fixed: dropping the label in b would
+    /// lose that path. So b is closed to forward labels only when every
+    /// component-wise later bucket of its vertex is fixed too, and to
+    /// backward labels only when every earlier one is.
+    ///
+    /// Computed anew from fixed_, the buckets fixed at every gap so far.
+    /// Allocates nothing.
+    void close_buckets() {
+        for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+            auto& closed = closed_[dir == Direction::Forward ? 0 : 1];
+            closed.clear();
+            for (int v = 0; v < pv_.n_vertices; ++v) {
+                for_each_bucket_from_far_end(v, dir, [&](int bi, std::array<int, 2> beyond) {
+                    const bool rest_closed = std::ranges::all_of(
+                        beyond, [&](int next) { return next < 0 || closed.test(next); });
+                    if (rest_closed && fixed_.test(bi)) {
+                        closed.set(bi);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Calls f(bi, beyond) for each bucket of v, every bucket a label of
+    /// direction dir that one in bi dominates may lie in before bi itself:
+    /// the component-wise later ones forward, the earlier ones backward.
+    /// beyond holds the next such bucket along each main resource, -1 past
+    /// the grid's end.
+    template <typename F>
+    void for_each_bucket_from_far_end(int v, Direction dir, F f) const {
+        const auto [vstart, vend] = vertex_bucket_range(v);
+        const std::array<int, 2> nb = vertex_n_buckets_[v];
+        const bool fw = dir == Direction::Forward;
+        const int step = fw ? 1 : -1;
+        const std::array<int, 2> last = {fw ? nb[0] - 1 : 0, fw ? nb[1] - 1 : 0};
+        for (int i = 0; i < vend - vstart; ++i) {
+            const int bi = fw ? vend - 1 - i : vstart + i;
+            const int k0 = (bi - vstart) / nb[1];
+            const int k1 = (bi - vstart) % nb[1];
+            f(bi, std::array<int, 2>{k0 == last[0] ? -1 : bi + (step * nb[1]),
+                                     k1 == last[1] ? -1 : bi + step});
+        }
+    }
+
     /// Runs `change`, which changes the bucket or jump arcs or the fixed
     /// buckets. They are consistent only once it is through, so one that
     /// throws takes the proof with it and has the next solve reset them (#186).
@@ -2283,8 +2362,15 @@ private:
         // non_fixed_arc_count() read within it (#190). It throws only before
         // the first bucket, so over no buckets, where nothing reads it;
         // cleared first, which allocates nothing, so it then counts none fixed.
+        // The closed sets, read on the same terms, likewise.
         fixed_.clear();
+        for (auto& closed : closed_) {
+            closed.clear();
+        }
         fixed_.resize(n_total);
+        for (auto& closed : closed_) {
+            closed.resize(n_total);
+        }
         // c_best likewise, which fixing and elimination read by bucket.
         c_best_.assign(n_total, INF);
         bw_c_best_.assign(n_total, INF);
@@ -2696,7 +2782,7 @@ private:
                 }
 
                 for (int bi = vstart; bi < vend; ++bi) {
-                    if (fixed_.test(bi)) {
+                    if (closed_to(dir).test(bi)) {
                         continue;
                     }
                     const int k0 = (bi - vstart) / n1;
@@ -2744,6 +2830,93 @@ private:
                 jump_table.arcs(bi)[placed[bi - vstart]++] = ja;
             }
         });
+    }
+
+    /// Runs `eliminate`, which erases bucket arcs of direction dir, then makes
+    /// up for those arcs where a label there may dominate one in a bucket that
+    /// kept them: by jump arcs, or with no_jump_arcs by keeping them.
+    template <typename F>
+    void eliminate_and_repair(Direction dir, F eliminate) {
+        if (opts_.no_jump_arcs) {
+            const ArcSnapshot before = snapshot_bucket_arcs(dir);
+            eliminate();
+            restore_needed_arcs(before, dir);
+        } else {
+            eliminate();
+        }
+        obtain_jump_arcs(dir);
+    }
+
+    /// A direction's bucket arcs, bucket bi's at [begin[bi], begin[bi + 1]).
+    struct ArcSnapshot {
+        std::vector<std::size_t> begin;
+        std::vector<BucketArc> arcs;
+    };
+
+    ArcSnapshot snapshot_bucket_arcs(Direction dir) const {
+        const auto& table = bucket_arc_table(dir);
+        const int nb = static_cast<int>(buckets_.size());
+        ArcSnapshot s;
+        s.begin.assign(static_cast<std::size_t>(nb) + 1, 0);
+        for (int bi = 0; bi < nb; ++bi) {
+            s.begin[bi + 1] = s.begin[bi] + static_cast<std::size_t>(table.size(bi));
+        }
+        s.arcs.reserve(s.begin[nb]);
+        for (int bi = 0; bi < nb; ++bi) {
+            const auto arcs = table.arcs(bi);
+            s.arcs.insert(s.arcs.end(), arcs.begin(), arcs.end());
+        }
+        return s;
+    }
+
+    /// no_jump_arcs' stand-in for jump arcs (#274): put back each arc an
+    /// elimination took from a bucket while a component-wise later (forward)
+    /// or earlier (backward) bucket of the vertex keeps it. A label there may
+    /// dominate one in that bucket at later costs, and must then make its
+    /// moves. A bucket closed to dir holds no labels, so what it keeps counts
+    /// for nothing. `before` is the table as it was before the elimination,
+    /// whose order the arcs keep.
+    void restore_needed_arcs(const ArcSnapshot& before, Direction dir) {
+        auto& table = bucket_arc_table(dir);
+        const auto arcs_by_vertex = adjacency(dir);
+        std::vector<int> local(static_cast<std::size_t>(pv_.n_arcs), -1);
+        std::vector<char> keeps;  // per bucket and arc of the vertex
+        std::vector<BucketArc> merged;
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            const auto arcs_v = arcs_by_vertex(v);
+            const std::size_t n_arcs_v = arcs_v.size();
+            for (std::size_t i = 0; i < n_arcs_v; ++i) {
+                local[arcs_v[i]] = static_cast<int>(i);
+            }
+            const auto [vstart, vend] = vertex_bucket_range(v);
+            keeps.assign(static_cast<std::size_t>(vend - vstart) * n_arcs_v, 0);
+            const auto kept = [&, first = vstart](int bi, int arc_id) -> char& {
+                return keeps[(static_cast<std::size_t>(bi - first) * n_arcs_v) +
+                             static_cast<std::size_t>(local[arc_id])];
+            };
+            for_each_bucket_from_far_end(v, dir, [&](int bi, std::array<int, 2> beyond) {
+                if (closed_to(dir).test(bi)) {
+                    return;
+                }
+                for (const BucketArc& ba : std::as_const(table).arcs(bi)) {
+                    kept(bi, ba.arc_id) = 1;
+                }
+                merged.clear();
+                for (std::size_t i = before.begin[bi]; i < before.begin[bi + 1]; ++i) {
+                    const BucketArc& ba = before.arcs[i];
+                    char& here = kept(bi, ba.arc_id);
+                    for (const int next : beyond) {
+                        if (next >= 0 && kept(next, ba.arc_id) != 0) {
+                            here = 1;
+                        }
+                    }
+                    if (here != 0) {
+                        merged.push_back(ba);
+                    }
+                }
+                table.put_back(bi, merged);
+            });
+        }
     }
 
     // ── Bucket arc fields (#259) ──
@@ -3528,7 +3701,7 @@ private:
     /// move but by an insertion's shift, which the walk tolerates.
     bool try_insert_label(Label<Pack>* new_label, int actual_bi, Direction dir, BucketLabels& bl,
                           int& label_count, int live_bi) {
-        if (fixed_.test(actual_bi)) {
+        if (closed_to(dir).test(actual_bi)) {
             return false;
         }
 
@@ -3623,7 +3796,7 @@ private:
         if (batch_size <= 0) {
             return;
         }
-        if (fixed_.test(target_bi)) {
+        if (closed_to(dir).test(target_bi)) {
             for (int i = 0; i < batch_size; ++i) {
                 release_label(batch[i], dir);
             }
@@ -4031,7 +4204,7 @@ private:
                               const BucketLabels& bl) const {
         const double mid = midpoint_.load(std::memory_order_relaxed);
         for (int bi : scc_bs) {
-            if (fixed_.test(bi)) {
+            if (closed_to(dir).test(bi)) {
                 continue;
             }
             for (const auto* label : bl.at(bi).labels) {
@@ -4101,7 +4274,7 @@ private:
             changed = false;
             ++dc.scc_passes;
             for (int bi : scc_bs) {
-                if (fixed_.test(bi)) {
+                if (closed_to(dir).test(bi)) {
                     continue;
                 }
                 if (at_label_cap()) {
@@ -5276,7 +5449,7 @@ private:
     /// GetBBar: callable(int arc_id) → std::span<uint64_t>
     template <typename GetBBar>
     void process_bucket_elimination(int bi, Direction dir, double theta, GetBBar&& get_bbar) {
-        if (fixed_.test(bi)) {
+        if (closed_to(dir).test(bi)) {
             return;
         }
 
@@ -5408,7 +5581,8 @@ private:
             auto process = [&](int k0, int k1) {
                 int bi = vstart + k0 * nb_v[1] + k1;
                 int local_bi = bi - vstart;
-                if (fixed_.test(bi)) {
+                // Every bucket B̄ would carry on to is closed as well.
+                if (closed_to(dir).test(bi)) {
                     return;
                 }
 
@@ -6916,7 +7090,9 @@ private:
     // the grid, and after it threw there (#183): solve() builds first.
     bool grid_whole_ = false;
     bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
-    BucketFixBitmap fixed_;
+    BucketFixBitmap fixed_;   // ruled out at a gap so far
+    // Those closed to forward [0] and backward [1] labels (close_buckets).
+    std::array<BucketFixBitmap, 2> closed_;
     // Least fw (bw) label cost in bucket b or a bucket below (above) it at
     // its vertex, by bucket index: a vertex's buckets are contiguous, so the
     // adjacent-bucket dominance check reads its skips from one array (#218).
@@ -7062,7 +7238,7 @@ private:
     /// Re-extend the warm tree from `src` and insert the saved labels. A
     /// label past the midpoint is inserted and not extended further, since
     /// labeling never extends one. A node that is now infeasible, or lands
-    /// in a fixed bucket, is dropped with its subtree. Enumerate keeps every
+    /// in a closed bucket, is dropped with its subtree. Enumerate keeps every
     /// label without dominance, so there a warm label would only return its
     /// paths twice: it injects none. The labels it extends are parents that
     /// labelling has not extended, so it lists them, each with its arc, in
@@ -7088,7 +7264,7 @@ private:
                 continue;
             }
             auto* L = extend_warm(parent, node.arc);
-            if (!L || fixed_.test(L->bucket)) {
+            if (!L || closed_to(Direction::Forward).test(L->bucket)) {
                 continue;
             }
             warm_parents_.emplace_back(parent, node.arc);

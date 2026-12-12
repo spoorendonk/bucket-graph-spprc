@@ -2584,10 +2584,10 @@ TEST_CASE("CumulativeCostResource: labelling finds the brute-force best path (#2
 }
 
 // The jump arcs of BG2021 §4.1 straight from the definition, as
-// obtain_jump_arcs built them before #128: for each unfixed bucket b and each
-// arc a at its vertex that b lacks, the component-wise minimal (fw) / maximal
-// (bw) buckets b' ≻ b of the same vertex that hold a. Entries are
-// (arc_id, jump_bucket, to_vertex), sorted per bucket.
+// obtain_jump_arcs built them before #128: for each bucket b not closed to the
+// direction (#273) and each arc a at its vertex that b lacks, the component-wise minimal (fw) /
+// maximal (bw) buckets b' ≻ b of the same vertex that hold a. Entries are (arc_id, jump_bucket,
+// to_vertex), sorted per bucket.
 using JumpKey = std::array<int, 3>;
 
 template <typename BG>
@@ -2615,7 +2615,8 @@ static std::vector<std::vector<JumpKey>> reference_jump_arcs(const BG& bg, const
     };
     for (int bi = 0; bi < nb; ++bi) {
         const int v = bg.bucket(bi).vertex;
-        if (bg.is_bucket_fixed(bi) || count[v] <= 1) {
+        if (bg.is_bucket_closed(bi, fw ? Direction::Forward : Direction::Backward) ||
+            count[v] <= 1) {
             continue;
         }
         const int k0 = (bi - start[v]) / n1[v];
@@ -2740,6 +2741,240 @@ TEST_CASE("jump arcs after elimination match their definition (#128)") {
     CHECK(jumps > 1000);
     CHECK(multi_2d[0] > 0);
     CHECK(multi_2d[1] > 0);
+}
+
+// Every bucket of bi's vertex at or past it in direction dir, bi included: the
+// component-wise later ones forward, the earlier ones backward.
+template <typename BG>
+static std::vector<int> buckets_from(const BG& bg, int bi, Direction dir) {
+    const auto& b = bg.bucket(bi);
+    std::vector<int> out;
+    for (int b2 = 0; b2 < bg.n_buckets(); ++b2) {
+        const auto& c = bg.bucket(b2);
+        const bool past = dir == Direction::Forward ? c.lb[0] >= b.lb[0] && c.lb[1] >= b.lb[1]
+                                                    : c.lb[0] <= b.lb[0] && c.lb[1] <= b.lb[1];
+        if (c.vertex == b.vertex && past) {
+            out.push_back(b2);
+        }
+    }
+    return out;
+}
+
+TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#273, #274)") {
+    int fixed_but_open = 0;
+    int put_back = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 15; ++seed) {
+            for (int mode = 0; mode < 3; ++mode) {
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                CAPTURE(mode);
+                const bool bidir = mode > 0;
+                RandomTwInstance inst(seed, n_main);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> reduced(inst.cost_v);
+                std::vector<double> dual(inst.pv.n_vertices, 0.0);
+                for (int v = 1; v < inst.pv.n_vertices - 1; ++v) {
+                    dual[v] = U(rng) * 15;
+                }
+                for (int a = 0; a < inst.pv.n_arcs; ++a) {
+                    reduced[a] -= dual[inst.to_v[a]];
+                }
+                using BG = BucketGraph<ResourcePack<>>;
+                BG::Options opts{.bucket_steps = {1.5, n_main == 2 ? 1.0 : 0.0},
+                                 .theta = 1e9,
+                                 .bidirectional = bidir,
+                                 .stage = Stage::Exact};
+                // Alike but for jump arcs: `raw` keeps what the elimination
+                // itself leaves.
+                BG raw(inst.pv, ResourcePack<>{}, opts);
+                opts.no_jump_arcs = true;
+                BG bg(inst.pv, ResourcePack<>{}, opts);
+                double gap = 0.0;
+                for (BG* g : {&raw, &bg}) {
+                    g->build();
+                    g->update_arc_costs(reduced.data());
+                    const auto paths = g->solve();
+                    if (paths.empty()) {
+                        continue;
+                    }
+                    gap = best_reduced_cost(paths) + 2.0;
+                    g->fix_buckets(gap);
+                    if (mode == 2) {
+                        g->eliminate_arcs_label_based(gap);
+                    } else {
+                        g->eliminate_arcs(gap);
+                    }
+                }
+                for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+                    int closed = 0;
+                    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                        CAPTURE(bi);
+                        const auto past = buckets_from(bg, bi, dir);
+                        const bool want = std::ranges::all_of(
+                            past, [&](int b2) { return bg.is_bucket_fixed(b2); });
+                        CHECK(bg.is_bucket_closed(bi, dir) == want);
+                        closed += want ? 1 : 0;
+                        fixed_but_open += bg.is_bucket_fixed(bi) && !want ? 1 : 0;
+                        if (want || (dir == Direction::Backward && !bidir)) {
+                            continue;
+                        }
+                        CHECK(bg.jump_arcs(bi, dir).empty());
+                        std::set<int> keep;
+                        for (const int b2 : past) {
+                            if (!bg.is_bucket_closed(b2, dir)) {
+                                for (const auto& ba : raw.bucket_arcs(b2, dir)) {
+                                    keep.insert(ba.arc_id);
+                                }
+                            }
+                        }
+                        std::set<int> got;
+                        for (const auto& ba : bg.bucket_arcs(bi, dir)) {
+                            got.insert(ba.arc_id);
+                        }
+                        CHECK(got == keep);
+                        put_back += static_cast<int>(got.size() - raw.bucket_arcs(bi, dir).size());
+                    }
+                    CHECK(bg.n_closed_buckets(dir) == closed);
+                    CHECK(closed <= bg.n_fixed_buckets());
+                }
+                bg.reset_elimination();
+                CHECK(bg.n_closed_buckets(Direction::Forward) == 0);
+                CHECK(bg.n_closed_buckets(Direction::Backward) == 0);
+            }
+        }
+    }
+    CHECK(fixed_but_open > 100);
+    CHECK(put_back > 100);
+}
+
+// Solve at `before`, fix or eliminate at gap, then solve at `after`: the
+// second solve must still find a path at most `kept`, the cost at `after` of
+// one that cost less than gap at `before` (#273, #274).
+static void check_kept_path_found(const ProblemView& pv, const std::vector<double>& before,
+                                  double gap, const std::vector<double>& after, double kept) {
+    for (const bool bidir : {false, true}) {
+        for (const bool no_jump : {false, true}) {
+            for (int cut = 1; cut < 6; ++cut) {  // fix, eliminate, both; then by labels
+                CAPTURE(bidir);
+                CAPTURE(no_jump);
+                CAPTURE(cut);
+                BucketGraph<ResourcePack<>> bg(
+                    pv, ResourcePack<>{},
+                    {.bucket_steps = {1.0, pv.n_main_resources == 2 ? 1.0 : 0.0},
+                     .theta = 1e9,
+                     .bidirectional = bidir,
+                     .no_jump_arcs = no_jump,
+                     .stage = Stage::Exact});
+                bg.build();
+                bg.update_arc_costs(before.data());
+                bg.solve();
+                if (cut % 2 == 1) {
+                    CHECK(bg.fix_buckets(gap) > 0);
+                }
+                if (cut == 2 || cut == 3) {
+                    bg.eliminate_arcs(gap);
+                } else if (cut > 3) {
+                    bg.eliminate_arcs_label_based(gap);
+                }
+                CHECK(bg.n_fixed_buckets() + bg.eliminated_bucket_arcs() > 0);
+                bg.update_arc_costs(after.data());
+                const auto paths = bg.solve();
+                CHECK(bg.exact_complete());
+                CHECK(best_reduced_cost(paths) <= kept + 1e-9);
+            }
+        }
+    }
+}
+
+TEST_CASE("fixing and elimination keep the paths within the gap once the costs change") {
+    SUBCASE("a lap") {
+        // 0 → 3 (→ 2 → 3)* → 1 with 0 to 2 laps, from the #273 repro. The
+        // sink is reached at 6, 6 and 10, and only 2 laps are kept; then the
+        // label of no lap dominates the others at vertex 3.
+        std::vector<int> from = {0, 2, 3, 3};
+        std::vector<int> to = {3, 3, 1, 2};
+        std::vector<double> q = {1, 2, 1, 2};
+        std::vector<double> lb = {0, 6, 0, 0};
+        std::vector<double> ub = {10, 10, 10, 10};
+        const std::vector<double> before = {0, 0, 0, -5};
+        const double* res[] = {q.data()};
+        const double* v_lb[] = {lb.data()};
+        const double* v_ub[] = {ub.data()};
+        ProblemView pv;
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 1;
+        pv.n_arcs = 4;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = before.data();
+        pv.n_resources = 1;
+        pv.arc_resource = res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+        check_kept_path_found(pv, before, -9.0, {0, 0, 0, 1}, 2.0);
+    }
+    SUBCASE("two incomparable later buckets") {
+        // Three arcs 0 → 1, reaching (0, 0), (4, 0) and (0, 4), then 1 → 2
+        // for nothing or for (8, 8). Kept: the last two by the free arc, and
+        // the first by the other, so its bucket at 1 stays and that of the
+        // free arc at the sink is ruled out. Then the first dominates both.
+        std::vector<int> from = {0, 0, 0, 1, 1};
+        std::vector<int> to = {1, 1, 1, 2, 2};
+        std::vector<double> q0 = {0, 4, 0, 0, 8};
+        std::vector<double> q1 = {0, 0, 4, 0, 8};
+        std::vector<double> lb = {0, 0, 0};
+        std::vector<double> ub = {10, 10, 10};
+        const std::vector<double> before = {0, -10, -10, 0, -10};
+        const double* res[] = {q0.data(), q1.data()};
+        const double* v_lb[] = {lb.data(), lb.data()};
+        const double* v_ub[] = {ub.data(), ub.data()};
+        ProblemView pv;
+        pv.n_vertices = 3;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = 5;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = before.data();
+        pv.n_resources = 2;
+        pv.arc_resource = res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 2;
+        check_kept_path_found(pv, before, -5.0, {-3, 0, 0, 0, 20}, 0.0);
+    }
+    SUBCASE("a kept path dominated when the buckets were fixed") {
+        // Both arcs 0 → 1 are within the gap, and the first dominates the
+        // second's label, whose bucket then holds none; the costs turn. The
+        // detour 0 → 3 → 2 is there to be cut.
+        std::vector<int> from = {0, 0, 1, 0, 3};
+        std::vector<int> to = {1, 1, 2, 3, 2};
+        std::vector<double> q = {1, 3, 1, 1, 1};
+        std::vector<double> lb = {0, 0, 0, 0};
+        std::vector<double> ub = {10, 10, 10, 10};
+        const std::vector<double> before = {-10, -9, 0, 100, 100};
+        const double* res[] = {q.data()};
+        const double* v_lb[] = {lb.data()};
+        const double* v_ub[] = {ub.data()};
+        ProblemView pv;
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 2;
+        pv.n_arcs = 5;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = before.data();
+        pv.n_resources = 1;
+        pv.arc_resource = res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+        check_kept_path_found(pv, before, -8.0, {5, 0, 0, 100, 100}, 0.0);
+    }
 }
 
 TEST_CASE("cost_of matches labelling with an R1C dual, through Solver") {

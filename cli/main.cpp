@@ -115,6 +115,8 @@ struct GapResult {
     double solve_ms = 0, fix_ms = 0, elim_ms = 0, resolve_ms = 0;
     int n_buckets = 0;          // the grid's buckets
     int n_fixed = 0;            // those fixed
+    int n_closed_fw = 0;        // of those, closed to forward labels
+    int n_closed_bw = 0;        // and to backward labels
     int64_t n_bucket_arcs = 0;  // bucket arcs before the elimination
     int64_t n_eliminated = 0;   // those it took out
     double cost = 0;            // the solve again: best cost, paths, labels
@@ -300,6 +302,8 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
     solver.fix_buckets(g.gap);
     g.fix_ms = ms_since(t);
     g.n_fixed = solver.n_fixed_buckets();
+    g.n_closed_fw = solver.n_closed_buckets(Direction::Forward);
+    g.n_closed_bw = solver.n_closed_buckets(Direction::Backward);
 
     g.n_bucket_arcs = solver.n_bucket_arcs();
     t = Clock::now();
@@ -708,7 +712,8 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
 /// describe the first solve.
 static constexpr std::string_view kGapCsvColumns =
     ",gap,gap_exact,solve_ms,fix_ms,elim_ms,resolve_ms,"
-    "gap_fixed_buckets,gap_fixed_share,gap_bucket_arcs,gap_eliminated_arcs,gap_eliminated_share,"
+    "gap_fixed_buckets,gap_fixed_share,gap_closed_fw_buckets,gap_closed_bw_buckets,"
+    "gap_bucket_arcs,gap_eliminated_arcs,gap_eliminated_share,"
     "resolve_cost,resolve_paths,resolve_labels_created,resolve_non_dominated,"
     "resolve_dominance_checks,resolve_rebuilt,cost_check,enum_paths,enum_ms,enum_complete";
 
@@ -733,11 +738,12 @@ static double share(int64_t part, int64_t total) {
 static std::string gap_csv(const Result& r) {
     const GapResult& g = r.gap;
     std::string s = std::format(
-        ",{:.6g},{},{:.1f},{:.1f},{:.1f},{:.1f},{},{:.4f},{},{},{:.4f},{:.3f},{},{},{},{},{},{}",
+        ",{:.6g},{},{:.1f},{:.1f},{:.1f},{:.1f},{},{:.4f},{},{},{},{},{:.4f},{:.3f},{},{},{},{},{},"
+        "{}",
         g.gap, g.exact ? 1 : 0, g.solve_ms, g.fix_ms, g.elim_ms, g.resolve_ms, g.n_fixed,
-        share(g.n_fixed, g.n_buckets), g.n_bucket_arcs, g.n_eliminated,
-        share(g.n_eliminated, g.n_bucket_arcs), g.cost, g.n_paths, g.n_labels_created,
-        g.n_non_dominated, g.n_dominance_checks, g.rebuilt ? 1 : 0, g.check);
+        share(g.n_fixed, g.n_buckets), g.n_closed_fw, g.n_closed_bw, g.n_bucket_arcs,
+        g.n_eliminated, share(g.n_eliminated, g.n_bucket_arcs), g.cost, g.n_paths,
+        g.n_labels_created, g.n_non_dominated, g.n_dominance_checks, g.rebuilt ? 1 : 0, g.check);
     if (g.enumerated) {
         s += std::format(",{},{:.1f},{}", g.n_enum_paths, g.enum_ms, g.enum_complete ? 1 : 0);
     } else {
@@ -753,9 +759,11 @@ static void print_gap(const Result& r, const Options& opts) {
         "  gap={:.6g}  exact={}  solve={:.1f}ms  fix={:.1f}ms  elim={:.1f}ms{}  resolve={:.1f}ms",
         g.gap, g.exact ? "yes" : "no", g.solve_ms, g.fix_ms, g.elim_ms,
         opts.gap_label_based ? " (label-based)" : "", g.resolve_ms);
-    std::println("  fixed_buckets={}/{} ({:.1f}%)  eliminated_arcs={}/{} ({:.1f}%)", g.n_fixed,
-                 g.n_buckets, 100.0 * share(g.n_fixed, g.n_buckets), g.n_eliminated,
-                 g.n_bucket_arcs, 100.0 * share(g.n_eliminated, g.n_bucket_arcs));
+    std::println(
+        "  fixed_buckets={}/{} ({:.1f}%)  closed_fw={}  closed_bw={}  eliminated_arcs={}/{} "
+        "({:.1f}%)",
+        g.n_fixed, g.n_buckets, 100.0 * share(g.n_fixed, g.n_buckets), g.n_closed_fw, g.n_closed_bw,
+        g.n_eliminated, g.n_bucket_arcs, 100.0 * share(g.n_eliminated, g.n_bucket_arcs));
     std::println(
         "  resolve: cost={:.3f}  paths={}  n_labels_created={}  n_non_dominated={}  "
         "n_dominance_checks={}  check={}{}",
@@ -1022,7 +1030,8 @@ Options:
                   bucket is swept once (default: off); the second step is
                   --steps 0,S2's or the xi rule's; not with a first step or
                   --auto-steps
-  --no-jump-arcs  Disable jump arcs (for ablation studies)
+  --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
+                  keeps the arcs they would stand in for
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
@@ -1078,7 +1087,8 @@ Options:
                   costs, rewritten); same results
   --gap G         After the solve, fix buckets and eliminate bucket arcs at gap
                   G, then solve again at the same costs and theta, and print
-                  the times, the fixed buckets and eliminated arcs (count and
+                  the times, the fixed buckets (and those closed to forward and
+                  to backward labels) and eliminated arcs (count and
                   share) and the second solve's cost and labels (default:
                   off). G is the cutoff on a path's reduced cost, UB - LB +
                   min(0, z) (BG2021 eq. 16); exact stage only. check=ok says
