@@ -153,7 +153,37 @@ orientations may come back.
   are not checked).
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
-  leaves `original_cost` wrong.
+  leaves `original_cost` wrong until the next `build()`.
+
+## Changed consumptions and windows
+
+The solver borrows the `ProblemView`, so one solver can price the same
+network with other numbers, such as the tighter windows of a branch: change
+the view, then call `solver.build()` before the next solve.
+
+- **What may change**: the numbers in `arc_resource`, `vertex_lb`,
+  `vertex_ub`, `arc_base_cost` and `resource_nondisposable`. Overwrite them
+  in place, or point the view at other arrays; the old arrays may be freed
+  once the view no longer names them.
+- **What needs a new solver**: another number of vertices, arcs or resources,
+  other arc ends, another source or sink.
+- **Resources that keep a pointer of their own** do not follow the view to
+  another array. `StandardResource` and `CumulativeCostResource` keep the
+  arrays they were given. `SideResources` keeps the view's tables of arrays:
+  it sees another array put in a table (`arc_resource[r]`), but not another
+  table. Assign such a resource anew through `solver.resource<R>()` before
+  the `build()`, or overwrite its numbers in place.
+- **What `build()` does**: it reads all these numbers again, decides again
+  whether the search runs in both directions (forward only while an arc
+  consumes a negative amount of the first main resource;
+  `solver.bidirectional()` tells), and brings back eliminated arcs and fixed
+  buckets. Labels kept by `save_warm_labels()` stay, and are extended again
+  over the new numbers. Reduced costs stay as last given.
+- **Bucket steps** stay as they are, also those the constructor derived from
+  the windows (`xi`) or the consumptions (`acyclic_steps`). Results are exact
+  all the same, but after a large change a new solver may be faster.
+- **If `build()` throws**, the solver has not taken the change in. Let a
+  `build()` succeed before the next solve, or put the old numbers back.
 
 ## Main and side resources
 

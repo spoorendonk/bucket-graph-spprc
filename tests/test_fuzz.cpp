@@ -33,7 +33,9 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <print>
@@ -210,18 +212,20 @@ enum StepKind : uint8_t {
     kSaveWarm,
     kBuild,
     kAdapt,
+    kChange,  // other consumptions, windows, flags and base costs, then build()
     kNumStepKinds
 };
 
 constexpr std::array<std::string_view, kNumStepKinds> kStepNames = {
-    "solve", "duals", "cut_duals", "theta",     "elim",  "elim_label",
-    "fix",   "reset", "enumerate", "save_warm", "build", "adapt"};
+    "solve", "duals",     "cut_duals", "theta", "elim",  "elim_label", "fix",
+    "reset", "enumerate", "save_warm", "build", "adapt", "change"};
 
 struct Step {
     int kind = kSolve;
     int stage = -1;     // kSolve: -1 keeps the solver's own stage, else a Stage
-    uint64_t seed = 0;  // kDuals, kCutDuals: draws the duals
-    int anchor = 0;     // kTheta, kElim*, kFix, kEnumerate: 0 absolute, 1 oracle best + rel
+    uint64_t seed = 0;  // kDuals, kCutDuals: draws the duals; kChange: the new numbers
+    int anchor = 0;     // kTheta, kElim*, kFix, kEnumerate: 0 absolute, 1 oracle best + rel;
+                        // kChange: 0 overwrites in place, 1 points the view at other arrays
     double rel = 0.0;
 };
 
@@ -288,6 +292,68 @@ void add_arc(Instance& g, int u, int v, int rev, double cost) {
     g.to.push_back(v);
     g.rev.push_back(rev);
     g.cost.push_back(cost);
+}
+
+/// Draws g's consumptions; `base` holds a positive one per arc, a symmetric
+/// pair's alike. Resource 0: every cycle consumes, so walks stay finite.
+/// Negative consumptions (`neg_first`) come from a potential:
+/// base + π(head) − π(tail). Symmetric ones cannot, both arcs of a pair
+/// consuming alike: there ng sets full of customers keep the walks finite
+/// instead. `neg_second`: main resource 1 may be negative.
+void draw_consumptions(Rng& rng, bool sym, bool neg_first, bool neg_second,
+                       const std::vector<double>& base, Instance& g) {
+    std::vector<int> pot(static_cast<std::size_t>(g.n_vertices), 0);
+    if (!sym && neg_first) {
+        for (auto& p : pot) {
+            p = rng.uniform(0, 3);
+        }
+    }
+    for (int a = 0; a < g.n_arcs(); ++a) {
+        const auto ua = static_cast<std::size_t>(a);
+        const int rv = g.rev[ua];
+        if (sym && neg_first && rv >= 0 && rv < a) {
+            g.cons[0][ua] = g.cons[0][static_cast<std::size_t>(rv)];
+        } else if (sym && neg_first && rng.coin(0.35)) {
+            g.cons[0][ua] = -rng.uniform(1, 3);
+        } else {
+            g.cons[0][ua] = base[ua] + pot[static_cast<std::size_t>(g.to[ua])] -
+                            pot[static_cast<std::size_t>(g.from[ua])];
+        }
+    }
+    // The other resources: symmetric pairs consume alike.
+    for (int r = 1; r < g.n_resources(); ++r) {
+        auto& c = g.cons[static_cast<std::size_t>(r)];
+        for (int a = 0; a < g.n_arcs(); ++a) {
+            const auto ua = static_cast<std::size_t>(a);
+            const int rv = g.rev[ua];
+            const int least = neg_second && r == 1 && r < g.n_main ? -3 : 0;
+            c[ua] = rv >= 0 && rv < a ? c[static_cast<std::size_t>(rv)] : rng.uniform(least, 3);
+        }
+    }
+}
+
+/// Draws g's windows, resource 0's within [0, horizon].
+void draw_windows(Rng& rng, const Scenario& sc, int horizon, Instance& g) {
+    for (int r = 0; r < g.n_resources(); ++r) {
+        const auto ur = static_cast<std::size_t>(r);
+        const int top = r == 0 ? horizon : rng.uniform(3, 10);
+        for (int v = 0; v < g.n_vertices; ++v) {
+            const auto uv = static_cast<std::size_t>(v);
+            double lo = 0;
+            double hi = top;
+            if (!sc.on(kSym) && v != g.source && rng.coin(0.5)) {
+                const int x = rng.uniform(0, top);
+                const int y = rng.uniform(0, top);
+                lo = std::min(x, y);
+                hi = std::max(x, y);
+                if (sc.on(kZeroWidth) && rng.coin(0.4)) {
+                    hi = lo;
+                }
+            }
+            g.lb[ur][uv] = lo;
+            g.ub[ur][uv] = hi;
+        }
+    }
 }
 
 /// Integer data only, so every sum below is exact.
@@ -377,60 +443,10 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
         g.nondisposable[static_cast<std::size_t>(r)] = rng.coin(0.15) ? 1 : 0;
     }
 
-    // Resource 0: every cycle consumes, so walks stay finite. Negative
-    // consumptions come from a potential: base + π(head) − π(tail). Symmetric
-    // ones cannot, both arcs of a pair consuming alike: there ng sets full of
-    // customers keep the walks finite instead.
     const auto neg = static_cast<int>(sc.opt(kNegCons));
     const bool sym_neg_first = sym && neg == kNegFirst;
-    std::vector<int> pot(static_cast<std::size_t>(n), 0);
-    if (!sym && neg == kNegFirst) {
-        for (auto& p : pot) {
-            p = rng.uniform(0, 3);
-        }
-    }
-    for (int a = 0; a < m; ++a) {
-        const auto ua = static_cast<std::size_t>(a);
-        const int rv = g.rev[ua];
-        if (sym_neg_first && rv >= 0 && rv < a) {
-            g.cons[0][ua] = g.cons[0][static_cast<std::size_t>(rv)];
-        } else if (sym_neg_first && rng.coin(0.35)) {
-            g.cons[0][ua] = -rng.uniform(1, 3);
-        } else {
-            g.cons[0][ua] = base[ua] + pot[static_cast<std::size_t>(g.to[ua])] -
-                            pot[static_cast<std::size_t>(g.from[ua])];
-        }
-    }
-    // The other resources: symmetric pairs consume alike.
-    for (int r = 1; r < n_res; ++r) {
-        auto& c = g.cons[static_cast<std::size_t>(r)];
-        for (int a = 0; a < m; ++a) {
-            const auto ua = static_cast<std::size_t>(a);
-            const int rv = g.rev[ua];
-            const int least = neg == kNegSecond && r == 1 && r < g.n_main ? -3 : 0;
-            c[ua] = rv >= 0 && rv < a ? c[static_cast<std::size_t>(rv)] : rng.uniform(least, 3);
-        }
-    }
-    for (int r = 0; r < n_res; ++r) {
-        const auto ur = static_cast<std::size_t>(r);
-        const int top = r == 0 ? horizon : rng.uniform(3, 10);
-        for (int v = 0; v < n; ++v) {
-            const auto uv = static_cast<std::size_t>(v);
-            double lo = 0;
-            double hi = top;
-            if (!sym && v != g.source && rng.coin(0.5)) {
-                const int x = rng.uniform(0, top);
-                const int y = rng.uniform(0, top);
-                lo = std::min(x, y);
-                hi = std::max(x, y);
-                if (sc.on(kZeroWidth) && rng.coin(0.4)) {
-                    hi = lo;
-                }
-            }
-            g.lb[ur][uv] = lo;
-            g.ub[ur][uv] = hi;
-        }
-    }
+    draw_consumptions(rng, sym, neg == kNegFirst, neg == kNegSecond, base, g);
+    draw_windows(rng, sc, horizon, g);
 
     if (sc.on(kNg)) {
         g.ng.assign(static_cast<std::size_t>(n), {});
@@ -521,6 +537,37 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
     return g;
 }
 
+/// The scenario's instance with the numbers a kChange step draws from
+/// `seed`: consumptions, windows, nondisposable flags and, half the time,
+/// base costs. The arcs, the counts and the pack's own data stay. Resource 0
+/// may turn negative, or stop being so, whatever the instance started with.
+Instance changed_instance(const Scenario& sc, uint64_t seed) {
+    Rng rng(seed);
+    Instance g = sc.inst;
+    const bool sym = sc.on(kSym);
+    const int top = rng.uniform(1, 4);
+    const bool neg_first = sym ? static_cast<int>(sc.opt(kNegCons)) == kNegFirst : rng.coin(0.35);
+    const bool neg_second = rng.coin(0.3);
+    const bool other_costs = rng.coin(0.5);
+    std::vector<double> base;
+    for (int a = 0; a < g.n_arcs(); ++a) {
+        const auto ua = static_cast<std::size_t>(a);
+        const int rv = g.rev[ua];
+        const bool second = rv >= 0 && rv < a;
+        base.push_back(second ? base[static_cast<std::size_t>(rv)] : rng.uniform(1, top));
+        if (other_costs) {
+            g.cost[ua] = second ? g.cost[static_cast<std::size_t>(rv)]
+                                : rng.uniform(0, sc.on(kTies) ? 3 : 20);
+        }
+    }
+    draw_consumptions(rng, sym, neg_first && rng.coin(0.7), neg_second, base, g);
+    draw_windows(rng, sc, rng.uniform(6, 14), g);
+    for (auto& x : g.nondisposable) {
+        x = rng.coin(0.15) ? 1 : 0;
+    }
+    return g;
+}
+
 Step draw_step(Rng& rng, bool first) {
     Step s;
     s.seed = rng.next();
@@ -529,7 +576,7 @@ Step draw_step(Rng& rng, bool first) {
         return s;
     }
     // Weights per kind, in StepKind order.
-    constexpr std::array<int, kNumStepKinds> weights = {30, 15, 5, 10, 7, 7, 7, 3, 6, 5, 3, 2};
+    constexpr std::array<int, kNumStepKinds> weights = {30, 15, 5, 10, 7, 7, 7, 3, 6, 5, 3, 2, 8};
     int x = rng.uniform(0, std::accumulate(weights.begin(), weights.end(), 0) - 1);
     s.kind = 0;
     while (x >= weights[static_cast<std::size_t>(s.kind)]) {
@@ -567,6 +614,9 @@ Step draw_step(Rng& rng, bool first) {
             break;
         case kAdapt:
             s.rel = rng.coin(0.5) ? 20.0 : 2.0;
+            break;
+        case kChange:
+            s.anchor = rng.coin(0.5) ? 1 : 0;
             break;
         default:
             break;
@@ -625,6 +675,12 @@ struct Oracle {
     bool overflow = false;
     double w_max = 0.0;
     double t_max = 0.0;
+};
+
+/// The instance between two kChange steps, and its walks.
+struct Phase {
+    Instance inst;
+    Oracle oracle;
 };
 
 constexpr std::size_t kMaxWalks = 20000;
@@ -846,6 +902,7 @@ struct Stats {
     int64_t complete_enumerations = 0;
     int64_t paths = 0;
     int64_t eliminations = 0;
+    int64_t changes = 0;
 
     Stats& operator+=(const Stats& o) {
         scenarios += o.scenarios;
@@ -856,6 +913,7 @@ struct Stats {
         complete_enumerations += o.complete_enumerations;
         paths += o.paths;
         eliminations += o.eliminations;
+        changes += o.changes;
         return *this;
     }
 };
@@ -876,26 +934,40 @@ struct ViewData {
     explicit ViewData(const Instance& g) {
         const int n_res = g.n_resources();
         nondisposable = std::make_unique<bool[]>(static_cast<std::size_t>(n_res));
-        for (int r = 0; r < n_res; ++r) {
-            const auto ur = static_cast<std::size_t>(r);
-            cons.push_back(g.cons[ur].data());
-            lb.push_back(g.lb[ur].data());
-            ub.push_back(g.ub[ur].data());
-            nondisposable[ur] = g.nondisposable[ur] != 0;
-        }
+        cons.resize(static_cast<std::size_t>(n_res));
+        lb.resize(static_cast<std::size_t>(n_res));
+        ub.resize(static_cast<std::size_t>(n_res));
+        point_at(g);
+        set_nondisposable(g);
         pv.n_vertices = g.n_vertices;
         pv.source = g.source;
         pv.sink = g.sink;
         pv.n_arcs = g.n_arcs();
         pv.arc_from = g.from.data();
         pv.arc_to = g.to.data();
-        pv.arc_base_cost = g.cost.data();
         pv.n_resources = n_res;
         pv.arc_resource = cons.data();
         pv.vertex_lb = lb.data();
         pv.vertex_ub = ub.data();
         pv.n_main_resources = g.n_main;
         pv.resource_nondisposable = nondisposable.get();
+    }
+
+    /// Points the view at g's numbers. The tables stay where they are, since
+    /// SideResources keeps them.
+    void point_at(const Instance& g) {
+        for (std::size_t r = 0; r < cons.size(); ++r) {
+            cons[r] = g.cons[r].data();
+            lb[r] = g.lb[r].data();
+            ub[r] = g.ub[r].data();
+        }
+        pv.arc_base_cost = g.cost.data();
+    }
+
+    void set_nondisposable(const Instance& g) const {
+        for (std::size_t r = 0; r < cons.size(); ++r) {
+            nondisposable[r] = g.nondisposable[r] != 0;
+        }
     }
 };
 
@@ -922,7 +994,7 @@ struct PackData {
 
 template <typename Pack>
 Pack make_pack(const Instance& g, const bgspprc::ProblemView& pv, const Active& act,
-               const Oracle& oracle, PackData& data) {
+               std::span<const Phase> phases, PackData& data) {
     const int n = g.n_vertices;
     const int m = g.n_arcs();
     data.zero_arcs.assign(static_cast<std::size_t>(m), 0.0);
@@ -934,8 +1006,15 @@ Pack make_pack(const Instance& g, const bgspprc::ProblemView& pv, const Active& 
             return CumulativeCostResource(data.zero_arcs.data(), data.zero_arcs.data(), 0.0, 0.0,
                                           m);
         }
-        return CumulativeCostResource(g.cc_time.data(), g.cc_weight.data(),
-                                      oracle.w_max * g.cc_scale, oracle.t_max * g.cc_scale, m);
+        // The pack keeps its limits through every kChange step.
+        double w_max = 0.0;
+        double t_max = 0.0;
+        for (const Phase& ph : phases) {
+            w_max = std::max(w_max, ph.oracle.w_max);
+            t_max = std::max(t_max, ph.oracle.t_max);
+        }
+        return CumulativeCostResource(g.cc_time.data(), g.cc_weight.data(), w_max * g.cc_scale,
+                                      t_max * g.cc_scale, m);
     };
     const auto pd = [&] {
         if (!act.pd) {
@@ -1098,8 +1177,13 @@ public:
     using SolverT = bgspprc::Solver<Pack, Exec>;
     using Path = SolverT::Path;
 
-    Runner(const Scenario& sc, const Oracle& oracle, Exec exec)
-        : sc_(sc), g_(sc.inst), oracle_(oracle), view_(sc.inst), exec_(std::move(exec)) {}
+    Runner(const Scenario& sc, std::span<const Phase> phases, Exec exec)
+        : sc_(sc),
+          phases_(phases),
+          g_(sc.inst),
+          oracle_(&phases.front().oracle),
+          view_(g_),
+          exec_(std::move(exec)) {}
 
     std::optional<Failure> run() {
         const Active act = active_for(sc_);
@@ -1109,7 +1193,7 @@ public:
         copy_options(opts, o);
         std::optional<SolverT> solver;
         try {
-            solver.emplace(view_.pv, make_pack<Pack>(g_, view_.pv, act, oracle_, pack_data_), o,
+            solver.emplace(view_.pv, make_pack<Pack>(g_, view_.pv, act, phases_, pack_data_), o,
                            exec_);
         } catch (const std::invalid_argument& e) {
             if (refusal_expected(sc_)) {
@@ -1139,7 +1223,7 @@ public:
         if (!act.cuts) {
             std::ranges::fill(duals_, 0.0);
         }
-        protected_.assign(oracle_.walks.size(), 1);
+        protected_.assign(oracle_->walks.size(), 1);
         costs_.push_back(g_.cost);
         try {
             if (act.cuts) {
@@ -1205,13 +1289,13 @@ private:
     }
 
     [[nodiscard]] double cost(int w) const {
-        return walk_cost(oracle_.walks[static_cast<std::size_t>(w)], costs_.back(), duals_);
+        return walk_cost(oracle_->walks[static_cast<std::size_t>(w)], costs_.back(), duals_);
     }
 
     /// The oracle's best cost under the current costs, 0 without a walk.
     [[nodiscard]] double best() const {
         double b = bgspprc::INF;
-        for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
+        for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
             b = std::min(b, cost(w));
         }
         return std::isfinite(b) ? b : 0.0;
@@ -1229,11 +1313,62 @@ private:
         if (!was_complete && !cut_to_max_paths_) {
             return;
         }
-        for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
+        for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
             if (!(cost(w) < gap - kTol)) {
                 protected_[static_cast<std::size_t>(w)] = 0;
             }
         }
+    }
+
+    /// A rebuild brings eliminated arcs and fixed buckets back, and drops the
+    /// bounds.
+    void rebuilt() {
+        protected_.assign(oracle_->walks.size(), 1);
+        cut_to_max_paths_ = false;
+    }
+
+    /// Gives the view the next phase's numbers and builds (#277), without
+    /// update_arc_costs(): the reduced costs stay.
+    std::optional<Failure> change(SolverT& solver, bool other_arrays, bool sym) {
+        const Phase& ph = phases_[++phase_];
+        oracle_ = &ph.oracle;
+        if (other_arrays) {
+            Instance& old = retired_.emplace_back();
+            old.cost = std::exchange(g_.cost, ph.inst.cost);
+            old.cons = std::exchange(g_.cons, ph.inst.cons);
+            old.lb = std::exchange(g_.lb, ph.inst.lb);
+            old.ub = std::exchange(g_.ub, ph.inst.ub);
+            view_.point_at(g_);
+            constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+            std::ranges::fill(old.cost, kNan);
+            for (auto* arrays : {&old.cons, &old.lb, &old.ub}) {
+                for (auto& xs : *arrays) {
+                    std::ranges::fill(xs, kNan);
+                }
+            }
+        } else {
+            std::ranges::copy(ph.inst.cost, g_.cost.begin());
+            for (std::size_t r = 0; r < g_.cons.size(); ++r) {
+                std::ranges::copy(ph.inst.cons[r], g_.cons[r].begin());
+                std::ranges::copy(ph.inst.lb[r], g_.lb[r].begin());
+                std::ranges::copy(ph.inst.ub[r], g_.ub[r].begin());
+            }
+        }
+        g_.nondisposable = ph.inst.nondisposable;
+        view_.set_nondisposable(g_);
+        solver.build();
+        ++stats().changes;
+        rebuilt();
+        if (const bool both = expect_bidirectional(sym); solver.bidirectional() != both) {
+            return Failure{
+                .kind = "mode",
+                .message = std::format("bidirectional() is {}, expected {}", !both, both)};
+        }
+        if (solver.exact_complete()) {
+            return Failure{.kind = "status",
+                           .message = "exact_complete after a build over other numbers"};
+        }
+        return std::nullopt;
     }
 
     std::optional<Failure> apply(SolverT& solver, const Step& s, const Active& act, bool sym) {
@@ -1307,13 +1442,15 @@ private:
                 return std::nullopt;
             case kBuild:
                 solver.build();
-                cut_to_max_paths_ = false;
+                rebuilt();
                 return std::nullopt;
             case kAdapt:
                 if (solver.adapt_bucket_steps(s.rel)) {
-                    cut_to_max_paths_ = false;  // it rebuilt
+                    rebuilt();
                 }
                 return std::nullopt;
+            case kChange:
+                return change(solver, s.anchor == 1, sym);
             default:
                 return std::nullopt;
         }
@@ -1368,15 +1505,15 @@ private:
                     .kind = "orientation",
                     .message = std::format("path {} is not in canonical orientation", at)};
             }
-            const auto it = oracle_.index.find(p.arcs);
-            if (it == oracle_.index.end()) {
+            const auto it = oracle_->index.find(p.arcs);
+            if (it == oracle_->index.end()) {
                 return Failure{
                     .kind = "infeasible",
                     .message = std::format("path {} (cost {}) is no walk the resources allow", at,
                                            p.reduced_cost)};
             }
             const double c = cost(it->second);
-            const double base = oracle_.walks[static_cast<std::size_t>(it->second)].base;
+            const double base = oracle_->walks[static_cast<std::size_t>(it->second)].base;
             if (std::abs(p.reduced_cost - c) > kTol || std::abs(p.original_cost - base) > kTol) {
                 return Failure{
                     .kind = "cost",
@@ -1405,7 +1542,7 @@ private:
         // (a) The best path elimination and fixing kept.
         double best_kept = bgspprc::INF;
         int best_walk = -1;
-        for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
+        for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
             if (protected_[static_cast<std::size_t>(w)] != 0 && cost(w) < best_kept) {
                 best_kept = cost(w);
                 best_walk = w;
@@ -1419,14 +1556,14 @@ private:
                     .message = std::format(
                         "exact solve returned best {} ({} paths), oracle has {} at {}", min_cost,
                         paths.size(), best_kept,
-                        arcs_text(oracle_.walks[static_cast<std::size_t>(best_walk)].arcs))};
+                        arcs_text(oracle_->walks[static_cast<std::size_t>(best_walk)].arcs))};
             }
         }
         // (d) Every path below theta that elimination and fixing kept.
         if (stage == Stage::Enumerate) {
             bool required = false;  // counted only with a walk to return
-            for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
-                const auto& arcs = oracle_.walks[static_cast<std::size_t>(w)].arcs;
+            for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
+                const auto& arcs = oracle_->walks[static_cast<std::size_t>(w)].arcs;
                 if (protected_[static_cast<std::size_t>(w)] == 0 || !(cost(w) < theta - kTol)) {
                     continue;
                 }
@@ -1472,8 +1609,11 @@ private:
     }
 
     const Scenario& sc_;
-    const Instance& g_;
-    const Oracle& oracle_;
+    std::span<const Phase> phases_;
+    std::size_t phase_ = 0;         // kChange steps taken
+    Instance g_;                    // the numbers in force, which view_ borrows
+    const Oracle* oracle_;          // g_'s walks
+    std::deque<Instance> retired_;  // arrays the view has left, all NaN
     ViewData view_;
     PackData pack_data_;
     Exec exec_;
@@ -1493,20 +1633,20 @@ bgspprc::ThreadPool& thread_pool() {
 }
 
 template <typename Pack>
-std::optional<Failure> run_pack(const Scenario& sc, const Oracle& oracle) {
+std::optional<Failure> run_pack(const Scenario& sc, std::span<const Phase> phases) {
     switch (static_cast<int>(sc.opt(kExec))) {
         case kStdThread:
-            return Runner<Pack, bgspprc::StdThreadExecutor>(sc, oracle, {}).run();
+            return Runner<Pack, bgspprc::StdThreadExecutor>(sc, phases, {}).run();
         case kPool:
             if constexpr (std::is_same_v<Pack, FullPack> || std::is_same_v<Pack, SymPack>) {
                 return Runner<Pack, bgspprc::ThreadPoolExecutor>(
-                           sc, oracle, bgspprc::ThreadPoolExecutor(thread_pool()))
+                           sc, phases, bgspprc::ThreadPoolExecutor(thread_pool()))
                     .run();
             } else {
-                return Runner<Pack, bgspprc::StdThreadExecutor>(sc, oracle, {}).run();
+                return Runner<Pack, bgspprc::StdThreadExecutor>(sc, phases, {}).run();
             }
         default:
-            return Runner<Pack, bgspprc::SequentialExecutor>(sc, oracle, {}).run();
+            return Runner<Pack, bgspprc::SequentialExecutor>(sc, phases, {}).run();
     }
 }
 
@@ -1514,22 +1654,33 @@ std::optional<Failure> run_pack(const Scenario& sc, const Oracle& oracle) {
 /// the oracle).
 std::optional<Failure> run_here(const Scenario& sc) {
     ++stats().scenarios;
-    const Oracle oracle = OracleBuilder(sc.inst, active_for(sc), sc.on(kSym)).build();
-    if (oracle.overflow) {
+    std::vector<Phase> phases;
+    const auto add_phase = [&](Instance inst) {
+        Oracle oracle = OracleBuilder(inst, active_for(sc), sc.on(kSym)).build();
+        phases.push_back({.inst = std::move(inst), .oracle = std::move(oracle)});
+        return !phases.back().oracle.overflow;
+    };
+    bool fits = add_phase(sc.inst);
+    for (const Step& s : sc.steps) {
+        if (fits && s.kind == kChange) {
+            fits = add_phase(changed_instance(sc, s.seed));
+        }
+    }
+    if (!fits) {
         ++stats().overflow;
         return std::nullopt;
     }
     switch (static_cast<int>(sc.opt(kPack))) {
         case kFullPack:
-            return run_pack<FullPack>(sc, oracle);
+            return run_pack<FullPack>(sc, phases);
         case kPlainPack:
-            return run_pack<PlainPack>(sc, oracle);
+            return run_pack<PlainPack>(sc, phases);
         case kNgSetPack:
-            return run_pack<NgSetPack>(sc, oracle);
+            return run_pack<NgSetPack>(sc, phases);
         case kSymPack:
-            return run_pack<SymPack>(sc, oracle);
+            return run_pack<SymPack>(sc, phases);
         default:
-            return run_pack<EmptyPack>(sc, oracle);
+            return run_pack<EmptyPack>(sc, phases);
     }
 }
 
@@ -1980,6 +2131,11 @@ std::vector<Scenario> candidates(const Scenario& sc) {
             c.steps[i].stage = static_cast<int>(Stage::Exact);
             out.push_back(std::move(c));
         }
+        if (sc.steps[i].kind == kChange && sc.steps[i].anchor != 0) {
+            Scenario c = sc;
+            c.steps[i].anchor = 0;
+            out.push_back(std::move(c));
+        }
     }
     return out;
 }
@@ -2152,9 +2308,9 @@ int main_impl(const Args& args) {
     std::println(
         "{} scenarios ({} refused, {} too big for the oracle), {} solves ({} complete exact with a "
         "best below theta, {} complete enumerations with a path to return), {} paths checked, {} "
-        "eliminations/fixings; {} failures; {:.1f} s",
+        "eliminations/fixings, {} changes of the view; {} failures; {:.1f} s",
         s.scenarios, s.refused, s.overflow, s.solves, s.complete_solves, s.complete_enumerations,
-        s.paths, s.eliminations, failures, secs);
+        s.paths, s.eliminations, s.changes, failures, secs);
     if (args.sweep) {
         const auto missing = coverage.missing();
         std::println("option pairs never run together: {}", missing.size());

@@ -167,7 +167,8 @@ public:
 
     /// Whether solves label in both directions and join: asked for by
     /// Options::bidirectional or symmetric, and no arc consumes a negative
-    /// amount of the first main resource (#271; BucketGraph::bidirectional()).
+    /// amount of the first main resource, as the last build() found them
+    /// (#271, #277; BucketGraph::bidirectional()).
     [[nodiscard]] bool bidirectional() const noexcept { return bg_.bidirectional(); }
 
     /// Whether eager dominance is on: Options::eager_dominance when set, else
@@ -175,7 +176,11 @@ public:
     /// Heuristic1 and Enumerate stages still skip it.
     [[nodiscard]] bool eager_dominance() const noexcept { return bg_.eager_dominance(); }
 
-    /// Build bucket graph (call once, or after step size changes). Throws
+    /// Build bucket graph. Call it once, and again after step size changes
+    /// or after changing consumptions, windows, arc_base_cost or
+    /// resource_nondisposable in the borrowed view, in place or as other
+    /// arrays (#277). Other counts, arc ends or terminals need a new Solver;
+    /// BucketGraph::build() has the whole contract. Throws
     /// std::invalid_argument for a grid it cannot index, as
     /// BucketGraph::build() does (#161), keeping the grid and what the last
     /// solve proved. Any other throw (std::bad_alloc) leaves exact_complete()

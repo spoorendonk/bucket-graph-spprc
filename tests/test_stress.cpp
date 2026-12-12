@@ -9,6 +9,7 @@
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/ng_set.h>
 #include <bgspprc/resources/pickup_delivery.h>
+#include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
 #include <cmath>
 #include <doctest/doctest.h>
@@ -8215,5 +8216,272 @@ TEST_CASE("Symmetric mode with a negative consumption keeps its tour (#271)") {
             inst.pv, pack, StdThreadExecutor{},
             {.bucket_steps = {step, 0.0}, .theta = 0.0, .bidirectional = true, .symmetric = true},
             false, {0, 1, 2, 3});
+    }
+}
+
+namespace {
+
+/// Solves `inst` as its arrays now stand, after elimination and fixing too,
+/// and checks against a solver made anew: the same mode, and the same paths at
+/// the same costs, `n_paths` of them.
+template <typename Exec>
+void check_rebuilt(Solver<EmptyPack, Exec>& solver, const ChainInstance& inst,
+                   const typename Solver<EmptyPack, Exec>::Options& opts, std::size_t n_paths) {
+    Solver<EmptyPack, Exec> fresh(inst.pv, EmptyPack{}, opts);
+    fresh.build();
+    CHECK(solver.bidirectional() == fresh.bidirectional());
+    for (auto* s : {&solver, &fresh}) {
+        CAPTURE(s == &fresh);
+        s->set_stage(Stage::Exact);
+        for (int k = 0; k < 2; ++k) {
+            CAPTURE(k);
+            const auto paths = s->solve();
+            CHECK(s->exact_complete());
+            REQUIRE(paths.size() == n_paths);
+            if (n_paths > 0) {
+                CHECK(paths[0].arcs == std::vector<int>{0, 1, 2, 3, 4, 5});
+                CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+            }
+            s->eliminate_arcs(-5.5);
+            s->fix_buckets(-5.5);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("A rebuild over changed consumptions finds the best path (#277)") {
+    // A chain of six arcs, windows [0, 20]: no path at first, one once the
+    // consumptions change. The midpoint offsets of the first ones are above
+    // the new consumptions, so the two halves met at no arc: no path, reported
+    // complete. Shrunk from two random cases of flowty/flowty#383; in the
+    // second the new ones are negative, so the mode changes with them.
+    struct Change {
+        std::vector<double> first;
+        std::vector<double> second;
+    };
+    const std::array<Change, 2> changes = {{
+        {.first = {4, 3, 3, 3, 8, 6}, .second = {0, 3, 8, 3, 1, 3}},
+        {.first = {3, 9, 6, 9, 9, 9}, .second = {3, 9, 6, -3, -5, 9}},
+    }};
+    const std::array<double, 1> ub = {20.0};
+    const auto run = [&]<typename Exec>(const Change& c, bool parallel, double step,
+                                        Exec /*exec*/) {
+        ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {c.first}, ub);
+        const typename Solver<EmptyPack, Exec>::Options opts{
+            .bucket_steps = {step, 0.0}, .parallel_bidir = parallel, .theta = 0.0};
+        Solver<EmptyPack, Exec> solver(inst.pv, EmptyPack{}, opts);
+        solver.build();
+        check_rebuilt(solver, inst, opts, 0);
+        // There and back twice: the mode asked for outlives a forward-only
+        // build, and what one build ruled out does not outlive the next.
+        for (int round = 0; round < 2; ++round) {
+            CAPTURE(round);
+            std::ranges::copy(c.second, inst.cons[0].begin());
+            solver.build();
+            check_rebuilt(solver, inst, opts, 1);
+            std::ranges::copy(c.first, inst.cons[0].begin());
+            solver.build();
+            check_rebuilt(solver, inst, opts, 0);
+        }
+    };
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        CAPTURE(i);
+        for (const bool parallel : {false, true}) {
+            CAPTURE(parallel);
+            for (const double step : {0.0, 1.0, 20.0}) {
+                CAPTURE(step);
+                run(changes[i], parallel, step, SequentialExecutor{});
+                run(changes[i], parallel, step, StdThreadExecutor{});
+            }
+        }
+    }
+}
+
+TEST_CASE("A rebuild turns bidir off and on with the consumptions (#277)") {
+    const std::array<double, 1> ub = {20.0};
+    ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {{3, 3, 3, 3, 3, 3}}, ub);
+    const auto check = [](BucketGraph<EmptyPack>& bg, bool both) {
+        CHECK(bg.bidirectional() == both);
+        bg.build();
+        const auto paths = bg.solve();
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+        CHECK(bg.exact_complete());
+    };
+    const BucketGraph<EmptyPack>::Options opts{
+        .theta = 0.0, .bidirectional = true, .stage = Stage::Exact};
+    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
+    check(bg, true);
+    CHECK_FALSE(bg.scc_order(Direction::Backward).empty());
+    CHECK_FALSE(bg.completion_bounds(Direction::Backward).empty());
+
+    // The change counts from the build on, not before it.
+    inst.cons[0][2] = -1.0;
+    CHECK(bg.bidirectional());
+    bg.build();
+    check(bg, false);
+    // Nothing backward is left of the bidirectional build, and the label
+    // counts are those of a graph that never was bidirectional.
+    CHECK(bg.scc_order(Direction::Backward).empty());
+    CHECK(bg.bucket_scc_ids(Direction::Backward).empty());
+    CHECK(bg.n_cyclic_sccs(Direction::Backward) == 0);
+    CHECK(bg.completion_bounds(Direction::Backward).empty());
+    CHECK(bg.n_bw_labels_pruned() == 0);
+    BucketGraph<EmptyPack> fresh(inst.pv, EmptyPack{}, opts);
+    check(fresh, false);
+    CHECK(bg.labels_created() == fresh.labels_created());
+
+    inst.cons[0][2] = 0.0;
+    CHECK_FALSE(bg.bidirectional());
+    bg.build();
+    check(bg, true);
+    CHECK_FALSE(bg.scc_order(Direction::Backward).empty());
+
+    // Not asked for, it never comes on.
+    auto forward = opts;
+    forward.bidirectional = false;
+    BucketGraph<EmptyPack> mono(inst.pv, EmptyPack{}, forward);
+    check(mono, false);
+}
+
+TEST_CASE("A rebuild reads changed windows and disposability (#277)") {
+    const std::array<double, 1> ub = {20.0};
+    ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {{3, 3, 3, 3, 3, 3}}, ub);
+    // Two ways from 0 to 2, the second one cheaper and using less.
+    inst.from.insert(inst.from.end(), {0});
+    inst.to.insert(inst.to.end(), {2});
+    inst.cost.insert(inst.cost.end(), {-5.0});
+    inst.cons[0].insert(inst.cons[0].end(), {1.0});
+    inst.res_ptrs[0] = inst.cons[0].data();
+    std::array<bool, 1> exact_use = {false};
+    inst.pv.n_arcs = 7;
+    inst.pv.arc_from = inst.from.data();
+    inst.pv.arc_to = inst.to.data();
+    inst.pv.arc_base_cost = inst.cost.data();
+    inst.pv.resource_nondisposable = exact_use.data();
+
+    // The paths' costs, cheapest first.
+    const auto costs = [](Solver<EmptyPack>& solver) {
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        std::vector<double> out;
+        for (const auto& p : solver.solve()) {
+            out.push_back(p.reduced_cost);
+        }
+        CHECK(solver.exact_complete());
+        return out;
+    };
+    using Costs = std::vector<double>;
+    for (const bool both : {true, false}) {
+        CAPTURE(both);
+        Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bidirectional = both, .theta = 0.0});
+        CHECK(costs(solver) == Costs{-9.0});
+        inst.ubs[0][6] = 5.0;  // closed before either can arrive, at 13 or 18
+        CHECK(costs(solver).empty());
+        inst.ubs[0][6] = 15.0;
+        CHECK(costs(solver) == Costs{-9.0});
+        inst.lbs[0][2] = 10.0;  // a wait to 10, and 12 more
+        CHECK(costs(solver).empty());
+        inst.lbs[0][2] = 0.0;
+        inst.ubs[0][6] = 20.0;
+        CHECK(costs(solver) == Costs{-9.0});
+    }
+    // A label dominates only one of its own use once the resource is
+    // non-disposable: the dearer path, of another use, comes back too.
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bidirectional = false, .theta = 0.0});
+    CHECK(costs(solver) == Costs{-9.0});
+    exact_use[0] = true;
+    CHECK(costs(solver) == Costs{-9.0, -6.0});
+    exact_use[0] = false;
+    CHECK(costs(solver) == Costs{-9.0});
+}
+
+TEST_CASE("A refused rebuild keeps the mode, the offsets and the proof (#277)") {
+    // A window too wide for the grid (#161), set with a negative consumption.
+    const std::array<double, 1> ub = {20.0};
+    ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {{3, 3, 3, 3, 3, 3}}, ub);
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .theta = 0.0});
+    solver.build();
+    solver.set_stage(Stage::Exact);
+    REQUIRE(solver.solve().size() == 1);
+
+    inst.cons[0][2] = -1.0;
+    inst.ubs[0][3] = 1e12;
+    CHECK_THROWS_AS(solver.build(), std::invalid_argument);
+    CHECK(solver.bidirectional());
+    CHECK(solver.exact_complete());
+
+    // With the old numbers back it goes on as if nothing had happened.
+    inst.cons[0][2] = 3.0;
+    inst.ubs[0][3] = 20.0;
+    solver.eliminate_arcs(-5.5);
+    solver.fix_buckets(-5.5);
+    const auto paths = solver.solve();
+    REQUIRE(paths.size() == 1);
+    CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+    CHECK(solver.exact_complete());
+}
+
+TEST_CASE("A rebuild follows the view to other arrays (#277)") {
+    // The chain of the first case above, and its changed numbers in arrays of
+    // their own. The old ones are overwritten with NaN once the view has left
+    // them, so a read of one shows. The second resource is the pack's.
+    const std::array<double, 2> ub = {20.0, 20.0};
+    for (const bool tables : {false, true}) {
+        CAPTURE(tables);
+        ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6},
+                           {{4, 3, 3, 3, 8, 6}, {1, 1, 1, 1, 1, 1}}, ub);
+        inst.pv.n_main_resources = 1;
+        using Pack = ResourcePack<SideResources>;
+        Solver<Pack> solver(inst.pv, Pack(SideResources(inst.pv, 1, 1)), {.theta = 0.0});
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        CHECK(solver.solve().empty());
+
+        std::vector<std::vector<double>> cons = {{0, 3, 8, 3, 1, 3}, {2, 2, 2, 2, 2, 2}};
+        std::vector<std::vector<double>> lbs(2, std::vector<double>(7, 0.0));
+        std::vector<std::vector<double>> ubs(2, std::vector<double>(7, 19.0));
+        std::vector<double> cost(6, 2.0);
+        std::vector<const double*> cons_ptrs = {cons[0].data(), cons[1].data()};
+        std::vector<const double*> lb_ptrs = {lbs[0].data(), lbs[1].data()};
+        std::vector<const double*> ub_ptrs = {ubs[0].data(), ubs[1].data()};
+        if (tables) {
+            // Other tables: SideResources keeps the old ones, so a new one.
+            inst.pv.arc_resource = cons_ptrs.data();
+            inst.pv.vertex_lb = lb_ptrs.data();
+            inst.pv.vertex_ub = ub_ptrs.data();
+            solver.resource<SideResources>() = SideResources(inst.pv, 1, 1);
+            std::ranges::fill(inst.res_ptrs, nullptr);
+            std::ranges::fill(inst.lb_ptrs, nullptr);
+            std::ranges::fill(inst.ub_ptrs, nullptr);
+        } else {
+            std::ranges::copy(cons_ptrs, inst.res_ptrs.begin());
+            std::ranges::copy(lb_ptrs, inst.lb_ptrs.begin());
+            std::ranges::copy(ub_ptrs, inst.ub_ptrs.begin());
+        }
+        inst.pv.arc_base_cost = cost.data();
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::ranges::fill(inst.cost, nan);
+        for (auto* arrays : {&inst.cons, &inst.lbs, &inst.ubs}) {
+            for (auto& values : *arrays) {
+                std::ranges::fill(values, nan);
+            }
+        }
+
+        const std::vector<double> reduced(6, -1.0);
+        solver.update_arc_costs(reduced);
+        solver.build();
+        const auto paths = solver.solve();
+        CHECK(solver.exact_complete());
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+        CHECK(paths[0].original_cost == doctest::Approx(12.0));
+
+        // The pack's resource reads the new arrays too.
+        cons[1][0] = 10.0;
+        solver.build();
+        CHECK(solver.solve().empty());
+        CHECK(solver.exact_complete());
     }
 }

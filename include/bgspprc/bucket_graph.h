@@ -715,7 +715,8 @@ public:
     /// Whether solves label in both directions and join, as asked for by
     /// Options::bidirectional or symmetric. False too when asked for on a view
     /// where an arc consumes a negative amount of the first main resource:
-    /// such a view is labelled forward only, which is exact (#271).
+    /// such a view is labelled forward only, which is exact (#271). As the
+    /// last build() found the view, or the constructor before the first (#277).
     [[nodiscard]] bool bidirectional() const noexcept { return opts_.bidirectional; }
 
     /// Whether eager dominance is on (#226): Options::eager_dominance when
@@ -781,16 +782,39 @@ private:
         if constexpr (Pack::size > 0) {
             min_dom_cost_ = pack_.min_domination_cost();
         }
+        bidir_asked_ = opts_.bidirectional;
+        set_view_setup(read_view_setup());
+    }
+
+    /// What labelling derives from the view's arrays beside the grid. Every
+    /// build() reads it anew, since the caller may have changed them in place
+    /// (#277), and puts it in force with the grid it belongs to.
+    struct ViewSetup {
+        bool bidirectional = false;
+        std::array<bool, 2> main_nondisposable = {false, false};
+        std::vector<double> bw_mid_offset;
+    };
+    static_assert(std::is_nothrow_move_assignable_v<std::vector<double>>);  // build_buckets
+
+    [[nodiscard]] ViewSetup read_view_setup() const {
+        ViewSetup s;
+        // The midpoint argument (least_consumption_in), the symmetric mirror
+        // and the bounds read on each side of the midpoint all need q[0] never
+        // to fall along a path, so such a view is labelled forward only (#271).
+        s.bidirectional = bidir_asked_ && !main_consumption_may_fall();
         for (int r = 0; r < n_main_; ++r) {
-            main_nondisposable_[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
+            s.main_nondisposable[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
         }
-        // The midpoint argument (init_bw_mid_offset), the symmetric mirror and
-        // the bounds read on each side of the midpoint all need q[0] never to
-        // fall along a path, so such a view is labelled forward only (#271).
-        if (opts_.bidirectional && main_consumption_may_fall()) {
-            opts_.bidirectional = false;
-        }
-        init_bw_mid_offset();
+        s.bw_mid_offset = s.bidirectional && !opts_.symmetric
+                              ? least_consumption_in()
+                              : std::vector<double>(pv_.n_vertices, 0.0);
+        return s;
+    }
+
+    void set_view_setup(ViewSetup&& s) noexcept {
+        opts_.bidirectional = s.bidirectional;
+        main_nondisposable_ = s.main_nondisposable;
+        bw_mid_offset_ = std::move(s.bw_mid_offset);
     }
 
     /// Outside symmetric mode, an arc out of the sink or into the source,
@@ -810,8 +834,8 @@ private:
         return false;
     }
 
-    /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v in
-    /// asymmetric bidir, and 0 everywhere otherwise.
+    /// bw_mid_offset_ in asymmetric bidir (0 everywhere otherwise): per
+    /// vertex v, the least q[0] consumption of an arc into v, 0 without one.
     ///
     /// The symmetric stopping rule at the bidir midpoint (#220; the only one
     /// since #224). A fw label's q[0] at v includes the arc into v, a bw
@@ -820,9 +844,11 @@ private:
     /// counts as past the midpoint when q[0] minus bw_mid_offset_[v] is below
     /// it.
     ///
-    /// Exact, since no arc labelled here consumes a negative q[0]: init()
-    /// turns bidir off for a view with one (#271), where the chain below
-    /// breaks and the join missed paths. A path's fw labels f and bw labels b satisfy
+    /// Exact, since no arc labelled here consumes a negative q[0]:
+    /// read_view_setup() turns bidir off for a view with one (#271), where the
+    /// chain below breaks and the join missed paths. It breaks as well on
+    /// offsets above the consumptions in force, so each build() takes them
+    /// anew (#277). A path's fw labels f and bw labels b satisfy
     /// f_k <= b_k, and f_k >= f_{k-1} + d(k-1,k) >= f_{k-1} + off_k. The join
     /// takes the path at the arc (i, i+1) out of its first fw label past the
     /// midpoint, f_i > mid, and needs the bw label at i+1, made when each
@@ -830,11 +856,7 @@ private:
     /// f_{k-1} >= f_i > mid. Likewise a bw label with q[0] >= mid has a
     /// parent at u with q[0] - off_u >= mid, which was extended, so the bw
     /// labels and bw_c_best at or above the midpoint stay complete.
-    void init_bw_mid_offset() {
-        bw_mid_offset_.assign(pv_.n_vertices, 0.0);
-        if (!opts_.bidirectional || opts_.symmetric) {
-            return;
-        }
+    [[nodiscard]] std::vector<double> least_consumption_in() const {
         std::vector<double> least(pv_.n_vertices, INF);
         for (int a = 0; a < pv_.n_arcs; ++a) {
             if (never_labelled(a)) {
@@ -843,11 +865,8 @@ private:
             const int v = pv_.arc_to[a];
             least[v] = std::min(least[v], pv_.arc_resource[0][a]);
         }
-        for (int v = 0; v < pv_.n_vertices; ++v) {
-            if (least[v] < INF) {
-                bw_mid_offset_[v] = least[v];
-            }
-        }
+        std::ranges::replace(least, INF, 0.0);
+        return least;
     }
 
     /// Whether labeling leaves `label` unextended at the bidir midpoint.
@@ -868,6 +887,22 @@ public:
     /// promise: the grid then proves nothing, and one left half built is
     /// built again by the next solve() first (#183), as is a first one that
     /// threw anywhere (#190).
+    ///
+    /// Call it again after changing the view's numbers (#277): the
+    /// consumptions (arc_resource), the windows (vertex_lb, vertex_ub),
+    /// arc_base_cost and resource_nondisposable, in place or by pointing the
+    /// borrowed ProblemView at other arrays (the old ones may then go; a
+    /// pack resource that copied a pointer keeps reading the old one, see
+    /// docs/cpp.md). It reads them all anew, also
+    /// whether a negative consumption keeps the search forward only
+    /// (bidirectional()), drops elimination and fixing, and keeps saved warm
+    /// labels, which the next solve extends over the new data. Steps and ξ
+    /// stay as they are, also those derived at construction (from ξ, or by
+    /// acyclic_steps, whose grid may then have cycles): a solve stays exact
+    /// but may be slower than a new graph's. A build() that throws has not
+    /// taken the change in, so let one return before the next solve, or put
+    /// the old numbers back. Anything else needs a new graph: the vertex,
+    /// arc and resource counts, the arcs' ends, the source and the sink.
     void build() {
         build_timings_ = {};
         auto t = Clock_::now();
@@ -900,6 +935,12 @@ public:
                 lap(build_timings_.bucket_arcs);
                 compute_sccs(Direction::Backward);
                 lap(build_timings_.sccs);
+            } else {
+                // The last build may have been bidirectional (#277).
+                bw_scc_buckets_.clear();
+                bw_scc_topo_order_.clear();
+                bw_bucket_scc_id_.clear();
+                bw_scc_vertices_.clear();
             }
         }
         // build_buckets released all four arc tables and each direction built
@@ -2318,6 +2359,7 @@ private:
         std::vector<std::array<int, 2>> n_buckets;
         std::vector<std::array<double, 2>> steps;
         BuiltRequest request{};
+        ViewSetup setup;
         try {
             n_buckets = size_grid();
             steps.resize(static_cast<std::size_t>(pv_.n_vertices));
@@ -2328,6 +2370,7 @@ private:
             if (per_vertex_steps_) {
                 request.vertex_bucket_steps = vertex_bucket_steps_;
             }
+            setup = read_view_setup();
         } catch (const std::invalid_argument&) {
             restore_built_request();
             throw;
@@ -2354,6 +2397,7 @@ private:
         vertex_n_buckets_ = std::move(n_buckets);
         grid_steps_ = std::move(steps);
         built_request_ = std::move(request);
+        set_view_setup(std::move(setup));
         buckets_.clear();
         // The old grid's arcs go with its buckets, so no table describes it
         // if what follows throws, and its memory is free for the new one.
@@ -5889,6 +5933,11 @@ private:
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb, opts_.grow_label_blocks);
+        // What a bidirectional solve before a build() over changed
+        // consumptions left (#277): no backward labels or bounds here.
+        bw_pool_.resize(0);
+        bw_completion_.clear();
+        bw_labels_pruned_ = 0;
         reset_release_state(false);
         reset_label_storage(fw_labels_);
         reset_c_best();
@@ -7083,7 +7132,8 @@ private:
 
     const ProblemView& pv_;
     Pack pack_;
-    Options opts_;
+    Options opts_;              // bidirectional: the mode in force (read_view_setup)
+    bool bidir_asked_ = false;  // the mode Options asked for
     [[no_unique_address]] Exec executor_;
     detail::EngineAdjacency adj_;
     int n_main_ = 1;
@@ -7337,7 +7387,7 @@ private:
     int bw_labels_pruned_ = 0;
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
-    std::vector<double> bw_mid_offset_;  // per vertex, see init_bw_mid_offset()
+    std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()
     double labelled_mid_ = INF;          // midpoint the last bidir solve labelled with
 
     // Cached resource bounds for post-solve midpoint adjustment.
