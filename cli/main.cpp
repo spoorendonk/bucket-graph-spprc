@@ -99,17 +99,25 @@ struct Options {
     bool concurrent_setup = false;
     // Bucket arcs laid at the current costs, no first refresh (#258).
     bool arc_costs_at_build = false;
-    // --gap: fix and eliminate at this gap after the solve, then solve again
-    // (#264); none: no such study.
-    std::optional<double> gap;
-    bool gap_label_based = false;  // --gap-label-based: label-based elimination
-    bool enumerate = false;        // --enumerate: then enumerate the paths below the gap
+    // After the solve, fix buckets (--fix) or eliminate bucket arcs
+    // (--eliminate) at this gap, or both at the same one, then solve again
+    // (#264); none: the step does not run.
+    std::optional<double> fix;
+    std::optional<double> eliminate;
+    bool eliminate_label_based = false;  // --eliminate-label-based: from the labels
+    bool enumerate = false;              // --enumerate: then enumerate the paths below the gap
+
+    /// The gap of --fix or --eliminate (run_main refuses two); none: neither.
+    [[nodiscard]] std::optional<double> gap() const { return fix ? fix : eliminate; }
 };
 
-/// What --gap measured (#264): the solve, the fixing and elimination at the
-/// gap, and the solve again on what is left.
+/// What --fix and --eliminate measured (#264): the solve, the fixing or
+/// elimination at the gap, and the solve again on what is left. A step not
+/// asked for leaves its numbers at 0.
 struct GapResult {
     bool on = false;
+    bool fixed = false;       // --fix ran
+    bool eliminated = false;  // --eliminate ran
     double gap = 0;
     bool exact = false;  // the first solve was exact: fixing and elimination may act
     double solve_ms = 0, fix_ms = 0, elim_ms = 0, resolve_ms = 0;
@@ -119,6 +127,7 @@ struct GapResult {
     int n_closed_bw = 0;        // and to backward labels
     int64_t n_bucket_arcs = 0;  // bucket arcs before the elimination
     int64_t n_eliminated = 0;   // those it took out
+    int64_t n_jump_arcs = 0;    // jump arcs it added; fixing adds none
     double cost = 0;            // the solve again: best cost, paths, labels
     int n_paths = 0;
     int64_t n_labels_created = 0;
@@ -281,11 +290,12 @@ static std::string compare_costs(int n_paths1, double cost1, int n_paths2, doubl
     return std::abs(cost1 - cost2) <= 1e-6 * std::max(1.0, std::abs(cost1)) ? "ok" : "differ";
 }
 
-/// --gap (#264), after the solve: fix the buckets and eliminate the bucket
-/// arcs at the gap, solve again at the same costs and theta, and with
-/// --enumerate list the paths below the gap. The fixing's time includes the
-/// labelling at the gap the Solver runs first when the solve pruned below it
-/// (#116).
+/// --fix and --eliminate (#264), after the solve: fix the buckets, eliminate
+/// the bucket arcs, or both in that order, at the gap, solve again at the same
+/// costs and theta, and with --enumerate list the paths below the gap. The
+/// first step's time includes the labelling at the gap the Solver runs before
+/// it when the solve pruned below the gap (#116); label-based elimination
+/// after fixing may label once more.
 template <typename Pack, Executor Exec>
 static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, double gap) {
     using Clock = std::chrono::high_resolution_clock;
@@ -297,27 +307,33 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
     g.gap = gap;
     g.exact = solver.exact_complete();
     g.n_buckets = solver.n_buckets();
+    g.n_bucket_arcs = solver.n_bucket_arcs();
+    g.fixed = opts.fix.has_value();
+    g.eliminated = opts.eliminate.has_value();
 
     auto t = Clock::now();
-    solver.fix_buckets(g.gap);
-    g.fix_ms = ms_since(t);
-    g.n_fixed = solver.n_fixed_buckets();
-    g.n_closed_fw = solver.n_closed_buckets(Direction::Forward);
-    g.n_closed_bw = solver.n_closed_buckets(Direction::Backward);
-
-    g.n_bucket_arcs = solver.n_bucket_arcs();
-    t = Clock::now();
-    if (opts.gap_label_based) {
-        solver.eliminate_arcs_label_based(g.gap);
-    } else {
-        solver.eliminate_arcs(g.gap);
+    if (g.fixed) {
+        solver.fix_buckets(g.gap);
+        g.fix_ms = ms_since(t);
+        g.n_fixed = solver.n_fixed_buckets();
+        g.n_closed_fw = solver.n_closed_buckets(Direction::Forward);
+        g.n_closed_bw = solver.n_closed_buckets(Direction::Backward);
     }
-    g.elim_ms = ms_since(t);
-    g.n_eliminated = solver.eliminated_bucket_arcs();
+    if (g.eliminated) {
+        t = Clock::now();
+        if (opts.eliminate_label_based) {
+            solver.eliminate_arcs_label_based(g.gap);
+        } else {
+            solver.eliminate_arcs(g.gap);
+        }
+        g.elim_ms = ms_since(t);
+        g.n_eliminated = solver.eliminated_bucket_arcs();
+    }
+    g.n_jump_arcs = solver.n_jump_arcs();
 
     // A solve without a path may refine the grid (A+) and so rebuild it,
     // but not while a bucket is fixed or an arc eliminated (#267): it does
-    // only when the gap fixed and eliminated nothing, and says so.
+    // only when the steps fixed and eliminated nothing, and says so.
     solver.set_stage(opts.stage);
     t = Clock::now();
     auto paths = solver.solve();
@@ -381,11 +397,11 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
         r.cost = paths[0].reduced_cost;
         r.best_path = paths[0].vertices;
     }
-    // Before --gap, whose labelling at the gap and solve again replace them.
+    // Before run_gap, whose labelling at the gap and solve again replace them.
     if (opts.stats || opts.csv) {
         collect_stats(solver, r);
     }
-    if (const std::optional<double> gap = opts.gap) {
+    if (const std::optional<double> gap = opts.gap()) {
         r.gap.solve_ms = ms_between(t_built, t1);
         run_gap(solver, r, opts, *gap);
     }
@@ -708,12 +724,12 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
     return {};
 }
 
-/// The columns --gap adds (#264), after the others: the solve's own columns
-/// describe the first solve.
+/// The columns --fix and --eliminate add (#264), after the others: the
+/// solve's own columns describe the first solve.
 static constexpr std::string_view kGapCsvColumns =
     ",gap,gap_exact,solve_ms,fix_ms,elim_ms,resolve_ms,"
     "gap_fixed_buckets,gap_fixed_share,gap_closed_fw_buckets,gap_closed_bw_buckets,"
-    "gap_bucket_arcs,gap_eliminated_arcs,gap_eliminated_share,"
+    "gap_bucket_arcs,gap_eliminated_arcs,gap_eliminated_share,gap_jump_arcs,gap_jump_share,"
     "resolve_cost,resolve_paths,resolve_labels_created,resolve_non_dominated,"
     "resolve_dominance_checks,resolve_rebuilt,cost_check,enum_paths,enum_ms,enum_complete";
 
@@ -725,7 +741,7 @@ static void print_csv_header(const Options& opts) {
         "label_state_bytes,"
         "n_dominance_checks_fw,n_dominance_checks_bw,"
         "n_non_dominated_fw,n_non_dominated_bw,n_label_slots{}",
-        opts.gap ? kGapCsvColumns : "");
+        opts.gap() ? kGapCsvColumns : "");
 }
 
 /// A share of a total, 0 of none.
@@ -733,17 +749,23 @@ static double share(int64_t part, int64_t total) {
     return total > 0 ? static_cast<double>(part) / static_cast<double>(total) : 0.0;
 }
 
-/// The --gap columns of a CSV row, from its leading comma; the enumeration's
-/// are empty without --enumerate.
+/// kGapCsvColumns of a CSV row, from its leading comma. Those of a step that
+/// did not run are empty, as the enumeration's are without --enumerate.
 static std::string gap_csv(const Result& r) {
     const GapResult& g = r.gap;
-    std::string s = std::format(
-        ",{:.6g},{},{:.1f},{:.1f},{:.1f},{:.1f},{},{:.4f},{},{},{},{},{:.4f},{:.3f},{},{},{},{},{},"
-        "{}",
-        g.gap, g.exact ? 1 : 0, g.solve_ms, g.fix_ms, g.elim_ms, g.resolve_ms, g.n_fixed,
-        share(g.n_fixed, g.n_buckets), g.n_closed_fw, g.n_closed_bw, g.n_bucket_arcs,
-        g.n_eliminated, share(g.n_eliminated, g.n_bucket_arcs), g.cost, g.n_paths,
-        g.n_labels_created, g.n_non_dominated, g.n_dominance_checks, g.rebuilt ? 1 : 0, g.check);
+    std::string s = std::format(",{:.6g},{},{:.1f},{},{},{:.1f},", g.gap, g.exact ? 1 : 0,
+                                g.solve_ms, g.fixed ? std::format("{:.1f}", g.fix_ms) : "",
+                                g.eliminated ? std::format("{:.1f}", g.elim_ms) : "", g.resolve_ms);
+    s += g.fixed ? std::format("{},{:.4f},{},{},", g.n_fixed, share(g.n_fixed, g.n_buckets),
+                               g.n_closed_fw, g.n_closed_bw)
+                 : ",,,,";
+    s += std::format("{},", g.n_bucket_arcs);
+    s += g.eliminated
+             ? std::format("{},{:.4f},", g.n_eliminated, share(g.n_eliminated, g.n_bucket_arcs))
+             : ",,";
+    s += std::format("{},{:.4f},{:.3f},{},{},{},{},{},{}", g.n_jump_arcs,
+                     share(g.n_jump_arcs, g.n_bucket_arcs), g.cost, g.n_paths, g.n_labels_created,
+                     g.n_non_dominated, g.n_dominance_checks, g.rebuilt ? 1 : 0, g.check);
     if (g.enumerated) {
         s += std::format(",{},{:.1f},{}", g.n_enum_paths, g.enum_ms, g.enum_complete ? 1 : 0);
     } else {
@@ -752,18 +774,27 @@ static std::string gap_csv(const Result& r) {
     return s;
 }
 
-/// The --gap lines of the text output.
+/// The --fix and --eliminate lines of the text output: only the steps that ran.
 static void print_gap(const Result& r, const Options& opts) {
     const GapResult& g = r.gap;
-    std::println(
-        "  gap={:.6g}  exact={}  solve={:.1f}ms  fix={:.1f}ms  elim={:.1f}ms{}  resolve={:.1f}ms",
-        g.gap, g.exact ? "yes" : "no", g.solve_ms, g.fix_ms, g.elim_ms,
-        opts.gap_label_based ? " (label-based)" : "", g.resolve_ms);
-    std::println(
-        "  fixed_buckets={}/{} ({:.1f}%)  closed_fw={}  closed_bw={}  eliminated_arcs={}/{} "
-        "({:.1f}%)",
-        g.n_fixed, g.n_buckets, 100.0 * share(g.n_fixed, g.n_buckets), g.n_closed_fw, g.n_closed_bw,
-        g.n_eliminated, g.n_bucket_arcs, 100.0 * share(g.n_eliminated, g.n_bucket_arcs));
+    std::println("  gap={:.6g}  exact={}  solve={:.1f}ms{}{}  resolve={:.1f}ms", g.gap,
+                 g.exact ? "yes" : "no", g.solve_ms,
+                 g.fixed ? std::format("  fix={:.1f}ms", g.fix_ms) : "",
+                 g.eliminated ? std::format("  elim={:.1f}ms{}", g.elim_ms,
+                                            opts.eliminate_label_based ? " (label-based)" : "")
+                              : "",
+                 g.resolve_ms);
+    const std::string jump_arcs = std::format("  jump_arcs={} ({:.1f}%)", g.n_jump_arcs,
+                                              100.0 * share(g.n_jump_arcs, g.n_bucket_arcs));
+    if (g.fixed) {
+        std::println("  fixed_buckets={}/{} ({:.1f}%)  closed_fw={}  closed_bw={}{}", g.n_fixed,
+                     g.n_buckets, 100.0 * share(g.n_fixed, g.n_buckets), g.n_closed_fw,
+                     g.n_closed_bw, g.eliminated ? "" : jump_arcs);
+    }
+    if (g.eliminated) {
+        std::println("  eliminated_arcs={}/{} ({:.1f}%){}", g.n_eliminated, g.n_bucket_arcs,
+                     100.0 * share(g.n_eliminated, g.n_bucket_arcs), jump_arcs);
+    }
     std::println(
         "  resolve: cost={:.3f}  paths={}  n_labels_created={}  n_non_dominated={}  "
         "n_dominance_checks={}  check={}{}",
@@ -849,8 +880,8 @@ static void flush_stdout() {
     }
 }
 
-/// --gap's warnings on stderr (#264), after the result: a solve that was not
-/// exact, so fixing and elimination did nothing; a solve again that rebuilt
+/// --fix's and --eliminate's warnings on stderr (#264), after the result: a
+/// solve that was not exact, so they did nothing; a solve again that rebuilt
 /// the grid, so it ran on another one (only when they did nothing, #267);
 /// and best costs that differ.
 static void warn_gap(const std::string& path, const GapResult& g) {
@@ -860,20 +891,21 @@ static void warn_gap(const std::string& path, const GapResult& g) {
     flush_stdout();
     if (!g.exact) {
         std::println(stderr,
-                     "{}: warning: the solve was not exact: --gap fixed and eliminated nothing",
-                     path);
+                     "{}: warning: the solve was not exact: nothing was fixed or eliminated", path);
     }
     if (g.rebuilt) {
         std::println(stderr,
-                     "{}: warning: the solve again refined the grid, as --gap fixed and "
-                     "eliminated nothing",
+                     "{}: warning: the solve again refined the grid, as nothing was fixed or "
+                     "eliminated",
                      path);
     }
     if (g.check == "differ") {
-        std::println(stderr,
-                     "{}: warning: the solve again found another best cost after fixing and "
-                     "elimination",
-                     path);
+        std::string_view steps = "fixing";
+        if (g.eliminated) {
+            steps = g.fixed ? "fixing and elimination" : "elimination";
+        }
+        std::println(stderr, "{}: warning: the solve again found another best cost after {}", path,
+                     steps);
     }
 }
 
@@ -1031,7 +1063,9 @@ Options:
                   --steps 0,S2's or the xi rule's; not with a first step or
                   --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
-                  keeps the arcs they would stand in for
+                  keeps the arcs they would stand in for. Only --eliminate
+                  makes jump arcs, so this changes its elimination and the
+                  second solve, never the first solve nor --fix alone
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
@@ -1085,19 +1119,24 @@ Options:
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
-  --gap G         After the solve, fix buckets and eliminate bucket arcs at gap
-                  G, then solve again at the same costs and theta, and print
-                  the times, the fixed buckets (and those closed to forward and
-                  to backward labels) and eliminated arcs (count and
-                  share) and the second solve's cost and labels (default:
-                  off). G is the cutoff on a path's reduced cost, UB - LB +
-                  min(0, z) (BG2021 eq. 16); exact stage only. check=ok says
-                  both best costs agree, none that neither solve found a path:
-                  give --theta above the optimum to compare them
-  --gap-label-based  With --gap, eliminate arcs from the labels rather than
-                  from the completion bounds
-  --enumerate     With --gap and --max-paths 0, then enumerate the paths
-                  below G, under the label caps
+  --fix G         After the solve, fix buckets at gap G, then solve again at
+                  the same costs and theta, and print the times, the fixed
+                  buckets (count and share, and those closed to forward and
+                  to backward labels), the jump arcs (always 0: fixing adds
+                  none) and the second solve's cost and labels (default:
+                  off). G is the cutoff on a path's reduced cost,
+                  UB - LB + min(0, z) (BG2021 eq. 16); exact stage only.
+                  check=ok says both best costs agree, none that neither
+                  solve found a path: give --theta above the optimum to
+                  compare them
+  --eliminate G   Likewise, but eliminate bucket arcs at gap G, and print the
+                  eliminated arcs and the jump arcs added, as counts and as
+                  shares of the bucket arcs before. With --fix too, at the
+                  same G, it fixes first, then eliminates, then solves again
+  --eliminate-label-based  With --eliminate, eliminate arcs from the labels
+                  rather than from the completion bounds
+  --enumerate     With --fix or --eliminate and --max-paths 0, then enumerate
+                  the paths below G, under the label caps
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the
@@ -1249,15 +1288,18 @@ static int run_main(int argc, char** argv) {
                 return 1;
             }
             opts.mid_frac = frac;
-        } else if (std::strcmp(argv[i], "--gap") == 0 && i + 1 < argc) {
+        } else if ((std::strcmp(argv[i], "--fix") == 0 ||
+                    std::strcmp(argv[i], "--eliminate") == 0) &&
+                   i + 1 < argc) {
+            auto& step = std::strcmp(argv[i], "--fix") == 0 ? opts.fix : opts.eliminate;
             double gap = 0;
             if (!parse_number(argv[++i], gap) || !std::isfinite(gap)) {
                 std::println(stderr, "Invalid gap: {} (expected a finite number)", argv[i]);
                 return 1;
             }
-            opts.gap = gap;
-        } else if (std::strcmp(argv[i], "--gap-label-based") == 0) {
-            opts.gap_label_based = true;
+            step = gap;
+        } else if (std::strcmp(argv[i], "--eliminate-label-based") == 0) {
+            opts.eliminate_label_based = true;
         } else if (std::strcmp(argv[i], "--enumerate") == 0) {
             opts.enumerate = true;
         } else if (std::strcmp(argv[i], "--stats") == 0) {
@@ -1306,12 +1348,20 @@ static int run_main(int argc, char** argv) {
         return 1;
     }
 
-    if (!opts.gap && (opts.gap_label_based || opts.enumerate)) {
-        std::println(stderr, "--gap-label-based and --enumerate act after --gap G: give one");
+    if (opts.eliminate_label_based && !opts.eliminate) {
+        std::println(stderr, "--eliminate-label-based says how --eliminate G does: give it");
         return 1;
     }
-    if (opts.gap && opts.stage != Stage::Exact) {
-        std::println(stderr, "--gap fixes and eliminates after an exact solve: drop --stage");
+    if (opts.enumerate && !opts.gap()) {
+        std::println(stderr, "--enumerate acts after --fix G or --eliminate G: give one");
+        return 1;
+    }
+    if (opts.fix && opts.eliminate && *opts.fix != *opts.eliminate) {
+        std::println(stderr, "--fix and --eliminate act at one gap: give both the same G");
+        return 1;
+    }
+    if (opts.gap() && opts.stage != Stage::Exact) {
+        std::println(stderr, "--fix and --eliminate act after an exact solve: drop --stage");
         return 1;
     }
     if (opts.enumerate && opts.max_paths != 0) {

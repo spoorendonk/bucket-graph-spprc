@@ -1403,6 +1403,20 @@ public:
     /// eliminated_bucket_arcs().
     int64_t n_bucket_arcs() const { return current_bucket_arc_count(); }
 
+    /// Jump arcs in place, of the same directions. Only elimination makes
+    /// them, anew each time: fix_buckets() adds none, and
+    /// Options::no_jump_arcs leaves none.
+    int64_t n_jump_arcs() const {
+        int64_t count = 0;
+        for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
+            count += fw_jump_arcs_.size(bi);
+            if (opts_.bidirectional) {
+                count += bw_jump_arcs_.size(bi);
+            }
+        }
+        return count;
+    }
+
     /// Count of bucket arcs (including jump arcs) of the buckets labels may
     /// still enter, both directions.
     int64_t non_fixed_arc_count() const {

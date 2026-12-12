@@ -283,7 +283,8 @@ python3 benchmarks/root_bounds.py
 #   lb: the root LP value, the sum of the customers' duals, recovered from the
 #       instance's reduced costs and arc times (no coordinates needed); every
 #       arc is checked against them, and LB <= UB.
-#   theta: 10 * gap, in the instances' cost units: what --gap takes.
+#   theta: 10 * gap, in the instances' cost units: what --fix and --eliminate
+#       take.
 ```
 
 | ng | instances | min | median | max | zero gap |
@@ -295,21 +296,46 @@ python3 benchmarks/root_bounds.py
 (gap as % of UB; at ng 24, C204, R204 and RC204 were captured before
 convergence and R208 timed out in every mode, so they are left out.)
 
-`bgspprc-solve --gap G` then fixes and eliminates at G after the solve and
-solves again, reporting the shares fixed and eliminated, the times and
-`check=ok` when both solves find the same best cost. The instances' optimum
-is a reduced cost of 0, which the default theta (−1e-6) leaves out, so give
+`bgspprc-solve` studies the two steps apart: after the solve, `--fix G` fixes
+buckets at G or `--eliminate G` eliminates bucket arcs at G, and it solves
+again at the same costs. It reports the counts and shares fixed and eliminated,
+the jump arcs added, the times, and `check=ok` when both solves find the same
+best cost. A step not asked for does not run; with both, at the same G, it
+fixes, then eliminates, then solves again once. The instances' optimum is a
+reduced cost of 0, which the default theta (−1e-6) leaves out, so give
 `--theta 1e-3` for both solves to return it:
 
 ```bash
-./build/bgspprc-solve --gap 65.5 --theta 1e-3 benchmarks/instances/rcspp/ng8/R101.graph
-#   fixed_buckets=58/2666 (2.2%)  closed_fw=55  closed_bw=3  eliminated_arcs=143928/168625 (85.4%)
+R101=benchmarks/instances/rcspp/ng8/R101.graph
+./build/bgspprc-solve --fix 65.5 --theta 1e-3 $R101
+#   fixed_buckets=58/2666 (2.2%)  closed_fw=55  closed_bw=3  jump_arcs=0 (0.0%)
+#   resolve: cost=0.000  paths=1 ... check=ok
+./build/bgspprc-solve --eliminate 65.5 --theta 1e-3 $R101
+#   eliminated_arcs=143928/168625 (85.4%)  jump_arcs=3543 (2.1%)
+#   resolve: cost=0.000  paths=1 ... check=ok
+./build/bgspprc-solve --eliminate 65.5 --no-jump-arcs --theta 1e-3 $R101
+#   eliminated_arcs=140387/168625 (83.3%)  jump_arcs=0 (0.0%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ```
 
-`--csv` adds the study's columns to each row; `--gap-label-based` eliminates
-from the labels instead of the completion bounds, and `--enumerate` (with
-`--max-paths 0`) lists the paths below the gap.
+- **Shares**: fixed buckets of all buckets; eliminated arcs and jump arcs both
+  of the bucket arcs before the elimination, so their difference is what the
+  second solve's graph lost.
+- **Jump arcs** come from elimination alone: a bucket is closed to labels only
+  once every later bucket of its vertex (backward: every earlier one) is fixed
+  too (#273), so there is none to jump to. `--no-jump-arcs` therefore changes
+  nothing for `--fix` alone. With `--eliminate` it changes the elimination,
+  which keeps the arcs the jump arcs would stand in for (#274), and so the
+  second solve; the first solve never has jump arcs.
+- **Times**: a solve that pruned below G proves nothing at G, so the solver
+  labels again at G first (#116), as it does here at `--theta 1e-3`. That time
+  is in the step's own, `fix` or `elim`, and with both in `fix`, the first
+  (label-based elimination may then label once more, in `elim`).
+
+`--csv` adds the study's columns to each row, those of a step that did not run
+empty; `--eliminate-label-based` eliminates from the labels instead of the
+completion bounds, and `--enumerate` (with `--max-paths 0`) lists the paths
+below the gap.
 
 ## Results
 

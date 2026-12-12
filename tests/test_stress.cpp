@@ -2802,12 +2802,22 @@ TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#2
                     }
                     gap = best_reduced_cost(paths) + 2.0;
                     g->fix_buckets(gap);
+                    CHECK(g->n_jump_arcs() == 0);  // only elimination makes them (#264)
                     if (mode == 2) {
                         g->eliminate_arcs_label_based(gap);
                     } else {
                         g->eliminate_arcs(gap);
                     }
                 }
+                CHECK(bg.n_jump_arcs() == 0);
+                int64_t jump_arcs = 0;
+                for (int bi = 0; bi < raw.n_buckets(); ++bi) {
+                    jump_arcs += std::ssize(raw.jump_arcs(bi, Direction::Forward));
+                    if (bidir) {
+                        jump_arcs += std::ssize(raw.jump_arcs(bi, Direction::Backward));
+                    }
+                }
+                CHECK(raw.n_jump_arcs() == jump_arcs);
                 for (const Direction dir : {Direction::Forward, Direction::Backward}) {
                     int closed = 0;
                     for (int bi = 0; bi < bg.n_buckets(); ++bi) {

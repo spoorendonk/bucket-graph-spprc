@@ -363,6 +363,9 @@ public:
     /// Bucket arcs left (BucketGraph::n_bucket_arcs()).
     [[nodiscard]] int64_t n_bucket_arcs() const { return bg_.n_bucket_arcs(); }
 
+    /// Jump arcs the last elimination made (BucketGraph::n_jump_arcs()).
+    [[nodiscard]] int64_t n_jump_arcs() const { return bg_.n_jump_arcs(); }
+
     /// Size of the compile-time resource state tuple in bytes.
     static constexpr std::size_t label_state_size() { return Pack::label_state_size(); }
 

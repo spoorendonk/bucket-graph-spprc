@@ -44,7 +44,9 @@ Options:
                   --steps 0,S2's or the xi rule's; not with a first step or
                   --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
-                  keeps the arcs they would stand in for
+                  keeps the arcs they would stand in for. Only --eliminate
+                  makes jump arcs, so this changes its elimination and the
+                  second solve, never the first solve nor --fix alone
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
@@ -98,19 +100,24 @@ Options:
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
-  --gap G         After the solve, fix buckets and eliminate bucket arcs at gap
-                  G, then solve again at the same costs and theta, and print
-                  the times, the fixed buckets (and those closed to forward and
-                  to backward labels) and eliminated arcs (count and
-                  share) and the second solve's cost and labels (default:
-                  off). G is the cutoff on a path's reduced cost, UB - LB +
-                  min(0, z) (BG2021 eq. 16); exact stage only. check=ok says
-                  both best costs agree, none that neither solve found a path:
-                  give --theta above the optimum to compare them
-  --gap-label-based  With --gap, eliminate arcs from the labels rather than
-                  from the completion bounds
-  --enumerate     With --gap and --max-paths 0, then enumerate the paths
-                  below G, under the label caps
+  --fix G         After the solve, fix buckets at gap G, then solve again at
+                  the same costs and theta, and print the times, the fixed
+                  buckets (count and share, and those closed to forward and
+                  to backward labels), the jump arcs (always 0: fixing adds
+                  none) and the second solve's cost and labels (default:
+                  off). G is the cutoff on a path's reduced cost,
+                  UB - LB + min(0, z) (BG2021 eq. 16); exact stage only.
+                  check=ok says both best costs agree, none that neither
+                  solve found a path: give --theta above the optimum to
+                  compare them
+  --eliminate G   Likewise, but eliminate bucket arcs at gap G, and print the
+                  eliminated arcs and the jump arcs added, as counts and as
+                  shares of the bucket arcs before. With --fix too, at the
+                  same G, it fixes first, then eliminates, then solves again
+  --eliminate-label-based  With --eliminate, eliminate arcs from the labels
+                  rather than from the completion bounds
+  --enumerate     With --fix or --eliminate and --max-paths 0, then enumerate
+                  the paths below G, under the label caps
   --stats         Print solve statistics after each instance
   --csv           Machine-readable CSV output
   --timing        Print phase timing breakdown (ignored with --csv): the

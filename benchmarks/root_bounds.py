@@ -32,8 +32,8 @@ nothing: C204 gives LB 602.2 > UB 588.1), and R208 timed out in every mode.
 
 Output, one row per instance and ng: `instance,ng,ub,lb,gap,gap_pct,theta`,
 gap = UB − LB, gap_pct its share of UB in %, and theta = 10·gap, the gap in the
-instances' cost units, which `bgspprc-solve --gap` takes. A summary per ng
-(gap % min / median / max and the zero-gap count) goes to stderr.
+instances' cost units, which `bgspprc-solve --fix` and `--eliminate` take. A
+summary per ng (gap % min / median / max and the zero-gap count) goes to stderr.
 
 Usage:
     python3 benchmarks/root_bounds.py [--instances DIR] [--optima CSV] [--out CSV]
