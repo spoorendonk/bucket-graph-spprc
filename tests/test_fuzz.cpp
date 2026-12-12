@@ -1174,10 +1174,11 @@ private:
     }
 
     /// Elimination or fixing at `gap` keeps every path below it, if the
-    /// last solve was exact (else it does nothing).
+    /// last solve was exact or an enumeration cut only to max_paths, which
+    /// made every label (else it does nothing).
     void protect_below(double gap, bool was_complete) {
         ++stats().eliminations;
-        if (!was_complete) {
+        if (!was_complete && !cut_to_max_paths_) {
             return;
         }
         for (int w = 0; w < static_cast<int>(oracle_.walks.size()); ++w) {
@@ -1207,12 +1208,14 @@ private:
             case kDuals:
                 costs_.push_back(reduced_costs(g_, sym, s.seed));
                 solver.update_arc_costs(costs_.back());
+                cut_to_max_paths_ = false;
                 return std::nullopt;
             case kCutDuals:
                 if (act.cuts) {
                     duals_ = cut_duals(g_, s.seed);
                     set_cuts<Pack>(solver, g_, view_.pv, duals_);
                     solver.update_arc_costs(costs_.back());
+                    cut_to_max_paths_ = false;
                 }
                 return std::nullopt;
             case kTheta:
@@ -1254,6 +1257,7 @@ private:
                 return std::nullopt;
             case kBuild:
                 solver.build();
+                cut_to_max_paths_ = false;
                 return std::nullopt;
             case kAdapt:
                 solver.adapt_bucket_steps(s.rel);
@@ -1270,6 +1274,9 @@ private:
         stats().paths += static_cast<int64_t>(paths.size());
         const bool complete = solver.exact_complete();
         const bool capped = solver.label_cap_hit();
+        const int64_t max_paths = static_cast<int64_t>(sc_.opt(kMaxPaths));
+        cut_to_max_paths_ = stage == Stage::Enumerate && !complete && !capped && max_paths > 0 &&
+                            std::cmp_equal(paths.size(), max_paths);
         // (e) What the solve says of itself.
         if (solver.memory_cap_hit() && !capped) {
             return Failure{.kind = "status", .message = "memory_cap_hit without label_cap_hit"};
@@ -1421,6 +1428,9 @@ private:
     std::deque<std::vector<double>> costs_;  // every cost array handed over, kept alive
     std::vector<double> duals_;
     std::vector<char> protected_;  // walks elimination and fixing must keep
+    // The last solve was an enumeration whose result max_paths cut: elimination
+    // and fixing may still run on its labels, though exact_complete() is false.
+    bool cut_to_max_paths_ = false;
     int step_ = 0;
     double theta_ = 0.0;  // the cutoff the options and kTheta steps set
 };
