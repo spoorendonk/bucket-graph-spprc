@@ -38,6 +38,7 @@
 #include <optional>
 #include <print>
 #include <random>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
@@ -1288,20 +1289,25 @@ private:
                                                   complete, capped, solver.enumeration_complete())};
         }
         // (b), (c) Every path.
-        // Keyed by the arcs as returned: symmetric labelling returns a tour
-        // in both orientations, each once.
-        std::set<std::vector<int>> seen;
+        // A symmetric tour and its reverse are one path (#268): keyed as
+        // one, and returned in the orientation whose vertex sequence is the
+        // lexicographically smaller.
         std::set<std::vector<int>> seen_tours;
         double min_cost = bgspprc::INF;
         for (const auto& p : paths) {
             const std::string at = arcs_text(p.arcs);
-            seen_tours.insert(sym ? canonical(p.arcs) : p.arcs);
-            if (!seen.insert(p.arcs).second) {
+            if (!seen_tours.insert(sym ? canonical(p.arcs) : p.arcs).second) {
                 return Failure{.kind = "duplicate",
                                .message = std::format("path {} returned twice", at)};
             }
             if (auto f = check_vertices(p)) {
                 return f;
+            }
+            if (sym &&
+                std::ranges::lexicographical_compare(std::views::reverse(p.vertices), p.vertices)) {
+                return Failure{
+                    .kind = "orientation",
+                    .message = std::format("path {} is not in canonical orientation", at)};
             }
             const auto it = oracle_.index.find(p.arcs);
             if (it == oracle_.index.end()) {

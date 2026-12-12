@@ -33,6 +33,8 @@ public:
         /// Label forward and backward and join, rather than forward only.
         bool bidirectional = true;
         /// Use the forward labels as the backward ones; needs source == sink.
+        /// A tour and its reverse are one path, returned once in the
+        /// orientation whose vertex sequence is lexicographically smaller (#268).
         bool symmetric = false;
         /// Disable jump arcs (for ablation studies).
         bool no_jump_arcs = false;

@@ -120,6 +120,10 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   solve. It does not refine while any bucket is fixed or arc eliminated: call
   `reset_elimination()` first to allow it.
 
+In symmetric mode a tour and its reverse are one path: it is returned once,
+in the orientation whose vertex sequence is lexicographically smaller, and
+counts once toward `max_paths` and enumeration (#268).
+
 ## Cost changes
 
 - After changing reduced costs, even in place, call

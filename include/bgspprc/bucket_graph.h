@@ -551,7 +551,9 @@ public:
         // arc back of its resource use and costs (mirror_arc, #253), so the
         // pack must price that arc as it priced the one replaced: an R1C arc
         // memory holding an arc holds its arc back, and among parallel arcs
-        // alike in the view, the lowest id, which mirror_arc takes.
+        // alike in the view, the lowest id, which mirror_arc takes. A tour
+        // and its reverse are one path, returned once in the orientation
+        // whose vertex sequence is lexicographically smaller (#268).
         bool symmetric = false;
         bool no_jump_arcs = false;   // disable jump arcs (for ablation studies)
         bool parallel_bidir = true;  // concurrent fw/bw labeling (requires parallel executor)
@@ -4045,7 +4047,10 @@ private:
                 enum_complete_.store(false, std::memory_order_relaxed);
                 return true;
             }
-            if (enumerating && opts_.max_paths > 0 && dc.enum_sink_labels >= opts_.max_paths) {
+            if (enumerating && opts_.max_paths > 0 &&
+                std::cmp_greater_equal(
+                    dc.enum_sink_labels,
+                    max_path_copies() * static_cast<std::size_t>(opts_.max_paths))) {
                 enum_complete_.store(false, std::memory_order_relaxed);
                 return true;
             }
@@ -6102,10 +6107,14 @@ private:
         // ng24 on spprclib instances (#197). Outside Enumerate, the heap's
         // worst cost then prunes the chunk's search as theta does; Enumerate
         // still visits and counts every join, since one past K marks it cut.
+        // Symmetric mode joins a tour once per orientation, and the two are
+        // one path (#268): the heap keeps 2K, so a full heap still holds K
+        // distinct tours, and one join past it still means more than K.
         const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
                                  multi_jump_front_[1].load(std::memory_order_relaxed);
-        const std::size_t keep =
-            (opts_.max_paths > 0 && !multi_front) ? static_cast<std::size_t>(opts_.max_paths) : 0;
+        const std::size_t keep = (opts_.max_paths > 0 && !multi_front)
+                                     ? max_path_copies() * static_cast<std::size_t>(opts_.max_paths)
+                                     : 0;
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
         // Opt-in (#210): the chunks also prune by the least of their heaps'
         // worst costs. A chunk whose heap is full at cost B holds max_paths
@@ -6476,10 +6485,11 @@ private:
             return a.reduced_cost < b.reduced_cost;
         };
 
-        if (multi_jump_front_[0].load(std::memory_order_relaxed) ||
-            multi_jump_front_[1].load(std::memory_order_relaxed)) {
-            assert(left_out == 0);
-            return select_distinct(candidates, cmp);
+        const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
+                                 multi_jump_front_[1].load(std::memory_order_relaxed);
+        if (multi_front || opts_.symmetric) {
+            assert(!multi_front || left_out == 0);
+            return select_distinct(candidates, cmp, left_out);
         }
 
         int limit = static_cast<int>(candidates.size());
@@ -6521,8 +6531,21 @@ private:
     /// max_enum_labels counts every copy too, and copies multiply along a
     /// path through several such fronts, so either cap can clear
     /// enumeration_complete() where the distinct paths alone would not.
+    ///
+    /// Symmetric mode comes here too (#268): it reaches each tour once per
+    /// orientation, and a tour and its reverse are one path. Each candidate
+    /// is turned to its canonical orientation (canonicalize_tour) before the
+    /// repeat check. The orientations cannot be told apart before realizing,
+    /// since dominance may keep either one's labels and drop the other's.
+    /// left_out (symmetric only: a multi-jump front keeps every join) counts
+    /// joins past each chunk's 2·max_paths cheapest; one means more than
+    /// max_paths distinct tours, so it marks Enumerate cut.
     template <typename Cmp>
-    std::vector<Path> select_distinct(std::vector<PathCandidate>& candidates, Cmp cmp) {
+    std::vector<Path> select_distinct(std::vector<PathCandidate>& candidates, Cmp cmp,
+                                      std::size_t left_out) {
+        if (left_out > 0 && opts_.stage == Stage::Enumerate) {
+            enum_complete_ = false;
+        }
         // With max_paths set, sort only a prefix in cost order, as
         // select_and_realize does, and widen it when repeats leave it short.
         const std::size_t n = candidates.size();
@@ -6540,7 +6563,8 @@ private:
             }
             sorted = k;
         };
-        sort_to(opts_.max_paths > 0 ? static_cast<std::size_t>(opts_.max_paths) : n);
+        sort_to(opts_.max_paths > 0 ? max_path_copies() * static_cast<std::size_t>(opts_.max_paths)
+                                    : n);
         auto hash_of = [](const std::vector<int>& arcs) {
             std::size_t h = arcs.size();
             for (int a : arcs) {
@@ -6563,6 +6587,9 @@ private:
                 }
             }
             Path p = realize_path(candidates[i]);
+            if (opts_.symmetric) {
+                canonicalize_tour(p);
+            }
             const std::size_t h = hash_of(p.arcs);
             auto [lo, hi] = seen.equal_range(h);
             if (std::any_of(lo, hi,
@@ -6580,6 +6607,80 @@ private:
     }
 
     // ── Symmetric mode helpers ──
+
+    /// How many candidates one path may be among, multi-jump fronts aside:
+    /// 2 in symmetric mode, one per orientation (#268), else 1.
+    std::size_t max_path_copies() const { return opts_.symmetric ? 2 : 1; }
+
+    /// Turn a symmetric tour to its canonical orientation (#268): the one
+    /// whose vertex sequence is lexicographically no greater than its
+    /// reverse, ties (a palindrome) going to the smaller arc ids. The
+    /// reverse takes each arc's paired_arc, which prices as it does, so the
+    /// costs stand. A tour with an arc that has none is left as it is.
+    void canonicalize_tour(Path& p) const {
+        const auto& v = p.vertices;
+        if (std::lexicographical_compare(v.begin(), v.end(), v.rbegin(), v.rend())) {
+            return;
+        }
+        const bool palindrome = std::equal(v.begin(), v.end(), v.rbegin());
+        std::vector<int> back;
+        back.reserve(p.arcs.size());
+        for (auto it = p.arcs.rbegin(); it != p.arcs.rend(); ++it) {
+            const int opp = paired_arc(*it);
+            if (opp < 0) {
+                return;
+            }
+            back.push_back(opp);
+        }
+        if (palindrome && !std::ranges::lexicographical_compare(back, p.arcs)) {
+            return;
+        }
+        std::ranges::reverse(p.vertices);
+        p.arcs = std::move(back);
+    }
+
+    /// The arc a tour's reverse takes for arc a (#268), or -1 when there is
+    /// none: among the arcs back over a (head to tail) exactly alike it in
+    /// resource use, reduced and original cost, the one whose rank by id
+    /// is a's among the arcs along a alike it. Unlike mirror_arc, which
+    /// gives parallel arcs alike one arc back, the pairing is an involution:
+    /// a tour turned around twice is itself, so two tours never turn into
+    /// one. Ranked by id, whatever order a borrowed CSR lists the arcs in.
+    int paired_arc(int a) const {
+        const int tail = pv_.arc_from[a];
+        const int head = pv_.arc_to[a];
+        const double rc = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
+        auto alike = [&](int b) {
+            if ((reduced_costs_ ? reduced_costs_[b] : pv_.arc_base_cost[b]) != rc ||
+                pv_.arc_base_cost[b] != pv_.arc_base_cost[a]) {
+                return false;
+            }
+            for (int r = 0; r < pv_.n_resources; ++r) {
+                if (pv_.arc_resource[r][b] != pv_.arc_resource[r][a]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        int rank = 0;
+        for (int b : adj_.view().outgoing(tail)) {
+            rank += static_cast<int>(pv_.arc_to[b] == head && b < a && alike(b));
+        }
+        // The back arc alike a with `rank` such arcs of lower id.
+        for (int b : adj_.view().outgoing(head)) {
+            if (pv_.arc_to[b] != tail || !alike(b)) {
+                continue;
+            }
+            int below = 0;
+            for (int c : adj_.view().outgoing(head)) {
+                below += static_cast<int>(pv_.arc_to[c] == tail && c < b && alike(c));
+            }
+            if (below == rank) {
+                return b;
+            }
+        }
+        return -1;
+    }
 
     /// Map a bucket to its resource-mirrored counterpart at the same vertex.
     /// With uniform windows, bucket κ = (k0, k1) mirrors to

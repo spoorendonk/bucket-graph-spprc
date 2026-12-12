@@ -16,6 +16,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
@@ -7399,5 +7400,142 @@ TEST_CASE("Bidir keeps a path that fills a window whose step rounds (#269)") {
             CHECK(paths[0].arcs == std::vector<int>{1, 2, 0});
             CHECK(paths[0].reduced_cost == doctest::Approx(1.0));
         }
+    }
+}
+
+TEST_CASE("Symmetric mode returns each tour once, in canonical orientation (#268)") {
+    // Depot 0 (source == sink), customers 1, 2, 3, an arc each way between
+    // every pair, alike both ways. The depot arcs cost 0, so a one-customer
+    // tour costs 0 and is not returned; the windows end at 5, so no tour
+    // visits three customers or one twice. That leaves three negative tours,
+    // each reachable in both orientations, the cheaper ones ending later so
+    // that none dominates another at the depot. Before #268 a solve
+    // returned each twice, reversed.
+    int from[] = {0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 2, 3};
+    int to[] = {1, 0, 2, 0, 3, 0, 2, 1, 3, 1, 3, 2};
+    double cost[] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, -2.0, -2.0, -3.0, -3.0};
+    double time_d[] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.5, 2.5, 3.0, 3.0};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {5.0, 5.0, 5.0, 5.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 12;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    // The three tours in canonical orientation, cheapest first.
+    const std::vector<std::vector<int>> tours = {{0, 2, 3, 0}, {0, 1, 3, 0}, {0, 1, 2, 0}};
+    // A cut enumeration returns at most `expected`, not the cheapest.
+    using Path = BucketGraph<EmptyPack>::Path;
+    auto check_paths = [&](const std::vector<Path>& paths, std::size_t expected, bool cut) {
+        if (cut) {
+            REQUIRE(!paths.empty());
+            REQUIRE(paths.size() <= expected);
+        } else {
+            REQUIRE(paths.size() == expected);
+        }
+        std::set<std::vector<int>> seen;
+        for (const auto& p : paths) {
+            const auto& v = p.vertices;
+            CAPTURE(v);
+            REQUIRE(v.size() == p.arcs.size() + 1);
+            for (std::size_t k = 0; k < p.arcs.size(); ++k) {
+                CHECK(from[p.arcs[k]] == v[k]);
+                CHECK(to[p.arcs[k]] == v[k + 1]);
+            }
+            CHECK(!std::ranges::lexicographical_compare(std::views::reverse(v), v));
+            CHECK(seen.insert(v).second);
+            double arc_sum = 0.0;
+            for (int a : p.arcs) {
+                arc_sum += cost[a];
+            }
+            CHECK(p.reduced_cost == doctest::Approx(arc_sum));
+        }
+        // The cheapest `expected` tours, each once.
+        for (std::size_t k = 0; !cut && k < expected; ++k) {
+            CAPTURE(k);
+            CHECK(seen.contains(tours[k]));
+        }
+    };
+
+    for (const bool bidir : {false, true}) {
+        for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+            for (const int max_paths : {0, 2}) {
+                CAPTURE(bidir);
+                CAPTURE(static_cast<int>(stage));
+                CAPTURE(max_paths);
+                BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                          {.bucket_steps = {1.0, 1.0},
+                                           .max_paths = max_paths,
+                                           .bidirectional = bidir,
+                                           .symmetric = true,
+                                           .stage = stage});
+                bg.build();
+                check_paths(bg.solve(), max_paths == 0 ? tours.size() : 2U,
+                            stage == Stage::Enumerate && max_paths > 0);
+                if (stage == Stage::Enumerate) {
+                    CHECK(bg.enumeration_complete() == (max_paths == 0));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Symmetric tours over alike parallel arcs stay apart when canonical (#268)") {
+    // Depot 0 and customer 1, two alike arcs each way: four walks 0→1→0.
+    // A walk and its reverse pair arcs 0 with 1 and 2 with 3 (rank by id),
+    // so [0 3] and [2 1] are one tour and [0 1], [2 3] one each. Turning a
+    // walk around by mirror_arc, which takes the lowest id, made [0 3] and
+    // [2 1] into [0 1], so enumeration lost a tour.
+    int from[] = {0, 1, 0, 1};
+    int to[] = {1, 0, 1, 0};
+    double cost[] = {-1.0, -1.0, -1.0, -1.0};
+    double time_d[] = {1.0, 1.0, 1.0, 1.0};
+    double tw_lb[] = {0.0, 0.0};
+    double tw_ub[] = {2.0, 2.0};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+
+    ProblemView pv;
+    pv.n_vertices = 2;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    for (const bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                  {.bucket_steps = {1.0, 1.0},
+                                   .bidirectional = bidir,
+                                   .symmetric = true,
+                                   .stage = Stage::Enumerate});
+        bg.build();
+        std::set<std::vector<int>> got;
+        for (const auto& p : bg.solve()) {
+            CHECK(got.insert(p.arcs).second);
+        }
+        CHECK(bg.enumeration_complete());
+        CHECK(got == std::set<std::vector<int>>{{0, 1}, {0, 3}, {2, 3}});
     }
 }
