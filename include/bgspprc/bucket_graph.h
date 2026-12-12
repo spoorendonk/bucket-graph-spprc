@@ -545,6 +545,10 @@ public:
         double xi = 100.0;
         int max_paths = 0;  // 0 = unlimited
         double theta = -1e-6;
+        // Ignored, in symmetric mode too, on a view where an arc a label can
+        // take consumes a negative amount of the first main resource: that
+        // is labelled forward only (#271). bidirectional() gives the mode in
+        // force.
         bool bidirectional = false;
         // Skip backward labeling, use fw labels as bw; source == sink. A join's
         // second half is a fw label's path reversed, each arc replaced by an
@@ -707,6 +711,12 @@ public:
     /// Whether this graph built its own adjacency rather than borrowing one.
     [[nodiscard]] bool owns_adjacency() const noexcept { return adj_.owns(); }
 
+    /// Whether solves label in both directions and join, as asked for by
+    /// Options::bidirectional or symmetric. False too when asked for on a view
+    /// where an arc consumes a negative amount of the first main resource:
+    /// such a view is labelled forward only, which is exact (#271).
+    [[nodiscard]] bool bidirectional() const noexcept { return opts_.bidirectional; }
+
     /// Whether eager dominance is on (#226): Options::eager_dominance when
     /// set, else the grid's default (kEagerDominanceOn2d with two main
     /// resources, off with one). Enumerate and Heuristic1 still skip it.
@@ -773,12 +783,34 @@ private:
         for (int r = 0; r < n_main_; ++r) {
             main_nondisposable_[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
         }
+        // The midpoint argument (init_bw_mid_offset), the symmetric mirror and
+        // the bounds read on each side of the midpoint all need q[0] never to
+        // fall along a path, so such a view is labelled forward only (#271).
+        if (opts_.bidirectional && main_consumption_may_fall()) {
+            opts_.bidirectional = false;
+        }
         init_bw_mid_offset();
     }
 
+    /// Outside symmetric mode, an arc out of the sink or into the source,
+    /// which no label takes (#124, #125).
+    [[nodiscard]] bool never_labelled(int a) const {
+        return !opts_.symmetric && (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source);
+    }
+
+    /// Whether an arc a label can take consumes a negative (or NaN) amount of
+    /// the first main resource.
+    [[nodiscard]] bool main_consumption_may_fall() const {
+        for (int a = 0; a < pv_.n_arcs; ++a) {
+            if (!never_labelled(a) && !(pv_.arc_resource[0][a] >= 0.0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// bw_mid_offset_[v]: the least q[0] consumption of an arc into v in
-    /// asymmetric bidir where no labelled arc consumes a negative q[0], and 0
-    /// everywhere otherwise.
+    /// asymmetric bidir, and 0 everywhere otherwise.
     ///
     /// The symmetric stopping rule at the bidir midpoint (#220; the only one
     /// since #224). A fw label's q[0] at v includes the arc into v, a bw
@@ -787,7 +819,9 @@ private:
     /// counts as past the midpoint when q[0] minus bw_mid_offset_[v] is below
     /// it.
     ///
-    /// Exact. A path's fw labels f and bw labels b satisfy
+    /// Exact, since no arc labelled here consumes a negative q[0]: init()
+    /// turns bidir off for a view with one (#271), where the chain below
+    /// breaks and the join missed paths. A path's fw labels f and bw labels b satisfy
     /// f_k <= b_k, and f_k >= f_{k-1} + d(k-1,k) >= f_{k-1} + off_k. The join
     /// takes the path at the arc (i, i+1) out of its first fw label past the
     /// midpoint, f_i > mid, and needs the bw label at i+1, made when each
@@ -802,17 +836,11 @@ private:
         }
         std::vector<double> least(pv_.n_vertices, INF);
         for (int a = 0; a < pv_.n_arcs; ++a) {
-            if (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source) {
-                continue;  // never labelled outside symmetric mode (#124, #125)
-            }
-            const double d = pv_.arc_resource[0][a];
-            // The argument needs f non-decreasing along every path: one
-            // negative consumption anywhere and the offset is left at 0.
-            if (!(d >= 0.0)) {
-                return;
+            if (never_labelled(a)) {
+                continue;
             }
             const int v = pv_.arc_to[a];
-            least[v] = std::min(least[v], d);
+            least[v] = std::min(least[v], pv_.arc_resource[0][a]);
         }
         for (int v = 0; v < pv_.n_vertices; ++v) {
             if (least[v] < INF) {
@@ -2383,9 +2411,7 @@ private:
         // the source once (#125): outside symmetric mode no label, forward or
         // backward, takes an arc out of the sink or into the source.
         // Symmetric mode keeps its depot tours (#123).
-        const auto off_path = [&](int a) {
-            return !opts_.symmetric && (pv_.arc_from[a] == pv_.sink || pv_.arc_to[a] == pv_.source);
-        };
+        const auto off_path = [&](int a) { return never_labelled(a); };
         // Calls f(a, other_v, q_target) for each arc bucket bi has, in
         // adjacency order.
         const auto for_each_feasible = [&](int bi, auto&& f) {

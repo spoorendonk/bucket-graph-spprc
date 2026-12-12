@@ -3389,11 +3389,11 @@ TEST_CASE("The bw midpoint offset keeps every path and the mono best (#220, #224
     }
 }
 
-TEST_CASE("The bw midpoint offset is zero where a consumption is negative (#220)") {
+TEST_CASE("Bidir keeps the path where a consumption is negative (#220, #271)") {
     // s -> a -> b -> c -> t, windows [0, 20] but c's [0, 14], midpoint 10.
-    // f_a = 11 is past it, so the path is joined at (a, b) and needs a bw
-    // label at b. With an offset of 8 at c, its bw label (14 - 8 < 10) would
-    // stop, and the one path would be lost: the -5 arc breaks the argument.
+    // f_a = 11 is past it, so a join would be at (a, b) and need a bw label
+    // at b. With an offset of 8 at c, its bw label (14 - 8 < 10) would stop,
+    // and the one path would be lost: the -5 arc breaks the argument.
     int from[] = {0, 1, 2, 3};
     int to[] = {1, 2, 3, 4};
     double cost[] = {-5.0, 1.0, 1.0, 1.0};
@@ -3419,32 +3419,43 @@ TEST_CASE("The bw midpoint offset is zero where a consumption is negative (#220)
     BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .bidirectional = true});
     bg.build();
     CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
+    CHECK_FALSE(bg.bidirectional());
 }
 
 TEST_CASE("The bw midpoint offset stops bw labels earlier (#220, #224)") {
-    // The same instance three ways: as it is; with an arc of negative q[0]
-    // consumption between two vertices no path reaches, which leaves the
-    // offset at 0 (the bw labels stop at the midpoint itself); and with such
-    // an arc into the source instead, which is never labelled (#125) and so
-    // leaves the offset on. All solve to one cost; the offset keeps fewer bw
-    // labels on some instance, and the arc into the source changes nothing.
+    // The same instance four ways: as it is; with free arcs into its inner
+    // vertices from one no path reaches, forward or backward, which leaves
+    // the offset there at 0 (the bw labels stop at the midpoint itself); with
+    // an arc of negative q[0] consumption into the source, which is never
+    // labelled (#125) and so changes nothing; and with such an arc out of the
+    // unreachable vertex, which turns bidir off (#271). All solve to one
+    // cost; the offset keeps fewer bw labels on some instance.
     bool fewer_bw = false;
     for (int seed = 0; seed < 50; ++seed) {
         CAPTURE(seed);
         RandomTwInstance inst(seed, 1);
         const int n = inst.pv.n_vertices;
         const int m = inst.pv.n_arcs;
-        // Arc m: n -> n + 1, arc m + 1: 1 -> source, both of q[0] -1.
-        inst.from_v.insert(inst.from_v.end(), {n, 1});
-        inst.to_v.insert(inst.to_v.end(), {n + 1, 0});
-        inst.cost_v.insert(inst.cost_v.end(), {0.0, 0.0});
-        inst.time_v.insert(inst.time_v.end(), {-1.0, -1.0});
-        inst.load_v.insert(inst.load_v.end(), {0.0, 0.0});
+        // Vertex n, its window [60, 60] past every bw label but the sink's.
         const double q1_ub = inst.ub1[0];
-        inst.lb0.insert(inst.lb0.end(), {0.0, 0.0});
-        inst.ub0.insert(inst.ub0.end(), {60.0, 60.0});
-        inst.lb1.insert(inst.lb1.end(), {0.0, 0.0});
-        inst.ub1.insert(inst.ub1.end(), {q1_ub, q1_ub});
+        inst.lb0.push_back(60.0);
+        inst.ub0.push_back(60.0);
+        inst.lb1.push_back(0.0);
+        inst.ub1.push_back(q1_ub);
+        // Arcs m and m + 1 of q[0] -1: 1 -> source and n -> 1. Then the free
+        // ones: n -> v for each inner vertex v.
+        inst.from_v.insert(inst.from_v.end(), {1, n});
+        inst.to_v.insert(inst.to_v.end(), {0, 1});
+        inst.time_v.insert(inst.time_v.end(), {-1.0, -1.0});
+        std::vector<int> free_arcs;
+        for (int v = 1; v < n - 1; ++v) {
+            free_arcs.push_back(static_cast<int>(inst.from_v.size()));
+            inst.from_v.push_back(n);
+            inst.to_v.push_back(v);
+            inst.time_v.push_back(0.0);
+        }
+        inst.cost_v.resize(inst.from_v.size(), 0.0);
+        inst.load_v.resize(inst.from_v.size(), 0.0);
         inst.arc_res = {inst.time_v.data(), inst.load_v.data()};
         inst.v_lb = {inst.lb0.data(), inst.lb1.data()};
         inst.v_ub = {inst.ub0.data(), inst.ub1.data()};
@@ -3452,9 +3463,9 @@ TEST_CASE("The bw midpoint offset stops bw labels earlier (#220, #224)") {
         inst.pv.vertex_lb = inst.v_lb.data();
         inst.pv.vertex_ub = inst.v_ub.data();
 
-        // Solves the instance's own m arcs plus the arcs `extra` of the two
+        // Solves the instance's own m arcs plus the arcs `extra` of those
         // added above, over the first n_vertices vertices.
-        auto run = [&](int n_vertices, std::span<const int> extra) {
+        auto run = [&](int n_vertices, std::span<const int> extra, bool bidir = true) {
             std::vector<int> from(inst.from_v.begin(), inst.from_v.begin() + m);
             std::vector<int> to(inst.to_v.begin(), inst.to_v.begin() + m);
             std::vector<double> cost(inst.cost_v.begin(), inst.cost_v.begin() + m);
@@ -3478,21 +3489,26 @@ TEST_CASE("The bw midpoint offset stops bw labels earlier (#220, #224)") {
             BucketGraph<EmptyPack> bg(
                 pv, EmptyPack{},
                 {.bucket_steps = {2.0, 0.0}, .bidirectional = true, .parallel_bidir = false});
+            CHECK(bg.bidirectional() == bidir);
             bg.build();
             return std::pair{best_reduced_cost(bg.solve()),
                              bg.non_dominated_labels(Direction::Backward)};
         };
         const auto on = run(n, {});
-        const std::array<int, 1> unreachable = {m};
-        const auto off = run(n + 2, unreachable);
-        const std::array<int, 1> into_source = {m + 1};
+        const auto off = run(n + 1, free_arcs);
+        const std::array<int, 1> into_source = {m};
         const auto source_arc = run(n, into_source);
-        if (on.first >= INF) {
-            CHECK(off.first >= INF);
-        } else {
-            CHECK(off.first == doctest::Approx(on.first));
+        const std::array<int, 1> unreachable = {m + 1};
+        const auto mono = run(n + 1, unreachable, false);
+        for (const double cost : {off.first, mono.first}) {
+            if (on.first >= INF) {
+                CHECK(cost >= INF);
+            } else {
+                CHECK(cost == doctest::Approx(on.first));
+            }
         }
         CHECK(source_arc == on);
+        CHECK(mono.second == 0);
         fewer_bw = fewer_bw || on.second < off.second;
     }
     CHECK(fewer_bw);
@@ -7679,4 +7695,187 @@ TEST_CASE("Symmetric 2D join reads a bucket by its own bound (#270)") {
     const auto best = solve(-3.0, 0.0, Stage::Exact);
     REQUIRE(!best.empty());
     CHECK(best[0].reduced_cost == doctest::Approx(-7.0));
+}
+
+namespace {
+
+/// A view over owned arrays, windows [0, ub[r]] at every vertex: for the
+/// negative-consumption tests (#271).
+struct ChainInstance {
+    std::vector<int> from;
+    std::vector<int> to;
+    std::vector<double> cost;
+    std::vector<std::vector<double>> cons;  // one a resource, all main
+    std::vector<std::vector<double>> lbs;
+    std::vector<std::vector<double>> ubs;
+    std::vector<const double*> res_ptrs;
+    std::vector<const double*> lb_ptrs;
+    std::vector<const double*> ub_ptrs;
+    ProblemView pv;
+
+    ChainInstance(int n, int source, int sink, std::vector<int> f, std::vector<int> t,
+                  std::vector<std::vector<double>> c, std::span<const double> ub)
+        : from(std::move(f)), to(std::move(t)), cost(from.size(), -1.0), cons(std::move(c)) {
+        for (std::size_t r = 0; r < cons.size(); ++r) {
+            lbs.emplace_back(n, 0.0);
+            ubs.emplace_back(n, ub[r]);
+        }
+        for (std::size_t r = 0; r < cons.size(); ++r) {
+            res_ptrs.push_back(cons[r].data());
+            lb_ptrs.push_back(lbs[r].data());
+            ub_ptrs.push_back(ubs[r].data());
+        }
+        pv.n_vertices = n;
+        pv.source = source;
+        pv.sink = sink;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = static_cast<int>(cons.size());
+        pv.arc_resource = res_ptrs.data();
+        pv.vertex_lb = lb_ptrs.data();
+        pv.vertex_ub = ub_ptrs.data();
+        pv.n_main_resources = pv.n_resources;
+    }
+    ChainInstance(const ChainInstance&) = delete;
+    ChainInstance& operator=(const ChainInstance&) = delete;
+};
+
+/// Solves `pv` with bidirectional labelling asked for, in Exact and Enumerate,
+/// again after elimination and fixing, and checks each time that `arcs`
+/// comes back once and nothing else does.
+template <typename Pack, typename Exec>
+void check_only_path(const ProblemView& pv, const Pack& pack, const Exec& exec,
+                     const typename BucketGraph<Pack, Exec>::Options& opts, bool expect_bidir,
+                     const std::vector<int>& arcs) {
+    const double best = -static_cast<double>(arcs.size());
+    const auto check = [&](const std::vector<typename BucketGraph<Pack, Exec>::Path>& paths) {
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].arcs == arcs);
+        CHECK(paths[0].reduced_cost == doctest::Approx(best));
+    };
+    // 0 nothing between the solves, 1 eliminate_arcs, 2 label-based, 3 fixing.
+    for (int between = 0; between < 4; ++between) {
+        CAPTURE(between);
+        auto o = opts;
+        o.stage = Stage::Exact;
+        BucketGraph<Pack, Exec> bg(pv, pack, o, exec);
+        CHECK(bg.bidirectional() == expect_bidir);
+        bg.build();
+        for (int k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            check(bg.solve());
+            CHECK(bg.exact_complete());
+            // θ is 0 here, so a gap between best and it: the path stays.
+            const double gap = best + 0.125;
+            if (between == 1) {
+                bg.eliminate_arcs(gap);
+            } else if (between == 2) {
+                bg.eliminate_arcs_label_based(gap);
+            } else if (between == 3) {
+                bg.fix_buckets(gap);
+            }
+        }
+        bg.set_stage(Stage::Enumerate);
+        check(bg.solve());
+        CHECK(bg.enumeration_complete());
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Bidir with a negative first main resource labels forward only (#271)") {
+    // 0 → 1 → 2 → 3 → 4, windows [0, 12]. Forward 7, 7, 5, 12 is past the
+    // midpoint 6 at once, so the join needed a bw label at 2, but the one at 3
+    // is 5, below 6, and was not extended: no path, reported complete. A
+    // rounding error under 0 counts as negative; 0 itself keeps bidir.
+    const std::array<double, 1> ub = {12.0};
+    const std::vector<int> path = {0, 1, 2, 3};
+    for (const double drop : {-2.0, 0.0, -1e-17}) {
+        CAPTURE(drop);
+        const ChainInstance inst(5, 0, 4, {0, 1, 2, 3}, {1, 2, 3, 4},
+                                 {{7.0, 0.0, drop, 5.0 - drop}}, ub);
+        const bool both = drop == 0.0;
+        for (const double frac : {0.0, 0.5}) {
+            CAPTURE(frac);
+            for (const double step : {0.0, 1.0, 20.0}) {
+                CAPTURE(step);
+                for (const bool parallel : {false, true}) {
+                    CAPTURE(parallel);
+                    check_only_path(inst.pv, EmptyPack{}, SequentialExecutor{},
+                                    {.bucket_steps = {step, 0.0},
+                                     .theta = 0.0,
+                                     .bidirectional = true,
+                                     .parallel_bidir = parallel,
+                                     .mid_frac = frac},
+                                    both, path);
+                    check_only_path(inst.pv, EmptyPack{}, StdThreadExecutor{},
+                                    {.bucket_steps = {step, 0.0},
+                                     .theta = 0.0,
+                                     .bidirectional = true,
+                                     .parallel_bidir = parallel,
+                                     .mid_frac = frac},
+                                    both, path);
+                }
+            }
+        }
+        Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {});
+        CHECK(solver.bidirectional() == both);
+        Solver<EmptyPack> mono(inst.pv, EmptyPack{}, {.bidirectional = false});
+        CHECK_FALSE(mono.bidirectional());
+    }
+}
+
+TEST_CASE("A negative second main resource keeps bidir on and right (#271)") {
+    // The same chain, the falling resource second: the midpoint reads only
+    // the first, which never falls.
+    const std::array<double, 2> ub = {12.0, 12.0};
+    const std::vector<int> path = {0, 1, 2, 3};
+    const ChainInstance inst(5, 0, 4, {0, 1, 2, 3}, {1, 2, 3, 4},
+                             {{3.0, 3.0, 3.0, 3.0}, {7.0, 0.0, -2.0, 7.0}}, ub);
+    for (const double frac : {0.0, 0.5}) {
+        CAPTURE(frac);
+        for (const double step : {0.0, 1.0, 20.0}) {
+            CAPTURE(step);
+            check_only_path(inst.pv, EmptyPack{}, SequentialExecutor{},
+                            {.bucket_steps = {step, step},
+                             .theta = 0.0,
+                             .bidirectional = true,
+                             .mid_frac = frac},
+                            true, path);
+            check_only_path(inst.pv, EmptyPack{}, StdThreadExecutor{},
+                            {.bucket_steps = {step, step},
+                             .theta = 0.0,
+                             .bidirectional = true,
+                             .mid_frac = frac},
+                            true, path);
+        }
+    }
+}
+
+TEST_CASE("Symmetric mode with a negative consumption keeps its tour (#271)") {
+    // Depot 0, edges 0-1: 7, 1-2: 0, 2-3: -2, 3-0: 7 (arcs 0 to 3 one way
+    // round, 4 to 7 the other), windows [0, 12] and ng sets of every vertex but
+    // the depot, which they would keep a tour from returning to. One way
+    // gives 7, 7, 5, 12 and the other 7, 5, 5, 12: both are past the midpoint
+    // 6 at their first vertex, where the halves met nowhere. Forward only, the
+    // tour still comes back once, in its canonical orientation (#268).
+    const std::array<double, 1> ub = {12.0};
+    const ChainInstance inst(4, 0, 0, {0, 1, 2, 3, 0, 3, 2, 1}, {1, 2, 3, 0, 3, 2, 1, 0},
+                             {{7.0, 0.0, -2.0, 7.0, 7.0, -2.0, 0.0, 7.0}}, ub);
+    const std::vector<std::vector<int>> full(4, {1, 2, 3});
+    using NgPack = ResourcePack<NgPathResource>;
+    const NgPack pack(NgPathResource(4, inst.pv.n_arcs, inst.pv.arc_from, inst.pv.arc_to, full));
+    for (const double step : {0.0, 1.0, 20.0}) {
+        CAPTURE(step);
+        check_only_path(
+            inst.pv, pack, SequentialExecutor{},
+            {.bucket_steps = {step, 0.0}, .theta = 0.0, .bidirectional = true, .symmetric = true},
+            false, {0, 1, 2, 3});
+        check_only_path(
+            inst.pv, pack, StdThreadExecutor{},
+            {.bucket_steps = {step, 0.0}, .theta = 0.0, .bidirectional = true, .symmetric = true},
+            false, {0, 1, 2, 3});
+    }
 }

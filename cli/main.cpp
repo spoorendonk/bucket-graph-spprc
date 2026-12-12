@@ -143,6 +143,7 @@ struct Result {
     std::vector<int> best_path;
     bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
     bool memory_cap_hit = false;  // --max-label-mib did it
+    bool forced_mono = false;     // a negative consumption turned bidir off (#271)
 
     // Solve statistics (populated when --stats or --csv is set)
     int n_buckets = 0;
@@ -369,6 +370,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     r.timings = solver.solve_timings();
     r.label_cap_hit = solver.label_cap_hit();
     r.memory_cap_hit = solver.memory_cap_hit();
+    r.forced_mono = opts.bidir && !solver.bidirectional();
     r.n_paths = static_cast<int>(paths.size());
     r.ms = ms_between(t0, t1);
     if (!paths.empty()) {
@@ -921,6 +923,13 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                          path);
         }
     }
+    if (r.forced_mono) {
+        flush_stdout();  // after the result, as above
+        std::println(stderr,
+                     "{}: warning: an arc consumes a negative amount of the first main "
+                     "resource: solved forward only, as with --mono",
+                     path);
+    }
     warn_gap(path, r.gap);
     return true;
 }
@@ -987,7 +996,9 @@ Arguments:
 Options:
   -h, --help      Print this help, then exit
   --version       Print version and build git hash, then exit
-  --mono          Use mono solver (default: bidir)
+  --mono          Use mono solver (default: bidir, but mono with a warning
+                  where an arc consumes a negative amount of the first main
+                  resource)
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,

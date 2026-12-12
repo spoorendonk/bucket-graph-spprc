@@ -30,7 +30,13 @@ public:
         /// BG2021 §6.3: initial maximum number of buckets per vertex (25 up
         /// to v0.2.0, #224). On a 2D grid, about √ξ per main resource.
         double xi = 100.0;
-        /// Label forward and backward and join, rather than forward only.
+        /// Label forward and backward and join, rather than forward only. A
+        /// problem where an arc consumes a negative amount of the first main
+        /// resource, however small, is labelled forward only all the same,
+        /// in symmetric mode too (#271): the join needs that resource never
+        /// to fall along a path. Put a non-negative resource first to keep
+        /// the bidirectional search. Solver::bidirectional() gives the mode
+        /// in force.
         bool bidirectional = true;
         /// Use the forward labels as the backward ones; needs source == sink.
         /// A tour and its reverse are one path, returned once in the
@@ -69,7 +75,8 @@ public:
         /// 0, the default up to v0.2.0, starts it in the middle and moves it
         /// between exact solves to balance the forward and backward labels.
         /// Mono ignores it (the CLI refuses --mid-frac with --mono instead),
-        /// and symmetric mode always takes the middle. Anything else, or a
+        /// as does a problem labelled forward only (see bidirectional), and
+        /// symmetric mode always takes the middle. Anything else, or a
         /// value but 0 and 0.5 in symmetric mode, throws std::invalid_argument.
         double mid_frac = 0.5;
         /// Main resource 0's step a hair under the least consumption of an
@@ -157,6 +164,11 @@ public:
 
     /// Whether the bucket graph built its own adjacency rather than borrowing one.
     [[nodiscard]] bool owns_adjacency() const noexcept { return bg_.owns_adjacency(); }
+
+    /// Whether solves label in both directions and join: asked for by
+    /// Options::bidirectional or symmetric, and no arc consumes a negative
+    /// amount of the first main resource (#271; BucketGraph::bidirectional()).
+    [[nodiscard]] bool bidirectional() const noexcept { return bg_.bidirectional(); }
 
     /// Whether eager dominance is on: Options::eager_dominance when set, else
     /// the grid's default (#226; BucketGraph::eager_dominance()). The

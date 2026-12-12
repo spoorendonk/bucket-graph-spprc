@@ -17,7 +17,9 @@ Arguments:
 Options:
   -h, --help      Print this help, then exit
   --version       Print version and build git hash, then exit
-  --mono          Use mono solver (default: bidir)
+  --mono          Use mono solver (default: bidir, but mono with a warning
+                  where an arc consumes a negative amount of the first main
+                  resource)
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,

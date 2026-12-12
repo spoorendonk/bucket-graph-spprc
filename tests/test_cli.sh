@@ -535,6 +535,38 @@ check_write_ng_cap() {
 }
 run_test "--write-ng with K > 31 writes the 31 a solve keeps" check_write_ng_cap
 
+# ── Negative consumption of the first main resource (#271) ──
+
+# 0→1→2→3→4, consuming 7, 0, -2, 7 of [0, 12]: solved forward only, with one
+# warning on stderr, which --mono does not need.
+cat >"$TMP/falls.sppg" <<'EOF'
+p sppg 1 5 4 1 1
+t 0 4
+k d
+domain general
+w 0 0 12
+w 1 0 12
+w 2 0 12
+w 3 0 12
+w 4 0 12
+a 0 1 -1 7
+a 1 2 -1 0
+a 2 3 -1 -2
+a 3 4 -1 7
+EOF
+check_falls() {
+  "$SOLVER" "$@" "$TMP/falls.sppg" >"$TMP/out" 2>"$TMP/err" &&
+    grep -q "cost=-4.000  paths=1" "$TMP/out" && ! grep -q "warning" "$TMP/out"
+}
+check_falls_bidir() {
+  check_falls "$@" && [ "$(grep -c "warning" "$TMP/err")" -eq 1 ] &&
+    grep -qF "falls.sppg: warning: an arc consumes a negative amount" "$TMP/err"
+}
+check_falls_mono() { check_falls --mono && ! grep -q "warning" "$TMP/err"; }
+run_test "negative consumption → solved forward only, with a warning" check_falls_bidir
+run_test "negative consumption --parallel → the same" check_falls_bidir --parallel
+run_test "negative consumption --mono → no warning" check_falls_mono
+
 # ── Label cap (#174) ──
 
 # A solve cut by the label cap: exit 0, one warning on stderr naming the file

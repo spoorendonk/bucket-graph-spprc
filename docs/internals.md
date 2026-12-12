@@ -203,9 +203,12 @@ label's does not, so at one $\mu$ the backward search would extend suffixes
 one arc further. So the two stop alike (#220; the only rule since #224): a
 backward label at $v$ is past $\mu$ when its resource, less
 $\min_{(u,v)} d_{uv}$, is below $\mu$. Every path is still joined once, so
-the search stays exact. The rule needs non-negative consumptions: if a
-labelled arc consumes a negative amount, the offset is 0 everywhere and a
-backward label stops at $\mu$ itself.
+the search stays exact. This needs the first main resource never to fall
+along a path: after a fall, the backward label the join needs may lie below
+$\mu$ and never be made. So if a labelled arc consumes a negative amount of
+it, even one of rounding size, the solve labels forward only, in symmetric
+mode too (#271); `bidirectional()` tells which mode is in force. A negative
+consumption of the second main resource changes nothing.
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.

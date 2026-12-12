@@ -71,7 +71,7 @@ enum Opt : uint8_t {
     kCuts,          // R1C: none, arc memory (global), arc memory (per vertex), vertex memory
     kParallelArcs,  // parallel arcs
     kSelfLoops,     // self-loops
-    kNegCons,       // negative main-resource consumptions
+    kNegCons,       // negative consumptions: none, main resource 0, main resource 1 only
     kZeroWidth,     // zero-width windows
     kTerminalArcs,  // arcs into the source and out of the sink
     kUnreachable,   // no arc into the sink
@@ -113,6 +113,9 @@ struct OptSpec {
 enum PackKind : uint8_t { kFullPack, kPlainPack, kNgSetPack, kSymPack, kEmptyPack };
 enum ExecKind : uint8_t { kSequential, kStdThread, kPool };
 enum CutKind : uint8_t { kNoCuts, kArcGlobal, kArcPerVertex, kVertexMemory };
+// kNegFirst turns a bidirectional solve forward only (#271), so kNegSecond,
+// resource 0 non-negative, is what checks negative consumption in bidir.
+enum NegKind : uint8_t { kNoNeg, kNegFirst, kNegSecond };
 
 const std::array<OptSpec, kNumOpts>& opt_specs() {
     static const std::array<OptSpec, kNumOpts> specs = {{
@@ -125,7 +128,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "cuts", .values = {0, 1, 2, 3}},
         {.name = "parallel_arcs", .values = {0, 1}},
         {.name = "self_loops", .values = {0, 1}},
-        {.name = "neg_cons", .values = {0, 1}},
+        {.name = "neg_cons", .values = {0, kNegFirst, kNegSecond}},
         {.name = "zero_width", .values = {0, 1}},
         {.name = "terminal_arcs", .values = {0, 1}},
         {.name = "unreachable", .values = {0, 1}},
@@ -264,10 +267,15 @@ Opts draw_opts(Rng& rng) {
         o[kNSide] = 0;
         o[kCc] = 0;
         o[kPd] = 0;
-        o[kNegCons] = 0;
         o[kTerminalArcs] = 0;
         o[kAcyclicSteps] = 0;
         o[kMidFrac] = rng.coin(0.5) ? 0 : 1;  // 0.5 or 0
+        if (o[kNegCons] == kNegFirst) {
+            // An edge consuming a negative amount both ways is a cycle that
+            // does: only full ng sets keep the walks finite (draw_instance).
+            o[kPack] = kSymPack;
+            o[kNg] = 1;
+        }
     } else {
         const std::array<int, 4> packs = {kFullPack, kPlainPack, kNgSetPack, kEmptyPack};
         o[kPack] = packs[static_cast<std::size_t>(rng.uniform(0, 3))];
@@ -370,17 +378,28 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
     }
 
     // Resource 0: every cycle consumes, so walks stay finite. Negative
-    // consumptions come from a potential: base + π(head) − π(tail).
+    // consumptions come from a potential: base + π(head) − π(tail). Symmetric
+    // ones cannot, both arcs of a pair consuming alike: there ng sets full of
+    // customers keep the walks finite instead.
+    const auto neg = static_cast<int>(sc.opt(kNegCons));
+    const bool sym_neg_first = sym && neg == kNegFirst;
     std::vector<int> pot(static_cast<std::size_t>(n), 0);
-    if (sc.on(kNegCons)) {
+    if (!sym && neg == kNegFirst) {
         for (auto& p : pot) {
             p = rng.uniform(0, 3);
         }
     }
     for (int a = 0; a < m; ++a) {
         const auto ua = static_cast<std::size_t>(a);
-        g.cons[0][ua] = base[ua] + pot[static_cast<std::size_t>(g.to[ua])] -
-                        pot[static_cast<std::size_t>(g.from[ua])];
+        const int rv = g.rev[ua];
+        if (sym_neg_first && rv >= 0 && rv < a) {
+            g.cons[0][ua] = g.cons[0][static_cast<std::size_t>(rv)];
+        } else if (sym_neg_first && rng.coin(0.35)) {
+            g.cons[0][ua] = -rng.uniform(1, 3);
+        } else {
+            g.cons[0][ua] = base[ua] + pot[static_cast<std::size_t>(g.to[ua])] -
+                            pot[static_cast<std::size_t>(g.from[ua])];
+        }
     }
     // The other resources: symmetric pairs consume alike.
     for (int r = 1; r < n_res; ++r) {
@@ -388,7 +407,8 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
         for (int a = 0; a < m; ++a) {
             const auto ua = static_cast<std::size_t>(a);
             const int rv = g.rev[ua];
-            c[ua] = rv >= 0 && rv < a ? c[static_cast<std::size_t>(rv)] : rng.uniform(0, 3);
+            const int least = neg == kNegSecond && r == 1 && r < g.n_main ? -3 : 0;
+            c[ua] = rv >= 0 && rv < a ? c[static_cast<std::size_t>(rv)] : rng.uniform(least, 3);
         }
     }
     for (int r = 0; r < n_res; ++r) {
@@ -416,6 +436,16 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
         g.ng.assign(static_cast<std::size_t>(n), {});
         for (int v = 0; v < n; ++v) {
             auto& nv = g.ng[static_cast<std::size_t>(v)];
+            if (sym_neg_first) {
+                // Not the depot: in every set, it could not be returned to,
+                // and there would be no tour to check.
+                for (int w = 0; w < n; ++w) {
+                    if (w != g.source) {
+                        nv.push_back(w);
+                    }
+                }
+                continue;
+            }
             if (rng.coin(0.5)) {
                 nv.push_back(v);
             }
@@ -1097,6 +1127,11 @@ public:
             return Failure{.kind = "refusal",
                            .message = "acyclic_steps accepted an arc consuming nothing"};
         }
+        if (const bool both = expect_bidirectional(sym); solver->bidirectional() != both) {
+            return Failure{
+                .kind = "mode",
+                .message = std::format("bidirectional() is {}, expected {}", !both, both)};
+        }
         duals_.assign(g_.cuts.size(), 0.0);
         for (std::size_t c = 0; c < g_.cuts.size(); ++c) {
             duals_[c] = g_.cuts[c].dual;
@@ -1154,6 +1189,19 @@ private:
         to.grow_label_blocks = from.grow_label_blocks;
         to.concurrent_setup = from.concurrent_setup;
         to.arc_costs_at_build = from.arc_costs_at_build;
+    }
+
+    /// Asked for, and no arc a label can take consumes a negative amount of
+    /// resource 0 (#271).
+    [[nodiscard]] bool expect_bidirectional(bool sym) const {
+        for (int a = 0; a < g_.n_arcs(); ++a) {
+            const auto ua = static_cast<std::size_t>(a);
+            const bool labelled = sym || (g_.from[ua] != g_.sink && g_.to[ua] != g_.source);
+            if (labelled && g_.cons[0][ua] < 0.0) {
+                return false;
+            }
+        }
+        return sym || sc_.on(kBidir);
     }
 
     [[nodiscard]] double cost(int w) const {
@@ -1246,6 +1294,8 @@ private:
             case kReset:
                 solver.reset_elimination();
                 std::ranges::fill(protected_, 1);
+                // It drops the bounds: elimination does nothing until a solve.
+                cut_to_max_paths_ = false;
                 return std::nullopt;
             case kEnumerate: {
                 const double gap = value(s);
@@ -2001,7 +2051,7 @@ private:
         const auto sym_only = [&](int o, int v) { return o == kPack && value(o, v) == kSymV; };
         const auto asym_only = [&](int o, int v) {
             return (o == kPack && value(o, v) != kSymV && value(o, v) != kEmptyV) ||
-                   ((o == kNSide || o == kCc || o == kPd || o == kNegCons || o == kTerminalArcs ||
+                   ((o == kNSide || o == kCc || o == kPd || o == kTerminalArcs ||
                      o == kAcyclicSteps) &&
                     value(o, v) != 0) ||
                    (o == kMidFrac && value(o, v) != 0.5 && value(o, v) != 0);
