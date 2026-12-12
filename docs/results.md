@@ -30,8 +30,8 @@
 
 ## Known issues
 
-- v0.2.0 prices at the base costs once its bucket arcs are rebuilt; the workaround and the other issues: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
-- v0.2.0 lacks the rank-1 cut API this site documents: pin `GIT_TAG` to a commit of `main`.
+- v0.3.0: none known beyond rounding: a negative cycle that gains only a few ulps of the path cost a lap can still be cut (#245, #247 in the [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md)).
+- v0.2.0 can miss or misprice paths, for example by pricing at the base costs once its bucket arcs are rebuilt, and lacks the rank-1 cut API this site documents: use v0.3.0. Its issues and workarounds: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md#known-issues-in-020).
 
 ## PathWyse
 

@@ -22,7 +22,7 @@ project(app LANGUAGES CXX)
 include(FetchContent)
 FetchContent_Declare(bgspprc
     GIT_REPOSITORY https://github.com/spoorendonk/bucket-graph-spprc.git
-    GIT_TAG        v0.2.0)
+    GIT_TAG        v0.3.0)
 FetchContent_MakeAvailable(bgspprc)
 
 add_executable(app main.cpp)

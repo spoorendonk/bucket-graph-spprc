@@ -90,7 +90,7 @@ on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, 
 v0.2.0 split its bidirectional search on capacity there, where the CLI now splits on time.
 [Results](docs/results.md): both comparisons in full and the commands for every table.
 
-Known issue: v0.2.0 prices at the base costs after a bucket-arc rebuild ([known issues](docs/results.md#known-issues)).
+Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
 
 ## Usage
 
@@ -128,7 +128,7 @@ The paper, and the software by its concept DOI:
   title   = {bucket-graph-spprc: a header-only C++ bucket graph labeling library for the SPPRC},
   author  = {Spoorendonk, Simon},
   year    = {2026},
-  version = {0.2.0},
+  version = {0.3.0},
   doi     = {10.5281/zenodo.20819208},
   url     = {https://doi.org/10.5281/zenodo.20819208}
 }
