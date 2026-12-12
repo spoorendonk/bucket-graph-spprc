@@ -8398,29 +8398,36 @@ TEST_CASE("A rebuild reads changed windows and disposability (#277)") {
 }
 
 TEST_CASE("A refused rebuild keeps the mode, the offsets and the proof (#277)") {
-    // A window too wide for the grid (#161), set with a negative consumption.
+    // A window too wide for the grid (#161), set with other consumptions: with
+    // a negative one, which would turn bidir off, or with larger ones, whose
+    // midpoint offsets would lose the path at the old numbers.
     const std::array<double, 1> ub = {20.0};
-    ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {{3, 3, 3, 3, 3, 3}}, ub);
-    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .theta = 0.0});
-    solver.build();
-    solver.set_stage(Stage::Exact);
-    REQUIRE(solver.solve().size() == 1);
+    const std::vector<double> old = {0, 3, 8, 3, 1, 3};
+    const std::array<std::vector<double>, 2> refused = {{{0, 3, -1, 3, 1, 3}, {4, 3, 3, 3, 8, 6}}};
+    for (const auto& other : refused) {
+        CAPTURE(other[2]);
+        ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}, {old}, ub);
+        Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .theta = 0.0});
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        REQUIRE(solver.solve().size() == 1);
 
-    inst.cons[0][2] = -1.0;
-    inst.ubs[0][3] = 1e12;
-    CHECK_THROWS_AS(solver.build(), std::invalid_argument);
-    CHECK(solver.bidirectional());
-    CHECK(solver.exact_complete());
+        std::ranges::copy(other, inst.cons[0].begin());
+        inst.ubs[0][3] = 1e12;
+        CHECK_THROWS_AS(solver.build(), std::invalid_argument);
+        CHECK(solver.bidirectional());
+        CHECK(solver.exact_complete());
 
-    // With the old numbers back it goes on as if nothing had happened.
-    inst.cons[0][2] = 3.0;
-    inst.ubs[0][3] = 20.0;
-    solver.eliminate_arcs(-5.5);
-    solver.fix_buckets(-5.5);
-    const auto paths = solver.solve();
-    REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
-    CHECK(solver.exact_complete());
+        // With the old numbers back it goes on as if nothing had happened.
+        std::ranges::copy(old, inst.cons[0].begin());
+        inst.ubs[0][3] = 20.0;
+        solver.eliminate_arcs(-5.5);
+        solver.fix_buckets(-5.5);
+        const auto paths = solver.solve();
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+        CHECK(solver.exact_complete());
+    }
 }
 
 TEST_CASE("A rebuild follows the view to other arrays (#277)") {
