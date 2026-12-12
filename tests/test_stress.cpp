@@ -8492,3 +8492,40 @@ TEST_CASE("A rebuild follows the view to other arrays (#277)") {
         CHECK(solver.exact_complete());
     }
 }
+
+TEST_CASE("A rebuild follows a side resource's flags where it keeps them (#277)") {
+    // Two ways from 0 to 2, the second one cheaper and using less of both
+    // resources: the dearer path comes back only once the side resource, the
+    // pack's, is non-disposable.
+    const std::array<double, 2> ub = {20.0, 20.0};
+    ChainInstance inst(7, 0, 6, {0, 1, 2, 3, 4, 5, 0}, {1, 2, 3, 4, 5, 6, 2},
+                       {{3, 3, 3, 3, 3, 3, 1}, {1, 1, 1, 1, 1, 1, 1}}, ub);
+    inst.cost[6] = -5.0;
+    inst.pv.n_main_resources = 1;
+    std::array<bool, 2> flags = {false, false};
+    inst.pv.resource_nondisposable = flags.data();
+    using Pack = ResourcePack<SideResources>;
+    Solver<Pack> solver(inst.pv, Pack(SideResources(inst.pv, 1, 1)),
+                        {.bidirectional = false, .theta = 0.0});
+    const auto costs = [&] {
+        solver.build();
+        solver.set_stage(Stage::Exact);
+        std::vector<double> out;
+        for (const auto& p : solver.solve()) {
+            out.push_back(p.reduced_cost);
+        }
+        CHECK(solver.exact_complete());
+        return out;
+    };
+    using Costs = std::vector<double>;
+    CHECK(costs() == Costs{-9.0});
+    flags[1] = true;  // in place: seen
+    CHECK(costs() == Costs{-9.0, -6.0});
+    flags[1] = false;
+    CHECK(costs() == Costs{-9.0});
+    // Another array: seen once the resource is assigned anew (docs/cpp.md).
+    const std::array<bool, 2> other = {false, true};
+    inst.pv.resource_nondisposable = other.data();
+    solver.resource<SideResources>() = SideResources(inst.pv, 1, 1);
+    CHECK(costs() == Costs{-9.0, -6.0});
+}

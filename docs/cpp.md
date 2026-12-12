@@ -171,7 +171,8 @@ the view, then call `solver.build()` before the next solve.
   another array. `StandardResource`, `CumulativeCostResource` and
   `PickupDeliveryResource` keep the arrays they were given. `SideResources`
   keeps the view's tables of arrays: it sees another array put in a table
-  (`arc_resource[r]`), but not another table. Assign such a resource anew
+  (`arc_resource[r]`), but not another table, nor another
+  `resource_nondisposable`, whose array it keeps. Assign such a resource anew
   through `solver.resource<R>()` before the `build()`, or overwrite its
   numbers in place. `CumulativeCostResource` also keeps its `W_max` and
   `T_max`: they must bound a path's weight and time over the new numbers too
