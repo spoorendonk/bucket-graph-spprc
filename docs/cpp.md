@@ -168,11 +168,15 @@ the view, then call `solver.build()` before the next solve.
 - **What needs a new solver**: another number of vertices, arcs or resources,
   other arc ends, another source or sink.
 - **Resources that keep a pointer of their own** do not follow the view to
-  another array. `StandardResource` and `CumulativeCostResource` keep the
-  arrays they were given. `SideResources` keeps the view's tables of arrays:
-  it sees another array put in a table (`arc_resource[r]`), but not another
-  table. Assign such a resource anew through `solver.resource<R>()` before
-  the `build()`, or overwrite its numbers in place.
+  another array. `StandardResource`, `CumulativeCostResource` and
+  `PickupDeliveryResource` keep the arrays they were given. `SideResources`
+  keeps the view's tables of arrays: it sees another array put in a table
+  (`arc_resource[r]`), but not another table. Assign such a resource anew
+  through `solver.resource<R>()` before the `build()`, or overwrite its
+  numbers in place. `CumulativeCostResource` also keeps its `W_max` and
+  `T_max`: they must bound a path's weight and time over the new numbers too
+  (wider windows may let a path run longer), or a solve can miss the best
+  path.
 - **What `build()` does**: it reads all these numbers again, decides again
   whether the search runs in both directions (forward only while an arc
   consumes a negative amount of the first main resource;
