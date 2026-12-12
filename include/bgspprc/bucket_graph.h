@@ -2274,8 +2274,15 @@ private:
 
                     for (int r = 0; r < n_main_; ++r) {
                         int k = (r == 0) ? k1 : k2;
-                        b.lb[r] = pv_.vertex_lb[r][v] + k * vstep[r];
-                        b.ub[r] = std::min(b.lb[r] + vstep[r], pv_.vertex_ub[r][v]);
+                        const double lb_v = pv_.vertex_lb[r][v];
+                        const double ub_v = pv_.vertex_ub[r][v];
+                        b.lb[r] = lb_v + k * vstep[r];
+                        // The next bucket's lb as computed there, and the
+                        // last bucket's the window's: lb + step can round
+                        // below either (9 * 0.3 + 0.3 < 3), and the backward
+                        // arc tests start from ub, so a label at the edge
+                        // lost its arc (#269).
+                        b.ub[r] = k + 1 == nb[r] ? ub_v : std::min(lb_v + (k + 1) * vstep[r], ub_v);
                     }
                     for (int r = n_main_; r < 2; ++r) {
                         b.lb[r] = 0.0;
@@ -2329,8 +2336,12 @@ private:
         // offset / step can round up across a bucket edge (187 / 1.1 gives
         // 170, yet 170 · 1.1 > 187): keep q at or above the lb that
         // build_buckets computes, which the bucket arc tests start from.
+        // It can round down across one too: keep q below the next bucket's
+        // lb, this one's ub, which the backward arc tests start from (#269).
         if (k > 0 && lb + k * step > q) {
             --k;
+        } else if (k < last && lb + (k + 1) * step <= q) {
+            ++k;
         }
         return k;
     }

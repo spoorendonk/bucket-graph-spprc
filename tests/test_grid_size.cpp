@@ -3,11 +3,13 @@
 // signed-overflow sanitizers (test_grid_ubsan), where the compiler has them.
 #include <array>
 #include <bgspprc/bucket_graph.h>
+#include <cmath>
 #include <cstddef>
 #include <doctest/doctest.h>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 using namespace bgspprc;
 
@@ -221,6 +223,74 @@ TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
     CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+}
+
+TEST_CASE("Buckets tile their window with no rounding gap, and labels land in theirs (#269)") {
+    // Steps and windows inexact in binary. The source is at 0 and has one arc
+    // per probed value of vertex 1's window, so an arc's to_bucket is where
+    // the grid places that value.
+    struct Axis {
+        double lb;
+        double ub;
+        double step;
+    };
+    for (const Axis& a :
+         {Axis{.lb = 0.0, .ub = 3.0, .step = 0.3}, Axis{.lb = 0.0, .ub = 7.0, .step = 0.7},
+          Axis{.lb = 0.1, .ub = 4.0, .step = 0.1}, Axis{.lb = 0.7, .ub = 207.0, .step = 1.1},
+          Axis{.lb = 1.3, .ub = 9.7, .step = 0.6}}) {
+        CAPTURE(a.lb);
+        CAPTURE(a.ub);
+        CAPTURE(a.step);
+        std::vector<double> probes = {a.lb, a.ub};
+        for (int k = 1; a.lb + k * a.step < a.ub; ++k) {
+            const double edge = a.lb + k * a.step;
+            for (const double q : {std::nextafter(edge, a.lb), edge, std::nextafter(edge, a.ub)}) {
+                probes.push_back(q);
+            }
+        }
+        const auto n_arcs = static_cast<int>(probes.size());
+        const std::vector<int> from(probes.size(), 0);
+        const std::vector<int> to(probes.size(), 1);
+        const std::vector<double> cost(probes.size(), 1.0);
+        const std::array<double, 2> lb = {0.0, a.lb};
+        const std::array<double, 2> ub = {0.0, a.ub};
+        const double* arc_res[] = {probes.data()};
+        const double* v_lb[] = {lb.data()};
+        const double* v_ub[] = {ub.data()};
+        ProblemView pv;
+        pv.n_vertices = 2;
+        pv.source = 0;
+        pv.sink = 1;
+        pv.n_arcs = n_arcs;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 1;
+
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.bucket_steps = {a.step, 0.0}});
+        bg.build();
+        const int n = bg.n_buckets();
+        REQUIRE(n > 2);
+        CHECK(bg.bucket(1).lb[0] == a.lb);
+        for (int bi = 1; bi + 1 < n; ++bi) {
+            CHECK(bg.bucket(bi).ub[0] == bg.bucket(bi + 1).lb[0]);
+        }
+        CHECK(bg.bucket(n - 1).ub[0] == a.ub);
+
+        const auto& arcs = bg.bucket_arcs(0, Direction::Forward);
+        REQUIRE(arcs.size() == probes.size());
+        for (const auto& arc : arcs) {
+            const double q = probes[static_cast<std::size_t>(arc.arc_id)];
+            CAPTURE(q);
+            const Bucket& b = bg.bucket(arc.to_bucket);
+            CHECK(b.lb[0] <= q);
+            CHECK((q < b.ub[0] || (arc.to_bucket == n - 1 && q == b.ub[0])));
+        }
+    }
 }
 
 TEST_CASE("Label-based elimination's B-bar sets are sized in size_t (#190)") {

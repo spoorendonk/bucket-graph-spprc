@@ -7355,3 +7355,49 @@ TEST_CASE("Symmetric 2D solve after save_warm_labels returns each tour once (#26
     CHECK(second[0].arcs == std::vector<int>{1, 0});
     CHECK(second[0].reduced_cost == doctest::Approx(12.0));
 }
+
+TEST_CASE("Bidir keeps a path that fills a window whose step rounds (#269)") {
+    // 1→2→0→3 ends at the ub of every window it meets at its last steps. Of
+    // 10 buckets of 0.3 on [0, 3], the last ended at 9 * 0.3 + 0.3 < 3, so
+    // the backward arcs out of it were tested from below 3 and not built.
+    int from[] = {0, 1, 2};
+    int to[] = {3, 2, 0};
+    double cost[] = {0.0, 1.0, 0.0};
+    double r0[] = {1.0, 4.0, 2.0};
+    double r1[] = {0.0, 1.0, 2.0};
+    double lb0[] = {0.0, 0.0, 0.0, 4.0};
+    double ub0[] = {7.0, 7.0, 7.0, 7.0};
+    double lb1[] = {3.0, 0.0, 1.0, 0.0};
+    double ub1[] = {3.0, 3.0, 1.0, 3.0};
+    const double* arc_res[] = {r0, r1};
+    const double* v_lb[] = {lb0, lb1};
+    const double* v_ub[] = {ub0, ub1};
+
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 1;
+    pv.sink = 3;
+    pv.n_arcs = 3;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 2;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 2;
+
+    for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+        for (const bool bidir : {false, true}) {
+            CAPTURE(static_cast<int>(stage));
+            CAPTURE(bidir);
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                      {.theta = 1.125, .bidirectional = bidir, .stage = stage});
+            bg.build();
+            const auto paths = bg.solve();
+            REQUIRE(paths.size() == 1);
+            CHECK(paths[0].arcs == std::vector<int>{1, 2, 0});
+            CHECK(paths[0].reduced_cost == doctest::Approx(1.0));
+        }
+    }
+}
