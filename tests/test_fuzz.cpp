@@ -1260,7 +1260,9 @@ private:
                 cut_to_max_paths_ = false;
                 return std::nullopt;
             case kAdapt:
-                solver.adapt_bucket_steps(s.rel);
+                if (solver.adapt_bucket_steps(s.rel)) {
+                    cut_to_max_paths_ = false;  // it rebuilt
+                }
                 return std::nullopt;
             default:
                 return std::nullopt;
@@ -1274,7 +1276,7 @@ private:
         stats().paths += static_cast<int64_t>(paths.size());
         const bool complete = solver.exact_complete();
         const bool capped = solver.label_cap_hit();
-        const int64_t max_paths = static_cast<int64_t>(sc_.opt(kMaxPaths));
+        const auto max_paths = static_cast<int64_t>(sc_.opt(kMaxPaths));
         cut_to_max_paths_ = stage == Stage::Enumerate && !complete && !capped && max_paths > 0 &&
                             std::cmp_equal(paths.size(), max_paths);
         // (e) What the solve says of itself.
