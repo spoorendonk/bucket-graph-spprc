@@ -6135,13 +6135,18 @@ private:
             return x.reduced_cost < y.reduced_cost;
         };
 
-        // The least bw_c_best from each bucket to its vertex's last (#207).
+        // A bound on the bw labels in each bucket the join reads. Symmetric
+        // mode reads the raw fw buckets, so there it is their own c_best:
+        // bw_c_best_ holds the mirror bucket's, which on a 2D grid does not
+        // cover a raw label high on one axis only (#270).
+        const std::vector<double>& join_c_best = opts_.symmetric ? c_best_ : bw_c_best_;
+        // The least of it from each bucket to its vertex's last (#207).
         std::vector<double> bw_c_best_suffix(buckets_.size());
         for (int v = 0; v < pv_.n_vertices; ++v) {
             auto [start, end] = vertex_bucket_range(v);
             double least = INF;
             for (int bi = end - 1; bi >= start; --bi) {
-                least = std::min(least, bw_c_best_[bi]);
+                least = std::min(least, join_c_best[bi]);
                 bw_c_best_suffix[bi] = least;
             }
         }
@@ -6315,9 +6320,8 @@ private:
                                     rest_skipped = true;
                                     break;
                                 }
-                                // Per-bw-bucket c_best skip (bw_c_best is populated from
-                                // mirror c_best in symmetric mode)
-                                if (fw_arc + bw_c_best_[bbi] + min_dom_cost_ >= bound) {
+                                // Per-bw-bucket c_best skip
+                                if (fw_arc + join_c_best[bbi] + min_dom_cost_ >= bound) {
                                     continue;
                                 }
 

@@ -7621,3 +7621,62 @@ TEST_CASE("Symmetric joins reach every tour over alike parallel arcs once (#268)
         }
     }
 }
+
+TEST_CASE("Symmetric 2D join reads a bucket by its own bound (#270)") {
+    // Depot 1 (source == sink) and vertex 0 with a self-loop: the tours
+    // 1→0→…→0→1 with up to 3 loops fit r0 (2 + 2 loops of 9) and all fill r1
+    // (3 + 3 of 6). A label at 0 is low on r0 but at the middle of r1, so the
+    // mirror bucket's c_best does not cover it, and the join skipped it.
+    int from[] = {0, 1, 0};
+    int to[] = {1, 0, 0};
+    double r0[] = {1.0, 1.0, 2.0};
+    double r1[] = {3.0, 3.0, 0.0};
+    double lb[] = {0.0, 0.0};
+    double ub0[] = {9.0, 9.0};
+    double ub1[] = {6.0, 6.0};
+    const double* arc_res[] = {r0, r1};
+    const double* v_lb[] = {lb, lb};
+    const double* v_ub[] = {ub0, ub1};
+
+    const auto solve = [&](double loop_cost, double theta, Stage stage) {
+        const double cost[] = {1.0, 1.0, loop_cost};
+        ProblemView pv;
+        pv.n_vertices = 2;
+        pv.source = 1;
+        pv.sink = 1;
+        pv.n_arcs = 3;
+        pv.arc_from = from;
+        pv.arc_to = to;
+        pv.arc_base_cost = cost;
+        pv.n_resources = 2;
+        pv.arc_resource = arc_res;
+        pv.vertex_lb = v_lb;
+        pv.vertex_ub = v_ub;
+        pv.n_main_resources = 2;
+        BucketGraph<EmptyPack> bg(
+            pv, EmptyPack{},
+            {.theta = theta, .bidirectional = true, .symmetric = true, .stage = stage});
+        bg.build();
+        auto paths = bg.solve();
+        CHECK(bg.exact_complete());
+        return paths;
+    };
+
+    // Enumerate: every tour, each its own reverse, once.
+    auto all = solve(3.0, 22.125, Stage::Enumerate);
+    std::ranges::sort(all, {}, [](const auto& p) { return p.arcs.size(); });
+    REQUIRE(all.size() == 4);
+    for (std::size_t loops = 0; loops < 4; ++loops) {
+        CAPTURE(loops);
+        std::vector<int> tour(loops + 2, 2);
+        tour.front() = 1;
+        tour.back() = 0;
+        CHECK(all[loops].arcs == tour);
+        CHECK(all[loops].reduced_cost == doctest::Approx(2.0 + (3.0 * static_cast<double>(loops))));
+    }
+
+    // Exact: with the loop gaining, the best tour takes all three.
+    const auto best = solve(-3.0, 0.0, Stage::Exact);
+    REQUIRE(!best.empty());
+    CHECK(best[0].reduced_cost == doctest::Approx(-7.0));
+}
