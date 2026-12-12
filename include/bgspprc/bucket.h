@@ -145,7 +145,8 @@ public:
         return {data_.get() + r.begin(), static_cast<std::size_t>(r.count)};
     }
 
-    /// Keep bi's first n arcs (n at most its count).
+    /// Make bi's first n slots its arcs: n at most its count, or for
+    /// put_back() the count it was laid out with.
     void truncate(int bi, int n) { ranges_[static_cast<std::size_t>(bi)].count = n; }
 
     /// Drop bi's arcs that match pred, keeping the others' order.

@@ -7608,6 +7608,109 @@ TEST_CASE("Symmetric 2D solve after save_warm_labels returns each tour once (#26
     CHECK(second[0].reduced_cost == doctest::Approx(12.0));
 }
 
+TEST_CASE("Capped solve after save_warm_labels returns each path once (#275)") {
+    // Customers 1 and 2 form a cycle, so they share an SCC, which the cap
+    // leaves with labels unextended. The sink labels are the cheapest, so
+    // save_warm_labels keeps some whose prefixes it does not save. Those
+    // prefixes were not inserted, labelling made its own label of the same
+    // walk, the cap left it unextended, and the join took it across the arc
+    // to the sink besides the warm sink label.
+    int from[] = {0, 0, 1, 2, 1, 2};
+    int to[] = {1, 2, 2, 1, 3, 3};
+    double cost[] = {10.0, 10.0, -1.0, -1.0, -20.0, -20.0};
+    double r0[] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    double lb[] = {0.0, 0.0, 0.0, 0.0};
+    double ub[] = {12.0, 12.0, 12.0, 12.0};
+    const double* arc_res[] = {r0};
+    const double* v_lb[] = {lb};
+    const double* v_ub[] = {ub};
+
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 6;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.bucket_steps = {12.0, 1.0},
+                               .theta = 1e9,
+                               .bidirectional = true,
+                               .parallel_bidir = false,
+                               .stage = Stage::Exact,
+                               .max_scc_labels = 3});
+    bg.build();
+    (void)bg.solve();
+    bg.save_warm_labels(0.5);
+    const auto paths = bg.solve();
+    CHECK(bg.label_cap_hit());
+    REQUIRE(!paths.empty());
+    std::set<std::vector<int>> distinct;
+    for (const auto& p : paths) {
+        CAPTURE(p.arcs);
+        CHECK(distinct.insert(p.arcs).second);
+    }
+}
+
+TEST_CASE("Capped solve returns a path once when its warm label is dominated (#275)") {
+    // The warm label of 0→1→2→1 is dominated by 0→1, in another bucket of the
+    // vertex, and a label so marked dominates none. Labelling then made a
+    // second label of the walk, the cap left it unextended, and the join took
+    // it across the arcs its warm children had already taken. So labelling
+    // must not extend a warm parent along its warm arc again.
+    int from[] = {0, 1, 1, 2, 2};
+    int to[] = {1, 2, 3, 1, 3};
+    double cost[] = {3.0, -1.0, -14.0, -2.0, -7.0};
+    double next_cost[] = {-3.0, 0.0, -9.0, 3.0, -15.0};
+    double r0[] = {3.0, 3.0, 3.0, 0.0, 1.0};
+    double lb[] = {0.0, 0.0, 0.0, 0.0};
+    double ub[] = {12.0, 12.0, 12.0, 12.0};
+    const double* arc_res[] = {r0};
+    const double* v_lb[] = {lb};
+    const double* v_ub[] = {ub};
+
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 5;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.bucket_steps = {4.0, 1.0},
+                               .theta = 1e9,
+                               .bidirectional = true,
+                               .parallel_bidir = false,
+                               .stage = Stage::Exact,
+                               .max_scc_labels = 2});
+    bg.build();
+    (void)bg.solve();
+    bg.save_warm_labels(0.7);
+    bg.update_arc_costs(next_cost);
+    const auto paths = bg.solve();
+    CHECK(bg.label_cap_hit());
+    REQUIRE(!paths.empty());
+    std::set<std::vector<int>> distinct;
+    for (const auto& p : paths) {
+        CAPTURE(p.arcs);
+        CHECK(distinct.insert(p.arcs).second);
+    }
+}
+
 TEST_CASE("Bidir keeps a path that fills a window whose step rounds (#269)") {
     // 1→2→0→3 ends at the ub of every window it meets at its last steps. Of
     // 10 buckets of 0.3 on [0, 3], the last ended at 9 * 0.3 + 0.3 < 3, so

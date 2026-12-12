@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -1990,7 +1991,10 @@ private:
     /// Whether warm injection extended `label` along arc `a`. Labelling
     /// marks a label extended only when it extends it, so a warm parent a
     /// label cap left unextended would otherwise be joined across `a` too,
-    /// and return its warm child's paths twice (#266).
+    /// and return its warm child's paths twice (#266). Labels are told apart
+    /// by address, which is enough because a warm walk has one label: the
+    /// injection inserts every label it makes, and labelling does not extend
+    /// a warm parent along its warm arc again (#275).
     bool warm_extended(const Label<Pack>* label, int a) const {
         return !warm_parents_.empty() &&
                std::ranges::binary_search(warm_parents_, std::pair{label, a});
@@ -4360,6 +4364,16 @@ private:
                     const bool use_batch =
                         (arcs.size() + jarcs.size()) >= 4 && opts_.stage == Stage::Exact;
 
+                    // The arcs warm injection extended this label along: its
+                    // child there stands for the one made here, which would
+                    // be a second label of the same walk (#275). On a Pareto
+                    // front of jump arcs the injection took one of several,
+                    // so labelling takes them all, and select_distinct drops
+                    // the repeats.
+                    const bool warm = dir == Direction::Forward && is_warm_parent(label);
+                    const bool warm_jumps =
+                        warm && !multi_jump_front_[0].load(std::memory_order_relaxed);
+
                     // Pre-filter lambda shared by both paths: applies midpoint and
                     // completion-bound pruning on a freshly extended label, and
                     // gives one it prunes back to the pool.
@@ -4391,6 +4405,9 @@ private:
                         int batch_n = 0;
 
                         for (const auto& ba : arcs) {
+                            if (warm && warm_extended(label, ba.arc_id)) {
+                                continue;
+                            }
                             auto* L = extend_label(label, ba, dir);
                             if (!pre_filter(L)) {
                                 continue;
@@ -4404,6 +4421,9 @@ private:
                         }
 
                         for (const auto& ja : jarcs) {
+                            if (warm_jumps && warm_extended(label, ja.arc_id)) {
+                                continue;
+                            }
                             auto* L = extend_label(label, ja, dir, buckets_[ja.jump_bucket]);
                             if (!pre_filter(L)) {
                                 continue;
@@ -4438,11 +4458,15 @@ private:
                         };
 
                         for (const auto& ba : arcs) {
-                            try_insert(extend_label(label, ba, dir));
+                            if (!warm || !warm_extended(label, ba.arc_id)) {
+                                try_insert(extend_label(label, ba, dir));
+                            }
                         }
 
                         for (const auto& ja : jarcs) {
-                            try_insert(extend_label(label, ja, dir, buckets_[ja.jump_bucket]));
+                            if (!warm_jumps || !warm_extended(label, ja.arc_id)) {
+                                try_insert(extend_label(label, ja, dir, buckets_[ja.jump_bucket]));
+                            }
                         }
                     }
 
@@ -7154,7 +7178,6 @@ private:
     struct WarmNode {
         int parent;  // -1: the source label
         int arc;
-        bool saved;  // a saved label rather than only a prefix of one
     };
     std::vector<WarmNode> warm_labels_;
     // Each label the solve's warm injection extended, with the arc it
@@ -7188,6 +7211,9 @@ private:
         keep = std::min(keep, static_cast<int>(all_labels.size()));
 
         std::unordered_map<const Label<Pack>*, int> node_of;
+        // One node per walk: a Pareto front of jump arcs gives one walk
+        // several labels (#275).
+        std::map<std::pair<int, int>, int> node_at;
         std::vector<const Label<Pack>*> chain;
         for (int i = 0; i < keep; ++i) {
             const auto* L = all_labels[i];
@@ -7207,11 +7233,14 @@ private:
             }
             int parent = (cur->parent_arc == -1) ? -1 : node_of.at(cur);
             for (const auto* c : std::views::reverse(chain)) {
-                node_of.emplace(c, static_cast<int>(warm_labels_.size()));
-                warm_labels_.push_back({parent, c->parent_arc, false});
-                parent = static_cast<int>(warm_labels_.size()) - 1;
+                const auto [it, added] = node_at.try_emplace(std::pair{parent, c->parent_arc},
+                                                             static_cast<int>(warm_labels_.size()));
+                if (added) {
+                    warm_labels_.push_back({parent, c->parent_arc});
+                }
+                parent = it->second;
+                node_of.emplace(c, parent);
             }
-            warm_labels_[node_of.at(L)].saved = true;
         }
     }
 
@@ -7235,18 +7264,20 @@ private:
         return nullptr;
     }
 
-    /// Re-extend the warm tree from `src` and insert the saved labels. A
-    /// label past the midpoint is inserted and not extended further, since
-    /// labeling never extends one. A node that is now infeasible, or lands
-    /// in a closed bucket, is dropped with its subtree. Enumerate keeps every
-    /// label without dominance, so there a warm label would only return its
-    /// paths twice: it injects none. The labels it extends are parents that
-    /// labelling has not extended, so it lists them, each with its arc, in
-    /// warm_parents_: release_dropped keeps them, and the join skips them
-    /// across that arc (warm_extended). An insertion here may
-    /// drop a warm label before its child is extended from it, so nothing is
-    /// released until the injection ends (holding_releases_); a label it
-    /// drops stays in the pool, as every dropped label did before #231.
+    /// Re-extend the warm tree from `src` and insert its labels: the saved
+    /// ones, and the prefixes they are reached through, since labelling does
+    /// not extend a warm parent along its warm arc again and so never makes
+    /// them itself (#275). A label past the midpoint is not extended further,
+    /// since labeling never extends one. A node that is now infeasible, or
+    /// lands in a closed bucket, is dropped with its subtree. Enumerate keeps
+    /// every label without dominance, so there a warm label would only return
+    /// its paths twice: it injects none. The labels it extends are parents
+    /// that labelling has not extended, so it lists them, each with its arc,
+    /// in warm_parents_: release_dropped keeps them, and the join skips them
+    /// across that arc (warm_extended). An insertion here may drop a warm
+    /// label before its child is extended from it, so nothing is released
+    /// until the injection ends (holding_releases_); a label it drops stays
+    /// in the pool, as every dropped label did before #231.
     void inject_warm_labels(const Label<Pack>* src, BucketLabels& bl) {
         if (opts_.stage == Stage::Enumerate) {
             return;
@@ -7268,16 +7299,13 @@ private:
                 continue;
             }
             warm_parents_.emplace_back(parent, node.arc);
-            const bool beyond = past_mid(L, Direction::Forward, mid);
-            if (node.saved || beyond) {
-                try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
-            }
+            try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
             // Only a node at or below this solve's midpoint becomes a parent,
             // and labelling uses the same midpoint, so every warm parent in
             // a bucket is one labelling extends: warm_extended skips no join
             // that an uncapped solve covers no other way, even after the
             // midpoint moved since the labels were saved.
-            if (!beyond) {
+            if (!past_mid(L, Direction::Forward, mid)) {
                 reached[i] = L;
             }
         }

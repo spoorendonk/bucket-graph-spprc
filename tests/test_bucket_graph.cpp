@@ -2556,6 +2556,11 @@ TEST_CASE("Symmetric: depot tours come back once, bidir and symmetric") {
 
 TEST_CASE("Warm starting: labels are injected, and not when enumerating") {
     LargerGraph g;
+    // The first solve's costs make 2→3 free, so it keeps and saves 0→2→3 and
+    // 0→2→3→5. At the base costs of the second, 0→1→3 dominates 0→2→3.
+    double first_cost[8];
+    std::ranges::copy(g.cost, first_cost);
+    first_cost[7] = 0.0;
     for (bool bidir : {false, true}) {
         CAPTURE(bidir);
         BucketGraph<EmptyPack>::Options opts{
@@ -2564,12 +2569,17 @@ TEST_CASE("Warm starting: labels are injected, and not when enumerating") {
         BucketGraph<EmptyPack> warm(g.pv, EmptyPack{}, opts);
         for (auto* bg : {&cold, &warm}) {
             bg->build();
+            bg->update_arc_costs(first_cost);
             bg->solve();
         }
         warm.save_warm_labels(1.0);
+        for (auto* bg : {&cold, &warm}) {
+            bg->update_arc_costs(g.cost);
+        }
         auto cold_paths = cold.solve();
         auto warm_paths = warm.solve();
-        // The re-extended warm labels are allocated on top of labeling's.
+        // Only the injection makes 0→2→3→5: labelling drops 0→2→3 before it
+        // extends it. A warm label labelling would make too adds none (#275).
         CHECK(warm.labels_created() > cold.labels_created());
         REQUIRE(!warm_paths.empty());
         CHECK(warm_paths[0].reduced_cost == doctest::Approx(cold_paths[0].reduced_cost));
