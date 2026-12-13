@@ -974,13 +974,15 @@ run_test "--fix --eliminate --csv: every column (#264)" \
   check_study_csv "" --fix -135000 --eliminate -135000
 run_test "no extra CSV columns without --fix or --eliminate (#264)" \
   expect_exit_and_output 0 "n_label_slots,solve_ms$" "$SOLVER" --ng 8 --csv "$B45"
-# solve_ms (#280) times the solve alone, within ms (rounded to 0.1 ms).
+# solve_ms (#280) times the solve alone, and ms the construction and the build
+# too. On this fine grid the build takes over 10 ms and the construction under
+# 0.1, so a solve_ms that holds the build is within 1 ms of ms.
 check_solve_ms() {
-  "$SOLVER" --ng 8 --csv "$B45" >"$TMP/gap.csv" 2>&1 || return 1
+  "$SOLVER" --ng 8 --csv --steps 0.2,1 "$B45" >"$TMP/gap.csv" 2>&1 || return 1
   awk -v solve="$(csv_field solve_ms)" -v all="$(csv_field ms)" \
-    'BEGIN { exit !(solve ~ /^[0-9]+\.[0-9][0-9][0-9]$/ && solve > 0 && solve <= all + 0.05) }'
+    'BEGIN { exit !(solve ~ /^[0-9]+\.[0-9][0-9][0-9]$/ && solve > 0 && solve < all - 1) }'
 }
-run_test "--csv: solve_ms is within ms (#280)" check_solve_ms
+run_test "--csv: solve_ms leaves out the build (#280)" check_solve_ms
 run_test "--enumerate without --fix or --eliminate → exit 1" \
   expect_exit_and_output 1 "acts after --fix G or --eliminate G" "$SOLVER" --enumerate "$B45"
 run_test "--eliminate-label-based without --eliminate → exit 1" \
