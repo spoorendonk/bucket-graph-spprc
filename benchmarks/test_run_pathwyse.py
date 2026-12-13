@@ -10,6 +10,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from measure import gnu_time
 
 SCRIPT = Path(__file__).parent / "run_pathwyse.sh"
 
@@ -48,6 +49,10 @@ SPPCC = textwrap.dedent("""\
 """)
 
 
+OLD_HEADER = "instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
+OLD_ROW = "kept,roberti,8,PWBucket,1,OK,-1.000000,0.5,1,t"
+
+
 def _bashes() -> list[str]:
     """Every distinct bash here: the one on PATH and /bin/bash (3.2 on macOS)."""
     found: dict[str, str] = {}
@@ -79,6 +84,8 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
     instances.mkdir()
     (instances / "tiny.sppcc").write_text(SPPCC)
     out = tmp_path / "pathwyse.csv"
+    if version == "1.1.0":  # a CSV from before wall_s and peak_kib (#282)
+        out.write_text(f"{OLD_HEADER}\n{OLD_ROW}\n")
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "TMPDIR": str(tmp_path),
@@ -99,6 +106,12 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
     assert ("--pathwyse 1.0 is deprecated" in res.stderr) == (version == "1.0")
     with open(out) as f:
         rows = list(csv.DictReader(f))
+    if version == "1.1.0":
+        assert out.read_text().splitlines()[:2] == [
+            OLD_HEADER + ",wall_s,peak_kib",
+            OLD_ROW + ",,",
+        ]
+        del rows[0]
     assert len(rows) == 1
     row = rows[0]
     assert (row["instance"], row["set"], row["cost"], row["time_s"]) == (
@@ -109,5 +122,8 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
     )
     if version == "1.1.0":
         assert row["status"] == "OK"
+        assert float(row["wall_s"]) > 0
+        assert row["peak_kib"].isdigit() == (gnu_time() is not None)
     else:
         assert "status" not in row  # 0.2.0's columns, under either name
+        assert "wall_s" not in row

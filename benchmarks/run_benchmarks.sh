@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # run_benchmarks.sh — Run bgspprc-solve on benchmark instances and produce CSV results.
 #
-# Runs bgspprc-solve on instance files (.sppcc/.vrp/.graph), parses stdout,
-# and writes rows to benchmarks/bgspprc.csv (one row per instance+set+ng+mode
+# Runs bgspprc-solve --csv on instance files (.sppcc/.vrp/.graph), parses its
+# row, and writes rows to benchmarks/bgspprc.csv (one row per instance+set+ng+mode
 # combo, replaced on re-run).
 #
 # Usage:
@@ -41,18 +41,22 @@
 #
 # Output:
 #   benchmarks/bgspprc.csv — CSV with columns:
-#     instance, set, ng, mode, cost, paths, time_s, timestamp, status
+#     instance, set, ng, mode, cost, paths, time_s, timestamp, status,
+#     solve_s, wall_s, peak_kib
 #   mode is M, or M-tN with --threads N. status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
-#   (it exited cleanly without a result line) or CAPPED (the label cap cut the
-#   solve, so its result is not exact); cost, paths and time_s are empty
-#   unless it is OK. Existing rows for the same (instance, set, ng,
-#   mode) are replaced; other rows preserved. A CSV from before the status
-#   column gets it on the next run: OK where a row has a cost and a time,
-#   else TIMEOUT.
+#   (it exited cleanly without a result row) or CAPPED (the label cap cut the
+#   solve, so its result is not exact); cost, paths, time_s and solve_s are
+#   empty unless it is OK. time_s is the solver's construction, build and solve
+#   (its `ms`), solve_s the solve alone (its `solve_ms`, empty from a binary
+#   without it). wall_s is the process's wall time and peak_kib its peak
+#   resident memory (measure.py), whatever the status; peak_kib needs GNU time
+#   as /usr/bin/time on Linux and is empty without it.
+#   Existing rows for the same (instance, set, ng, mode) are replaced; other
+#   rows preserved. A CSV from before a column gets it on the next run: status
+#   is OK where a row has a cost and a time, else TIMEOUT, and the others are
+#   empty.
 #
-# Parsed fields from bgspprc-solve stdout:
-#   "name  type  n=NN  arcs=NN  cost=X.XXX  paths=N  X.Xms"
-#   → cost, paths, time_ms (converted to time_s for CSV)
+# Parsed columns of bgspprc-solve --csv, by name: cost, n_paths, ms, solve_ms.
 #
 # The "set" column is inferred from the parent directory name.
 # The "ng" column uses --ng K if given, else inferred from grandparent
@@ -170,10 +174,12 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 fi
 
 # ── Ensure CSV header ──
-EXPECTED_HEADER="instance,set,ng,mode,cost,paths,time_s,timestamp,status"
 # Before the status column (#157) a failed run was written like a timeout,
 # with no cost and no time, so an old row without a time reads as a timeout.
 LEGACY_HEADER="instance,set,ng,mode,cost,paths,time_s,timestamp"
+# Before the solve-only time, the process wall time and the peak memory (#282).
+STATUS_HEADER="$LEGACY_HEADER,status"
+EXPECTED_HEADER="$STATUS_HEADER,solve_s,wall_s,peak_kib"
 if [[ ! -f "$CSV" ]]; then
   mkdir -p "$(dirname "$CSV")"
   echo "$EXPECTED_HEADER" > "$CSV"
@@ -182,10 +188,17 @@ else
   if [[ "$existing_header" == "$LEGACY_HEADER" ]]; then
     tmp="$(mktemp)"
     awk -F, -v header="$EXPECTED_HEADER" \
-      'NR==1 {print header; next} NF==0 {next} {print $0 "," ($5 == "" || $7 == "" ? "TIMEOUT" : "OK")}' \
+      'NR==1 {print header; next} NF==0 {next} {print $0 "," ($5 == "" || $7 == "" ? "TIMEOUT" : "OK") ",,,"}' \
       "$CSV" > "$tmp"
     mv "$tmp" "$CSV"
-    echo "Note: added the status column to $CSV (OK with a cost and a time, else TIMEOUT)" >&2
+    echo "Note: added the status column to $CSV (OK with a cost and a time, else TIMEOUT)," \
+      "and empty solve_s, wall_s and peak_kib" >&2
+  elif [[ "$existing_header" == "$STATUS_HEADER" ]]; then
+    tmp="$(mktemp)"
+    awk -v header="$EXPECTED_HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,,"}' \
+      "$CSV" > "$tmp"
+    mv "$tmp" "$CSV"
+    echo "Note: added empty solve_s, wall_s and peak_kib to $CSV" >&2
   elif [[ "$existing_header" != "$EXPECTED_HEADER" ]]; then
     echo "Error: $CSV has an outdated header." >&2
     echo "  expected: $EXPECTED_HEADER" >&2
@@ -220,6 +233,9 @@ infer_ng() {
 }
 
 # ── Run ──
+warn_without_gnu_time
+MEASURED="$(mktemp)"
+trap 'rm -f "$MEASURED"' EXIT
 TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TOTAL=${#FILES[@]}
 IDX=0
@@ -237,12 +253,16 @@ for file in "${FILES[@]}"; do
   # Run solver with timeout. An empty array is spelled ${A[@]+"${A[@]}"}:
   # bash before 4.4 (macOS's 3.2) takes a bare "${A[@]}" of one as unbound
   # under `set -u`, which failed every solve.
+  # measure.py goes inside RUN_PREFIX, so a wait for its lock is not timed,
+  # and around the timeout, so a run it cuts off still has its peak memory.
   output=""
   status="OK"
-  if output=$(${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
+  : > "$MEASURED"
+  if output=$(${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} python3 "$SCRIPTDIR/measure.py" "$MEASURED" \
+    "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
-    "$file" 2>&1); then
+    --csv "$file" 2>&1); then
     :
   else
     rc=$?
@@ -253,42 +273,35 @@ for file in "${FILES[@]}"; do
     fi
   fi
 
-  # Parse output: "name  type  n=NN  arcs=NN  cost=X.XXX  paths=N  X.Xms"
-  # Skip the version banner ("bgspprc <hash>") and any other non-result lines
-  # by grabbing the first line that contains `cost=`.
-  cost="" paths="" time_ms=""
-  if [[ "$status" == "OK" && -n "$output" ]]; then
-    # A here-string, not `echo | awk`: awk exits at its match, and under
-    # pipefail echo's SIGPIPE on long output would abort the whole run.
-    line="$(awk '/cost=/{print; exit}' <<<"$output")"
-    if [[ "$line" =~ cost=([0-9.eE+-]+) ]]; then
-      cost="${BASH_REMATCH[1]}"
+  cost="" paths="" time_ms="" solve_ms=""
+  if [[ "$status" == "OK" ]]; then
+    IFS=, read -r cost paths time_ms solve_ms \
+      <<<"$(solver_csv_fields "$output" cost n_paths ms solve_ms)"
+    # A clean exit without a cost and a time, empty output included, is no
+    # result, never a timeout.
+    if [[ ! "$cost" =~ ^[0-9.eE+-]+$ || ! "$time_ms" =~ ^[0-9.]+$ ]]; then
+      status="UNPARSED"
+      cost="" paths="" time_ms="" solve_ms=""
     fi
-    if [[ "$line" =~ paths=([0-9]+) ]]; then
-      paths="${BASH_REMATCH[1]}"
-    fi
-    if [[ "$line" =~ ([0-9.]+)ms ]]; then
-      time_ms="${BASH_REMATCH[1]}"
-    fi
-  fi
-  # A clean exit without a cost and a time, empty output included, is no
-  # result, never a timeout.
-  if [[ "$status" == "OK" && ( -z "$cost" || -z "$time_ms" ) ]]; then
-    status="UNPARSED"
-    cost="" paths="" time_ms=""
   fi
   # Nor is a solve the label cap cut a result: its cost can be too high, and
   # its time is not that of an exact solve.
   if [[ "$status" == "OK" ]] && label_cap_hit "$output"; then
     status="CAPPED"
-    cost="" paths="" time_ms=""
+    cost="" paths="" time_ms="" solve_ms=""
   fi
 
-  # Convert ms to seconds for CSV
-  time_s=""
+  # Seconds for the CSV, at the precision the solver printed.
+  time_s="" solve_s=""
   if [[ -n "$time_ms" ]]; then
-    time_s="$(awk "BEGIN{printf \"%.3f\", $time_ms/1000}")"
+    time_s="$(awk -v ms="$time_ms" 'BEGIN{printf "%.4f", ms/1000}')"
   fi
+  if [[ -n "$solve_ms" ]]; then
+    solve_s="$(awk -v ms="$solve_ms" 'BEGIN{printf "%.6f", ms/1000}')"
+  fi
+  # Empty where measure.py never ran, as when RUN_PREFIX failed.
+  wall_s="" peak_kib=""
+  read -r wall_s peak_kib < "$MEASURED" || true
 
   # Progress output
   printf "%-30s  %8s  %5s  %8s  %s  [%d/%d]\n" \
@@ -303,7 +316,7 @@ for file in "${FILES[@]}"; do
   fi
 
   # Append result (even for failures, with empty fields and their status)
-  echo "${stem},${set_name},${ng_val},${ROW_MODE},${cost},${paths},${time_s},${TIMESTAMP},${status}" >> "$CSV"
+  echo "${stem},${set_name},${ng_val},${ROW_MODE},${cost},${paths},${time_s},${TIMESTAMP},${status},${solve_s},${wall_s},${peak_kib}" >> "$CSV"
 done
 
 echo

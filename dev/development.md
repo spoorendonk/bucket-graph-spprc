@@ -211,7 +211,13 @@ The benchmark tables in the README and on the results page come solely from
 `pathwyse.csv`, `pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
 `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, committed since #156, so `--check`
 needs them) and joins them in memory; there are no committed
-`comparison_*.csv` files. It uses shift = 1 s and TL → 120 s for every table;
+`comparison_*.csv` files. The pages show the committed runs at
+`PAGE_SHIFT` = 1 s, as first published. #254's runs use `SHIFT` = 0.01 s
+(`--shift 0.01`), which also puts the geometric mean without a shift beside
+each shifted one: set `PAGE_SHIFT` to it when they replace the committed CSVs,
+and update the pages' text on the metric. The superseded tables (`summary`,
+`pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
+tables show peak memory too;
 `--rows` dumps the per-row joins for spot-checking, and `--check` fails where
 a page's marked table or claim differs from what it generates now; `--write`
 rewrites them. A claim is a number from runs inside prose (the README's ranges

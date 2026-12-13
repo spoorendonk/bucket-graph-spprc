@@ -31,7 +31,9 @@ benchmarks/
 ├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check, --write)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
-├── solver_output.sh       sourced by the scripts that run the solver: spots a capped solve
+├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
+├── solver_output.sh       sourced by the scripts that run the solver: spots a capped solve, reads
+│                          its CSV row
 ├── check_optimal.sh       verify results against reference optima
 └── check_consistency.py   verify all 6 modes (bidir × SIMD) agree on cost
 ```
@@ -70,7 +72,7 @@ cmake --build build
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
@@ -365,9 +367,15 @@ docs/results.md` rewrites every marked table and claim.
 | `mode` | Solver mode (`mono_base`, `mono_vec`, `bidir_base`, `bidir_vec`, `para_bidir_base`, `para_bidir_vec`) |
 | `cost` | Optimal cost found (empty unless `status` is `OK`) |
 | `paths` | Number of optimal paths found |
-| `time_s` | Wall-clock time in seconds |
+| `time_s` | Seconds to construct the solver, build and solve, with the instance and its ng sets in memory (the solver's `ms`) |
 | `timestamp` | UTC timestamp of the run |
 | `status` | `OK`, `TIMEOUT`, `ERROR(rc)` (bgspprc-solve exited with rc; 127 is `timeout`'s code for a solver binary it could not find), `UNPARSED` (a clean exit without a result line) or `CAPPED` (the label cap, or `--max-label-mib`, cut the solve, so its result is not exact). Rows from before the column read `OK` with a cost and a time, else `TIMEOUT`: a failed run was written like a timeout then. An `OK` row from before `CAPPED` was recorded may be a capped solve |
+| `solve_s` | Seconds of `Solver::solve()` alone (the solver's `solve_ms`); empty from a binary without it |
+| `wall_s` | Wall time of the whole process in seconds, whatever the status: its start, reading the instance and `timeout` included, a wait in `RUN_PREFIX` not (`measure.py`) |
+| `peak_kib` | Peak resident memory of the process in KiB, whatever the status, from GNU time (`/usr/bin/time -f %M`, Linux only; empty elsewhere) |
+
+Rows from before `solve_s`, `wall_s` and `peak_kib` have them empty;
+`run_benchmarks.sh` adds the columns to a CSV without them.
 
 ### `pathwyse.csv`
 
@@ -399,6 +407,7 @@ plus:
 | `parallel` | `algo/default/parallel`: 0 sequential, 1 forward and backward searches concurrent |
 | `time_s` | PathWyse's own `<algo> Time`: its search loop (labeling and join), not reading the instance or `initAlgorithm` |
 | `cost_scale` | Per-instance integer scaling (`--wide-costs`: 1 on `.sppcc`, 10⁶ on `.vrp`) |
+| `wall_s`, `peak_kib` | As in `bgspprc.csv`; PathWyse's wall time includes reading the ng sets |
 
 `pathwyse-1.1.0/bgspprc.csv` has the columns of `bgspprc.csv`, for modes
 `bidir_vec` (line `seq`), `para_bidir_vec` (`par`) and `para_bidir_vec-t2`

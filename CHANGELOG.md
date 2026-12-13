@@ -95,6 +95,7 @@
 
 ### Tooling
 
+- **Process time, peak memory and `--shift` in the benchmarks** (#282, part of #280): `run_benchmarks.sh` records the solve-only time (`solve_s`), the process's wall time (`wall_s`) and its peak memory (`peak_kib`, with GNU time on Linux), and `run_pathwyse.sh` the last two for PathWyse 1.1.0; both add the columns to an existing CSV. `compute_means.py` shows peak memory where the CSVs have it and gains `pathwyse11-profile`, the spread of the per-instance time ratios, and `--shift S` for the next runs' shift, 0.01 s, with the geometric mean without a shift beside the shifted one. The published tables keep their 1 s.
 - **A randomized harness with a brute-force oracle** (#262): `test_fuzz` builds small random instances and solve sequences over the resources, modes and options, and checks each solve's best cost, paths, prices and enumeration against an oracle that does not call the pack. ctest runs 300 seeds; `--seeds A:B` sweeps more, and a failure is shrunk and printed for `--replay`.
 - **A Ninja job pool for the heaviest compiles** (#225): `tests/test_stress.cpp` and `cli/main.cpp`, which take 1.4-2.2 GB each at -O2, compile at most `BGSPPRC_HEAVY_COMPILE_JOBS` at a time (by default one per 6 GiB of the host's memory), so a `-j` build does not run them all at once.
 

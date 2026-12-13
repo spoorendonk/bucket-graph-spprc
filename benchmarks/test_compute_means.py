@@ -6,6 +6,7 @@ of every published README number.
 """
 
 import math
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
+    OLD_SHIFT,
     SEED,
     best_cells,
     bg_status,
@@ -31,6 +33,7 @@ from compute_means import (
     modes_table,
     pathwyse11_agreement,
     pathwyse11_claim,
+    pathwyse11_profile,
     pathwyse11_summary,
     pathwyse11_table,
     pathwyse_claim,
@@ -45,6 +48,8 @@ from compute_means import (
     speed_claim,
     summary_table,
 )
+
+SCRIPT = Path(__file__).parent / "compute_means.py"
 
 # bgspprc.csv before its status column (#157), and since.
 BG_HEADER = "instance,set,ng,mode,cost,paths,time_s,timestamp"
@@ -304,15 +309,18 @@ class TestJoinPathwyse11:
         out = pathwyse11_table(*_pw11_fixture(tmp_path), tl=120.0)
         lines = {tuple(c.strip() for c in ln.split("|")[3:5]): ln for ln in out.splitlines()[2:]}
         # seq: P (bg 1 s, PWDefault 3 s) and Q (bg TL, PWDefault 1 s):
-        # ratios (3+1)/(1+1) = 2 and (1+1)/(120+1); geomean sqrt(2*2/121).
+        # ratios 3.01/1.01 and 1.01/120.01; the 1.01s cancel in the geomean.
         cells = [c.strip() for c in lines[("seq", "PWDefault")].split("|")]
-        assert cells[7] == "2/2"
-        assert cells[8] == f"{math.sqrt(4 / 121):.2f}"
-        assert [c.strip() for c in lines[("seq", "bgspprc")].split("|")][7] == "1/2"
-        assert [c.strip() for c in lines[("seq", "PWBucket")].split("|")][7] == "1/2"
+        # 3 s and 1 s, shifted by 0.01 s and not.
+        assert cells[6] == f"{math.sqrt(3.01 * 1.01) - 0.01:.3f}"
+        assert cells[7] == f"{math.sqrt(3):.3f}"
+        assert cells[8] == "2/2"
+        assert cells[9] == f"{math.sqrt(3.01 / 120.01):.2f}"
+        assert [c.strip() for c in lines[("seq", "bgspprc")].split("|")][8] == "1/2"
+        assert [c.strip() for c in lines[("seq", "PWBucket")].split("|")][8] == "1/2"
         # par: one instance, so the ratio is its own spread.
         par = [c.strip() for c in lines[("par", "PWBucket")].split("|")]
-        assert par[8] == "1.00" and par[9] == "1.00–1.00"
+        assert par[9] == "1.00" and par[10] == "1.00–1.00"
         # each line states its solvers' threads
         threads = {k: [c.strip() for c in ln.split("|")][5] for k, ln in lines.items()}
         assert threads[("seq", "bgspprc")] == "1" and threads[("seq", "PWBucket")] == "1"
@@ -376,7 +384,7 @@ class TestJoinPathwyse11:
         )
         out = pathwyse11_table(bg, pw)
         solved = {
-            c[4]: c[7] for c in ([x.strip() for x in ln.split("|")] for ln in out.splitlines()[2:])
+            c[4]: c[8] for c in ([x.strip() for x in ln.split("|")] for ln in out.splitlines()[2:])
         }
         assert solved == {"bgspprc": "1/2", "PWDefault": "1/2", "PWBucket": "2/2"}
         err = capsys.readouterr().err
@@ -449,7 +457,7 @@ class TestJoinPathwyse11:
         )
         out = pathwyse11_table(bg, pw)
         cells = [c.strip() for c in out.splitlines()[2].split("|")]
-        assert cells[4] == "bgspprc" and cells[7] == "1/2"  # P solved, R timed out
+        assert cells[4] == "bgspprc" and cells[8] == "1/2"  # P solved, R timed out
         err = capsys.readouterr().err
         assert "excluded (no result): Q ng8 seq: bgspprc ERROR(127)" in err
         assert " P ng8" not in err and " R ng8" not in err
@@ -534,35 +542,120 @@ def _pw11_t2_fixture(tmp_path: Path, bg_q: str = "1.000") -> tuple[Path, Path]:
     return bg, pw
 
 
+def _with_memory(path: Path, kib: list[str]) -> None:
+    """Add a peak_kib column to the CSV at `path`, one value per row."""
+    header, *rows = path.read_text().splitlines()
+    lines = [f"{header},peak_kib", *(f"{r},{k}" for r, k in zip(rows, kib, strict=True))]
+    path.write_text("\n".join(lines) + "\n")
+
+
+class TestPathwyse11Memory:
+    def test_no_columns_without_it(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        assert "mem" not in pathwyse11_table(bg, pw)
+        assert "memory" not in pathwyse11_summary(bg, pw)
+
+    def test_geomean_and_max_over_the_instances_every_solver_has_it_on(
+        self, tmp_path: Path
+    ) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        # On `t2`: P 4 and Q 16 MiB for bgspprc, PWDefault 1 and 1, PWBucket 2
+        # and, on the instance it timed out on, 8. The `par` line lacks Q's.
+        _with_memory(bg, ["1024", "", "4096", "16384"])
+        _with_memory(pw, ["1024", "1024", "2048", "8192"])
+        table = pathwyse11_table(bg, pw)
+        rows = {(c[2], c[3]): c for c in _cells(table)}
+        assert table.splitlines()[0].endswith("| mem geo (MiB) | mem max (MiB) |")
+        assert rows[("t2", "bgspprc")][-2:] == ["8.0", "16.0"]
+        assert rows[("t2", "PWDefault")][-2:] == ["1.0", "1.0"]
+        assert rows[("t2", "PWBucket")][-2:] == ["4.0", "8.0"]
+        assert rows[("par", "PWBucket")][-2:] == ["2.0", "2.0"]  # P alone
+        assert _cells(pathwyse11_summary(bg, pw))[0][-1] == "8.0 / 1.0 / 4.0"
+
+    def test_a_cell_without_it_is_blank(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        _with_memory(bg, ["", "", "4096", "4096"])
+        _with_memory(pw, ["1024"] * 4)
+        rows = {(c[2], c[3]): c for c in _cells(pathwyse11_table(bg, pw))}
+        assert rows[("par", "bgspprc")][-2:] == ["", ""]
+        assert rows[("t2", "bgspprc")][-2:] == ["4.0", "4.0"]
+
+
+class TestPathwyse11Profile:
+    def test_counts_instances_at_least_each_ratio(self, tmp_path: Path) -> None:
+        rows = {(c[2], c[3]): c for c in _cells(pathwyse11_profile(*_pw11_t2_fixture(tmp_path)))}
+        # Instances, then those at >= 1/10, 1/4, 1/2, 1, 2, 4 and 10.
+        assert rows[("t2", "PWDefault")][4:] == ["2", "2", "2", "2", "2", "2", "0", "0"]  # 3, 3
+        assert rows[("t2", "PWBucket")][4:] == ["2", "2", "2", "2", "2", "1", "1", "1"]  # 1, 120
+
+    def test_slower_and_unsolved_by_both(self, tmp_path: Path) -> None:
+        # bgspprc times out on Q: PWDefault at 3/120, PWBucket timing out too.
+        bg, pw = _pw11_t2_fixture(tmp_path, bg_q="")
+        rows = {(c[2], c[3]): c for c in _cells(pathwyse11_profile(bg, pw))}
+        assert rows[("t2", "PWDefault")][4:] == ["2", "1", "1", "1", "1", "1", "0", "0"]
+        assert rows[("t2", "PWBucket")][4:] == ["2", "2", "2", "2", "2", "0", "0", "0"]
+
+
+class TestOldShift:
+    """At 1 s the tables keep the layout the committed runs were published in."""
+
+    def test_no_unshifted_mean(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        assert "geo" in pathwyse11_table(bg, pw) and "geo" in pathwyse11_summary(bg, pw)
+        table = pathwyse11_table(bg, pw, OLD_SHIFT)
+        summary = pathwyse11_summary(bg, pw, OLD_SHIFT)
+        assert "geo" not in table and "geo" not in summary
+        # PWDefault, 3 s to bgspprc's 1 s on both: (3 + 1) / (1 + 1).
+        rows = {(c[2], c[3]): c for c in _cells(table)}
+        assert rows[("t2", "PWDefault")][5:] == ["3.000", "2/2", "2.00", "2.00–2.00"]
+        assert _cells(summary)[0][2:4] == ["**1.000**", "3.000"]
+        assert pathwyse11_claim(bg, pw, OLD_SHIFT).startswith("2.00×–7.78× faster")
+
+    def test_the_pages_use_it_unless_told(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+
+        def table(*args: str) -> str:
+            cmd = [sys.executable, str(SCRIPT), "pathwyse11", "--bg11", str(bg), "--pw11", str(pw)]
+            return subprocess.run([*cmd, *args], capture_output=True, text=True, check=True).stdout
+
+        assert table() == pathwyse11_table(bg, pw, OLD_SHIFT) + "\n"
+        assert table("--shift", "0.01") == pathwyse11_table(bg, pw) + "\n"
+
+
+def test_geomean_of_a_zero_time() -> None:
+    assert f"{shifted_geomean([0.0, 4.0], 0.0):.3f}" == "0.000"  # not -0.000
+    assert math.isclose(shifted_geomean([0.0, 0.03], 0.01), 0.01)
+
+
 class TestPathwyse11Summary:
     def test_summary_shows_the_two_thread_line(self, tmp_path: Path) -> None:
         out = pathwyse11_summary(*_pw11_t2_fixture(tmp_path))
         rows = out.splitlines()[2:]
         assert len(rows) == 1  # the `par` line is not shown
         cells = [c.strip() for c in rows[0].split("|")]
-        # bgspprc 1 s on both: sgm 1.000, bold as the best
-        assert cells[3] == "**1.000**" and cells[4] == "3.000"
-        # PWDefault: (3+1)/(1+1) = 2 on both instances
-        assert cells[6] == "2.00× (2.00–2.00)"
-        # PWBucket: ratios 1 and 121/2; sgm sqrt(60.5)
-        assert cells[7].startswith(f"{math.sqrt(60.5):.2f}× ")
+        # bgspprc 1 s on both: both means 1.000, bold as the best
+        assert cells[3] == "**1.000** / **1.000**" and cells[4] == "3.000 / 3.000"
+        # PWDefault: 3.01/1.01 on both instances
+        assert cells[6] == "2.98× (2.98–2.98)"
+        # PWBucket: ratios 1 and 120.01/1.01
+        assert cells[7].startswith(f"{math.sqrt(120.01 / 1.01):.2f}× ")
         assert cells[8] == "**2** / **2** / 1 of 2"
 
     def test_claim_faster_everywhere(self, tmp_path: Path) -> None:
         claim = pathwyse11_claim(*_pw11_t2_fixture(tmp_path))
         assert claim == (
-            f"2.00×–{math.sqrt(60.5):.2f}× faster than PathWyse 1.1.0 in every cell"
+            f"2.98×–{math.sqrt(120.01 / 1.01):.2f}× faster than PathWyse 1.1.0 in every cell"
             " and solves at least as many instances in each"
         )
 
     def test_claim_mixed_names_the_range_and_fewer_solved(self, tmp_path: Path) -> None:
         # bgspprc times out on Q: slower than PWDefault there.
         claim = pathwyse11_claim(*_pw11_t2_fixture(tmp_path, bg_q=""))
-        # PWDefault: ratios 2 and 4/121, lead sqrt(8/121) = 0.26, slower;
+        # PWDefault: ratios 3.01/1.01 and 3.01/120.01, lead 0.27, slower;
         # PWBucket: 1 and 1 (both time out on Q), a tie.
         assert claim == (
             "slower than PathWyse 1.1.0 in 1 of 2 cells and tied in 1"
-            " (ratios 0.26×–1.00×), and solves fewer instances in 1 of 2"
+            " (ratios 0.27×–1.00×), and solves fewer instances in 1 of 2"
         )
 
 
@@ -832,8 +925,22 @@ class TestBestCells:
         rows = _cells(rcspp_table(bg, paper))
         # bgspprc: 2 s and 1 s; paper: 1 s and a time past the limit, at 120 s.
         assert rows == [
-            ["8", "bgspprc", f"**{math.sqrt(6) - 1:.3f}**", "**1.500**", "**2/2**"],
-            ["8", "paper", f"{math.sqrt(2 * 121) - 1:.3f}", "60.500", "1/2"],
+            [
+                "8",
+                "bgspprc",
+                f"**{math.sqrt(2.01 * 1.01) - 0.01:.3f}**",
+                f"**{math.sqrt(2):.3f}**",
+                "**1.500**",
+                "**2/2**",
+            ],
+            [
+                "8",
+                "paper",
+                f"{math.sqrt(1.01 * 120.01) - 0.01:.3f}",
+                f"{math.sqrt(120):.3f}",
+                "60.500",
+                "1/2",
+            ],
         ]
 
     def test_modes_bold_per_set_and_ng(self, tmp_path: Path) -> None:
@@ -982,7 +1089,7 @@ class TestClaims:
         paper = _write(
             tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "A,16,0,0,0,0,1.000"]
         )
-        # bgspprc's lead: ng 8, (1 + 1) / (3 + 1) = 0.5; ng 16, (1 + 1) / (0 + 1) = 2.
+        # bgspprc's lead: ng 8, 1.01 / 3.01; ng 16, 1.01 / 0.01.
         assert (
             pull_claim(bg, paper)
             == "faster than parallel pull labelling at 1 of 2 ng and slower at 1"
@@ -990,7 +1097,7 @@ class TestClaims:
         slow = _write(
             tmp_path, "slow.csv", BG_STATUS_HEADER, ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK"]
         )
-        assert pull_claim(slow, paper) == "2.00× slower than parallel pull labelling at every ng"
+        assert pull_claim(slow, paper) == "2.98× slower than parallel pull labelling at every ng"
 
     def test_instance_ranges(self) -> None:
         names = ["RC102", "R209", "RC101", "R211", "R210", "RC201", "X", "C5", "C7"]

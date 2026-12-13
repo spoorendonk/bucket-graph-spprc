@@ -14,7 +14,7 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              sgm shift = 1 s. Also prints
              a bgspprc-vs-Pathwyse cost-agreement summary to stderr.
   rcspp      bgspprc.csv (mode=para_bidir_vec, set∈{ng8,ng16,ng24})
-             ⋈ pull_algo_runtimes.csv (`all_s`) on (instance, ng); shift = 1 s.
+             ⋈ pull_algo_runtimes.csv (`all_s`) on (instance, ng).
   pathwyse11 pathwyse-1.1.0/bgspprc.csv ⋈ pathwyse-1.1.0/pathwyse.csv on
              (instance, ng): bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
              per thread line (bidir_vec vs parallel=0, para_bidir_vec vs
@@ -24,15 +24,23 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
   pathwyse11-summary
              the README's table: pathwyse11's two-thread line (`t2`), one row
              per (set, ng), both PathWyse algorithms side by side.
+  pathwyse11-profile
+             pathwyse11's per-instance time ratios, unshifted: per cell and
+             PathWyse algorithm, on how many instances it is at least 1/10 to
+             10 times bgspprc's. On no page yet.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only; on no page since #156.
 
 `all` prints the published tables: pathwyse11 and rcspp.
 
 Each row reports `sgm (s)` (shifted geometric mean, `exp(mean(log(t + s))) − s`,
-with `s` = 1 s), `mean (s)` (arithmetic mean), and `solved` (count of instances
-completed within the 120 s timeout). Timeouts substitute as 120 s in both means
-(never dropped). A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
+with `s` = 1 s; `--shift 0.01` is for runs since #254, see `SHIFT`), at another
+shift than 1 s `geo (s)` beside it (the geometric mean without a shift), in the
+pull labelling and superseded tables `mean (s)` (arithmetic mean), and `solved` (count of instances
+completed within the 120 s timeout). Timeouts substitute as 120 s in every mean
+(never dropped). Where the PathWyse 1.1.0 CSVs have `peak_kib`, its two tables
+add each solver's peak memory, over the instances every solver has it on.
+A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
 PathWyse 1.1.0) and a bgspprc solve its label cap cut (`CAPPED`) are no
 result: the row is left out of the table and named on stderr; except in the
 pathwyse11 tables, where a solver's own failure (`solver_failure`: CAPPED, or
@@ -40,7 +48,7 @@ killed by a signal) counts as unsolved at 120 s. Each table is
 printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
-    python3 benchmarks/compute_means.py [TABLE] [--rows]
+    python3 benchmarks/compute_means.py [TABLE] [--rows] [--shift S]
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
 
@@ -109,6 +117,18 @@ RCSPP_NG_GROUPS = (8, 16, 24)
 # The rcspp join's time columns: bgspprc's, then the paper's `all_s`.
 RCSPP_COLUMNS = ("bgspprc_s", "paper_all_s")
 TIMEOUT = 120.0
+# The shift of the pathwyse11 and rcspp tables' and claims' geometric means, in
+# seconds, for #254's runs: at ng 8 most solves of the PathWyse comparison take
+# under 0.1 s, and 1 s flattens the differences between them.
+# At any shift but OLD_SHIFT the tables show the geometric mean without a shift
+# too.
+SHIFT = 0.01
+# The shift the committed runs were published with, which the superseded tables
+# (summary, pathwyse, modes) keep.
+OLD_SHIFT = 1.0
+# What the README and the results page show, and --shift's default: #254 sets
+# it to SHIFT when its runs replace the committed ones.
+PAGE_SHIFT = OLD_SHIFT
 # Row statuses that are results: a solve, or a timeout (scored as unsolved at
 # the time limit). ERROR(rc) and UNPARSED rows are failed runs, not timeouts:
 # scoring one as a timeout would inflate that solver's times, so the tables
@@ -145,6 +165,8 @@ def drop_failed(
 def shifted_geomean(values: list[float], shift: float) -> float:
     if not values:
         return float("nan")
+    if min(values) + shift <= 0:
+        return 0.0 - shift  # a time printed as 0: the limit (-shift would print -0.000)
     return math.exp(sum(math.log(v + shift) for v in values) / len(values)) - shift
 
 
@@ -215,7 +237,7 @@ def join_rcspp(
             if not r["cost"] or not r["time_s"]:
                 bg[key] = ("TL", bg_status(r))
             else:
-                bg[key] = (f"{float(r['time_s']):.3f}", bg_status(r))
+                bg[key] = (r["time_s"], bg_status(r))
 
     rows = []
     for inst, ng in sorted(set(bg) & set(paper), key=lambda k: (k[1], k[0])):
@@ -374,12 +396,14 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
                 "bgspprc_s": b["time_s"] if b["cost"] else "",
                 "bgspprc_status": bg_status(b),
                 "bgspprc_cost": b["cost"],
+                "bgspprc_kib": b.get("peak_kib") or "",
             }
             for a, p in zip(PW11_ALGOS, ps, strict=True):
                 cost_scale = int(p.get("cost_scale") or 1_000_000)
                 row[f"{a}_status"] = p.get("status") or ""
                 row[f"{a}_s"] = p["time_s"] if p["cost"] else ""
                 row[f"{a}_cost"] = p["cost"]
+                row[f"{a}_kib"] = p.get("peak_kib") or ""
                 row[f"{a}_agree"] = costs_agree(
                     b["cost"],
                     p["cost"],
@@ -407,7 +431,11 @@ class Pw11Cell(NamedTuple):
     line: str
     instances: int
     sgm: dict[str, float]  # per solver: "bgspprc" and each of PW11_ALGOS
+    geo: dict[str, float]  # the geometric mean without a shift
     solved: dict[str, int]
+    # Per solver, the geometric mean and the maximum of its peak memory in MiB,
+    # over the instances every solver has one on; empty when none has.
+    memory: dict[str, tuple[float, float]]
     # Per PathWyse algorithm: the sgm of the per-instance ratios
     # (t + shift) / (t_bg + shift), above 1 where bgspprc is faster, and their
     # q1 and q3.
@@ -449,65 +477,100 @@ def pathwyse11_rows(bg_path: Path, pw_path: Path) -> list[Row]:
     )
 
 
-def pathwyse11_cells(rows: list[Row], shift: float = 1.0, tl: float = TIMEOUT) -> list[Pw11Cell]:
-    """Per (set, ng, line) of `rows` (`pathwyse11_rows`), in table order: each
-    solver's sgm and solved count, and each PathWyse algorithm's ratio to
-    bgspprc with its interquartile range. Timeouts substitute as `tl`."""
+def pathwyse11_groups(rows: list[Row]) -> list[tuple[tuple[str, str, str], list[Row]]]:
+    """`rows` (`pathwyse11_rows`) by (set, ng, line), in table order."""
     grouped: dict[tuple[str, str, str], list[Row]] = defaultdict(list)
     for r in rows:
         grouped[(r["set"], r["ng"], r["line"])].append(r)
+    keys = [
+        (s, ng, line)
+        for s in SET_ORDER
+        if s in INCLUDED_SETS
+        for ng in NG_ORDER
+        for line, *_ in PW11_LINES
+    ]
+    return [(k, grouped[k]) for k in keys if k in grouped]
 
-    def secs(v: str) -> float:
-        return tl if v == "" else float(v)
 
+def pathwyse11_times(rs: list[Row], tl: float) -> dict[str, list[float]]:
+    """Each solver's time on each of `rs`, in seconds, a timeout as `tl`."""
+    return {
+        solver: [tl if r[f"{solver}_s"] == "" else float(r[f"{solver}_s"]) for r in rs]
+        for solver in ("bgspprc", *PW11_ALGOS)
+    }
+
+
+def peak_memory(rs: list[Row]) -> dict[str, tuple[float, float]]:
+    """`Pw11Cell.memory` of `rs`. A run that timed out or failed counts with the
+    peak it reached."""
+    solvers = ("bgspprc", *PW11_ALGOS)
+    full = [r for r in rs if all(r[f"{k}_kib"] for k in solvers)]
+    if not full:
+        return {}
+    mib = {k: [int(r[f"{k}_kib"]) / 1024 for r in full] for k in solvers}
+    return {k: (shifted_geomean(v, 0.0), max(v)) for k, v in mib.items()}
+
+
+def pathwyse11_cells(rows: list[Row], shift: float = SHIFT, tl: float = TIMEOUT) -> list[Pw11Cell]:
+    """Per (set, ng, line) of `rows` (`pathwyse11_rows`), in table order: each
+    solver's sgm, geometric mean, solved count and peak memory, and each
+    PathWyse algorithm's ratio to bgspprc with its interquartile range.
+    Timeouts substitute as `tl`."""
     cells = []
-    for s in [x for x in SET_ORDER if x in INCLUDED_SETS]:
-        for ng in NG_ORDER:
-            for line, *_ in PW11_LINES:
-                rs = grouped.get((s, ng, line), [])
-                if not rs:
-                    continue
-                times = {
-                    solver: [secs(r[f"{solver}_s"]) for r in rs]
-                    for solver in ("bgspprc", *PW11_ALGOS)
-                }
-                ratio = {}
-                for a in PW11_ALGOS:
-                    rel = [
-                        (t + shift) / (b + shift)
-                        for t, b in zip(times[a], times["bgspprc"], strict=True)
-                    ]
-                    q1, _, q3 = quartiles(rel)
-                    ratio[a] = (shifted_geomean(rel, 0.0), q1, q3)
-                cells.append(
-                    Pw11Cell(
-                        s,
-                        ng,
-                        line,
-                        len(rs),
-                        {k: shifted_geomean(ts, shift) for k, ts in times.items()},
-                        {k: sum(1 for r in rs if r[f"{k}_s"] != "") for k in times},
-                        ratio,
-                    )
-                )
+    for (s, ng, line), rs in pathwyse11_groups(rows):
+        times = pathwyse11_times(rs, tl)
+        ratio = {}
+        for a in PW11_ALGOS:
+            rel = [
+                (t + shift) / (b + shift) for t, b in zip(times[a], times["bgspprc"], strict=True)
+            ]
+            q1, _, q3 = quartiles(rel)
+            ratio[a] = (shifted_geomean(rel, 0.0), q1, q3)
+        cells.append(
+            Pw11Cell(
+                s,
+                ng,
+                line,
+                len(rs),
+                {k: shifted_geomean(ts, shift) for k, ts in times.items()},
+                {k: shifted_geomean(ts, 0.0) for k, ts in times.items()},
+                {k: sum(1 for r in rs if r[f"{k}_s"] != "") for k in times},
+                peak_memory(rs),
+                ratio,
+            )
+        )
     return cells
 
 
-def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
+def pathwyse11_table(
+    bg_path: Path, pw_path: Path, shift: float = SHIFT, tl: float = TIMEOUT
+) -> str:
     """bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket, one row per (set, ng,
-    line, solver). Timeouts substitute as `tl` seconds. `ratio` is the
+    line, solver). Timeouts substitute as `tl` seconds. `geo` is the geometric
+    mean without the shift, left out at `OLD_SHIFT`, and `mem geo` and
+    `mem max`, shown where the CSVs have it, the peak memory's geometric mean
+    and maximum. `ratio` is the
     solver's time over bgspprc's as a shifted geometric mean of the
     per-instance ratios (t + shift) / (t_bg + shift), so > 1 means bgspprc is
     faster; `q1–q3` is the interquartile range of those per-instance ratios,
     the spread unpinned timings call for. Cost agreement goes to stderr."""
     rows = pathwyse11_rows(bg_path, pw_path)
     threads = {line: (bg_t, pw_t) for line, _, _, bg_t, pw_t in PW11_LINES}
+    cells = pathwyse11_cells(rows, shift, tl)
+    with_geo = shift != OLD_SHIFT
+    with_memory = any(c.memory for c in cells)
 
     lines = [
-        "| set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |",
-        "|----------|---:|------|-----------|--------:|--------:|-------:|------:|-------------|",
+        "| set      | ng | line | solver    | threads | sgm (s) |"
+        + (" geo (s) |" if with_geo else "")
+        + " solved | ratio | q1–q3       |"
+        + (" mem geo (MiB) | mem max (MiB) |" if with_memory else ""),
+        "|----------|---:|------|-----------|--------:|--------:|"
+        + ("--------:|" if with_geo else "")
+        + "-------:|------:|-------------|"
+        + ("--------------:|--------------:|" if with_memory else ""),
     ]
-    for c in pathwyse11_cells(rows, shift, tl):
+    for c in cells:
         bg_threads, pw_threads = threads[c.line]
         for solver in ("bgspprc", *PW11_ALGOS):
             if solver == "bgspprc":
@@ -515,10 +578,15 @@ def pathwyse11_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float
             else:
                 r, q1, q3 = c.ratio[solver]
                 n_threads, ratio, spread = pw_threads, f"{r:.2f}", f"{q1:.2f}–{q3:.2f}"
+            memory = ""
+            if with_memory:
+                geo, top = (f"{v:.1f}" for v in c.memory[solver]) if c.memory else ("", "")
+                memory = f" {geo:>13} | {top:>13} |"
             lines.append(
                 f"| {c.set:<8} | {int(c.ng):>2} | {c.line:<4} | {solver:<9} | {n_threads:>7} | "
                 f"{c.sgm[solver]:>7.3f} | "
-                f"{c.solved[solver]:>3}/{c.instances:<3} | {ratio:>5} | {spread:<11} |"
+                + (f"{c.geo[solver]:>7.3f} | " if with_geo else "")
+                + f"{c.solved[solver]:>3}/{c.instances:<3} | {ratio:>5} | {spread:<11} |{memory}"
             )
 
     for a in PW11_ALGOS:
@@ -551,47 +619,106 @@ def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
     )
 
 
+# The profile's ratios, as a table prints them and as numbers.
+PROFILE_RATIOS = (
+    ("1/10", 0.1),
+    ("1/4", 0.25),
+    ("1/2", 0.5),
+    ("1", 1.0),
+    ("2", 2.0),
+    ("4", 4.0),
+    ("10", 10.0),
+)
+
+
+def pathwyse11_profile(bg_path: Path, pw_path: Path, tl: float = TIMEOUT) -> str:
+    """The spread behind `pathwyse11_table`'s ratios: per (set, ng, line,
+    PathWyse algorithm), on how many instances its time is at least each of
+    `PROFILE_RATIOS` times bgspprc's, without a shift. A timeout counts as
+    `tl` seconds, so an instance neither solves has ratio 1."""
+    lines = [
+        "| set      | ng | line | solver    | instances |"
+        + "".join(f" {f'≥ {name}':>6} |" for name, _ in PROFILE_RATIOS),
+        "|----------|---:|------|-----------|----------:|" + "-------:|" * len(PROFILE_RATIOS),
+    ]
+    for (s, ng, line), rs in pathwyse11_groups(pathwyse11_rows(bg_path, pw_path)):
+        times = pathwyse11_times(rs, tl)
+        for a in PW11_ALGOS:
+            pairs = list(zip(times[a], times["bgspprc"], strict=True))
+            counts = [sum(1 for t, b in pairs if t >= x * b) for _, x in PROFILE_RATIOS]
+            lines.append(
+                f"| {s:<8} | {int(ng):>2} | {line:<4} | {a:<9} | {len(rs):>9} |"
+                + "".join(f" {n:>6} |" for n in counts)
+            )
+    return "\n".join(lines)
+
+
 # The README's PathWyse 1.1.0 line: two threads on each side (#206).
 PW11_README_LINE = "t2"
 
 
-def pathwyse11_summary(bg_path: Path, pw_path: Path) -> str:
+def memory_means(c: Pw11Cell) -> str:
+    """Each solver's geometric mean peak memory in MiB, '' without any."""
+    return " / ".join(f"{c.memory[k][0]:.1f}" for k in ("bgspprc", *PW11_ALGOS) if c.memory)
+
+
+def pathwyse11_summary(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     """The README's table: `PW11_README_LINE`'s cells of `pathwyse11_table`,
-    one row per (set, ng), both PathWyse algorithms side by side. In each row
-    the best sgm and solved count are bold, all of them on a tie."""
+    one row per (set, ng), both PathWyse algorithms side by side, each time
+    as `sgm / geo` (the sgm alone at `OLD_SHIFT`), and with peak memory in the
+    CSVs its geometric means. In each row the best sgm, geometric mean and
+    solved count are bold, all of them on a tie."""
     algos = " / ".join(PW11_ALGOS)
-    lines = [
-        "| set      | ng | bgspprc sgm (s) | PWDefault sgm (s) | PWBucket sgm (s) "
-        f"| vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / {algos}) |",
-        "|----------|---:|----------------:|------------------:|-----------------:"
-        f"|---------------------:|--------------------:|{'-' * 40}:|",
+    cells = [
+        c
+        for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path), shift)
+        if c.line == PW11_README_LINE
     ]
-    for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path)):
-        if c.line != PW11_README_LINE:
-            continue
+    with_memory = any(c.memory for c in cells)
+    with_geo = shift != OLD_SHIFT
+    # Each solver's column, as wide as its heading.
+    heads = [f"{k} {'sgm / geo' if with_geo else 'sgm'} (s)" for k in ("bgspprc", *PW11_ALGOS)]
+    lines = [
+        f"| set      | ng | {' | '.join(heads)} "
+        f"| vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / {algos}) |"
+        + (f" peak memory, geo (MiB, bgspprc / {algos}) |" if with_memory else ""),
+        f"|----------|---:|{'|'.join('-' * (len(h) + 1) + ':' for h in heads)}"
+        f"|---------------------:|--------------------:|{'-' * 40}:|"
+        + ("-" * 60 + ":|" if with_memory else ""),
+    ]
+    for c in cells:
         solvers = ("bgspprc", *PW11_ALGOS)
-        sgm = {k: f"{c.sgm[k]:.3f}" for k in solvers}
-        best_sgm = min(float(v) for v in sgm.values())
         best_n = max(c.solved.values())
-        shown = [bold_if(sgm[k], float(sgm[k]) == best_sgm) for k in solvers]
+        columns = []
+        for means in (c.sgm, c.geo) if with_geo else (c.sgm,):
+            printed = {k: f"{means[k]:.3f}" for k in solvers}
+            best = min(float(v) for v in printed.values())
+            columns.append({k: bold_if(v, float(v) == best) for k, v in printed.items()})
+        shown = [
+            f"{' / '.join(column[k] for column in columns):>{len(h)}}"
+            for k, h in zip(solvers, heads, strict=True)
+        ]
         ratios = [
             f"{c.ratio[a][0]:.2f}× ({c.ratio[a][1]:.2f}–{c.ratio[a][2]:.2f})" for a in PW11_ALGOS
         ]
         solved = " / ".join(bold_if(str(c.solved[k]), c.solved[k] == best_n) for k in solvers)
         lines.append(
-            f"| {c.set:<8} | {int(c.ng):>2} | {shown[0]:>15} | {shown[1]:>17} | "
-            f"{shown[2]:>16} | {ratios[0]:>20} | {ratios[1]:>19} | "
+            f"| {c.set:<8} | {int(c.ng):>2} | {' | '.join(shown)} | "
+            f"{ratios[0]:>20} | {ratios[1]:>19} | "
             f"{solved + f' of {c.instances}':>39} |"
+            + (f" {memory_means(c):>59} |" if with_memory else "")
         )
     return "\n".join(lines)
 
 
-def pathwyse11_claim(bg_path: Path, pw_path: Path) -> str:
+def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     """The README's claim against PathWyse 1.1.0, after "bgspprc is": how its
     sgm compares (`speed_claim`) over the summary's cells, one per (set, ng,
     PathWyse algorithm), the range of its leads, and where it solves fewer."""
     cells = [
-        c for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path)) if c.line == PW11_README_LINE
+        c
+        for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path), shift)
+        if c.line == PW11_README_LINE
     ]
     if not cells:
         raise ValueError("no PathWyse 1.1.0 cells")
@@ -723,19 +850,26 @@ def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float =
     return "\n".join(lines)
 
 
-def rcspp_table(bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
+def rcspp_table(bg_path: Path, paper_path: Path, shift: float = SHIFT, tl: float = TIMEOUT) -> str:
     """bgspprc para_bidir_vec vs Petersen & Spoorendonk 2025 paper runtimes per
-    ng (`rcspp_cells`), Plato-style."""
+    ng (`rcspp_cells`), Plato-style; `geo` is the geometric mean without the
+    shift, left out at `OLD_SHIFT`."""
+    with_geo = shift != OLD_SHIFT
     lines = [
-        "| ng | solver   |    sgm (s) |   mean (s) |    solved |",
-        "|---:|----------|-----------:|-----------:|----------:|",
+        f"| ng | solver   |    sgm (s) |{'    geo (s) |' if with_geo else ''}   mean (s) "
+        "|    solved |",
+        f"|---:|----------|-----------:|{'-----------:|' if with_geo else ''}-----------:"
+        "|----------:|",
     ]
-    for ng, stats in rcspp_cells(bg_path, paper_path, shift, tl):
-        for solver, (sgm, mean, solved_cell) in zip(
-            ("bgspprc", "paper"), best_cells(stats), strict=True
+    for ng, stats, geos in rcspp_cells(bg_path, paper_path, shift, tl):
+        printed = [f"{g:.3f}" for g in geos]
+        best_geo = min(float(g) for g in printed)
+        for solver, (sgm, mean, solved_cell), g in zip(
+            ("bgspprc", "paper"), best_cells(stats), printed, strict=True
         ):
+            geo = f" {bold_if(g, float(g) == best_geo):>10} |" if with_geo else ""
             lines.append(
-                f"| {int(ng):>2} | {solver:<8} | {sgm:>10} | {mean:>10} | {solved_cell:>9} |"
+                f"| {int(ng):>2} | {solver:<8} | {sgm:>10} |{geo} {mean:>10} | {solved_cell:>9} |"
             )
     return "\n".join(lines)
 
@@ -955,10 +1089,11 @@ def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
 
 
 def rcspp_cells(
-    bg_path: Path, paper_path: Path, shift: float = 1.0, tl: float = TIMEOUT
-) -> list[tuple[str, list[tuple[float, float, int, int]]]]:
+    bg_path: Path, paper_path: Path, shift: float = SHIFT, tl: float = TIMEOUT
+) -> list[tuple[str, list[tuple[float, float, int, int]], list[float]]]:
     """Per ng of the rcspp join, the (sgm, mean, solved, instances) of bgspprc
-    and of the paper's `all_s` times, in that order. `TL` cells substitute as
+    and of the paper's `all_s` times, in that order, then the two geometric
+    means without a shift. `TL` cells substitute as
     `tl` seconds. Failed bgspprc runs are left out (`drop_failed`)."""
     rows = drop_failed(
         join_rcspp(bg_path, paper_path),
@@ -976,23 +1111,24 @@ def rcspp_cells(
     cells = []
     for ng in sorted(grouped, key=int):
         rs = grouped[ng]
-        stats = []
+        stats, geos = [], []
         for col in RCSPP_COLUMNS:
             ts = [to_s(r[col]) for r in rs]
+            geos.append(shifted_geomean(ts, 0.0))
             solved = sum(1 for r in rs if r[col] != "TL")
             stats.append((shifted_geomean(ts, shift), arithmetic_mean(ts), solved, len(rs)))
-        cells.append((ng, stats))
+        cells.append((ng, stats, geos))
     return cells
 
 
-def pull_claim(bg_path: Path, paper_path: Path, shift: float = 1.0) -> str:
+def pull_claim(bg_path: Path, paper_path: Path, shift: float = SHIFT) -> str:
     """The README's claim against parallel pull labelling, after "it is": how
     bgspprc's sgm compares with the paper's per ng of the rcspp table
     (`speed_claim`)."""
     cells = rcspp_cells(bg_path, paper_path, shift)
     if not cells:
         raise ValueError("no rcspp cells")
-    leads = [(paper[0] + shift) / (bg[0] + shift) for _, (bg, paper) in cells]
+    leads = [(paper[0] + shift) / (bg[0] + shift) for _, (bg, paper), _ in cells]
     return speed_claim(leads, "parallel pull labelling", "at", "ng", "ng")
 
 
@@ -1171,6 +1307,7 @@ def main() -> int:
             "pathwyse",
             "pathwyse11",
             "pathwyse11-summary",
+            "pathwyse11-profile",
             "rcspp",
             "modes",
             "all",
@@ -1199,7 +1336,18 @@ def main() -> int:
         action="store_true",
         help="dump per-row joined data as CSV instead of aggregate tables",
     )
+    ap.add_argument(
+        "--shift",
+        type=float,
+        default=PAGE_SHIFT,
+        metavar="S",
+        help="the pathwyse11 and rcspp tables' and claims' shift in seconds "
+        f"(default: {PAGE_SHIFT:g}, as on the pages; {SHIFT:g} for runs since #254)",
+    )
     args = ap.parse_args()
+    shift: float = args.shift
+    if not 0 <= shift < math.inf:
+        ap.error("--shift takes seconds, 0 or more")
     pages = args.check or args.write
     if pages and (args.table or args.rows):
         ap.error("--check and --write take no table and no --rows: they do every mark")
@@ -1212,7 +1360,7 @@ def main() -> int:
     needed = {"bg": bg}
     if pages:
         needed.update(pw=pw, paper=paper, bg11=bg11, pw11=pw11)
-    elif args.table in ("pathwyse11", "pathwyse11-summary"):
+    elif args.table in ("pathwyse11", "pathwyse11-summary", "pathwyse11-profile"):
         needed = {"bg11": bg11, "pw11": pw11}
     if args.table in ("summary", "pathwyse"):
         needed["pw"] = pw
@@ -1239,15 +1387,16 @@ def main() -> int:
             {
                 "summary": lambda: summary_table(bg, pw),
                 "pathwyse": lambda: pathwyse_table(bg, pw),
-                "pathwyse11": lambda: pathwyse11_table(bg11, pw11),
-                "pathwyse11-summary": lambda: pathwyse11_summary(bg11, pw11),
-                "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11),
+                "pathwyse11": lambda: pathwyse11_table(bg11, pw11, shift),
+                "pathwyse11-summary": lambda: pathwyse11_summary(bg11, pw11, shift),
+                "pathwyse11-profile": lambda: pathwyse11_profile(bg11, pw11),
+                "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11, shift),
                 "pathwyse11-agreement": lambda: pathwyse11_agreement(bg11, pw11),
-                "rcspp": lambda: rcspp_table(bg, paper),
+                "rcspp": lambda: rcspp_table(bg, paper, shift),
                 "modes": lambda: modes_table(bg),
                 "coverage": lambda: coverage_lines(bg),
                 "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
-                "pull-claim": lambda: pull_claim(bg, paper),
+                "pull-claim": lambda: pull_claim(bg, paper, shift),
             },
             write=bool(args.write),
         )
@@ -1272,8 +1421,9 @@ def main() -> int:
         elif args.table == "pathwyse11":
             dump_rows(
                 join_pathwyse11(bg11, pw11),
-                ["instance", "set", "ng", "line", "bgspprc_s", "bgspprc_status", "bgspprc_cost"]
-                + [f"{a}_{c}" for a in PW11_ALGOS for c in ("status", "s", "cost", "agree")],
+                ["instance", "set", "ng", "line"]
+                + [f"bgspprc_{c}" for c in ("s", "status", "cost", "kib")]
+                + [f"{a}_{c}" for a in PW11_ALGOS for c in ("status", "s", "cost", "kib", "agree")],
             )
         elif args.table == "rcspp":
             dump_rows(
@@ -1289,11 +1439,15 @@ def main() -> int:
         return 0
 
     if args.table == "pathwyse11":
-        print(pathwyse11_table(bg11, pw11))
+        print(pathwyse11_table(bg11, pw11, shift))
         return 0
 
     if args.table == "pathwyse11-summary":
-        print(pathwyse11_summary(bg11, pw11))
+        print(pathwyse11_summary(bg11, pw11, shift))
+        return 0
+
+    if args.table == "pathwyse11-profile":
+        print(pathwyse11_profile(bg11, pw11))
         return 0
 
     if args.table == "summary":
@@ -1307,14 +1461,14 @@ def main() -> int:
         print(modes_table(bg))
 
     if args.table == "rcspp":
-        print(rcspp_table(bg, paper))
+        print(rcspp_table(bg, paper, shift))
 
     # `all`: the published tables, as the pages show them.
     if args.table == "all":
         print("### PathWyse 1.1.0 comparison (sppcc + vrp)\n")
-        print(pathwyse11_table(bg11, pw11))
+        print(pathwyse11_table(bg11, pw11, shift))
         print("\n### Paper comparison (rcspp)\n")
-        print(rcspp_table(bg, paper))
+        print(rcspp_table(bg, paper, shift))
 
     return 0
 

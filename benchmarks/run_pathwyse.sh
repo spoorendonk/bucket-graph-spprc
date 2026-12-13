@@ -53,11 +53,15 @@
 #     instance, set, ng, cost, time_s, cost_scale, timestamp
 # Output (1.1.0): benchmarks/pathwyse-1.1.0/pathwyse.csv — CSV with columns:
 #     instance, set, ng, algo, parallel, status, cost, time_s, cost_scale,
-#     timestamp
+#     timestamp, wall_s, peak_kib
 #   cost_scale is the per-instance integer scaling used by
 #   convert_to_pathwyse.py; downstream consumers use it to size
 #   float-comparison tolerances. 1.1.0's status is OK, TIMEOUT, ERROR(rc)
-#   or UNPARSED; cost/time_s are empty unless it is OK.
+#   or UNPARSED; cost/time_s are empty unless it is OK. wall_s is the
+#   process's wall time and peak_kib its peak resident memory (measure.py),
+#   whatever the status; peak_kib needs GNU time as /usr/bin/time on Linux and
+#   is empty without it. A 1.1.0 CSV from before the two gets them, empty, on
+#   the next run.
 set -euo pipefail
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
@@ -130,6 +134,8 @@ read -r -a RUN_PREFIX_ARR <<<"${RUN_PREFIX:-}"
 # shellcheck source=timeout_cmd.sh
 source "$SCRIPTDIR/timeout_cmd.sh"
 resolve_timeout_cmd
+# shellcheck source=solver_output.sh
+source "$SCRIPTDIR/solver_output.sh"
 
 # Default paths. 1.1.0 compares on .sppcc/.vrp only: its ng sets come from
 # `bgspprc-solve --write-ng`, which takes no .graph.
@@ -370,10 +376,18 @@ if [[ "$VERSION" == "0.2.0" ]]; then
     echo "$HEADER" > "$OUT_CSV"
   fi
 else
-  HEADER="instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
+  # Before the process wall time and the peak memory (#282).
+  OLD_HEADER="instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
+  HEADER="$OLD_HEADER,wall_s,peak_kib"
   mkdir -p "$(dirname "$OUT_CSV")"
   if [[ ! -f "$OUT_CSV" ]]; then
     echo "$HEADER" > "$OUT_CSV"
+  elif [[ "$(head -1 "$OUT_CSV")" == "$OLD_HEADER" ]]; then
+    tmp="$(mktemp "$OUT_CSV.XXXXXX")"
+    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,"}' \
+      "$OUT_CSV" > "$tmp"
+    mv "$tmp" "$OUT_CSV"
+    echo "Note: added empty wall_s and peak_kib to $OUT_CSV" >&2
   elif [[ "$(head -1 "$OUT_CSV")" != "$HEADER" ]]; then
     echo "Error: $OUT_CSV has another header than $HEADER" >&2
     exit 1
@@ -386,12 +400,17 @@ fi
 # ng-set file, so are written per instance, into a run directory of this
 # invocation's own: concurrent invocations waiting on RUN_PREFIX's lock never
 # overwrite each other's settings.
+MEASURE=() MEASURED=""
 if [[ "$VERSION" == "0.2.0" ]]; then
   RUN_DIR="$PATHWYSE_DIR"
   write_pathwyse_settings_0_2 "$RUN_DIR/pathwyse.set" "$NG"
 else
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run_pathwyse.XXXXXX")"
   trap 'rm -rf "$RUN_DIR"' EXIT
+  # 0.2.0's columns have no room for them.
+  MEASURED="$RUN_DIR/measured"
+  MEASURE=(python3 "$SCRIPTDIR/measure.py" "$MEASURED")
+  warn_without_gnu_time
 fi
 
 # ── Run ──
@@ -426,7 +445,10 @@ for file in "${FILES[@]}"; do
 
   pw_cost="" pw_time_s="" pw_status="OK"
   pw_raw=""
-  if pw_raw=$(cd "$RUN_DIR" && ${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$PATHWYSE_BIN" "$pw_file" 2>&1); then
+  # Inside RUN_PREFIX and around the timeout, as in run_benchmarks.sh.
+  if [[ -n "$MEASURED" ]]; then : > "$MEASURED"; fi
+  if pw_raw=$(cd "$RUN_DIR" && ${RUN_PREFIX_ARR[@]+"${RUN_PREFIX_ARR[@]}"} \
+    ${MEASURE[@]+"${MEASURE[@]}"} "$TIMEOUT_CMD" "${TIMEOUT}s" "$PATHWYSE_BIN" "$pw_file" 2>&1); then
     :
   else
     rc=$?
@@ -476,12 +498,15 @@ for file in "${FILES[@]}"; do
   if [[ "$VERSION" == "0.2.0" ]]; then
     echo "${stem},${set_label},${NG},${pw_cost},${pw_time_s},${pw_cost_scale},${ts}" >> "$OUT_CSV"
   else
+    # Empty where measure.py never ran, as when RUN_PREFIX failed.
+    wall_s="" peak_kib=""
+    read -r wall_s peak_kib < "$MEASURED" || true
     # Replace an earlier row of the same configuration; keep every other.
     tmp="$(mktemp "$OUT_CSV.XXXXXX")"
     awk -F, -v i="$stem" -v s="$set_label" -v n="$NG" -v a="$ALGO" -v p="$PARALLEL" \
       'NR==1 || !($1==i && $2==s && $3==n && $4==a && $5==p)' "$OUT_CSV" > "$tmp"
     mv "$tmp" "$OUT_CSV"
-    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts}" >> "$OUT_CSV"
+    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${wall_s},${peak_kib}" >> "$OUT_CSV"
   fi
 
   if [[ -n "$pw_time_s" && "$pw_status" == "OK" ]]; then
