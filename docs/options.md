@@ -119,7 +119,9 @@ Options:
   --enumerate     With --fix or --eliminate and --max-paths 0, then enumerate
                   the paths below G, under the label caps
   --stats         Print solve statistics after each instance
-  --csv           Machine-readable CSV output
+  --csv           Machine-readable CSV output: a header, then a row per
+                  instance; ms times the construction, build and solve,
+                  solve_ms the solve alone
   --timing        Print phase timing breakdown (ignored with --csv): the
                   solver's construction, steps and build, then the solve's
                   phases, whose sum counts parallel fw and bw labeling twice

@@ -662,7 +662,7 @@ fi
 # A capped CSV is the header and one row of as many fields, as uncapped.
 check_capped_csv() {
   expect_cap_warning "$FIXTURES/cap/cyclic.sppg" --csv || return 1
-  awk -F, 'NR == 1 { n = NF } NF != n { exit 1 } END { if (NR != 2 || n != 20) exit 1 }' "$TMP/out"
+  awk -F, 'NR == 1 { n = NF } NF != n { exit 1 } END { if (NR != 2 || n != 21) exit 1 }' "$TMP/out"
 }
 run_test "capped --csv → warning on stderr, same columns" check_capped_csv
 
@@ -684,7 +684,7 @@ check_merged_order() {
   local f="$FIXTURES/cap/cyclic.sppg"
   "$SOLVER" --max-scc-labels 1 --steps 1000,1000 --theta 1e9 --csv "$f" "$f" >"$TMP/out" 2>&1 || return 1
   awk -F, '/warning: the label cap/ { if (!row) exit 1; row = 0; n++; next }
-    /^cyclic,sppg,/ { if (row || NF != 20) exit 1; row = 1 }
+    /^cyclic,sppg,/ { if (row || NF != 21) exit 1; row = 1 }
     END { if (n != 2 || row) exit 1 }' "$TMP/out"
 }
 run_test "capped, streams merged → each warning after its row" check_merged_order
@@ -954,7 +954,7 @@ check_study_csv() {  # $1: the columns that must be empty; the rest: options
   header=$(grep "^name," "$TMP/gap.csv")
   row=$(grep "^B-n45-k6-54," "$TMP/gap.csv")
   [ "$(echo "$header" | tr ',' '\n' | wc -l)" = "$(echo "$row" | tr ',' '\n' | wc -l)" ] || return 1
-  for name in fix_ms gap_fixed_buckets gap_fixed_share gap_closed_fw_buckets \
+  for name in solve_ms fix_ms gap_fixed_buckets gap_fixed_share gap_closed_fw_buckets \
     gap_closed_bw_buckets elim_ms gap_eliminated_arcs gap_eliminated_share \
     gap_bucket_arcs gap_jump_arcs gap_jump_share resolve_ms; do
     case " $empty " in
@@ -973,7 +973,14 @@ run_test "--eliminate --csv: fixing's columns empty (#264)" \
 run_test "--fix --eliminate --csv: every column (#264)" \
   check_study_csv "" --fix -135000 --eliminate -135000
 run_test "no extra CSV columns without --fix or --eliminate (#264)" \
-  expect_exit_and_output 0 "n_label_slots$" "$SOLVER" --ng 8 --csv "$B45"
+  expect_exit_and_output 0 "n_label_slots,solve_ms$" "$SOLVER" --ng 8 --csv "$B45"
+# solve_ms (#280) times the solve alone, within ms (rounded to 0.1 ms).
+check_solve_ms() {
+  "$SOLVER" --ng 8 --csv "$B45" >"$TMP/gap.csv" 2>&1 || return 1
+  awk -v solve="$(csv_field solve_ms)" -v all="$(csv_field ms)" \
+    'BEGIN { exit !(solve ~ /^[0-9]+\.[0-9][0-9][0-9]$/ && solve > 0 && solve <= all + 0.05) }'
+}
+run_test "--csv: solve_ms is within ms (#280)" check_solve_ms
 run_test "--enumerate without --fix or --eliminate → exit 1" \
   expect_exit_and_output 1 "acts after --fix G or --eliminate G" "$SOLVER" --enumerate "$B45"
 run_test "--eliminate-label-based without --eliminate → exit 1" \

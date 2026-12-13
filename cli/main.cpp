@@ -120,7 +120,7 @@ struct GapResult {
     bool eliminated = false;  // --eliminate ran
     double gap = 0;
     bool exact = false;  // the first solve was exact: fixing and elimination may act
-    double solve_ms = 0, fix_ms = 0, elim_ms = 0, resolve_ms = 0;
+    double fix_ms = 0, elim_ms = 0, resolve_ms = 0;
     int n_buckets = 0;          // the grid's buckets
     int n_fixed = 0;            // those fixed
     int n_closed_fw = 0;        // of those, closed to forward labels
@@ -150,7 +150,8 @@ struct Result {
     double theta = 0;
     double cost = 0;
     int n_paths = 0;
-    double ms = 0;
+    double ms = 0;        // construction, steps, build and solve
+    double solve_ms = 0;  // solver.solve() alone (#280)
     std::vector<int> best_path;
     bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
     bool memory_cap_hit = false;  // --max-label-mib did it
@@ -381,6 +382,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     const auto t_built = Clock::now();
     r.build_timings = solver.build_timings();  // before solve(), which may rebuild
     solver.set_stage(opts.stage);
+    const auto t_solve = Clock::now();
     auto paths = solver.solve();
     auto t1 = Clock::now();
 
@@ -393,6 +395,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     r.forced_mono = opts.bidir && !solver.bidirectional();
     r.n_paths = static_cast<int>(paths.size());
     r.ms = ms_between(t0, t1);
+    r.solve_ms = ms_between(t_solve, t1);
     if (!paths.empty()) {
         r.cost = paths[0].reduced_cost;
         r.best_path = paths[0].vertices;
@@ -402,7 +405,6 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
         collect_stats(solver, r);
     }
     if (const std::optional<double> gap = opts.gap()) {
-        r.gap.solve_ms = ms_between(t_built, t1);
         run_gap(solver, r, opts, *gap);
     }
 }
@@ -727,7 +729,7 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
 /// The columns --fix and --eliminate add (#264), after the others: the
 /// solve's own columns describe the first solve.
 static constexpr std::string_view kGapCsvColumns =
-    ",gap,gap_exact,solve_ms,fix_ms,elim_ms,resolve_ms,"
+    ",gap,gap_exact,fix_ms,elim_ms,resolve_ms,"
     "gap_fixed_buckets,gap_fixed_share,gap_closed_fw_buckets,gap_closed_bw_buckets,"
     "gap_bucket_arcs,gap_eliminated_arcs,gap_eliminated_share,gap_jump_arcs,gap_jump_share,"
     "resolve_cost,resolve_paths,resolve_labels_created,resolve_non_dominated,"
@@ -740,7 +742,7 @@ static void print_csv_header(const Options& opts) {
         "n_non_dominated,n_fixed_buckets,n_eliminated_arcs,"
         "label_state_bytes,"
         "n_dominance_checks_fw,n_dominance_checks_bw,"
-        "n_non_dominated_fw,n_non_dominated_bw,n_label_slots{}",
+        "n_non_dominated_fw,n_non_dominated_bw,n_label_slots,solve_ms{}",
         opts.gap() ? kGapCsvColumns : "");
 }
 
@@ -753,8 +755,8 @@ static double share(int64_t part, int64_t total) {
 /// did not run are empty, as the enumeration's are without --enumerate.
 static std::string gap_csv(const Result& r) {
     const GapResult& g = r.gap;
-    std::string s = std::format(",{:.6g},{},{:.1f},{},{},{:.1f},", g.gap, g.exact ? 1 : 0,
-                                g.solve_ms, g.fixed ? std::format("{:.1f}", g.fix_ms) : "",
+    std::string s = std::format(",{:.6g},{},{},{},{:.1f},", g.gap, g.exact ? 1 : 0,
+                                g.fixed ? std::format("{:.1f}", g.fix_ms) : "",
                                 g.eliminated ? std::format("{:.1f}", g.elim_ms) : "", g.resolve_ms);
     s += g.fixed ? std::format("{},{:.4f},{},{},", g.n_fixed, share(g.n_fixed, g.n_buckets),
                                g.n_closed_fw, g.n_closed_bw)
@@ -778,7 +780,7 @@ static std::string gap_csv(const Result& r) {
 static void print_gap(const Result& r, const Options& opts) {
     const GapResult& g = r.gap;
     std::println("  gap={:.6g}  exact={}  solve={:.1f}ms{}{}  resolve={:.1f}ms", g.gap,
-                 g.exact ? "yes" : "no", g.solve_ms,
+                 g.exact ? "yes" : "no", r.solve_ms,
                  g.fixed ? std::format("  fix={:.1f}ms", g.fix_ms) : "",
                  g.eliminated ? std::format("  elim={:.1f}ms{}", g.elim_ms,
                                             opts.eliminate_label_based ? " (label-based)" : "")
@@ -812,12 +814,12 @@ static void print_result(const Result& r, const Options& opts) {
     }
 
     if (opts.csv) {
-        std::println("{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{},{}{}",
-                     r.name, r.type, r.n_verts, r.n_arcs, r.theta, r.cost, r.n_paths, r.ms,
-                     r.n_buckets, r.n_labels_created, r.n_dominance_checks, r.n_non_dominated,
-                     r.n_fixed_buckets, r.n_eliminated_arcs, r.label_state_bytes, r.n_dom_fw,
-                     r.n_dom_bw, r.n_nondom_fw, r.n_nondom_bw, r.n_label_slots,
-                     r.gap.on ? gap_csv(r) : "");
+        std::println(
+            "{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{},{},{:.3f}{}",
+            r.name, r.type, r.n_verts, r.n_arcs, r.theta, r.cost, r.n_paths, r.ms, r.n_buckets,
+            r.n_labels_created, r.n_dominance_checks, r.n_non_dominated, r.n_fixed_buckets,
+            r.n_eliminated_arcs, r.label_state_bytes, r.n_dom_fw, r.n_dom_bw, r.n_nondom_fw,
+            r.n_nondom_bw, r.n_label_slots, r.solve_ms, r.gap.on ? gap_csv(r) : "");
         return;
     }
 
@@ -1138,7 +1140,9 @@ Options:
   --enumerate     With --fix or --eliminate and --max-paths 0, then enumerate
                   the paths below G, under the label caps
   --stats         Print solve statistics after each instance
-  --csv           Machine-readable CSV output
+  --csv           Machine-readable CSV output: a header, then a row per
+                  instance; ms times the construction, build and solve,
+                  solve_ms the solve alone
   --timing        Print phase timing breakdown (ignored with --csv): the
                   solver's construction, steps and build, then the solve's
                   phases, whose sum counts parallel fw and bw labeling twice
