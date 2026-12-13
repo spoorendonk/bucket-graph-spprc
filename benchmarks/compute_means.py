@@ -1346,8 +1346,8 @@ def main() -> int:
     )
     args = ap.parse_args()
     shift: float = args.shift
-    if not 0 <= shift < math.inf:
-        ap.error("--shift takes seconds, 0 or more")
+    if not 0 < shift < math.inf:  # at 0, a time recorded as 0 has no ratio
+        ap.error("--shift takes seconds, more than 0")
     pages = args.check or args.write
     if pages and (args.table or args.rows):
         ap.error("--check and --write take no table and no --rows: they do every mark")

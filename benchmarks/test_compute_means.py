@@ -621,6 +621,12 @@ class TestOldShift:
         assert table() == pathwyse11_table(bg, pw, OLD_SHIFT) + "\n"
         assert table("--shift", "0.01") == pathwyse11_table(bg, pw) + "\n"
 
+    @pytest.mark.parametrize("shift", ["0", "-1", "inf", "nan"])
+    def test_a_shift_not_above_zero_is_refused(self, shift: str) -> None:
+        cmd = [sys.executable, str(SCRIPT), "pathwyse11", f"--shift={shift}"]
+        run = subprocess.run(cmd, capture_output=True, text=True)
+        assert run.returncode == 2 and "more than 0" in run.stderr
+
 
 def test_geomean_of_a_zero_time() -> None:
     assert f"{shifted_geomean([0.0, 4.0], 0.0):.3f}" == "0.000"  # not -0.000
