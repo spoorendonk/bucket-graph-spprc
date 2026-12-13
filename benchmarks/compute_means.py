@@ -29,6 +29,10 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              pathwyse11's per-instance time ratios, unshifted: per cell and
              PathWyse algorithm, on how many instances it is at least 1/10 to
              10 times bgspprc's. On no page yet.
+  rcspp-costs
+             the untimed cost check on rcspp: bgspprc's rows at `--theta T`
+             (`--theta-bg`) ⋈ PathWyse 1.1.0's (`--theta-pw`) on (instance,
+             set, ng). Exits 1 where a cost differs or a row is missing.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only; on no page since #156.
 
@@ -50,6 +54,7 @@ printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
     python3 benchmarks/compute_means.py [TABLE] [--rows] [--shift S]
+    python3 benchmarks/compute_means.py rcspp-costs --theta-bg CSV... --theta-pw CSV...
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
 
@@ -67,8 +72,9 @@ rewrites them instead. A broken mark fails both. Besides the tables above, a
 block `coverage` (the lines on rcspp instances a failed run cuts from the pull
 labelling table, empty when none is) and the claims `pathwyse-claim`,
 `pathwyse11-claim` and `pull-claim` (the README's ranges against PathWyse
-0.2.0, PathWyse 1.1.0 and pull labelling) and `pathwyse11-agreement` (the
-results page's cost agreement). ctest runs `--check` on
+0.2.0, PathWyse 1.1.0 and pull labelling), `pathwyse11-agreement` (the
+results page's cost agreement) and `pathwyse11-agreement-rcspp` (rcspp's, which
+the former leaves out; on no page yet). ctest runs `--check` on
 README.md and docs/results.md.
 """
 
@@ -137,6 +143,9 @@ PAGE_SHIFT = OLD_SHIFT
 # leave its row out, loudly (`drop_failed`). They leave out a CAPPED row
 # too: the label cap cut that solve, so it is neither exact nor out of time.
 RESULT_STATUSES = {"OK", "TIMEOUT"}
+# Exit statuses of a run stopped by a hangup, an interrupt or a termination:
+# somebody stopped the benchmark, the solver did not fail.
+OUTSIDE_SIGNALS = {129, 130, 143}
 
 
 def bg_status(r: Row) -> str:
@@ -335,7 +344,12 @@ INTEGER_COST_SETS = {"spprclib"}
 
 
 def costs_agree(
-    bg_cost: str, pw_cost: str, cost_scale: int, integer_costs: bool, bg_paths: str = ""
+    bg_cost: str,
+    pw_cost: str,
+    cost_scale: int,
+    integer_costs: bool,
+    bg_paths: str = "",
+    theta: float = 0.0,
 ) -> str:
     """Return eq / ne / '' for a bgspprc and a PathWyse 1.1.0 cost.
 
@@ -343,15 +357,28 @@ def costs_agree(
     optima must match, not merely order: within 1e-3, the 3-decimal quantum
     of bgspprc.csv, widened to 100/cost_scale for the per-arc integer
     rounding of the converted instance unless its costs are integers.
-    bgspprc returns only paths of negative cost: with none (`bg_paths` "0",
-    cost 0) it agrees with any PathWyse optimum that is not negative.
+    bgspprc returns only paths below its `--theta`, by default those of
+    negative cost: with none (`bg_paths` "0", cost 0) it agrees with any
+    PathWyse optimum that is not below `theta`.
     '' when either side has no cost (a timeout)."""
     if not bg_cost or not pw_cost:
         return ""
     tol = 1e-3 if integer_costs else max(1e-3, 100.0 / cost_scale)
     if bg_paths == "0":
-        return "eq" if float(pw_cost) >= -tol else "ne"
+        return "eq" if float(pw_cost) >= theta - tol else "ne"
     return "eq" if abs(float(bg_cost) - float(pw_cost)) <= tol else "ne"
+
+
+def pathwyse11_time_column(path: Path, rows: list[Row]) -> str:
+    """The column of a PathWyse 1.1.0 CSV that holds its time: `setup_solve_s`,
+    from the patch's timer (#283), which like bgspprc's `time_s` includes the
+    setup, where every solved row has it; `time_s`, PathWyse's own, which
+    leaves the setup out, where none has, as in the committed CSVs. A CSV with
+    both kinds of row is refused: its times do not compare."""
+    has = {bool(r.get("setup_solve_s")) for r in rows if r["cost"]}
+    if len(has) > 1:
+        raise SystemExit(f"error: {path}: setup_solve_s on some solved rows only")
+    return "setup_solve_s" if True in has else "time_s"
 
 
 def pathwyse11_set(csv_set: str, ng: str) -> str:
@@ -371,7 +398,8 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
 
     An (instance, set, ng, line) is joined only when bgspprc and both algorithms
     have a row for it, so every solver in a table line covers the same
-    instances. Empty times stay '' (downstream substitutes the timeout).
+    instances. Empty times stay '' (downstream substitutes the timeout);
+    PathWyse's are those of `pathwyse11_time_column`.
     Each solver's row status is kept (`bgspprc_status`, `<algo>_status`; ''
     for a PathWyse CSV without the column); the table drops failed rows. Sorted by (line, ng,
     instance)."""
@@ -383,9 +411,11 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
 
     pw: dict[tuple[str, str, str, str, str], Row] = {}
     with open(pw_path) as f:
-        for r in csv.DictReader(f):
-            if s := pathwyse11_set(r["set"], r["ng"]):
-                pw[(r["instance"], s, r["ng"], r["algo"], r["parallel"])] = r  # last wins
+        pw_rows = list(csv.DictReader(f))
+    time_column = pathwyse11_time_column(pw_path, pw_rows)
+    for r in pw_rows:
+        if s := pathwyse11_set(r["set"], r["ng"]):
+            pw[(r["instance"], s, r["ng"], r["algo"], r["parallel"])] = r  # last wins
 
     rows = []
     for line, mode, parallel, _, _ in PW11_LINES:
@@ -409,12 +439,13 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
                 "bgspprc_s": b["time_s"] if b["cost"] else "",
                 "bgspprc_status": bg_status(b),
                 "bgspprc_cost": b["cost"],
+                "bgspprc_paths": b.get("paths") or "",
                 "bgspprc_kib": b.get("peak_kib") or "",
             }
             for a, p in zip(PW11_ALGOS, ps, strict=True):
                 cost_scale = int(p.get("cost_scale") or 1_000_000)
                 row[f"{a}_status"] = p.get("status") or ""
-                row[f"{a}_s"] = p["time_s"] if p["cost"] else ""
+                row[f"{a}_s"] = p[time_column] if p["cost"] else ""
                 row[f"{a}_cost"] = p["cost"]
                 row[f"{a}_kib"] = p.get("peak_kib") or ""
                 row[f"{a}_agree"] = costs_agree(
@@ -458,11 +489,19 @@ class Pw11Cell(NamedTuple):
 def solver_failure(status: str) -> bool:
     """Whether a status is the solver's own failure, not the harness's: a
     bgspprc solve its label cap cut (`CAPPED`), or a solver killed by a
-    signal (`ERROR(rc)`, rc > 128, e.g. PathWyse's SIGFPE, 136)."""
+    signal (`ERROR(rc)`, rc > 128, e.g. PathWyse's SIGFPE, 136, or the memory
+    limit's SIGKILL, 137), but for those that stop a run from outside
+    (`OUTSIDE_SIGNALS`)."""
     if status == "CAPPED":
         return True
     m = re.fullmatch(r"ERROR\((\d+)\)", status)
-    return m is not None and int(m[1]) > 128
+    return m is not None and int(m[1]) > 128 and int(m[1]) not in OUTSIDE_SIGNALS
+
+
+def script_failure(status: str) -> bool:
+    """Whether a status is no result of the solver at all: a missing binary,
+    an unparsed log, a run stopped from outside."""
+    return status not in RESULT_STATUSES and not solver_failure(status)
 
 
 def pathwyse11_rows(bg_path: Path, pw_path: Path) -> list[Row]:
@@ -560,7 +599,8 @@ def pathwyse11_table(
     solver's time over bgspprc's as a shifted geometric mean of the
     per-instance ratios (t + shift) / (t_bg + shift), so > 1 means bgspprc is
     faster; `q1–q3` is the interquartile range of those per-instance ratios,
-    the spread unpinned timings call for. Cost agreement goes to stderr."""
+    the spread unpinned timings call for. Cost agreement goes to stderr,
+    rcspp's apart (`rcspp_tally`)."""
     rows = pathwyse11_rows(bg_path, pw_path)
     threads = {line: (bg_t, pw_t) for line, _, _, bg_t, pw_t in PW11_LINES}
     cells = pathwyse11_cells(rows, shift, tl)
@@ -596,21 +636,52 @@ def pathwyse11_table(
                 + f"{c.solved[solver]:>3}/{c.instances:<3} | {ratio:>5} | {spread:<11} |{memory}"
             )
 
+    others = [r for r in rows if r["set"] != "rcspp"]
     for a in PW11_ALGOS:
-        tags = Counter(r[f"{a}_agree"] for r in rows)
-        print(
-            f"cost agreement ({a}, n={len(rows)}): eq={tags.get('eq', 0)}  "
-            f"ne={tags.get('ne', 0)}  blank={tags.get('', 0)}",
-            file=sys.stderr,
-        )
+        if others:
+            tags = Counter(r[f"{a}_agree"] for r in others)
+            print(
+                f"cost agreement ({a}, n={len(others)}): eq={tags.get('eq', 0)}  "
+                f"ne={tags.get('ne', 0)}  blank={tags.get('', 0)}",
+                file=sys.stderr,
+            )
+        if len(others) < len(rows):
+            rcspp = rcspp_tally(rows, a)
+            print(
+                f"rcspp cost agreement ({a}, n={rcspp.total()}): "
+                + "  ".join(f"{k}={rcspp[k]}" for k in RCSPP_TAGS),
+                file=sys.stderr,
+            )
     return "\n".join(lines)
+
+
+# What a comparison of costs on rcspp can show. The optimum is 0 on most of its
+# files, where bgspprc returns no path, and PathWyse's cost confirms only that
+# none improves: less than two equal costs do, so it is counted apart.
+RCSPP_TAGS = ("equal", "no improving path, confirmed", "different", "unsolved")
+
+
+def rcspp_tag(agree: str, bg_paths: str) -> str:
+    """The `RCSPP_TAGS` entry of a `costs_agree` outcome."""
+    if agree == "eq" and bg_paths == "0":
+        return "no improving path, confirmed"
+    return {"eq": "equal", "ne": "different", "": "unsolved"}[agree]
+
+
+def rcspp_tally(rows: list[Row], algo: str) -> Counter[str]:
+    """Of the rcspp rows of `pathwyse11_rows`, how many have each
+    `RCSPP_TAGS`, bgspprc against `algo`."""
+    return Counter(
+        rcspp_tag(r[f"{algo}_agree"], r["bgspprc_paths"]) for r in rows if r["set"] == "rcspp"
+    )
 
 
 def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
     """The results page's claim on costs, a sentence: whether bgspprc and
     each PathWyse algorithm agree on every optimum both found
-    (`costs_agree`), over every line of the table."""
-    rows = pathwyse11_rows(bg_path, pw_path)
+    (`costs_agree`), over every line of the table, rcspp left out
+    (`pathwyse11_agreement_rcspp`)."""
+    rows = [r for r in pathwyse11_rows(bg_path, pw_path) if r["set"] != "rcspp"]
     ne = {a: sum(1 for r in rows if r[f"{a}_agree"] == "ne") for a in PW11_ALGOS}
     eq = sum(1 for r in rows for a in PW11_ALGOS if r[f"{a}_agree"] == "eq")
     # One comparison per (instance, ng, line, algorithm) both solved.
@@ -624,6 +695,84 @@ def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
         f"bgspprc disagrees with {parts} of the {eq + sum(ne.values())} comparisons"
         " (instance, ng, line, algorithm) where both found an optimum"
     )
+
+
+def pathwyse11_agreement_rcspp(bg_path: Path, pw_path: Path) -> str:
+    """`pathwyse11_agreement` for rcspp, the comparisons that only confirm that
+    no path improves apart."""
+    rows = pathwyse11_rows(bg_path, pw_path)
+    tags = sum((rcspp_tally(rows, a) for a in PW11_ALGOS), Counter[str]())
+    equal, confirmed, different, _ = (tags[k] for k in RCSPP_TAGS)
+    return (
+        f"of the {equal + confirmed + different} comparisons (instance, ng, line, algorithm)"
+        f" on rcspp that both solved, {equal} have equal costs, {confirmed} confirm that no"
+        f" path has a negative cost, and {different} disagree"
+    )
+
+
+THETA_MODE = re.compile(r"-theta(\S+)$")
+
+
+def rcspp_costs_table(bg_paths: list[Path], pw_paths: list[Path]) -> tuple[str, bool]:
+    """The untimed check of the costs on rcspp: bgspprc at a `--theta` above 0
+    (a mode `M-thetaT`, one per row), where it returns the optimum of 0 too,
+    against each PathWyse algorithm on the same (instance, set, ng), one table
+    row per (set, ng, algorithm). `negative` counts the equal costs below
+    -0.001, the ones a path with negative cost proves. Unlike the timed tables
+    it takes any ng, also a file at another than its own, as the job runs the
+    ng 24 files at ng 4.
+
+    Also returns whether all is well: no cost differs, no row of bgspprc's
+    lacks PathWyse's, and no run failed outside its solver. What is not is
+    named on stderr."""
+    pw: dict[tuple[str, str, str, str], Row] = {}
+    for path in pw_paths:
+        with open(path) as f:
+            for r in csv.DictReader(f):
+                if r["set"] in SET_DISPLAY:
+                    pw[(r["instance"], r["set"], r["ng"], r["algo"])] = r
+    tags: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+    ok = True
+    for path in bg_paths:
+        with open(path) as f:
+            rows = list(csv.DictReader(f))
+        for b in rows:
+            m = THETA_MODE.search(b["mode"])
+            if m is None or b["set"] not in SET_DISPLAY:
+                continue
+            for a in PW11_ALGOS:
+                where = f"{b['instance']} {b['set']} at ng{b['ng']}, {a}"
+                p = pw.get((b["instance"], b["set"], b["ng"], a))
+                if p is None:
+                    print(f"missing: {where}", file=sys.stderr)
+                    ok = False
+                    continue
+                for status in (bg_status(b), p["status"]):
+                    if script_failure(status):
+                        print(f"no result: {where}: {status}", file=sys.stderr)
+                        ok = False
+                agree = costs_agree(
+                    b["cost"], p["cost"], int(p["cost_scale"]), False, b["paths"], float(m[1])
+                )
+                tag = rcspp_tag(agree, b["paths"])
+                cell = tags[(b["set"], b["ng"], a)]
+                cell[tag] += 1
+                if tag == "equal" and float(p["cost"]) < -1e-3:
+                    cell["negative"] += 1
+                if tag == "different":
+                    print(f"different: {where}: {b['cost']} and {p['cost']}", file=sys.stderr)
+                    ok = False
+    lines = [
+        "| files | ng | solver    | equal | negative | no path, confirmed | different | unsolved |",
+        "|-------|---:|-----------|------:|---------:|-------------------:|----------:|---------:|",
+    ]
+    for s, ng, a in sorted(tags, key=lambda k: (int(k[0][2:]), int(k[1]), PW11_ALGOS.index(k[2]))):
+        equal, confirmed, different, unsolved = (tags[(s, ng, a)][k] for k in RCSPP_TAGS)
+        lines.append(
+            f"| {s:<5} | {ng:>2} | {a:<9} | {equal:>5} | {tags[(s, ng, a)]['negative']:>8} | "
+            f"{confirmed:>18} | {different:>9} | {unsolved:>8} |"
+        )
+    return "\n".join(lines), ok and bool(tags)
 
 
 # The profile's ratios, as a table prints them and as numbers.
@@ -1315,6 +1464,7 @@ def main() -> int:
             "pathwyse11",
             "pathwyse11-summary",
             "pathwyse11-profile",
+            "rcspp-costs",
             "rcspp",
             "modes",
             "all",
@@ -1339,6 +1489,20 @@ def main() -> int:
     ap.add_argument("--bg11", default=str(PW11_DIR / "bgspprc.csv"))
     ap.add_argument("--pw11", default=str(PW11_DIR / "pathwyse.csv"))
     ap.add_argument(
+        "--theta-bg",
+        nargs="+",
+        default=[],
+        metavar="CSV",
+        help="rcspp-costs: bgspprc's rows at --theta",
+    )
+    ap.add_argument(
+        "--theta-pw",
+        nargs="+",
+        default=[],
+        metavar="CSV",
+        help="rcspp-costs: PathWyse 1.1.0's rows on the same files",
+    )
+    ap.add_argument(
         "--rows",
         action="store_true",
         help="dump per-row joined data as CSV instead of aggregate tables",
@@ -1359,6 +1523,14 @@ def main() -> int:
     if pages and (args.table or args.rows):
         ap.error("--check and --write take no table and no --rows: they do every mark")
     args.table = args.table or "all"
+    if args.table == "rcspp-costs":
+        if args.rows or not (args.theta_bg and args.theta_pw):
+            ap.error("rcspp-costs takes --theta-bg and --theta-pw, and no --rows")
+        table, ok = rcspp_costs_table(
+            [Path(p) for p in args.theta_bg], [Path(p) for p in args.theta_pw]
+        )
+        print(table)
+        return 0 if ok else 1
     bg, pw, paper = Path(args.bg), Path(args.pw), Path(args.paper)
     bg11, pw11 = Path(args.bg11), Path(args.pw11)
 
@@ -1399,6 +1571,7 @@ def main() -> int:
                 "pathwyse11-profile": lambda: pathwyse11_profile(bg11, pw11),
                 "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11, shift),
                 "pathwyse11-agreement": lambda: pathwyse11_agreement(bg11, pw11),
+                "pathwyse11-agreement-rcspp": lambda: pathwyse11_agreement_rcspp(bg11, pw11),
                 "rcspp": lambda: rcspp_table(bg, paper, shift),
                 "modes": lambda: modes_table(bg),
                 "coverage": lambda: coverage_lines(bg),

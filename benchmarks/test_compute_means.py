@@ -32,6 +32,7 @@ from compute_means import (
     main,
     modes_table,
     pathwyse11_agreement,
+    pathwyse11_agreement_rcspp,
     pathwyse11_claim,
     pathwyse11_profile,
     pathwyse11_summary,
@@ -42,7 +43,9 @@ from compute_means import (
     quartiles,
     ratio_ci,
     ratio_range,
+    rcspp_costs_table,
     rcspp_table,
+    script_failure,
     shifted_geomean,
     solver_failure,
     speed_claim,
@@ -432,6 +435,16 @@ class TestJoinPathwyse11:
         assert not solver_failure("ERROR(127)") and not solver_failure("ERROR(1)")
         assert not solver_failure("UNPARSED") and not solver_failure("TIMEOUT")
 
+    def test_a_run_stopped_from_outside_is_no_solver_failure(self) -> None:
+        for rc in (129, 130, 143):  # SIGHUP, SIGINT, SIGTERM
+            assert not solver_failure(f"ERROR({rc})") and script_failure(f"ERROR({rc})")
+        assert solver_failure("ERROR(137)")  # SIGKILL: the memory limit
+
+    def test_script_failure(self) -> None:
+        assert script_failure("UNPARSED") and script_failure("ERROR(127)")
+        for status in ("OK", "TIMEOUT", "CAPPED", "ERROR(139)"):
+            assert not script_failure(status)
+
     def test_harness_failure_of_bgspprc_is_excluded_not_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -512,6 +525,68 @@ class TestJoinPathwyse11:
         shown = [c[:2] for c in _cells(pathwyse11_table(bg, pw)) if c[3] == "bgspprc"]
         assert shown == [["spprclib", "24"], ["rcspp", "8"], ["rcspp", "24"]]
 
+    def test_rcspp_costs_are_reported_apart(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Per rcspp row: bgspprc's cost and paths, and PathWyse's cost.
+        runs = {
+            "A": ("-2.000", "1", "-2.000000"),  # equal
+            "B": ("0.000", "0", "0.000000"),  # no path on either side
+            "C": ("0.000", "0", "-0.500000"),  # bgspprc missed one
+        }
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_HEADER,
+            ["P,spprclib,8,bidir_vec,-10,1,1.000,t", "D,ng8,8,bidir_vec,,,,t"]
+            + [f"{i},ng8,8,bidir_vec,{c},{n},1.000,t" for i, (c, n, _) in runs.items()],
+        )
+        pw_costs = {("P", "spprclib"): "-10", ("D", "ng8"): "-1"}
+        pw_costs |= {(i, "ng8"): c for i, (_, _, c) in runs.items()}
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW11_HEADER,
+            [
+                f"{i},{s},8,{a},0,OK,{c},1.000,1000000,t"
+                for (i, s), c in pw_costs.items()
+                for a in ("PWDefault", "PWBucket")
+            ],
+        )
+        pathwyse11_table(bg, pw)
+        err = capsys.readouterr().err
+        assert "\ncost agreement (PWBucket, n=1): eq=1  ne=0  blank=0" in err
+        assert (
+            "rcspp cost agreement (PWBucket, n=4): equal=1  no improving path, confirmed=1"
+            "  different=1  unsolved=1"
+        ) in err
+        assert pathwyse11_agreement(bg, pw).startswith("bgspprc and PathWyse agree in all 2 ")
+        assert pathwyse11_agreement_rcspp(bg, pw) == (
+            "of the 6 comparisons (instance, ng, line, algorithm) on rcspp that both solved,"
+            " 2 have equal costs, 2 confirm that no path has a negative cost, and 2 disagree"
+        )
+
+    def test_time_is_setup_and_solve_where_the_csv_has_it(self, tmp_path: Path) -> None:
+        bg, _ = _pw11_fixture(tmp_path)
+
+        def joined(setup_solve: tuple[str, str]) -> dict[str, str]:
+            header = PW11_HEADER + ",wall_s,peak_kib,setup_solve_s"
+            rows = [
+                f"P,spprclib,8,PWDefault,0,OK,-10,3.000,1,t,9,1,{setup_solve[0]}",
+                f"P,spprclib,8,PWBucket,0,OK,-10,1.000,1,t,9,1,{setup_solve[1]}",
+                "Q,spprclib,8,PWDefault,0,TIMEOUT,,,1,t,9,1,",  # no time to have
+                "Q,spprclib,8,PWBucket,0,TIMEOUT,,,1,t,9,1,",
+            ]
+            pw = _write(tmp_path, "pathwyse.csv", header, rows)
+            return join_pathwyse11(bg, pw)[0]
+
+        row = joined(("4.000", "2.000"))
+        assert (row["PWDefault_s"], row["PWBucket_s"]) == ("4.000", "2.000")
+        row = joined(("", ""))
+        assert (row["PWDefault_s"], row["PWBucket_s"]) == ("3.000", "1.000")
+        with pytest.raises(SystemExit, match="setup_solve_s on some solved rows only"):
+            joined(("4.000", ""))
+
     def test_two_thread_line(self, tmp_path: Path) -> None:
         # `run_benchmarks.sh --threads 2` rows (mode para_bidir_vec-t2) form
         # their own line against parallel=1, apart from the default threads.
@@ -572,6 +647,78 @@ def _pw11_t2_fixture(tmp_path: Path, bg_q: str = "1.000") -> tuple[Path, Path]:
         ],
     )
     return bg, pw
+
+
+class TestRcsppCosts:
+    BG = BG_STATUS_HEADER
+    GOOD: ClassVar[list[str]] = [
+        "A,ng8,8,para_bidir_vec-t2-theta1e-3,-2.000,1,1.000,t,OK",
+        "B,ng8,8,para_bidir_vec-t2-theta1e-3,-0.000,1,1.000,t,OK",
+        "C,ng8,8,para_bidir_vec-t2-theta1e-3,0.000,0,1.000,t,OK",
+        "D,ng8,8,para_bidir_vec-t2-theta1e-3,,,,t,TIMEOUT",
+        "A,ng24,4,para_bidir_vec-t2-theta1e-3,-7.000,1,1.000,t,OK",
+        "A,ng8,8,para_bidir_vec-t2,-9.000,1,1.000,t,OK",  # a timed row: not read
+    ]
+    PW: ClassVar[dict[str, str]] = {
+        "A,ng8,8": "OK,-2.000400",
+        "B,ng8,8": "OK,0.000000",
+        "C,ng8,8": "OK,0.300000",
+        "D,ng8,8": "OK,-1.000000",
+        "A,ng24,4": "OK,-7.000000",
+    }
+
+    def _report(self, tmp_path: Path, bg: list[str], pw: dict[str, str]) -> tuple[str, bool]:
+        rows = []
+        for k, v in pw.items():
+            status, cost = v.split(",")
+            for a in ("PWDefault", "PWBucket"):
+                rows.append(f"{k},{a},1,{status},{cost},1.000,1000000,t")
+        # Each group's rows from a CSV of its own.
+        cut = len(rows) - 2
+        return rcspp_costs_table(
+            [_write(tmp_path, "theta.csv", self.BG, bg)],
+            [
+                _write(tmp_path, "main.csv", PW11_HEADER, rows[:cut]),
+                _write(tmp_path, "ng4.csv", PW11_HEADER, rows[cut:]),
+            ],
+        )
+
+    def test_counts(self, tmp_path: Path) -> None:
+        table, ok = self._report(tmp_path, self.GOOD, self.PW)
+        assert ok
+        # files, ng, solver, equal, negative, no path, different, unsolved
+        assert _cells(table)[0] == ["ng8", "8", "PWDefault", "2", "1", "1", "0", "1"]
+        assert _cells(table)[3] == ["ng24", "4", "PWBucket", "1", "1", "0", "0", "0"]
+
+    def test_no_path_is_checked_against_theta(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # At --theta 0.5 a cost of 0.3 is a path bgspprc should have returned.
+        bg = [r.replace("theta1e-3", "theta0.5") for r in self.GOOD]
+        table, ok = self._report(tmp_path, bg, self.PW)
+        assert not ok and _cells(table)[0][6] == "1"
+        assert "different: C ng8 at ng8, PWBucket: 0.000 and 0.300000" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("pw", "message"),
+        [
+            ({"C,ng8,8": None}, "missing: C ng8 at ng8, PWDefault"),
+            ({"C,ng8,8": "UNPARSED,"}, "no result: C ng8 at ng8, PWDefault: UNPARSED"),
+        ],
+    )
+    def test_a_row_without_a_result_fails(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        pw: dict[str, str | None],
+        message: str,
+    ) -> None:
+        rows = {k: v for k, v in {**self.PW, **pw}.items() if v is not None}
+        assert not self._report(tmp_path, self.GOOD, rows)[1]
+        assert message in capsys.readouterr().err
+
+    def test_nothing_to_compare_fails(self, tmp_path: Path) -> None:
+        assert not self._report(tmp_path, self.GOOD[-1:], self.PW)[1]
 
 
 def _with_memory(path: Path, kib: list[str]) -> None:
