@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import subprocess
 import sys
 from pathlib import Path
@@ -63,9 +64,10 @@ def test_solved_with_two_of_three_at_the_slower_time(tmp_path: Path) -> None:
     assert (row["status"], row["time_s"], row["paths"]) == ("OK", "100.0", "1")
 
 
-def test_unsolved_with_one_of_three(tmp_path: Path) -> None:
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_unsolved_with_one_of_three(tmp_path: Path, order: tuple[int, ...]) -> None:
     reps = [[_bg(time="80.0")], [_bg("CAPPED")], [_bg("TIMEOUT")]]
-    (row,) = _merge(tmp_path, [[_bg(time="90.0")], *reps])
+    (row,) = _merge(tmp_path, [[_bg(time="90.0")], *(reps[i] for i in order)])
     assert row["status"] == "CAPPED"
     assert {row[c] for c in ("cost", "paths", "time_s", "solve_s")} == {""}
 

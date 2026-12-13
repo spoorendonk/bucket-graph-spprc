@@ -12,8 +12,10 @@ with the same columns, which `compute_means.py` reads like any other:
     Each of its times is the median over the repetitions, an unfinished one
     counting as slower than any finished one, as the 120 s the tables give it
     is. `wall_s` is the median of what was measured.
-  - A row that is not solved has no cost and no times, and the status of its
-    first repetition that did not finish.
+  - A row that is not solved has no cost and no times, and the status of a
+    repetition that did not finish: the solver's own failure, where some have
+    one, before a timeout, whatever their order, as the pull labelling table
+    leaves out the one and scores the other.
   - `peak_kib` is the highest of the row's runs, the warm-up among them.
 
 It refuses, naming the row, runs whose costs differ by more than 0.001, a row
@@ -81,7 +83,12 @@ def merge_row(name: str, warmup: Row, reps: list[Row]) -> Row:
         raise MergeError(f"{name}: costs differ between runs: {min(costs)} to {max(costs)}")
 
     solved = 2 * len(finished) > len(reps)
-    merged = dict(finished[0] if solved else next(r for r in reps if r["status"] != "OK"))
+    failed = [r for r in reps if r["status"] != "OK"]
+    merged = dict(
+        finished[0]
+        if solved
+        else min(failed, key=lambda r: (r["status"] == "TIMEOUT", r["status"]))
+    )
     for c in TIMES:
         if c not in merged:
             continue
