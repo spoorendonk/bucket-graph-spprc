@@ -55,6 +55,9 @@
 #   rows preserved. A CSV from before a column gets it on the next run: status
 #   is OK where a row has a cost and a time, else TIMEOUT, and the others are
 #   empty.
+#   The CSV's name with .build.txt for .csv — the compiler and the compile and
+#   link lines of the solver (build_record.py), a block per build that ran.
+#   Published runs use the benchmark build (README.md, "Benchmark build").
 #
 # Parsed columns of bgspprc-solve --csv, by name: cost, n_paths, ms, solve_ms.
 #
@@ -234,6 +237,9 @@ infer_ng() {
 
 # ── Run ──
 warn_without_gnu_time
+# Any build may run here, the tests' -O2 one too: the record says which did.
+python3 "$SCRIPTDIR/build_record.py" "${CSV%.csv}.build.txt" "$(dirname "$SOLVE_BIN")" \
+  "$(basename "$SOLVE_BIN")" || true
 MEASURED="$(mktemp)"
 trap 'rm -f "$MEASURED"' EXIT
 TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

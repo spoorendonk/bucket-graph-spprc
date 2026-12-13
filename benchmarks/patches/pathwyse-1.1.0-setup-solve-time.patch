@@ -1,0 +1,137 @@
+Subject: [PATCH] Solver: print the setup-and-solve time
+
+`<algo> Time` starts after the algorithm's `initAlgorithm()`
+(PWBucket::solve, PWDefault::solve), and the constructors run before that,
+so it leaves PathWyse's own setup out. bgspprc's `time_s` includes its
+setup, so the two time different work (#254).
+
+This adds one line to the output, beside `<algo> Time`, which stays as it
+is:
+
+  Setup and solve time            : 0.081312
+
+It runs from the end of Solver::readProblem, with the instance in memory,
+to the end of the last algorithm in Solver::solve: setupAlgorithms,
+initAlgorithm, any preprocessing, the search and the join. The read of the
+ng-set file (`algo/default/ng/set_path`), which happens inside
+initAlgorithm, is timed and taken out: reading files counts on neither
+side, and bgspprc builds its ng sets before its timer.
+
+Timing only: no change to the search or to the costs. Right for one solve
+per readProblem and one algorithm at a time (`algo_parallel = 0`), as the
+standalone program runs it here.
+
+Against release 1.1.0 (15a7468).
+
+diff --git a/src/core/algorithms/dynamic_programming/PW_bucket/PW_bucket.cpp b/src/core/algorithms/dynamic_programming/PW_bucket/PW_bucket.cpp
+index 65fc521..17efb0a 100755
+--- a/src/core/algorithms/dynamic_programming/PW_bucket/PW_bucket.cpp
++++ b/src/core/algorithms/dynamic_programming/PW_bucket/PW_bucket.cpp
+@@ -454,6 +454,7 @@ void PWBucket::buildNG(){
+ 
+     //NG sets read from file
+     if(not ng_set_path.empty()) {
++        auto read_start = std::chrono::steady_clock::now();
+         std::ifstream f(ng_set_path);
+         std::string line, token;
+         for(int i = 0; i < n; i++) {
+@@ -464,6 +465,7 @@ void PWBucket::buildNG(){
+                 if(std::stoi(token)) unreachable_ng[i].set(j);
+             }
+         }
++        DataCollector::ng_read_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - read_start).count();
+     }
+     else {
+         if(ng_size <= 1) return;
+diff --git a/src/core/algorithms/dynamic_programming/PW_default/PW_default.cpp b/src/core/algorithms/dynamic_programming/PW_default/PW_default.cpp
+index d151287..5226da2 100755
+--- a/src/core/algorithms/dynamic_programming/PW_default/PW_default.cpp
++++ b/src/core/algorithms/dynamic_programming/PW_default/PW_default.cpp
+@@ -523,6 +523,7 @@ void PWDefault::buildNG(){
+     unreachable_ng.resize(n, Bitset(n));
+ 
+     if(not ng_set_path.empty()) {
++        auto read_start = std::chrono::steady_clock::now();
+         std::ifstream f(ng_set_path);
+         std::string line, token;
+         for(int i = 0; i < n; i++) {
+@@ -533,6 +534,7 @@ void PWDefault::buildNG(){
+                 if(std::stoi(token)) unreachable_ng[i].set(j);
+             }
+         }
++        DataCollector::ng_read_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - read_start).count();
+     } 
+     else {
+         if(ng_size <= 1) return;
+diff --git a/src/core/solver.cpp b/src/core/solver.cpp
+index 2c9ce3e..48bdef2 100644
+--- a/src/core/solver.cpp
++++ b/src/core/solver.cpp
+@@ -109,6 +109,8 @@ void Solver::readProblem(std::string file_name) {
+ 
+     problem->readProblem(file_name);
+     setStatus(SOLVER_READY);
++    DataCollector::ng_read_time = 0;
++    read_end = std::chrono::steady_clock::now();
+ }
+ 
+ /**
+@@ -277,6 +279,10 @@ void Solver::solve() {
+             solveAlgorithm(id);
+     }
+ 
++    //Setup and solve: from the end of readProblem to here, less the read of the ng-set file
++    std::chrono::duration<double> since_read = std::chrono::steady_clock::now() - read_end;
++    double setup_solve_time = since_read.count() - DataCollector::ng_read_time;
++
+     Logger::log("Solving complete");
+     Logger::divider();
+     Logger::log("[ Optimization ]", VERB_STD, BOLD);
+@@ -284,6 +290,7 @@ void Solver::solve() {
+     Logger::log("Parallel mode", std::to_string(algorithms_parallel));
+     Logger::log("Solutions count", std::to_string(solutions.size()));
+     printStatus();
++    Logger::log("Setup and solve time", std::to_string(setup_solve_time));
+     setStatus(SOLVER_READY);
+ }
+ 
+diff --git a/src/core/solver.h b/src/core/solver.h
+index 0855057..1b06b0d 100644
+--- a/src/core/solver.h
++++ b/src/core/solver.h
+@@ -164,6 +164,7 @@ private:
+     Problem* problem;                                   //Problem
+     std::string default_instance;                       //Instance name
+     double init_cost;
++    std::chrono::steady_clock::time_point read_end;     //When readProblem was done
+ 
+     //Algorithms
+     std::vector<Algorithm*> algorithms;
+diff --git a/src/core/utils/data_collector.cpp b/src/core/utils/data_collector.cpp
+index 1d73038..b5b55e1 100644
+--- a/src/core/utils/data_collector.cpp
++++ b/src/core/utils/data_collector.cpp
+@@ -153,6 +153,8 @@ void DataCollector::collect(std::string tag, double value){
+ 
+ /** Time management **/
+ 
++double DataCollector::ng_read_time = 0;
++
+ void DataCollector::startTime(std::string tag) {
+     int index = findIndex(tag, TIME);
+     if(index >= 0)
+diff --git a/src/core/utils/data_collector.h b/src/core/utils/data_collector.h
+index 7d82890..8e48d07 100755
+--- a/src/core/utils/data_collector.h
++++ b/src/core/utils/data_collector.h
+@@ -58,6 +58,10 @@ public:
+     double getGlobalTime() {return times_cumulative[0];}
+     double getGlobalTimeNow();
+ 
++    //Seconds spent reading the ng-set file, which Solver takes out of its setup-and-solve time.
++    //One total for the process, so it is right for one active algorithm (algo_parallel = 0).
++    static double ng_read_time;
++
+     /** Output management **/
+     void setHeader();
+     void saveRecord();

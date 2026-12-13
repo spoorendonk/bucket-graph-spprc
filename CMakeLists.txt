@@ -129,6 +129,31 @@ if(BGSPPRC_HAS_MARCH_NATIVE)
     list(APPEND BGSPPRC_PROJECT_FLAGS -march=native)
 endif()
 
+# The benchmark build (#283): the optimization flags run_pathwyse.sh gives
+# PathWyse too, in place of -O2 and not beside it, since the last -O wins and
+# target options come after CMAKE_CXX_FLAGS. Everything here gets them, so
+# the test suite can run on what the benchmarks time. A toolchain without one
+# of them is an error: a silent fallback would time another build.
+option(BGSPPRC_BENCHMARK_BUILD
+    "Build with the benchmarks' flags: -O3 -march=native -DNDEBUG, link-time optimization" OFF)
+set(BGSPPRC_OPT_FLAGS -O2)
+if(BGSPPRC_BENCHMARK_BUILD)
+    if(NOT BGSPPRC_HAS_MARCH_NATIVE)
+        message(FATAL_ERROR "BGSPPRC_BENCHMARK_BUILD needs a compiler that takes -march=native")
+    endif()
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _bgspprc_ipo OUTPUT _bgspprc_ipo_error LANGUAGES CXX)
+    if(NOT _bgspprc_ipo)
+        message(FATAL_ERROR "BGSPPRC_BENCHMARK_BUILD needs link-time optimization, which "
+                            "this toolchain does not support:\n${_bgspprc_ipo_error}")
+    endif()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)  # for doctest, of an older CMake
+    set(BGSPPRC_OPT_FLAGS -O3 -DNDEBUG)
+    # The link generates the code, so it gets the flags as well.
+    add_link_options(-O3 ${BGSPPRC_PROJECT_FLAGS})
+endif()
+
 # CLI, tests and examples (opt-in, off by default when consumed as submodule)
 option(BGSPPRC_BUILD_CLI "Build bgspprc-solve CLI" ${PROJECT_IS_TOP_LEVEL})
 option(BGSPPRC_BUILD_TESTS "Build unit tests" ${PROJECT_IS_TOP_LEVEL})
@@ -210,7 +235,7 @@ if(BGSPPRC_BUILD_CLI)
         ${CMAKE_CURRENT_SOURCE_DIR}/cli
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(bgspprc-solve PRIVATE
-        -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+        -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
     target_compile_definitions(bgspprc-solve PRIVATE BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
 
     # Parity CLI with SIMD code paths disabled, used by benchmarks to isolate
@@ -222,7 +247,7 @@ if(BGSPPRC_BUILD_CLI)
         ${CMAKE_CURRENT_SOURCE_DIR}/cli
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(bgspprc-solve-nosimd PRIVATE
-        -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+        -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
     target_compile_definitions(bgspprc-solve-nosimd PRIVATE BGSPPRC_DISABLE_SIMD
         BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
     set_property(TARGET bgspprc-solve bgspprc-solve-nosimd PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
@@ -239,7 +264,7 @@ if(BGSPPRC_BUILD_TESTS)
     enable_testing()
 
     # Compiler flags for project targets only (not propagated to consumers)
-    add_compile_options(-Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+    add_compile_options(-Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
 
     set(BGSPPRC_TEST_SOURCES
         tests/test_main.cpp
@@ -343,7 +368,7 @@ if(BGSPPRC_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/cli
             ${CMAKE_CURRENT_BINARY_DIR}/generated)
         target_compile_options(bgspprc-solve-ng2 PRIVATE
-            -Wall -Wextra -Wpedantic -O2 ${BGSPPRC_PROJECT_FLAGS})
+            -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
         target_compile_definitions(bgspprc-solve-ng2 PRIVATE BGSPPRC_NG_WORDS=2)
         set_property(TARGET bgspprc-solve-ng2 PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
         add_test(NAME cli_integration_ng2

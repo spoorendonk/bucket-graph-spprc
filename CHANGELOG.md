@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Benchmark build, opt-in** (#283): `-DBGSPPRC_BENCHMARK_BUILD=ON` builds with `-O3 -march=native -DNDEBUG` and link-time optimization in place of `-O2`, and fails where the compiler lacks one of them. `benchmarks/run_pathwyse.sh` builds PathWyse 1.1.0 with the same flags and compiler, and with a patch that times its setup and solve together (column `setup_solve_s`; `<algo> Time` stays). Both benchmark scripts record the compiler and the compile and link lines beside their CSV. The default build is unchanged.
+
 - **Solve-only time in the CLI's CSV** (#280): `bgspprc-solve --csv` ends each row's columns (before those of `--fix` and `--eliminate`) with `solve_ms`, the time of `Solver::solve()` alone, beside `ms`, which still times the solver's construction, build and solve.
 
 - **Fixing and elimination study** (#264): the CLI's `--fix G` fixes buckets and `--eliminate G` eliminates bucket arcs at gap G after the solve, each alone or both at the same G, then solves again and reports the shares fixed and eliminated, the jump arcs added (by elimination only), the times and whether both solves found the same best cost (`check=ok`); `--eliminate-label-based` eliminates from the labels, and `--enumerate` (with `--max-paths 0`) then lists the paths below G. `--csv` adds the columns only with one of the two. `n_bucket_arcs()` and `n_jump_arcs()` (`BucketGraph` and `Solver`) give the bucket arcs left and the jump arcs in place. `benchmarks/root_bounds.py` writes the rcspp instances' root gaps (`root_bounds.csv`): UB from `benchmarks/solomon_optima.csv` (CVRPLIB's VRPTW optima), LB from the duals recovered from each instance. Off unless `--fix` or `--eliminate` is given.

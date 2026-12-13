@@ -23,6 +23,9 @@ echo "global time: 0.5"
 echo "PWBucket Time : 0.5"
 """
 
+# The line 1.1.0's timer patch adds.
+TIMER_LINE = 'echo "Setup and solve time            : 0.625"\n'
+
 # A stand-in for `bgspprc-solve --write-ng DIR --ng K FILE`.
 FAKE_SOLVE = """#!/usr/bin/env bash
 f="$(basename "$5")"
@@ -51,6 +54,9 @@ SPPCC = textwrap.dedent("""\
 
 OLD_HEADER = "instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
 OLD_ROW = "kept,roberti,8,PWBucket,1,OK,-1.000000,0.5,1,t"
+# With and without wall_s and peak_kib (#282), both before setup_solve_s (#283).
+OLD_CSVS = [(OLD_HEADER, OLD_ROW), (OLD_HEADER + ",wall_s,peak_kib", OLD_ROW + ",0.7,")]
+HEADER = OLD_HEADER + ",wall_s,peak_kib,setup_solve_s"
 
 
 def _bashes() -> list[str]:
@@ -74,18 +80,19 @@ def _exe(path: Path, body: str) -> Path:
     return path
 
 
-@pytest.mark.parametrize("bash", _bashes())
-@pytest.mark.parametrize("version", ["0.2.0", "1.0", "1.1.0"])  # 1.0: 0.2.0's old name
-def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -> None:
+def _run(
+    tmp_path: Path, bash: str, version: str, pathwyse: str, old_csv: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """run_pathwyse.sh --skip-build on one instance and a given PathWyse."""
     pw_dir = tmp_path / "pathwyse"
     (pw_dir / "bin").mkdir(parents=True)
-    _exe(pw_dir / "bin" / "pathwyse", FAKE_PATHWYSE)
+    _exe(pw_dir / "bin" / "pathwyse", pathwyse)
     instances = tmp_path / "spprclib"
     instances.mkdir()
     (instances / "tiny.sppcc").write_text(SPPCC)
     out = tmp_path / "pathwyse.csv"
-    if version == "1.1.0":  # a CSV from before wall_s and peak_kib (#282)
-        out.write_text(f"{OLD_HEADER}\n{OLD_ROW}\n")
+    if old_csv is not None:
+        out.write_text(old_csv)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "TMPDIR": str(tmp_path),
@@ -101,17 +108,18 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
         capture_output=True,
         text=True,
     )
+    return res, out
+
+
+@pytest.mark.parametrize("bash", _bashes())
+@pytest.mark.parametrize("version", ["0.2.0", "1.0", "1.1.0"])  # 1.0: 0.2.0's old name
+def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -> None:
+    res, out = _run(tmp_path, bash, version, FAKE_PATHWYSE + TIMER_LINE)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "unbound variable" not in res.stderr
     assert ("--pathwyse 1.0 is deprecated" in res.stderr) == (version == "1.0")
     with open(out) as f:
         rows = list(csv.DictReader(f))
-    if version == "1.1.0":
-        assert out.read_text().splitlines()[:2] == [
-            OLD_HEADER + ",wall_s,peak_kib",
-            OLD_ROW + ",,",
-        ]
-        del rows[0]
     assert len(rows) == 1
     row = rows[0]
     assert (row["instance"], row["set"], row["cost"], row["time_s"]) == (
@@ -124,6 +132,104 @@ def test_solves_with_run_prefix_unset(tmp_path: Path, bash: str, version: str) -
         assert row["status"] == "OK"
         assert float(row["wall_s"]) > 0
         assert row["peak_kib"].isdigit() == (gnu_time() is not None)
+        assert row["setup_solve_s"] == "0.625"
+        assert "prints no setup-and-solve time" not in res.stderr
     else:
         assert "status" not in row  # 0.2.0's columns, under either name
         assert "wall_s" not in row
+
+
+@pytest.mark.parametrize(("header", "row"), OLD_CSVS)
+def test_older_csv_gets_the_new_columns(tmp_path: Path, header: str, row: str) -> None:
+    res, out = _run(
+        tmp_path, _bashes()[0], "1.1.0", FAKE_PATHWYSE + TIMER_LINE, f"{header}\n{row}\n"
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    lines = out.read_text().splitlines()
+    assert lines[0] == HEADER
+    assert lines[1] == row + "," * (HEADER.count(",") - header.count(","))
+    assert len(lines) == 3
+
+
+def test_pathwyse_without_the_timer_patch(tmp_path: Path) -> None:
+    """A stock build under --skip-build still runs, and says what it lacks."""
+    res, out = _run(tmp_path, _bashes()[0], "1.1.0", FAKE_PATHWYSE)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stderr.count("prints no setup-and-solve time") == 1
+    with open(out) as f:
+        (row,) = csv.DictReader(f)
+    assert (row["status"], row["time_s"], row["setup_solve_s"]) == ("OK", "0.5", "")
+
+
+# Stand-ins for the tools of a PathWyse build: cmake takes its flags as given,
+# link-time optimization unless NO_LTO is set, and "builds" FAKE_PATHWYSE.
+FAKE_GIT = '#!/usr/bin/env bash\n[[ $1 != clone ]] || mkdir -p "$3"\n'
+FAKE_PATCH = '#!/usr/bin/env bash\ncat >> "$LOG.patch"\n'
+FAKE_CMAKE = """#!/usr/bin/env bash
+if [[ $1 == --build ]]; then
+  mkdir -p "$2/../bin"
+  cp "$FAKE_PATHWYSE" "$2/../bin/pathwyse"
+  exit
+fi
+cxx="${CXX:-c++}" flags=""
+for a in "$@"; do
+  case "$a" in
+    -DCMAKE_CXX_COMPILER=*) cxx="${a#*=}" ;;
+    -DCMAKE_CXX_FLAGS_RELEASE=*) flags+=" ${a#*=}" ;;
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON) [[ -n "${NO_LTO:-}" ]] || flags+=" -flto" ;;
+  esac
+done
+echo "CMAKE_CXX_COMPILER:FILEPATH=$cxx" > "$2/CMakeCache.txt"
+sep="["
+for t in pathwyse_core pathwyse; do
+  mkdir -p "$2/CMakeFiles/$t.dir"
+  echo "$cxx$flags x.o -o $t" > "$2/CMakeFiles/$t.dir/link.txt"
+  echo "$sep{\\"command\\": \\"$cxx$flags -o CMakeFiles/$t.dir/x.o -c x.cpp\\"}"
+  sep=","
+done > "$2/compile_commands.json"
+echo "]" >> "$2/compile_commands.json"
+"""
+
+
+@pytest.mark.parametrize("bash", _bashes())
+@pytest.mark.parametrize("case", ["solve's compiler", "CXX", "no link-time optimization"])
+def test_build_takes_the_benchmark_flags(tmp_path: Path, bash: str, case: str) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, body in (("git", FAKE_GIT), ("patch", FAKE_PATCH), ("cmake", FAKE_CMAKE)):
+        _exe(tools / name, body)
+    solver_cxx = _exe(tmp_path / "solver-c++", "#!/bin/sh\necho solver 1.0\n")
+    user_cxx = _exe(tmp_path / "user-c++", "#!/bin/sh\necho user 1.0\n")
+    (tmp_path / "CMakeCache.txt").write_text(f"CMAKE_CXX_COMPILER:FILEPATH={solver_cxx}\n")
+    instances = tmp_path / "spprclib"
+    instances.mkdir()
+    (instances / "tiny.sppcc").write_text(SPPCC)
+    out = tmp_path / "pathwyse.csv"
+    env = {
+        "PATH": f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "TMPDIR": str(tmp_path),
+        "LOG": str(tmp_path / "log"),
+        "FAKE_PATHWYSE": str(_exe(tmp_path / "fake", FAKE_PATHWYSE + TIMER_LINE)),
+        "PATHWYSE_DIR": str(tmp_path / "pathwyse"),
+        "PATHWYSE_CSV": str(out),
+        "PATHWYSE_CONVERTED_DIR": str(tmp_path / "converted"),
+        "SOLVE": str(_exe(tmp_path / "solve", FAKE_SOLVE)),
+    }
+    if case == "CXX":
+        env["CXX"] = str(user_cxx)
+    if case == "no link-time optimization":
+        env["NO_LTO"] = "1"
+    res = subprocess.run(
+        [bash, str(SCRIPT), str(instances)], env=env, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert "Setup and solve time" in (tmp_path / "log.patch").read_text()
+    record = out.with_suffix(".build.txt").read_text()
+    if case == "no link-time optimization":
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert "lacks -flto" in record
+        assert not out.exists()  # no row from such a build
+        return
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert record.endswith("benchmark flags: yes\n")
+    assert f": {'user' if case == 'CXX' else 'solver'} 1.0\n" in record
+    assert len(out.read_text().splitlines()) == 2

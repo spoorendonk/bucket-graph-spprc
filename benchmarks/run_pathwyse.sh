@@ -19,9 +19,12 @@
 #   --pathwyse V      1.1.0 (default) or 0.2.0 — the release to build and run.
 #                     0.2.0 is the release tag (commit d53c01b) with the two
 #                     parity patches in benchmarks/patches/, the paper's
-#                     comparison; 1.1.0 is the release tag, unpatched (see
-#                     benchmarks/README.md, "Pathwyse parity"). 1.0, the
-#                     name 0.2.0 went by here before, is a deprecated alias.
+#                     comparison; 1.1.0 is the release tag with a patch that
+#                     only times the solve with its setup, built with the
+#                     flags of bgspprc's benchmark build (see
+#                     benchmarks/README.md, "PathWyse 1.1.0 comparison"). 1.0,
+#                     the name 0.2.0 went by here before, is a deprecated
+#                     alias.
 #   --algo A          1.1.0 only: PWBucket (default) or PWDefault.
 #   --parallel P      1.1.0 only: 0 (default) runs the forward and backward
 #                     searches in turn, 1 runs them concurrently
@@ -29,6 +32,7 @@
 #   --ng K            ng-neighborhood size (default: 8).
 #   --timeout S       Per-instance Pathwyse timeout in seconds (default: 120).
 #   --skip-build      Skip cloning/building Pathwyse (reuse existing build).
+#                     One without the 1.1.0 patch leaves setup_solve_s empty.
 #   --append          0.2.0 only: append rows to the existing CSV (skip the
 #                     header write + overwrite). 1.1.0 always keeps the CSV
 #                     and replaces only rows of the same (instance, set, ng,
@@ -44,7 +48,10 @@
 #                     benchmarks/instances/pathwyse for 0.2.0,
 #                     benchmarks/instances/pathwyse-1.1.0 for 1.1.0).
 #   SOLVE             bgspprc-solve, which writes the ng sets 1.1.0 reads
-#                     (default: ./build/bgspprc-solve).
+#                     (default: ./build/bgspprc-solve). 1.1.0 is built by
+#                     the compiler in its build directory's CMake cache, if
+#                     it has one, so that both solvers have the same.
+#   CXX               Compiler for Pathwyse instead of that one.
 #   RUN_PREFIX        Command each Pathwyse run goes under, word-split
 #                     (default: none), e.g. RUN_PREFIX="xk lock --" to take a
 #                     shared machine's lock per instance.
@@ -53,15 +60,19 @@
 #     instance, set, ng, cost, time_s, cost_scale, timestamp
 # Output (1.1.0): benchmarks/pathwyse-1.1.0/pathwyse.csv — CSV with columns:
 #     instance, set, ng, algo, parallel, status, cost, time_s, cost_scale,
-#     timestamp, wall_s, peak_kib
+#     timestamp, wall_s, peak_kib, setup_solve_s
 #   cost_scale is the per-instance integer scaling used by
 #   convert_to_pathwyse.py; downstream consumers use it to size
 #   float-comparison tolerances. 1.1.0's status is OK, TIMEOUT, ERROR(rc)
 #   or UNPARSED; cost/time_s are empty unless it is OK. wall_s is the
 #   process's wall time and peak_kib its peak resident memory (measure.py),
 #   whatever the status; peak_kib needs GNU time as /usr/bin/time on Linux and
-#   is empty without it. A 1.1.0 CSV from before the two gets them, empty, on
-#   the next run.
+#   is empty without it. time_s is PathWyse's own `<algo> Time`, which leaves
+#   its setup out; setup_solve_s is the patch's: from the instance read to the
+#   end of the solve, less the read of the ng sets. A 1.1.0 CSV from before the
+#   last three columns gets them, empty, on the next run.
+#   The CSV's name with .build.txt for .csv (1.1.0) — the compiler and the
+#   compile and link lines of PathWyse (build_record.py), a block per build.
 set -euo pipefail
 
 SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
@@ -150,9 +161,13 @@ fi
 # ── Build Pathwyse ──
 # 0.2.0: the release tag's commit. The patches in benchmarks/patches/ are
 # line-anchored against this revision.
-# 1.1.0: the release tag's commit, unpatched: two-cycle elimination is off by
-# configuration (`algo/two_cycle_elimination = 0`) and the ng sets are read
-# from bgspprc (`algo/default/ng/set_path`), which replace the two patches.
+# 1.1.0: the release tag's commit, with a patch that only adds a timer:
+# two-cycle elimination is off by configuration
+# (`algo/two_cycle_elimination = 0`) and the ng sets are read from bgspprc
+# (`algo/default/ng/set_path`), which replace the two patches. Its own flags
+# are -O3 -DNDEBUG and, for its library only, link-time optimization where
+# CMake finds it; CMAKE_CXX_FLAGS_RELEASE comes after them.
+BUILD_FLAGS=()
 if [[ "$VERSION" == "0.2.0" ]]; then
   PATHWYSE_REV="d53c01b2c02743ad2def2c5a6f0f2bfebef1d1b1"  # tag 0.2.0
   PATCHES=(
@@ -165,7 +180,17 @@ if [[ "$VERSION" == "0.2.0" ]]; then
   CONVERT_FLAGS=()
 else
   PATHWYSE_REV="15a7468fc13891d77bf25bbc9235a07101f271ba"  # tag 1.1.0
-  PATCHES=()
+  PATCHES=("$SCRIPTDIR/patches/pathwyse-1.1.0-setup-solve-time.patch")
+  BUILD_FLAGS=(
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=native -DNDEBUG"
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  )
+  solve_cache="$(dirname "$SOLVE")/CMakeCache.txt"
+  if [[ -z "${CXX:-}" && -f "$solve_cache" ]]; then
+    solve_cxx="$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' "$solve_cache")"
+    BUILD_FLAGS+=("-DCMAKE_CXX_COMPILER=$solve_cxx")
+  fi
   PATHWYSE_DIR="${PATHWYSE_DIR:-$REPODIR/build/pathwyse-1.1.0}"
   OUT_CSV="${PATHWYSE_CSV:-$SCRIPTDIR/pathwyse-1.1.0/pathwyse.csv}"
   CONVERTED_DIR="${PATHWYSE_CONVERTED_DIR:-$SCRIPTDIR/instances/pathwyse-1.1.0}"
@@ -176,6 +201,7 @@ mkdir -p "$CONVERTED_DIR"
 CONVERTED_DIR="$(cd "$CONVERTED_DIR" && pwd)"
 PATHWYSE_BIN="$PATHWYSE_DIR/bin/pathwyse"
 
+BUILT=0
 build_pathwyse() {
   if [[ -x "$PATHWYSE_BIN" && $SKIP_BUILD -eq 1 ]]; then
     echo "Pathwyse: reusing existing build at $PATHWYSE_BIN"
@@ -193,7 +219,7 @@ build_pathwyse() {
   git -C "$PATHWYSE_DIR" checkout --detach "$PATHWYSE_REV"
 
   if [[ ${#PATCHES[@]} -gt 0 ]]; then
-    echo "Pathwyse: applying parity patches..."
+    echo "Pathwyse: applying patches..."
   fi
   for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
     if [[ ! -f "$p" ]]; then
@@ -207,7 +233,7 @@ build_pathwyse() {
   echo "Pathwyse: building..."
   mkdir -p "$PATHWYSE_DIR/build"
   cmake -B "$PATHWYSE_DIR/build" -S "$PATHWYSE_DIR" \
-    -DCMAKE_BUILD_TYPE=Release 2>&1 | tail -3
+    -DCMAKE_BUILD_TYPE=Release ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} 2>&1 | tail -3
   cmake --build "$PATHWYSE_DIR/build" \
     -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 |
       grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)" 2>&1 | tail -5
@@ -218,10 +244,26 @@ build_pathwyse() {
     find "$PATHWYSE_DIR" -name pathwyse -type f -executable 2>/dev/null
     exit 1
   fi
+  BUILT=1
   echo "Pathwyse: built successfully at $PATHWYSE_BIN ($VERSION, $PATHWYSE_REV)"
 }
 
+# 1.1.0's compile and link lines, next to its CSV. False when they are not the
+# benchmark flags, link-time optimization included.
+record_pathwyse_build() {
+  mkdir -p "$(dirname "$OUT_CSV")"
+  python3 "$SCRIPTDIR/build_record.py" "${OUT_CSV%.csv}.build.txt" "$PATHWYSE_DIR/build" \
+    pathwyse_core pathwyse
+}
+
 build_pathwyse
+if [[ "$VERSION" == "1.1.0" ]] && ! record_pathwyse_build; then
+  # A build handed over with --skip-build may be another on purpose.
+  if [[ $BUILT -eq 1 ]]; then
+    echo "Error: Pathwyse was not built with the benchmark flags" >&2
+    exit 1
+  fi
+fi
 
 # ── Convert instances to Pathwyse format ──
 echo
@@ -378,16 +420,23 @@ if [[ "$VERSION" == "0.2.0" ]]; then
 else
   # Before the process wall time and the peak memory (#282).
   OLD_HEADER="instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
-  HEADER="$OLD_HEADER,wall_s,peak_kib"
+  MEASURED_HEADER="$OLD_HEADER,wall_s,peak_kib"
+  HEADER="$MEASURED_HEADER,setup_solve_s"  # the patch's timer (#283)
   mkdir -p "$(dirname "$OUT_CSV")"
   if [[ ! -f "$OUT_CSV" ]]; then
     echo "$HEADER" > "$OUT_CSV"
   elif [[ "$(head -1 "$OUT_CSV")" == "$OLD_HEADER" ]]; then
     tmp="$(mktemp "$OUT_CSV.XXXXXX")"
-    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,"}' \
+    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,,"}' \
       "$OUT_CSV" > "$tmp"
     mv "$tmp" "$OUT_CSV"
-    echo "Note: added empty wall_s and peak_kib to $OUT_CSV" >&2
+    echo "Note: added empty wall_s, peak_kib and setup_solve_s to $OUT_CSV" >&2
+  elif [[ "$(head -1 "$OUT_CSV")" == "$MEASURED_HEADER" ]]; then
+    tmp="$(mktemp "$OUT_CSV.XXXXXX")"
+    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ","}' \
+      "$OUT_CSV" > "$tmp"
+    mv "$tmp" "$OUT_CSV"
+    echo "Note: added an empty setup_solve_s to $OUT_CSV" >&2
   elif [[ "$(head -1 "$OUT_CSV")" != "$HEADER" ]]; then
     echo "Error: $OUT_CSV has another header than $HEADER" >&2
     exit 1
@@ -425,6 +474,7 @@ printf '%.0s-' {1..70}; echo
 SUM_LOG=0
 COUNT=0
 SHIFT=1
+WARNED_NO_TIMER=0
 
 for file in "${FILES[@]}"; do
   IDX=$((IDX + 1))
@@ -443,7 +493,7 @@ for file in "${FILES[@]}"; do
     write_pathwyse_settings_1_1 "$RUN_DIR/pathwyse.set" "$ng_file"
   fi
 
-  pw_cost="" pw_time_s="" pw_status="OK"
+  pw_cost="" pw_time_s="" pw_setup_solve_s="" pw_status="OK"
   pw_raw=""
   # Inside RUN_PREFIX and around the timeout, as in run_benchmarks.sh.
   if [[ -n "$MEASURED" ]]; then : > "$MEASURED"; fi
@@ -477,13 +527,22 @@ for file in "${FILES[@]}"; do
     if [[ "$pw_raw" =~ $time_re ]]; then
       pw_time_s="${BASH_REMATCH[1]}"
     fi
+    if [[ "$pw_raw" =~ Setup\ and\ solve\ time[[:space:]]*:[[:space:]]*([0-9.eE+-]+) ]]; then
+      pw_setup_solve_s="${BASH_REMATCH[1]}"
+    fi
   fi
   # 0.2.0 keeps its old behaviour (a half-parsed row is written as is). On
   # 1.1.0 a clean exit without both values, empty output included, is no
   # result, never a timeout.
   if [[ "$VERSION" == "1.1.0" && "$pw_status" == "OK" && ( -z "$pw_cost" || -z "$pw_time_s" ) ]]; then
     pw_status="UNPARSED"
-    pw_cost="" pw_time_s=""
+    pw_cost="" pw_time_s="" pw_setup_solve_s=""
+  fi
+  if [[ "$VERSION" == "1.1.0" && "$pw_status" == "OK" && -z "$pw_setup_solve_s" &&
+    $WARNED_NO_TIMER -eq 0 ]]; then
+    echo "Warning: $PATHWYSE_BIN prints no setup-and-solve time (built without the patch?)," \
+      "so setup_solve_s stays empty" >&2
+    WARNED_NO_TIMER=1
   fi
 
   # Set label from parent directory (matches bgspprc.csv convention:
@@ -506,7 +565,7 @@ for file in "${FILES[@]}"; do
     awk -F, -v i="$stem" -v s="$set_label" -v n="$NG" -v a="$ALGO" -v p="$PARALLEL" \
       'NR==1 || !($1==i && $2==s && $3==n && $4==a && $5==p)' "$OUT_CSV" > "$tmp"
     mv "$tmp" "$OUT_CSV"
-    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${wall_s},${peak_kib}" >> "$OUT_CSV"
+    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${wall_s},${peak_kib},${pw_setup_solve_s}" >> "$OUT_CSV"
   fi
 
   if [[ -n "$pw_time_s" && "$pw_status" == "OK" ]]; then

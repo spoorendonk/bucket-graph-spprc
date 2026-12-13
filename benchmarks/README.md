@@ -63,6 +63,40 @@ cmake --build build
 ./benchmarks/check_optimal.sh
 ```
 
+### Benchmark build
+
+Timings to publish from #283 on use the benchmark build, opt-in so that a
+plain build, the tests and the gate stay at `-O2`. The CSVs committed before
+it are not from it: bgspprc was at `-O2 -march=native` there, and PathWyse had
+its own flags, without `-march=native`.
+
+```bash
+cmake -B build-bench -DBGSPPRC_BENCHMARK_BUILD=ON
+cmake --build build-bench --target bgspprc-solve bgspprc-solve-nosimd
+export SOLVE=$PWD/build-bench/bgspprc-solve SOLVE_NOSIMD=$PWD/build-bench/bgspprc-solve-nosimd
+```
+
+It compiles and links with `-O3 -march=native -DNDEBUG` and link-time
+optimization, and configure fails where the compiler lacks one of them.
+`run_pathwyse.sh` builds PathWyse 1.1.0 with the same flags and the same
+compiler (the one in `$SOLVE`'s build directory, unless `CXX` is set), and
+fails if link-time optimization is missing. The set was fixed before any
+timing ([#283](https://github.com/spoorendonk/bucket-graph-spprc/issues/283)).
+What still differs: PathWyse adds `-w -pthread -fno-semantic-interposition`,
+is C++20 to bgspprc's C++23, and puts its code in a shared library (so
+`-fPIC`), where bgspprc is one translation unit;
+it computes on integer costs, bgspprc in floating point; and bgspprc's
+`_vec` modes have explicit SIMD code, which `-march=native` gives its width,
+while its `_base` modes and PathWyse have what the compiler vectorizes.
+
+Both scripts write the compiler's version and the real compile and link lines
+beside their CSV (`bgspprc.csv` → `bgspprc.build.txt`, `build_record.py`), a
+dated block per build that wrote rows, ending in `benchmark flags: yes` or
+what the build lacks, or only `build not recorded` where the binary is not in
+a CMake build directory with `compile_commands.json` (configure a stock
+PathWyse with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). `run_benchmarks.sh` runs any build, and says on stderr
+when it is not the benchmark build.
+
 ## Scripts
 
 | Script | Description | Input | Output |
@@ -203,8 +237,10 @@ underlying LP optima still match exactly modulo that scaling.
 ### PathWyse 1.1.0 comparison
 
 `run_pathwyse.sh` builds the [1.1.0 release](https://github.com/idea-idsia/pathwyse/releases/tag/1.1.0)
-(commit `15a7468`) by default, **unpatched**: 1.1.0 makes both parity changes
-settings rather than code.
+(commit `15a7468`) by default, with the flags of the
+[benchmark build](#benchmark-build) and one patch that only adds a timer
+(below). Its search is unpatched: 1.1.0 makes both parity changes settings
+rather than code.
 
 | 0.2.0 patch | 1.1.0 setting |
 |---|---|
@@ -253,12 +289,20 @@ Its `threads` column states each solver's threads per line: `all` is every
 hardware thread (bgspprc's default pool), and PathWyse's `parallel = 1` runs
 its two searches on two.
 
-The two solvers time slightly different work. bgspprc's `time_s` covers
+The two solvers' `time_s` cover slightly different work. bgspprc's covers
 building the solver (bucket graph included) and solving, after the instance
 and its ng sets are read; PathWyse 1.1.0 prints only its `<algo> Time`, the
 search loop after its own setup (which reads the ng sets). bgspprc's
 interval is the wider one, so the ratios lean, if anything, in PathWyse's
 favour.
+
+`patches/pathwyse-1.1.0-setup-solve-time.patch`, which `run_pathwyse.sh`
+applies, makes PathWyse print the matching time beside its own, as
+`Setup and solve time`: from the instance in memory to the end of the solve,
+setup and preprocessing included, less the read of the ng-set file. It goes to
+the column `setup_solve_s`; the tables still read `time_s`. A PathWyse built
+without the patch and run with `--skip-build` leaves the column empty, with a
+warning.
 
 The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-08
 ([#206](https://github.com/spoorendonk/bucket-graph-spprc/issues/206)):
@@ -408,6 +452,7 @@ plus:
 | `time_s` | PathWyse's own `<algo> Time`: its search loop (labeling and join), not reading the instance or `initAlgorithm` |
 | `cost_scale` | Per-instance integer scaling (`--wide-costs`: 1 on `.sppcc`, 10⁶ on `.vrp`) |
 | `wall_s`, `peak_kib` | As in `bgspprc.csv`; PathWyse's wall time includes reading the ng sets |
+| `setup_solve_s` | The timer patch's `Setup and solve time`, the counterpart of bgspprc's `time_s`: from the instance read to the end of the solve, less the read of the ng sets. Empty in rows from before it and from an unpatched PathWyse |
 
 `pathwyse-1.1.0/bgspprc.csv` has the columns of `bgspprc.csv`, for modes
 `bidir_vec` (line `seq`), `para_bidir_vec` (`par`) and `para_bidir_vec-t2`
