@@ -110,7 +110,7 @@ and says on stderr when it is not the benchmark build.
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
 | `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
-| `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs) | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
+| `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
 
@@ -248,7 +248,7 @@ rather than code.
 | 0.2.0 patch | 1.1.0 setting |
 |---|---|
 | `pathwyse-pure-ng.patch` | `algo/two_cycle_elimination = 0` |
-| `pathwyse-skip-terminals-in-buildng.patch` | `algo/default/ng/set_path`: PathWyse reads the ng sets from an n×n 0/1 CSV (row i = N(i)), written by `bgspprc-solve --write-ng DIR --ng K`, so both solvers use bgspprc's own sets, not two constructions that agree |
+| `pathwyse-skip-terminals-in-buildng.patch` | `algo/default/ng/set_path`: PathWyse reads the ng sets from an n×n 0/1 CSV (row i = N(i)), written by `bgspprc-solve --write-ng DIR --ng K` (`.graph`: `convert_to_pathwyse.py --write-ng`, below), so both solvers use bgspprc's own sets, not two constructions that agree |
 
 The rest follows the release's suggested settings for cyclic networks
 (`docs/documentation/SUGGESTED_SETTINGS.md`: bidirectional search, bucket
@@ -263,18 +263,19 @@ searches concurrent (`--parallel 1`); results go to `pathwyse-1.1.0/`.
 # bgspprc, one thread line each: bidir_vec ↔ parallel 0, para_bidir_vec ↔ parallel 1
 for mode in bidir_vec para_bidir_vec; do for ng in 8 16 24; do
   BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
-    --mode $mode --ng $ng benchmarks/instances/spprclib benchmarks/instances/roberti
+    --mode $mode --ng $ng benchmarks/instances/spprclib benchmarks/instances/roberti \
+    benchmarks/instances/rcspp/ng$ng
 done; done
 # the equal-threads line (t2): para_bidir_vec on two threads ↔ parallel 1
 for ng in 8 16 24; do
   BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
     --mode para_bidir_vec --threads 2 --ng $ng \
-    benchmarks/instances/spprclib benchmarks/instances/roberti
+    benchmarks/instances/spprclib benchmarks/instances/roberti benchmarks/instances/rcspp/ng$ng
 done
 # PathWyse 1.1.0: both algorithms, both parallel settings
 for algo in PWDefault PWBucket; do for par in 0 1; do for ng in 8 16 24; do
   benchmarks/run_pathwyse.sh --algo $algo --parallel $par --ng $ng --skip-build \
-    benchmarks/instances/spprclib benchmarks/instances/roberti
+    benchmarks/instances/spprclib benchmarks/instances/roberti benchmarks/instances/rcspp/ng$ng
 done; done; done
 python3 benchmarks/compute_means.py pathwyse11   # add --rows for per-row costs
 ```
@@ -283,12 +284,23 @@ On a shared machine, `RUN_PREFIX="xk lock --"` on either script takes the
 machine lock per instance; each `run_pathwyse.sh` writes its settings and ng
 sets into a run directory of its own, so concurrent invocations do not
 collide, and writes the ng sets afresh with this checkout's `bgspprc-solve`.
+
+A `.graph` file (rcspp, since
+[#284](https://github.com/spoorendonk/bucket-graph-spprc/issues/284)) has ng
+sets of its own, of the size on its `p` line, which `bgspprc-solve` uses at that
+`--ng`; six of the 56 instances have none, and there it takes the cheapest
+arcs. `convert_to_pathwyse.py --write-ng` writes the same sets for PathWyse,
+with each vertex added to its own row: the files leave it out, and PathWyse
+forgets a visit to a vertex that is not in its own set, a weaker relaxation
+than bgspprc's. Run `rcspp/ngK` at `--ng K`; the tables take no other row of it.
+
 The comparison expects equal costs, not just bgspprc ≤ PathWyse:
 `compute_means.py pathwyse11` tallies `eq`/`ne` per algorithm on stderr.
 Where no path costs less than 0, bgspprc returns none (cost 0, 0 paths) and
 PathWyse its cheapest; any PathWyse cost that is not negative agrees then
-(F-n72-k4_a at ng 8).
-Its `threads` column states each solver's threads per line: `all` is every
+(F-n72-k4_a at ng 8, and nearly all of rcspp, whose optima are 0: to compare
+two costs there, run `bgspprc-solve` with `--theta 1e-3`).
+The table's `threads` column states each solver's threads per line: `all` is every
 hardware thread (bgspprc's default pool), and PathWyse's `parallel = 1` runs
 its two searches on two.
 

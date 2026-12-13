@@ -26,8 +26,10 @@ echo "PWBucket Time : 0.5"
 # The line 1.1.0's timer patch adds.
 TIMER_LINE = 'echo "Setup and solve time            : 0.625"\n'
 
-# A stand-in for `bgspprc-solve --write-ng DIR --ng K FILE`.
+# A stand-in for `bgspprc-solve --write-ng DIR --ng K FILE`, which takes no
+# .graph either.
 FAKE_SOLVE = """#!/usr/bin/env bash
+[[ "$5" != *.graph ]] || exit 1
 f="$(basename "$5")"
 echo "0,1" > "$2/${f%.*}.ng$4.csv"
 """
@@ -51,6 +53,16 @@ SPPCC = textwrap.dedent("""\
     3 20
 """)
 
+
+GRAPH = textwrap.dedent("""\
+    p tiny 3 2 8
+    v 0 0 100 0 50
+    v 1 0 100 1 50
+    v 2 0 100 0 50
+    e 0 0 1 -1.5 1
+    e 1 1 2 0.25 1
+    n 1 0
+""")
 
 OLD_HEADER = "instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
 OLD_ROW = "kept,roberti,8,PWBucket,1,OK,-1.000000,0.5,1,t"
@@ -81,15 +93,21 @@ def _exe(path: Path, body: str) -> Path:
 
 
 def _run(
-    tmp_path: Path, bash: str, version: str, pathwyse: str, old_csv: str | None = None
+    tmp_path: Path,
+    bash: str,
+    version: str,
+    pathwyse: str,
+    old_csv: str | None = None,
+    instances: Path | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """run_pathwyse.sh --skip-build on one instance and a given PathWyse."""
     pw_dir = tmp_path / "pathwyse"
     (pw_dir / "bin").mkdir(parents=True)
     _exe(pw_dir / "bin" / "pathwyse", pathwyse)
-    instances = tmp_path / "spprclib"
-    instances.mkdir()
-    (instances / "tiny.sppcc").write_text(SPPCC)
+    if instances is None:
+        instances = tmp_path / "spprclib"
+        instances.mkdir()
+        (instances / "tiny.sppcc").write_text(SPPCC)
     out = tmp_path / "pathwyse.csv"
     if old_csv is not None:
         out.write_text(old_csv)
@@ -149,6 +167,28 @@ def test_older_csv_gets_the_new_columns(tmp_path: Path, header: str, row: str) -
     assert lines[0] == HEADER
     assert lines[1] == row + "," * (HEADER.count(",") - header.count(","))
     assert len(lines) == 3
+
+
+def test_graph_gets_its_own_ng_sets(tmp_path: Path) -> None:
+    """rcspp on 1.1.0 (#284): the sets come from convert_to_pathwyse.py, the file's
+    own with each vertex in its row, and the row has every column."""
+    ng8 = tmp_path / "ng8"
+    ng8.mkdir()
+    (ng8 / "tiny.graph").write_text(GRAPH)
+    sets = tmp_path / "sets"
+    keep = f"cat \"$(sed -n 's/.*set_path = //p' pathwyse.set)\" > {sets}\n"
+    res, out = _run(
+        tmp_path, _bashes()[0], "1.1.0", FAKE_PATHWYSE + TIMER_LINE + keep, instances=ng8
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sets.read_text() == "1,0,0\n1,1,0\n0,0,1\n"
+    with open(out) as f:
+        (row,) = csv.DictReader(f)
+    assert (row["instance"], row["set"], row["ng"], row["status"]) == ("tiny", "ng8", "8", "OK")
+    assert (row["cost"], row["cost_scale"]) == ("-0.000012", "1000000")
+    assert row["setup_solve_s"] == "0.625"
+    assert float(row["wall_s"]) > 0
+    assert row["peak_kib"].isdigit() == (gnu_time() is not None)
 
 
 def test_pathwyse_without_the_timer_patch(tmp_path: Path) -> None:

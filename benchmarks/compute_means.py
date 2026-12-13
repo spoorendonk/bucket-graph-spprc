@@ -16,7 +16,8 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
   rcspp      bgspprc.csv (mode=para_bidir_vec, set∈{ng8,ng16,ng24})
              ⋈ pull_algo_runtimes.csv (`all_s`) on (instance, ng).
   pathwyse11 pathwyse-1.1.0/bgspprc.csv ⋈ pathwyse-1.1.0/pathwyse.csv on
-             (instance, ng): bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
+             (instance, set, ng), set∈{spprclib,roberti,ng8,ng16,ng24}:
+             bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
              per thread line (bidir_vec vs parallel=0, para_bidir_vec vs
              parallel=1, para_bidir_vec-t2 vs parallel=1), with each
              solver's threads, each PathWyse algorithm's time ratio to
@@ -110,8 +111,9 @@ SET_DISPLAY = {"ng8": "rcspp", "ng16": "rcspp", "ng24": "rcspp"}
 # build. It is not the fastest everywhere (mono leads on rcspp at every ng) —
 # see the mode ablation table.
 BG_MODE = "para_bidir_vec"
-# Pathwyse comparison covers sppcc + vrp only. The rcspp `.graph` set has its
-# own comparison axis (vs Petersen & Spoorendonk 2025 — the rcspp table).
+# The superseded PathWyse 0.2.0 comparison covers sppcc + vrp only: 0.2.0 builds
+# its own ng sets, which are not a `.graph` file's. 1.1.0 reads them, so its
+# tables take rcspp too (`pathwyse11_set`).
 INCLUDED_SETS = {"spprclib", "roberti"}
 RCSPP_NG_GROUPS = (8, 16, 24)
 # The rcspp join's time columns: bgspprc's, then the paper's `all_s`.
@@ -352,46 +354,57 @@ def costs_agree(
     return "eq" if abs(float(bg_cost) - float(pw_cost)) <= tol else "ne"
 
 
-def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
-    """bgspprc ⋈ PathWyse 1.1.0 (PWDefault and PWBucket) on (instance, ng),
-    per thread line of `PW11_LINES`, filtered to `INCLUDED_SETS`.
+def pathwyse11_set(csv_set: str, ng: str) -> str:
+    """The PathWyse 1.1.0 tables' set for a row's `set` and `ng`, '' for a row
+    they leave out. An rcspp file (directory ngK) has the arc costs and the ng
+    sets of one K, and the same name in each directory, so it counts at its own
+    K only."""
+    if csv_set in SET_DISPLAY:
+        return SET_DISPLAY[csv_set] if csv_set == f"ng{ng}" else ""
+    return csv_set if csv_set in SET_ORDER else ""
 
-    A (instance, ng, line) is joined only when bgspprc and both algorithms
+
+def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
+    """bgspprc ⋈ PathWyse 1.1.0 (PWDefault and PWBucket) on (instance, set, ng),
+    per thread line of `PW11_LINES`, over the rows `pathwyse11_set` takes; its
+    name for the set is the joined row's.
+
+    An (instance, set, ng, line) is joined only when bgspprc and both algorithms
     have a row for it, so every solver in a table line covers the same
     instances. Empty times stay '' (downstream substitutes the timeout).
     Each solver's row status is kept (`bgspprc_status`, `<algo>_status`; ''
     for a PathWyse CSV without the column); the table drops failed rows. Sorted by (line, ng,
     instance)."""
-    bg: dict[tuple[str, str, str], Row] = {}
+    bg: dict[tuple[str, str, str, str], Row] = {}
     with open(bg_path) as f:
         for r in csv.DictReader(f):
-            bg[(r["instance"], r["ng"], r["mode"])] = r
+            if s := pathwyse11_set(r["set"], r["ng"]):
+                bg[(r["instance"], s, r["ng"], r["mode"])] = r
 
-    pw: dict[tuple[str, str, str, str], Row] = {}
+    pw: dict[tuple[str, str, str, str, str], Row] = {}
     with open(pw_path) as f:
         for r in csv.DictReader(f):
-            pw[(r["instance"], r["ng"], r["algo"], r["parallel"])] = r  # last wins
+            if s := pathwyse11_set(r["set"], r["ng"]):
+                pw[(r["instance"], s, r["ng"], r["algo"], r["parallel"])] = r  # last wins
 
     rows = []
     for line, mode, parallel, _, _ in PW11_LINES:
         # Filter before sorting: only joined keys need an integer ng.
         keys = sorted(
             (
-                (inst, ng)
-                for inst, ng, m in bg
-                if m == mode
-                and bg[(inst, ng, m)]["set"] in INCLUDED_SETS
-                and all((inst, ng, a, parallel) in pw for a in PW11_ALGOS)
+                (inst, s, ng)
+                for inst, s, ng, m in bg
+                if m == mode and all((inst, s, ng, a, parallel) in pw for a in PW11_ALGOS)
             ),
-            key=lambda k: (int(k[1]), k[0]),
+            key=lambda k: (int(k[2]), k[0], k[1]),
         )
-        for inst, ng in keys:
-            b = bg[(inst, ng, mode)]
-            ps = [pw[(inst, ng, a, parallel)] for a in PW11_ALGOS]
+        for inst, s, ng in keys:
+            b = bg[(inst, s, ng, mode)]
+            ps = [pw[(inst, s, ng, a, parallel)] for a in PW11_ALGOS]
             row = {
                 "instance": inst,
                 "ng": ng,
-                "set": b["set"],
+                "set": s,
                 "line": line,
                 "bgspprc_s": b["time_s"] if b["cost"] else "",
                 "bgspprc_status": bg_status(b),
@@ -408,7 +421,7 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
                     b["cost"],
                     p["cost"],
                     cost_scale,
-                    b["set"] in INTEGER_COST_SETS,
+                    s in INTEGER_COST_SETS,
                     b.get("paths", ""),
                 )
             rows.append(row)
@@ -482,13 +495,7 @@ def pathwyse11_groups(rows: list[Row]) -> list[tuple[tuple[str, str, str], list[
     grouped: dict[tuple[str, str, str], list[Row]] = defaultdict(list)
     for r in rows:
         grouped[(r["set"], r["ng"], r["line"])].append(r)
-    keys = [
-        (s, ng, line)
-        for s in SET_ORDER
-        if s in INCLUDED_SETS
-        for ng in NG_ORDER
-        for line, *_ in PW11_LINES
-    ]
+    keys = [(s, ng, line) for s in SET_ORDER for ng in NG_ORDER for line, *_ in PW11_LINES]
     return [(k, grouped[k]) for k in keys if k in grouped]
 
 
@@ -1465,7 +1472,7 @@ def main() -> int:
 
     # `all`: the published tables, as the pages show them.
     if args.table == "all":
-        print("### PathWyse 1.1.0 comparison (sppcc + vrp)\n")
+        print("### PathWyse 1.1.0 comparison\n")
         print(pathwyse11_table(bg11, pw11, shift))
         print("\n### Paper comparison (rcspp)\n")
         print(rcspp_table(bg, paper, shift))

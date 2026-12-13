@@ -264,7 +264,7 @@ def _pw11_fixture(tmp_path: Path) -> tuple[Path, Path]:
             "P,spprclib,8,para_bidir_vec,-10,1,0.500,t",
             "Q,spprclib,8,bidir_vec,,,,t",  # bgspprc timeout
             "R,spprclib,8,bidir_vec,-5,1,1.000,t",  # PWBucket row missing
-            "S,ng8,8,bidir_vec,-5,1,1.000,t",  # rcspp: not in this comparison
+            "S,other,8,bidir_vec,-5,1,1.000,t",  # a set in no table
             "P,spprclib,8,mono_vec,-10,1,0.100,t",  # mode on no line
         ],
     )
@@ -281,8 +281,8 @@ def _pw11_fixture(tmp_path: Path) -> tuple[Path, Path]:
             "Q,spprclib,8,PWDefault,0,OK,-7,1.000,1,t",
             "Q,spprclib,8,PWBucket,0,TIMEOUT,,,1,t",  # PathWyse timeout
             "R,spprclib,8,PWDefault,0,OK,-5,1.000,1,t",
-            "S,ng8,8,PWDefault,0,OK,-5,1.000,1,t",
-            "S,ng8,8,PWBucket,0,OK,-5,1.000,1,t",
+            "S,other,8,PWDefault,0,OK,-5,1.000,1,t",
+            "S,other,8,PWBucket,0,OK,-5,1.000,1,t",
         ],
     )
     return bg, pw
@@ -479,6 +479,38 @@ class TestJoinPathwyse11:
             ],
         )
         assert [r["instance"] for r in join_pathwyse11(bg, pw)] == ["P"]
+
+    def test_rcspp(self, tmp_path: Path) -> None:
+        # One rcspp instance under its three directories' names, and a spprclib
+        # one of the same name: each row joins its own set's, and a file run at
+        # another ng than its own (ng8 at 24) stays out of both joins.
+        runs = [("ng8", "8", 1), ("ng24", "24", 2), ("spprclib", "24", 3), ("ng8", "24", 9)]
+        bg = _write(
+            tmp_path,
+            "bgspprc.csv",
+            BG_HEADER,
+            [f"P,{s},{ng},bidir_vec,-{t},1,{t}.000,t" for s, ng, t in runs],
+        )
+        pw = _write(
+            tmp_path,
+            "pathwyse.csv",
+            PW11_HEADER,
+            [
+                f"P,{s},{ng},{a},0,OK,-{t},{2 * t}.000,1000000,t"
+                for s, ng, t in runs
+                for a in ("PWDefault", "PWBucket")
+            ],
+        )
+        rows = join_pathwyse11(bg, pw)
+        assert [(r["set"], r["ng"], r["bgspprc_s"], r["PWBucket_s"]) for r in rows] == [
+            ("rcspp", "8", "1.000", "2.000"),
+            ("rcspp", "24", "2.000", "4.000"),
+            ("spprclib", "24", "3.000", "6.000"),
+        ]
+        assert {r["PWDefault_agree"] for r in rows} == {"eq"}
+        # spprclib before rcspp, as in every table.
+        shown = [c[:2] for c in _cells(pathwyse11_table(bg, pw)) if c[3] == "bgspprc"]
+        assert shown == [["spprclib", "24"], ["rcspp", "8"], ["rcspp", "24"]]
 
     def test_two_thread_line(self, tmp_path: Path) -> None:
         # `run_benchmarks.sh --threads 2` rows (mode para_bidir_vec-t2) form

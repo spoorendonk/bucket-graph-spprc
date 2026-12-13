@@ -11,9 +11,12 @@ from convert_to_pathwyse import (
     WIDE_COST_SCALES,
     _scale_int,
     convert_file,
+    graph_ng_sets,
+    main,
     parse_graph,
     parse_sppcc,
     parse_vrp,
+    write_ng_sets,
     write_pathwyse,
 )
 
@@ -291,3 +294,67 @@ class TestWideCosts:
         scales = list(tmp_path.rglob("*.scales"))
         assert len(scales) == 1
         assert "cost_scale=1000000" in scales[0].read_text()
+
+
+# Vertex 1's arcs, cheapest first: the sink (4), then 3 and 2 at one cost, which
+# go by vertex id, then 2 again. Vertex 3 has no arc but to the sink.
+NG_GRAPH = """\
+p ng 5 8 {size}
+v 0 0 100 0 50
+v 1 0 100 1 50
+v 2 0 100 1 50
+v 3 0 100 1 50
+v 4 0 100 0 50
+e 0 0 2 1.5 1
+e 1 0 1 1.5 1
+e 2 1 4 -9 1
+e 3 1 3 2 1
+e 4 1 2 2 1
+e 5 1 2 3 1
+e 6 2 1 -1 1
+e 7 3 4 0 1
+{n_lines}"""
+
+
+def _ng_graph(tmp_path: Path, size: int, n_lines: str = "") -> Path:
+    p = tmp_path / "ng.graph"
+    p.write_text(NG_GRAPH.format(size=size, n_lines=n_lines))
+    return p
+
+
+class TestGraphNgSets:
+    """The sets bgspprc-solve --ng K uses on a .graph file (#284)."""
+
+    def test_the_files_own_sets_with_each_vertex_in_its_own(self, tmp_path: Path) -> None:
+        inst = parse_graph(_ng_graph(tmp_path, 2, "n 1 3\nn 2 1 3\n"))
+        assert graph_ng_sets(inst, 2) == [[0], [1, 3], [1, 2, 3], [3], [4]]
+
+    def test_a_file_without_sets_gets_the_cheapest_arcs(self, tmp_path: Path) -> None:
+        # Up to K in all, the vertex itself among them; source and sink never.
+        inst = parse_graph(_ng_graph(tmp_path, 2))
+        assert graph_ng_sets(inst, 2) == [[0, 1], [1, 2], [1, 2], [3], [4]]
+
+    def test_another_size_than_the_files_is_computed(self, tmp_path: Path) -> None:
+        inst = parse_graph(_ng_graph(tmp_path, 2, "n 1 3\nn 2 1 3\n"))
+        assert graph_ng_sets(inst, 3) == [[0, 1, 2], [1, 2, 3], [1, 2], [3], [4]]
+
+    def test_written_as_pathwyse_reads_them(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = _ng_graph(tmp_path, 2, "n 1 3\n")
+        args = ["convert", "--write-ng", str(tmp_path), "--ng", "2", str(graph)]
+        monkeypatch.setattr(sys, "argv", args)
+        main()
+        assert (tmp_path / "ng.ng2.csv").read_text().splitlines() == [
+            "1,0,0,0,0",
+            "0,1,0,1,0",
+            "0,0,1,0,0",
+            "0,0,0,1,0",
+            "0,0,0,0,1",
+        ]
+
+    def test_refusals(self, tmp_path: Path, sppcc_instance: Path) -> None:
+        with pytest.raises(ValueError, match=r"takes \.graph only"):
+            write_ng_sets(sppcc_instance, tmp_path, 8)
+        with pytest.raises(ValueError, match="K > 0"):
+            write_ng_sets(_ng_graph(tmp_path, 2), tmp_path, 0)

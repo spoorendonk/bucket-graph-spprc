@@ -228,7 +228,10 @@ are a block mark like a table's, empty when every run has a result. Put no other
 
 `bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
 directory). Canonicalize to a single `rcspp` bucket before grouping by set
-(`compute_means.py` does this via `SET_DISPLAY`). The PathWyse table excludes
-rcspp rows (`INCLUDED_SETS = {spprclib, roberti}`) because the ng metric
-differs between bgspprc and PathWyse on `.graph` instances; rcspp is compared
-against the paper (`pull_algo_runtimes.csv`) instead.
+(`compute_means.py` does this via `SET_DISPLAY`). The PathWyse 1.1.0 tables
+take rcspp rows, each directory at its own ng (`pathwyse11_set`), since
+`run_pathwyse.sh` gives PathWyse the files' ng sets (#284); the committed CSVs
+have none yet (#254). The superseded PathWyse 0.2.0 tables exclude them
+(`INCLUDED_SETS = {spprclib, roberti}`), because 0.2.0 builds its own sets,
+which are not a `.graph` file's. rcspp is also compared against the paper
+(`pull_algo_runtimes.csv`).

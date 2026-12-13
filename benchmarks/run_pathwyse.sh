@@ -14,8 +14,9 @@
 # Arguments:
 #   PATH              Instance file or directory of instances.
 #                     Default: benchmarks/instances/rcspp/ng8 (0.2.0),
-#                     benchmarks/instances/{spprclib,roberti} (1.1.0, which
-#                     takes .sppcc and .vrp only).
+#                     benchmarks/instances/{spprclib,roberti,rcspp/ng$NG}
+#                     (1.1.0). An rcspp .graph file states its own ng sets:
+#                     run rcspp/ngK with --ng K.
 #   --pathwyse V      1.1.0 (default) or 0.2.0 — the release to build and run.
 #                     0.2.0 is the release tag (commit d53c01b) with the two
 #                     parity patches in benchmarks/patches/, the paper's
@@ -47,7 +48,8 @@
 #                     Where the converted instances go (default:
 #                     benchmarks/instances/pathwyse for 0.2.0,
 #                     benchmarks/instances/pathwyse-1.1.0 for 1.1.0).
-#   SOLVE             bgspprc-solve, which writes the ng sets 1.1.0 reads
+#   SOLVE             bgspprc-solve, which writes the ng sets 1.1.0 reads,
+#                     but for .graph (convert_to_pathwyse.py does those)
 #                     (default: ./build/bgspprc-solve). 1.1.0 is built by
 #                     the compiler in its build directory's CMake cache, if
 #                     it has one, so that both solvers have the same.
@@ -131,7 +133,7 @@ if [[ "$VERSION" == "0.2.0" && $ALGO_GIVEN -eq 1 ]]; then
   exit 1
 fi
 if [[ "$VERSION" == "1.1.0" && "$NG" -le 0 ]]; then
-  # The ng sets come from bgspprc-solve --write-ng, which needs K >= 1.
+  # The ng sets come from --write-ng (ng_set_file), which needs K >= 1.
   echo "Error: --pathwyse 1.1.0 needs --ng K with K >= 1" >&2
   exit 1
 fi
@@ -148,13 +150,13 @@ resolve_timeout_cmd
 # shellcheck source=solver_output.sh
 source "$SCRIPTDIR/solver_output.sh"
 
-# Default paths. 1.1.0 compares on .sppcc/.vrp only: its ng sets come from
-# `bgspprc-solve --write-ng`, which takes no .graph.
+# Default paths.
 if [[ ${#PATHS[@]} -eq 0 ]]; then
   if [[ "$VERSION" == "0.2.0" ]]; then
     PATHS=("$SCRIPTDIR/instances/rcspp/ng${NG}")
   else
-    PATHS=("$SCRIPTDIR/instances/spprclib" "$SCRIPTDIR/instances/roberti")
+    PATHS=("$SCRIPTDIR/instances/spprclib" "$SCRIPTDIR/instances/roberti"
+      "$SCRIPTDIR/instances/rcspp/ng${NG}")
   fi
 fi
 
@@ -334,7 +336,7 @@ SETTINGS
 # join, min_res_consumption buckets), with three changes for a pure-ng
 # relaxation, the one bgspprc computes: DSSR off (the search stops at the ng
 # relaxation), two-cycle elimination off, and the ng sets read from
-# bgspprc's --write-ng file instead of built from set_size. PWDefault runs
+# bgspprc's (ng_set_file) instead of built from set_size. PWDefault runs
 # the same settings with its own ordered join (the shipped pathwyse.set).
 # Costs come pre-scaled to integers (--wide-costs), so decimal_digits = 0
 # keeps PathWyse from scaling them again. No time limit inside PathWyse: the
@@ -389,23 +391,26 @@ read_cost_scale() {
 }
 
 # ng sets for 1.1.0, as the bgspprc-solve of this checkout builds them for the
-# same --ng (and its default ng metric, cost). Written afresh by every
-# invocation into its own run directory, so a change to bgspprc's ng
-# construction never meets sets cached from before it. Exits on failure: a
-# missing file would make PathWyse abort on every instance.
+# same --ng (and its default ng metric, cost); for .graph, which its --write-ng
+# does not take, convert_to_pathwyse.py's: the file's own, or built alike.
+# Written afresh by every invocation into its own run directory, so a change to
+# bgspprc's ng construction never meets sets cached from before it. Exits on
+# failure: a missing file would make PathWyse abort on every instance.
 ng_set_file() {
   local file="$1" stem="$2"
+  local -a writer=("$SOLVE")
+  [[ "$file" == *.graph ]] && writer=(python3 "$SCRIPTDIR/convert_to_pathwyse.py")
   local dir="$RUN_DIR/ngsets"
   local out="$dir/${stem}.ng${NG}.csv"
   rm -f "$out"
   mkdir -p "$dir"
-  if ! "$SOLVE" --write-ng "$dir" --ng "$NG" "$file" >/dev/null 2>"$dir/write-ng.err"; then
-    echo "Error: $SOLVE --write-ng failed on $file:" >&2
+  if ! "${writer[@]}" --write-ng "$dir" --ng "$NG" "$file" >/dev/null 2>"$dir/write-ng.err"; then
+    echo "Error: ${writer[*]} --write-ng failed on $file:" >&2
     cat "$dir/write-ng.err" >&2
     exit 1
   fi
   if [[ ! -f "$out" ]]; then
-    echo "Error: $SOLVE --write-ng wrote no $out" >&2
+    echo "Error: ${writer[*]} --write-ng wrote no $out" >&2
     exit 1
   fi
   echo "$out"

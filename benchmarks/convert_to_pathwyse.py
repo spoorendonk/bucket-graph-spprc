@@ -4,6 +4,7 @@
 Usage:
     python3 benchmarks/convert_to_pathwyse.py [--outdir DIR] [--cost-scale N]
         [--time-scale N] [--cap-scale N] [--wide-costs] PATH...
+    python3 benchmarks/convert_to_pathwyse.py --write-ng DIR --ng K FILE.graph...
 
 Arguments:
     PATH            Instance file or directory of instances.
@@ -16,6 +17,11 @@ Arguments:
     --cap-scale N   Multiplier for capacity bounds and demands (default: 1).
     --wide-costs    PathWyse >= 1.1.0 keeps costs in int64 (up to 12 digits):
                     default cost scales become sppcc=1, vrp=10^6, graph=10^6.
+    --write-ng DIR  With --ng K: convert nothing, but write the ng sets that
+                    `bgspprc-solve --ng K` uses on each .graph file to
+                    DIR/<stem>.ngK.csv, in the form PathWyse 1.1.0 reads
+                    (algo/default/ng/set_path). `bgspprc-solve --write-ng`
+                    does it for .sppcc and .vrp, and takes no .graph.
 
 Converts:
     .sppcc  → Pathwyse format with CAP resource (capacity-constrained).
@@ -34,7 +40,8 @@ The conversion models the same graph structure as bgspprc's loaders:
     - Source/sink split: depot becomes source (vertex 0), sink is added as last vertex.
     - Arc costs include duals/profits as per bgspprc's instance_io.h.
     - Ng-neighborhoods are not written: Pathwyse builds them (0.2.0, algo/default/ng/set_size)
-      or reads bgspprc's (1.1.0, `bgspprc-solve --write-ng`, algo/default/ng/set_path).
+      or reads bgspprc's (1.1.0, algo/default/ng/set_path), which `bgspprc-solve --write-ng`
+      writes for .sppcc and .vrp and --write-ng here for .graph.
 """
 
 from __future__ import annotations
@@ -64,9 +71,13 @@ class _InstanceBase(TypedDict):
 
 
 class Instance(_InstanceBase, total=False):
-    """A parsed instance; only `.graph` files carry per-vertex capacities."""
+    """A parsed instance; only `.graph` files carry per-vertex capacities and
+    ng sets: `ng_neighbors[v]` as v's `n` line has it (empty without one), and
+    the size on the `p` line (0 without one)."""
 
     cap_ub_per_vertex: list[float]
+    ng_neighbors: list[list[int]]
+    ng_size: int
 
 
 # Per-format cost-scale defaults. Pathwyse reads every field with std::stoi
@@ -82,6 +93,11 @@ DEFAULT_COST_SCALES = {".sppcc": 1, ".vrp": 1000, ".graph": 1000}
 WIDE_COST_SCALES = {".sppcc": 1, ".vrp": 1_000_000, ".graph": 1_000_000}
 DEFAULT_TIME_SCALE = 1_000
 DEFAULT_CAP_SCALE = 1
+
+# bgspprc's kMaxNgNeighbors (include/bgspprc/resources/ng_path.h) and
+# kDefaultNgSize (cli/instance_io.h).
+MAX_NG_NEIGHBORS = 31
+DEFAULT_NG_SIZE = 8
 
 
 _INT32_MAX = 2_147_483_647
@@ -297,6 +313,8 @@ def parse_graph(filepath: str | Path) -> Instance:
     # Per vertex: time window [a, b], demand d, capacity Q.
     vertices: list[dict[str, float]] = []
     arcs: list[tuple[int, int, float, float, float]] = []  # (from, to, cost, demand, time)
+    ng_size = 0
+    ng_neighbors: list[list[int]] = []
 
     for line in lines:
         line = line.strip()
@@ -307,7 +325,9 @@ def parse_graph(filepath: str | Path) -> Instance:
             parts = line.split()
             name = parts[1]
             n_vertices = int(parts[2])
+            ng_size = int(parts[4]) if len(parts) > 4 else 0
             vertices = [{} for _ in range(n_vertices)]
+            ng_neighbors = [[] for _ in range(n_vertices)]
         elif line.startswith("v "):
             parts = line.split()
             vid = int(parts[1])
@@ -323,6 +343,9 @@ def parse_graph(filepath: str | Path) -> Instance:
             cost = float(parts[4])
             time = float(parts[5])
             arcs.append((src, tgt, cost, vertices[tgt]["d"], time))
+        elif line.startswith("n "):
+            v, *neighbors = (int(field) for field in line.split()[1:])
+            ng_neighbors[v] = neighbors
 
     source = 0
     sink = n_vertices - 1
@@ -344,7 +367,67 @@ def parse_graph(filepath: str | Path) -> Instance:
         "tw_lb": tw_lb,
         "tw_ub": tw_ub,
         "arc_times": [a[4] for a in arcs],
+        "ng_neighbors": ng_neighbors,
+        "ng_size": ng_size,
     }
+
+
+def _cheapest_arc_ng_sets(inst: Instance, k: int) -> list[list[int]]:
+    """The sparse branch of instance_io.h's compute_ng_neighbors: v and the
+    heads of its cheapest outgoing arcs, ties by vertex id, up to k in all,
+    without source and sink; the sink's set is itself."""
+    k = min(k, MAX_NG_NEIGHBORS)
+    terminals = (inst["source"], inst["sink"])
+    out: list[list[tuple[float, int]]] = [[] for _ in range(inst["n_vertices"])]
+    for tail, head, cost, _ in inst["arcs"]:
+        out[tail].append((cost, head))
+    sets = []
+    for v, arcs in enumerate(out):
+        ng = [v]
+        for _, head in sorted(arcs):
+            if head in terminals or head in ng:
+                continue
+            ng.append(head)
+            # After the append, as there: a k of 1 still takes one neighbor.
+            if len(ng) >= k:
+                break
+        sets.append(ng)
+    sets[inst["sink"]] = [inst["sink"]]
+    return sets
+
+
+def graph_ng_sets(inst: Instance, k: int) -> list[list[int]]:
+    """The ng sets `bgspprc-solve --ng K` uses on a .graph instance (run_graph
+    in cli/main.cpp, load_rcspp_graph in cli/instance_io.h): the file's own
+    when K is the size it states, else computed from the arc costs. Each names
+    its own vertex: bgspprc keeps that apart from the neighbors, but PathWyse
+    forgets a visit to v at once when v is not in v's row, and then solves a
+    weaker relaxation."""
+    sets = inst["ng_neighbors"]
+    if not any(sets):  # what the loader does with a file without n lines
+        sets = _cheapest_arc_ng_sets(inst, inst["ng_size"] or DEFAULT_NG_SIZE)
+    if k != inst["ng_size"]:
+        sets = _cheapest_arc_ng_sets(inst, k)
+    return [sorted({v, *ng}) for v, ng in enumerate(sets)]
+
+
+def write_ng_sets(filepath: str | Path, outdir: str | Path, k: int) -> Path:
+    """Write a .graph file's ng sets as the n×n 0/1 CSV PathWyse reads, row v
+    the set of v, under the name `bgspprc-solve --write-ng` would give it."""
+    path = Path(filepath)
+    if path.suffix != ".graph":
+        raise ValueError(f"{path}: --write-ng takes .graph only (bgspprc-solve has the others)")
+    if k < 1:
+        raise ValueError("--write-ng needs --ng K with K > 0")
+    inst = parse_graph(path)
+    out = Path(outdir) / f"{path.stem}.ng{k}.csv"
+    with open(out, "w") as f:
+        for ng in graph_ng_sets(inst, k):
+            row = ["0"] * inst["n_vertices"]
+            for w in ng:
+                row[w] = "1"
+            f.write(",".join(row) + "\n")
+    return out
 
 
 def write_pathwyse(
@@ -566,7 +649,23 @@ def main() -> None:
         help="PathWyse >= 1.1.0: int64 costs of up to 12 digits; "
         "default cost scales sppcc=1, vrp=1000000, graph=1000000.",
     )
+    parser.add_argument(
+        "--write-ng",
+        metavar="DIR",
+        help="With --ng K: only write the ng sets bgspprc uses on each .graph "
+        "file to DIR/<stem>.ngK.csv, for PathWyse 1.1.0",
+    )
+    parser.add_argument("--ng", type=int, metavar="K", help="The ng size for --write-ng")
     args = parser.parse_args()
+    if (args.write_ng is None) != (args.ng is None):
+        parser.error("--write-ng and --ng go together")
+    if args.write_ng is not None:
+        try:
+            for path in args.paths:
+                print(write_ng_sets(path, args.write_ng, args.ng))
+        except (OSError, ValueError) as e:
+            sys.exit(f"Error: {e}")
+        return
     default_scales = WIDE_COST_SCALES if args.wide_costs else DEFAULT_COST_SCALES
 
     if args.outdir is None:
