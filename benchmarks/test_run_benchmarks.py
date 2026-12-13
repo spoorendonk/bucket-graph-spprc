@@ -247,6 +247,16 @@ def test_bad_threads_are_refused(tmp_path: Path, bad: str) -> None:
     assert not (tmp_path / "args.log").exists()
 
 
+def test_theta_reaches_the_solver_and_the_mode(tmp_path: Path) -> None:
+    out = tmp_path / "bgspprc.csv"
+    _run(tmp_path, out, "ok", args=("--threads", "2", "--theta", "1e-3"))
+    assert "--theta 1e-3" in (tmp_path / "args.log").read_text()
+    with open(out) as f:
+        assert [r["mode"] for r in csv.DictReader(f)] == ["para_bidir_vec-t2-theta1e-3"]
+    res = _run(tmp_path, out, "ok", args=("--theta", "1,2"), check=False)
+    assert res.returncode == 1 and "Invalid --theta" in res.stderr
+
+
 def _check_consistency(csv_path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(BENCH / "check_consistency.py"), "--csv", str(csv_path)],

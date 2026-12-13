@@ -9,7 +9,7 @@
 # Usage:
 #   ./benchmarks/run_pathwyse.sh [--pathwyse V] [--algo A] [--parallel P]
 #                                [--ng K] [--timeout S] [--skip-build]
-#                                [--append] [PATH...]
+#                                [--build B] [--append] [PATH...]
 #
 # Arguments:
 #   PATH              Instance file or directory of instances.
@@ -34,6 +34,10 @@
 #   --timeout S       Per-instance Pathwyse timeout in seconds (default: 120).
 #   --skip-build      Skip cloning/building Pathwyse (reuse existing build).
 #                     One without the 1.1.0 patch leaves setup_solve_s empty.
+#   --build B         1.1.0 only: patched (default), the timer patch and the
+#                     benchmark flags; flags, the flags without the patch; or
+#                     released, neither, the compiler still bgspprc's. The
+#                     last two leave setup_solve_s empty.
 #   --append          0.2.0 only: append rows to the existing CSV (skip the
 #                     header write + overwrite). 1.1.0 always keeps the CSV
 #                     and replaces only rows of the same (instance, set, ng,
@@ -41,7 +45,8 @@
 #
 # Environment:
 #   PATHWYSE_DIR      Path to the Pathwyse checkout (default:
-#                     ./build/pathwyse for 0.2.0, ./build/pathwyse-1.1.0).
+#                     ./build/pathwyse for 0.2.0, ./build/pathwyse-1.1.0, with
+#                     -flags or -released after it for such a --build).
 #   PATHWYSE_CSV      Output CSV (default: benchmarks/pathwyse.csv for 0.2.0,
 #                     benchmarks/pathwyse-1.1.0/pathwyse.csv for 1.1.0).
 #   PATHWYSE_CONVERTED_DIR
@@ -88,6 +93,7 @@ VERSION="1.1.0"
 ALGO="PWBucket"
 PARALLEL=0
 ALGO_GIVEN=0
+BUILD="patched"
 PATHS=()
 
 # ── Usage ──
@@ -104,6 +110,7 @@ while [[ $# -gt 0 ]]; do
     --parallel)   PARALLEL="$2"; ALGO_GIVEN=1; shift 2 ;;
     --ng)         NG="$2"; shift 2 ;;
     --timeout)    TIMEOUT="$2"; shift 2 ;;
+    --build)      BUILD="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --append)     APPEND=1; shift ;;
     -h|--help)    usage ;;
@@ -130,6 +137,14 @@ esac
 if [[ "$VERSION" == "0.2.0" && $ALGO_GIVEN -eq 1 ]]; then
   # 0.2.0 runs the paper's configuration only: PWDefault, sequential.
   echo "Error: --algo and --parallel are for --pathwyse 1.1.0" >&2
+  exit 1
+fi
+case "$BUILD" in
+  patched|flags|released) ;;
+  *) echo "Error: --build must be patched, flags or released, not $BUILD" >&2; exit 1 ;;
+esac
+if [[ "$VERSION" == "0.2.0" && "$BUILD" != "patched" ]]; then
+  echo "Error: --build is for --pathwyse 1.1.0" >&2
   exit 1
 fi
 if [[ "$VERSION" == "1.1.0" && "$NG" -le 0 ]]; then
@@ -168,7 +183,8 @@ fi
 # (`algo/two_cycle_elimination = 0`) and the ng sets are read from bgspprc
 # (`algo/default/ng/set_path`), which replace the two patches. Its own flags
 # are -O3 -DNDEBUG and, for its library only, link-time optimization where
-# CMake finds it; CMAKE_CXX_FLAGS_RELEASE comes after them.
+# CMake finds it; CMAKE_CXX_FLAGS_RELEASE comes after them. --build flags and
+# released leave out the patch, and the patch and the flags.
 BUILD_FLAGS=()
 if [[ "$VERSION" == "0.2.0" ]]; then
   PATHWYSE_REV="d53c01b2c02743ad2def2c5a6f0f2bfebef1d1b1"  # tag 0.2.0
@@ -182,18 +198,26 @@ if [[ "$VERSION" == "0.2.0" ]]; then
   CONVERT_FLAGS=()
 else
   PATHWYSE_REV="15a7468fc13891d77bf25bbc9235a07101f271ba"  # tag 1.1.0
-  PATCHES=("$SCRIPTDIR/patches/pathwyse-1.1.0-setup-solve-time.patch")
-  BUILD_FLAGS=(
-    "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=native -DNDEBUG"
-    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-  )
+  PATCHES=()
+  default_dir="$REPODIR/build/pathwyse-1.1.0"
+  if [[ "$BUILD" == "patched" ]]; then
+    PATCHES=("$SCRIPTDIR/patches/pathwyse-1.1.0-setup-solve-time.patch")
+  else
+    default_dir+="-$BUILD"
+  fi
+  BUILD_FLAGS=(-DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+  if [[ "$BUILD" != "released" ]]; then
+    BUILD_FLAGS+=(
+      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=native -DNDEBUG"
+      -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
+    )
+  fi
   solve_cache="$(dirname "$SOLVE")/CMakeCache.txt"
   if [[ -z "${CXX:-}" && -f "$solve_cache" ]]; then
     solve_cxx="$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' "$solve_cache")"
     BUILD_FLAGS+=("-DCMAKE_CXX_COMPILER=$solve_cxx")
   fi
-  PATHWYSE_DIR="${PATHWYSE_DIR:-$REPODIR/build/pathwyse-1.1.0}"
+  PATHWYSE_DIR="${PATHWYSE_DIR:-$default_dir}"
   OUT_CSV="${PATHWYSE_CSV:-$SCRIPTDIR/pathwyse-1.1.0/pathwyse.csv}"
   CONVERTED_DIR="${PATHWYSE_CONVERTED_DIR:-$SCRIPTDIR/instances/pathwyse-1.1.0}"
   CONVERT_FLAGS=(--wide-costs)
@@ -260,8 +284,9 @@ record_pathwyse_build() {
 
 build_pathwyse
 if [[ "$VERSION" == "1.1.0" ]] && ! record_pathwyse_build; then
-  # A build handed over with --skip-build may be another on purpose.
-  if [[ $BUILT -eq 1 ]]; then
+  # A build handed over with --skip-build may be another on purpose, and the
+  # released one has other flags.
+  if [[ $BUILT -eq 1 && "$BUILD" != "released" ]]; then
     echo "Error: Pathwyse was not built with the benchmark flags" >&2
     exit 1
   fi

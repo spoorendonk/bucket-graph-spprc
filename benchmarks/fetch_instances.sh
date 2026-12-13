@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Download benchmark instances into benchmarks/instances/ at project root.
+# Download benchmark instances into benchmarks/instances/ at project root, or
+# into $INSTANCES_DIR (a fresh copy to compare with, run_comparison.py).
 # Requires: curl, unzip
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-DATA_DIR="$ROOT_DIR/benchmarks/instances"
+DATA_DIR="${INSTANCES_DIR:-$ROOT_DIR/benchmarks/instances}"
 
 mkdir -p "$DATA_DIR"
 

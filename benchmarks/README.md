@@ -29,6 +29,8 @@ benchmarks/
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
 ├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 0.2.0), produce its pathwyse.csv
 ├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check, --write)
+├── merge_repetitions.py   merge a solver's repeated runs into one CSV of medians
+├── run_comparison.py      the next published comparison, job by job (#254): drives the scripts above
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
@@ -104,12 +106,14 @@ and says on stderr when it is not the benchmark build.
 
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
-| `fetch_instances.sh` | Download all instance sets | — | `instances/` |
-| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--timeout S` | `bgspprc.csv` |
+| `fetch_instances.sh` | Download all instance sets | — | `instances/`, or `$INSTANCES_DIR` |
+| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
-| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S` | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
+| `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
@@ -315,9 +319,10 @@ favour.
 applies, makes PathWyse print the matching time beside its own, as
 `Setup and solve time`: from the instance in memory to the end of the solve,
 setup and preprocessing included, less the read of the ng-set file. It goes to
-the column `setup_solve_s`; the tables still read `time_s`. A PathWyse built
-without the patch and run with `--skip-build` leaves the column empty, with a
-warning.
+the column `setup_solve_s`, which the tables read where the CSV has it; the
+committed ones do not, so their PathWyse times are the narrower `time_s`. A
+PathWyse built without the patch (`--build flags` or `released`) leaves the
+column empty.
 
 The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-08
 ([#206](https://github.com/spoorendonk/bucket-graph-spprc/issues/206)):
@@ -325,6 +330,29 @@ bgspprc at c629c6d, ng 8 and 24, the `par` and `t2` lines (PathWyse
 `--parallel 1` only), 120 s, each cell once and unpinned, on the AMD Ryzen 9
 3950X. They replace the 0.2.0 comparison on the README and the results page;
 `pathwyse.csv` and `compute_means.py summary` keep it reproducible.
+
+#### The repeated run
+
+`run_comparison.py` makes the run that is to replace those CSVs
+([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)): the
+benchmark builds, rcspp too, a warm-up and three repetitions, the two-thread
+arms pinned to two cores, and the side runs (builds compared, costs on rcspp).
+It is cut into jobs of under an hour; `status` lists them in order:
+
+```bash
+python3 benchmarks/run_comparison.py --out DIR status
+xk lock -- python3 benchmarks/run_comparison.py --out DIR build
+xk lock -- python3 benchmarks/run_comparison.py --out DIR checks   # fetches the instances again
+xk lock -- python3 benchmarks/run_comparison.py --out DIR patch    # and so on down the list
+python3 benchmarks/run_comparison.py --out DIR report
+```
+
+A job exits 0 when it is complete and 3 when it stopped at its 45 minutes: give
+the same command again, and it goes on from the CSVs under `DIR`. Anything else
+is an error it names. It wants a checkout with no uncommitted changes that
+stays at the commit it built, an idle machine, and systemd for the memory limit
+(`--memory none` goes without). `--cpus` names the two cores (default 4,5) and
+refuses two threads of one. `smoke` tries all of it on 11 rows.
 
 ### Fixing and elimination at the root gap (rcspp)
 

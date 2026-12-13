@@ -28,6 +28,9 @@
 #   --threads N    Pass --threads N to solver (at most N threads), and record
 #                  the rows under mode M-tN (e.g. para_bidir_vec-t2), apart
 #                  from M's rows on every thread (default: one per CPU).
+#   --theta T      Pass --theta T to solver, and record the rows under mode
+#                  M-thetaT (M-tN-thetaT with --threads), in no timed table:
+#                  compute_means.py rcspp-costs reads them.
 #   --timeout S    Per-instance timeout in seconds (default: 120).
 #
 # Environment:
@@ -43,7 +46,8 @@
 #   benchmarks/bgspprc.csv — CSV with columns:
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status,
 #     solve_s, wall_s, peak_kib
-#   mode is M, or M-tN with --threads N. status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
+#   mode is M, or M-tN with --threads N, and -thetaT after it with --theta T.
+#   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
 #   (it exited cleanly without a result row) or CAPPED (the label cap cut the
 #   solve, so its result is not exact); cost, paths, time_s and solve_s are
 #   empty unless it is OK. time_s is the solver's construction, build and solve
@@ -88,6 +92,8 @@ NG_FLAG=()
 MAX_PATHS_FLAG=()
 THREADS_FLAG=()
 THREADS=""
+THETA_FLAG=()
+THETA=""
 TIMEOUT=120
 MODE="para_bidir_vec"
 PATHS=()
@@ -98,6 +104,7 @@ while [[ $# -gt 0 ]]; do
     --mode)      MODE="$2"; shift 2 ;;
     --max-paths) MAX_PATHS_FLAG=(--max-paths "$2"); shift 2 ;;
     --threads)   THREADS="$2"; THREADS_FLAG=(--threads "$2"); shift 2 ;;
+    --theta)     THETA="$2"; THETA_FLAG=(--theta "$2"); shift 2 ;;
     --timeout)   TIMEOUT="$2"; shift 2 ;;
     -h|--help)   usage ;;
     *)           PATHS+=("$1"); shift ;;
@@ -130,6 +137,13 @@ if [[ -n "$THREADS" ]]; then
     exit 1
   fi
   ROW_MODE="${MODE}-t${THREADS}"
+fi
+if [[ ${#THETA_FLAG[@]} -gt 0 ]]; then
+  if [[ ! "$THETA" =~ ^-?[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]]; then
+    echo "Invalid --theta: $THETA (expected a number such as 1e-3)" >&2
+    exit 1
+  fi
+  ROW_MODE="${ROW_MODE}-theta${THETA}"
 fi
 
 if [[ ! -x "$SOLVE_BIN" ]]; then
@@ -268,6 +282,7 @@ for file in "${FILES[@]}"; do
     "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
+    ${THETA_FLAG[@]+"${THETA_FLAG[@]}"} \
     --csv "$file" 2>&1); then
     :
   else

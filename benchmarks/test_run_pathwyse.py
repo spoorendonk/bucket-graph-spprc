@@ -232,7 +232,10 @@ echo "]" >> "$2/compile_commands.json"
 
 
 @pytest.mark.parametrize("bash", _bashes())
-@pytest.mark.parametrize("case", ["solve's compiler", "CXX", "no link-time optimization"])
+@pytest.mark.parametrize(
+    "case",
+    ["solve's compiler", "CXX", "no link-time optimization", "--build flags", "--build released"],
+)
 def test_build_takes_the_benchmark_flags(tmp_path: Path, bash: str, case: str) -> None:
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -260,9 +263,17 @@ def test_build_takes_the_benchmark_flags(tmp_path: Path, bash: str, case: str) -
     if case == "no link-time optimization":
         env["NO_LTO"] = "1"
     res = subprocess.run(
-        [bash, str(SCRIPT), str(instances)], env=env, cwd=tmp_path, capture_output=True, text=True
+        [bash, str(SCRIPT), *(case.split() if case.startswith("--") else ()), str(instances)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
     )
-    assert "Setup and solve time" in (tmp_path / "log.patch").read_text()
+    patch_log = tmp_path / "log.patch"
+    if case.startswith("--build"):
+        assert not patch_log.exists()
+    else:
+        assert "Setup and solve time" in patch_log.read_text()
     record = out.with_suffix(".build.txt").read_text()
     if case == "no link-time optimization":
         assert res.returncode == 1, res.stdout + res.stderr
@@ -270,6 +281,18 @@ def test_build_takes_the_benchmark_flags(tmp_path: Path, bash: str, case: str) -
         assert not out.exists()  # no row from such a build
         return
     assert res.returncode == 0, res.stdout + res.stderr
-    assert record.endswith("benchmark flags: yes\n")
+    if case == "--build released":  # its own flags, recorded, and no reason to fail
+        assert "benchmark flags: compile pathwyse_core lacks -O3" in record
+    else:
+        assert record.endswith("benchmark flags: yes\n")
     assert f": {'user' if case == 'CXX' else 'solver'} 1.0\n" in record
     assert len(out.read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize(
+    "args", [["--build", "fast"], ["--pathwyse", "0.2.0", "--build", "released"]]
+)
+def test_build_names_are_checked(args: list[str]) -> None:
+    res = subprocess.run([_bashes()[0], str(SCRIPT), *args], capture_output=True, text=True)
+    assert res.returncode == 1
+    assert "Error: --build" in res.stderr
