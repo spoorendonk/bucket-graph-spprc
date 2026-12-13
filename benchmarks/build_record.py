@@ -10,6 +10,10 @@ whether they have the benchmark flags: -O3 as the last -O, -march=native,
 block with all that unless its last block already says the same, so a CSV's
 record lists each build that wrote rows, from its date on.
 
+The lines are what BUILD_DIR is configured to run now, not read from the
+binary: after a reconfigure without a build, or with one that failed, the
+binary is still the old one. So build after configuring, before a timed run.
+
 Exits 0 with the benchmark flags, 1 without them, and 2 when BUILD_DIR cannot
 be read: the block then says so, since the rows that follow are not the last
 block's.

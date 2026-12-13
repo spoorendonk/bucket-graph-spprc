@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from measure import gnu_time
+from test_build_record import make_build_dir
 
 BENCH = Path(__file__).parent
 LEGACY_HEADER = "instance,set,ng,mode,cost,paths,time_s,timestamp"
@@ -126,6 +127,25 @@ def test_a_solver_without_solve_ms_still_reads(tmp_path: Path) -> None:
         "0.0125",
         "",
     )
+
+
+def test_the_solvers_build_is_recorded_beside_the_csv(tmp_path: Path) -> None:
+    out = tmp_path / "bgspprc.csv"
+    flags = "-O3 -march=native -DNDEBUG -flto"
+    solver = make_build_dir(tmp_path, flags, flags) / "tool"
+    solver.write_text(FAKE_SOLVER)
+    solver.chmod(0o755)
+    res = _run(tmp_path, out, "ok", env={"SOLVE": str(solver)})
+    record = (tmp_path / "bgspprc.build.txt").read_text()
+    assert f"compile tool: c++ -I<source>/inc {flags}\n" in record
+    assert record.endswith("benchmark flags: yes\n")
+    assert "benchmark flags" not in res.stderr
+    # A solver outside a build directory still runs, and is told apart.
+    res = _run(tmp_path, out, "ok")
+    record = (tmp_path / "bgspprc.build.txt").read_text()
+    assert record.endswith("\nbuild not recorded: solve\n")
+    assert "build not recorded" in res.stderr
+    assert _rows(out)["ok"]["status"] == "OK"
 
 
 def test_the_lock_wait_is_not_in_the_wall_time(tmp_path: Path) -> None:

@@ -413,6 +413,8 @@ if(BGSPPRC_BUILD_TESTS)
         add_test(NAME python_tests
             COMMAND ${BGSPPRC_PYTHON} -m pytest -q -p no:cacheprovider
                     ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks)
+        # test_benchmark_build.py configures this project with it.
+        set_tests_properties(python_tests PROPERTIES ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
     else()
         message(WARNING "No Python with pytest found: python_tests is not "
                         "registered, so the gate skips the benchmark tooling's "

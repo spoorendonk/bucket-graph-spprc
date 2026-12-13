@@ -11,7 +11,7 @@ from build_record import append_block, main, missing_flags
 FLAGS = "-O3 -march=native -DNDEBUG -flto=auto"
 
 
-def _build_dir(tmp_path: Path, compile_flags: str, link_flags: str) -> Path:
+def make_build_dir(tmp_path: Path, compile_flags: str, link_flags: str) -> Path:
     """A Makefiles build of target `tool`, of two units, and of another one."""
     build = tmp_path / "src" / "build"
     (build / "CMakeFiles" / "tool.dir").mkdir(parents=True)
@@ -42,7 +42,7 @@ def _build_dir(tmp_path: Path, compile_flags: str, link_flags: str) -> Path:
 
 
 def test_records_a_benchmark_build_once(tmp_path: Path) -> None:
-    build = _build_dir(tmp_path, FLAGS, "-O3 -march=native -flto=auto")
+    build = make_build_dir(tmp_path, FLAGS, "-O3 -march=native -flto=auto")
     out = tmp_path / "r.build.txt"
     assert main([str(out), str(build), "tool"]) == 0
     text = out.read_text()
@@ -65,7 +65,7 @@ def test_another_build_adds_a_block(tmp_path: Path) -> None:
 
 
 def test_says_what_is_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    build = _build_dir(tmp_path, "-O3 -march=native -DNDEBUG", "-O2")
+    build = make_build_dir(tmp_path, "-O3 -march=native -DNDEBUG", "-O2")
     out = tmp_path / "r.build.txt"
     assert main([str(out), str(build), "tool"]) == 1
     lacks = "compile tool lacks -flto; link tool lacks -O3 -march=native -flto"
@@ -92,7 +92,7 @@ def test_an_unreadable_build_ends_the_last_block(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Rows from it must not read as the recorded build's."""
-    build = _build_dir(tmp_path, FLAGS, FLAGS)
+    build = make_build_dir(tmp_path, FLAGS, FLAGS)
     out = tmp_path / "r.build.txt"
     assert main([str(out), str(build), "tool"]) == 0
     assert main([str(out), str(tmp_path), "tool"]) == 2
@@ -102,7 +102,7 @@ def test_an_unreadable_build_ends_the_last_block(
 
 def test_link_line_from_ninja(tmp_path: Path) -> None:
     """Ninja lists a target's commands in order, its own link last."""
-    build = _build_dir(tmp_path, FLAGS, "-O0")
+    build = make_build_dir(tmp_path, FLAGS, "-O0")
     ninja = tmp_path / "ninja"
     ninja.write_text(
         "#!/bin/sh\n"

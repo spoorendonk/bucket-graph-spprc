@@ -89,13 +89,16 @@ it computes on integer costs, bgspprc in floating point; and bgspprc's
 `_vec` modes have explicit SIMD code, which `-march=native` gives its width,
 while its `_base` modes and PathWyse have what the compiler vectorizes.
 
-Both scripts write the compiler's version and the real compile and link lines
+Both scripts write the compiler's version and the compile and link lines
 beside their CSV (`bgspprc.csv` → `bgspprc.build.txt`, `build_record.py`), a
 dated block per build that wrote rows, ending in `benchmark flags: yes` or
 what the build lacks, or only `build not recorded` where the binary is not in
 a CMake build directory with `compile_commands.json` (configure a stock
-PathWyse with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). `run_benchmarks.sh` runs any build, and says on stderr
-when it is not the benchmark build.
+PathWyse with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). The lines are those the
+build directory is configured with now, not read from the binary: after
+configuring, build again and see it succeed before a timed run, or the record
+describes a binary that was never made. `run_benchmarks.sh` runs any build,
+and says on stderr when it is not the benchmark build.
 
 ## Scripts
 
