@@ -64,6 +64,7 @@ Its CMake options, by default:
 | `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
 | `BGSPPRC_NG_WORDS` | 0 | 0 | the CLI's ng memory: 0 the local remap, `W` (1 to 99) the global set of `W` words ([ng memory](#ng-memory-local-remap-or-global-set)) |
+| `BGSPPRC_R1C_WORDS` | empty | empty | rank-1 cut state widths, as in `"1;2;4"` (words, 1 to 99 each): with any, the CLI also reads VRPSolver's pricing problems (`.json`), each at the narrowest width that holds its cuts; each width adds to the build's time and memory |
 
 ## Bucket steps
 

@@ -1,0 +1,326 @@
+#pragma once
+
+/// Reader for the `vrpsolver-pricing-2` JSON (#281): one pricing problem of a
+/// VRPSolver column generation, a capacity-constrained ng-route problem over
+/// given arcs with limited-memory rank-1 cuts. Its grammar is in
+/// dev/formats.md. What a solve of it needs besides the Instance are the
+/// cuts, for a rank-1 cut resource.
+///
+/// The file's own rule for a cut adds nothing to the library's: a move that
+/// leaves the memory resets the cut's sum, then the head's multiplier is
+/// added, and a full denominator costs the penalty. With vertex memory the
+/// file looks at the head alone and the library at both ends, which is the
+/// same while a cut's customers are in its memory, so that is required.
+
+#include "instance_io.h"
+#include "json_reader.h"
+
+#include <algorithm>
+#include <bgspprc/problem_view.h>
+#include <bgspprc/r1c.h>
+#include <bgspprc/resources/ng_path.h>
+#include <cstddef>
+#include <istream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace bgspprc::io {
+
+/// A pricing problem and its cuts, which are all of one memory type: at most
+/// one of the two lists has any.
+struct PricingInstance {
+    Instance inst;
+    std::vector<R1VertexCut> vertex_cuts;
+    std::vector<R1Cut> arc_cuts;
+
+    [[nodiscard]] std::size_t n_cuts() const { return vertex_cuts.size() + arc_cuts.size(); }
+};
+
+namespace pricing_detail {
+
+inline constexpr std::string_view kKind = "vrpsolver-pricing";
+
+/// The fields of a file as they stand in it.
+struct RawCut {
+    std::vector<int> customers;
+    std::vector<int> multipliers;
+    int denominator = 0;
+    double penalty = 0;
+    std::string memory_type;
+    std::vector<int> memory;
+};
+
+struct Raw {
+    std::string format;
+    int num_customers = 0;
+    int source = 0;
+    int sink = 0;
+    int capacity = 0;
+    std::vector<int> demand;
+    std::vector<std::vector<int>> ng;
+    double route_fixed_cost = 0;
+    std::vector<int> tail;
+    std::vector<int> head;
+    std::vector<double> reduced_cost;
+    std::vector<RawCut> cuts;
+};
+
+inline std::vector<int> read_integers(JsonReader& in) {
+    std::vector<int> out;
+    in.array([&] { out.push_back(in.integer()); });
+    return out;
+}
+
+inline RawCut read_cut(JsonReader& in) {
+    RawCut cut;
+    in.object(
+        [&](std::string_view key) {
+            if (key == "customers") {
+                cut.customers = read_integers(in);
+            } else if (key == "multipliers") {
+                cut.multipliers = read_integers(in);
+            } else if (key == "denominator") {
+                cut.denominator = in.integer();
+            } else if (key == "penalty") {
+                cut.penalty = in.number();
+            } else if (key == "memory_type") {
+                cut.memory_type = in.string();
+            } else if (key == "memory") {
+                cut.memory = read_integers(in);
+            } else {
+                in.skip();
+            }
+        },
+        {"customers", "multipliers", "denominator", "penalty", "memory_type", "memory"});
+    return cut;
+}
+
+inline void read_arcs(JsonReader& in, Raw& raw) {
+    in.object(
+        [&](std::string_view key) {
+            if (key == "tail") {
+                raw.tail = read_integers(in);
+            } else if (key == "head") {
+                raw.head = read_integers(in);
+            } else if (key == "reduced_cost") {
+                in.array([&] { raw.reduced_cost.push_back(in.number()); });
+            } else {
+                in.skip();  // cost, the original one
+            }
+        },
+        {"tail", "head", "reduced_cost"});
+}
+
+inline Raw read_raw(std::string_view text) {
+    Raw raw;
+    JsonReader in(text, kKind);
+    in.object(
+        [&](std::string_view key) {
+            if (key == "format") {
+                raw.format = in.string();
+            } else if (key == "num_customers") {
+                raw.num_customers = in.integer();
+            } else if (key == "source") {
+                raw.source = in.integer();
+            } else if (key == "sink") {
+                raw.sink = in.integer();
+            } else if (key == "capacity") {
+                raw.capacity = in.integer();
+            } else if (key == "demand") {
+                raw.demand = read_integers(in);
+            } else if (key == "ng") {
+                in.array([&] { raw.ng.push_back(read_integers(in)); });
+            } else if (key == "route_fixed_cost") {
+                raw.route_fixed_cost = in.number();
+            } else if (key == "arcs") {
+                read_arcs(in, raw);
+            } else if (key == "cuts") {
+                in.array([&] { raw.cuts.push_back(read_cut(in)); });
+            } else {
+                in.skip();  // name, origin, coordinates, bucket_arcs, reference
+            }
+        },
+        {"format", "num_customers", "source", "sink", "capacity", "demand", "ng",
+         "route_fixed_cost", "arcs", "cuts"});
+    in.end();
+    return raw;
+}
+
+inline void require(bool ok, std::string_view what) {
+    if (!ok) {
+        detail::invalid(kKind, what);
+    }
+}
+
+/// Whether ids are all in [first, last] and none is given twice.
+inline bool distinct_ids(std::vector<int> ids, int first, int last) {
+    std::ranges::sort(ids);
+    return std::ranges::adjacent_find(ids) == ids.end() &&
+           (ids.empty() || (ids.front() >= first && ids.back() <= last));
+}
+
+inline void check_vertices(const Raw& raw) {
+    require(raw.format == "vrpsolver-pricing-2", "format is not vrpsolver-pricing-2");
+    const int n = raw.num_customers;
+    require(n >= 1 && raw.demand.size() == static_cast<std::size_t>(n) + 2,
+            "demand does not have num_customers + 2 entries");
+    require(raw.source == 0 && raw.sink == n + 1,
+            "the source is not 0 or the sink not num_customers + 1");
+    require(raw.capacity > 0, "the capacity is not positive");
+    require(std::ranges::all_of(raw.demand, [](int d) { return d >= 0; }), "a negative demand");
+    require(raw.demand.front() == 0 && raw.demand.back() == 0, "the source or sink has a demand");
+
+    require(raw.ng.size() == raw.demand.size(), "ng does not have num_customers + 2 sets");
+    require(raw.ng.front().empty() && raw.ng.back().empty(), "the source or sink has an ng set");
+    for (int v = 1; v <= n; ++v) {
+        const auto& ng = raw.ng[static_cast<std::size_t>(v)];
+        const std::string of = " ng set of customer " + std::to_string(v);
+        require(distinct_ids(ng, 1, n), "a vertex out of range or given twice in the" + of);
+        require(std::ranges::contains(ng, v), "the customer is not in the" + of);
+        // NgPathData would drop the entries past them.
+        require(ng.size() <= static_cast<std::size_t>(kMaxNgNeighbors),
+                "more than " + std::to_string(kMaxNgNeighbors) + " entries in the" + of);
+    }
+}
+
+inline void check_arcs(const Raw& raw) {
+    const int n = raw.num_customers;
+    require(raw.tail.size() == raw.head.size() && raw.tail.size() == raw.reduced_cost.size(),
+            "arcs.tail, head and reduced_cost differ in length");
+    std::vector<std::pair<int, int>> ends;
+    ends.reserve(raw.tail.size());
+    for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+        const int i = raw.tail[a];
+        const int j = raw.head[a];
+        std::string_view bad;
+        if (i < 0 || i > n + 1 || j < 0 || j > n + 1) {
+            bad = " has a vertex out of range";
+        } else if (i == n + 1 || j == 0) {
+            bad = " leaves the sink or enters the source";
+        } else if (i == 0 && j == n + 1) {
+            bad = " is a route without a customer";
+        }
+        if (!bad.empty()) {
+            detail::invalid(kKind, "arc " + std::to_string(a) + std::string(bad));
+        }
+        ends.emplace_back(i, j);
+    }
+    std::ranges::sort(ends);
+    require(std::ranges::adjacent_find(ends) == ends.end(), "two arcs join the same vertices");
+}
+
+inline void check_cut(const Raw& raw, const RawCut& cut, const std::string& name) {
+    const int n = raw.num_customers;
+    require(!cut.customers.empty() && cut.customers.size() == cut.multipliers.size(),
+            name + " has no customer, or not one multiplier for each");
+    require(distinct_ids(cut.customers, 1, n), name + " has a customer out of range or twice");
+    const int d = cut.denominator;
+    require(d >= 2 && d <= kR1CMaxDenominator,
+            name + " has a denominator outside [2, " + std::to_string(kR1CMaxDenominator) + "]");
+    require(std::ranges::all_of(cut.multipliers, [d](int k) { return k >= 1 && k < d; }),
+            name + " has a multiplier outside (0, 1)");
+    // Not 0 either: the format has active cuts only.
+    require(cut.penalty > 0, name + " has a penalty that is not positive");
+
+    const bool by_vertex = cut.memory_type == "vertex";
+    require(by_vertex || cut.memory_type == "arc", name + " has an unknown memory_type");
+    require(cut.memory_type == raw.cuts.front().memory_type, name + " changes the memory_type");
+    const int last = by_vertex ? n + 1 : static_cast<int>(raw.tail.size()) - 1;
+    require(std::ranges::all_of(cut.memory, [last](int id) { return id >= 0 && id <= last; }),
+            name + " has a memory entry out of range");
+    require(!by_vertex ||
+                std::ranges::all_of(cut.customers,
+                                    [&cut](int v) { return std::ranges::contains(cut.memory, v); }),
+            name + " has a customer outside its vertex memory");
+}
+
+inline R1VertexCut to_vertex_cut(const RawCut& cut) {
+    R1VertexCut out;
+    for (std::size_t k = 0; k < cut.customers.size(); ++k) {
+        out.coefficients.emplace_back(cut.customers[k], cut.multipliers[k]);
+    }
+    out.denominator = cut.denominator;
+    out.memory = cut.memory;
+    out.dual = -cut.penalty;
+    return out;
+}
+
+inline R1Cut to_arc_cut(const RawCut& cut, const Raw& raw) {
+    R1Cut out;
+    out.base_set = cut.customers;
+    for (const int k : cut.multipliers) {
+        out.multipliers.push_back(static_cast<double>(k) / cut.denominator);
+    }
+    for (const int a : cut.memory) {
+        out.memory_arcs.emplace_back(a, raw.head[static_cast<std::size_t>(a)]);
+    }
+    out.dual_value = -cut.penalty;
+    return out;
+}
+
+/// The problem of a file's fields, checked. Every route leaves the source
+/// once, so the arcs out of it carry the route's constant cost; arc (i, j)
+/// consumes half the demand of both ends, and the load lies in [0, Q] at every
+/// vertex.
+inline PricingInstance to_pricing(Raw raw) {
+    check_vertices(raw);
+    check_arcs(raw);
+
+    PricingInstance out;
+    Instance& inst = out.inst;
+    inst.n_vertices = raw.num_customers + 2;
+    inst.source = raw.source;
+    inst.sink = raw.sink;
+    inst.n_main_resources = 1;
+    inst.cap_lb.assign(raw.demand.size(), 0.0);
+    inst.cap_ub.assign(raw.demand.size(), raw.capacity);
+    inst.arc_demand.reserve(raw.tail.size());
+    for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+        const double ends = static_cast<double>(raw.demand[static_cast<std::size_t>(raw.tail[a])]) +
+                            raw.demand[static_cast<std::size_t>(raw.head[a])];
+        inst.arc_demand.push_back(ends / 2);
+        if (raw.tail[a] == inst.source) {
+            raw.reduced_cost[a] += raw.route_fixed_cost;
+        }
+    }
+    detail::require_finite_costs(kKind, raw.reduced_cost);
+
+    for (std::size_t c = 0; c < raw.cuts.size(); ++c) {
+        const RawCut& cut = raw.cuts[c];
+        check_cut(raw, cut, "cut " + std::to_string(c));
+        if (cut.memory_type == "vertex") {
+            out.vertex_cuts.push_back(to_vertex_cut(cut));
+        } else {
+            out.arc_cuts.push_back(to_arc_cut(cut, raw));
+        }
+    }
+
+    inst.arc_from = std::move(raw.tail);
+    inst.arc_to = std::move(raw.head);
+    inst.arc_cost = std::move(raw.reduced_cost);
+    inst.ng_neighbors = std::move(raw.ng);
+    for (const auto& ng : inst.ng_neighbors) {
+        inst.ng_size = std::max(inst.ng_size, static_cast<int>(ng.size()));
+    }
+    return out;
+}
+
+}  // namespace pricing_detail
+
+/// Read a pricing problem. Throws std::runtime_error for text that is not
+/// JSON, a missing field, and data outside the format or past what the ng and
+/// cut states can hold.
+inline PricingInstance read_pricing(std::istream& in) {
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    return pricing_detail::to_pricing(pricing_detail::read_raw(text));
+}
+
+inline PricingInstance load_pricing(const std::string& path) {
+    auto file = detail::open_input(path, pricing_detail::kKind);
+    return read_pricing(file);
+}
+
+}  // namespace bgspprc::io

@@ -1,7 +1,8 @@
 # Instance formats
 
 The grammar of the four file types `bgspprc-solve` reads, told apart by
-extension; the docs site's options page has a line on each. Every format
+extension, and of a fifth, `.json`, for which it has to be configured; the
+docs site's options page has a line on each of the four. Every format
 but `.sppg` has one resource-0 capacity window of [0, Q] per vertex. Small
 examples of each are under `tests/fixtures/`.
 
@@ -51,6 +52,36 @@ over 2^20 windows (vertices × resources, at least one per vertex), plus one
 per `l` line.
 
 `--write-sppg DIR` converts any of these to `.sppg` instead of solving.
+
+## `.json`
+
+VRPSolver's pricing problems, `"format": "vrpsolver-pricing-2"` (#281), read
+only by a build with `-DBGSPPRC_R1C_WORDS="1;2;..."`, the rank-1 cut state
+widths to compile: a file takes the narrowest that holds its cuts, and is
+refused when none does. One JSON object, with
+
+- `num_customers` n, `source` 0, `sink` n+1, `capacity` Q, and `demand`, a
+  list of n+2 integers, 0 at both ends;
+- `ng`, n+2 lists: each customer's ng set, itself included, of at most 31
+  (`--ng` is refused);
+- `route_fixed_cost`, added to every route's cost (here on the arcs out of the
+  source);
+- `arcs`, an object of parallel lists: `tail`, `head` and `reduced_cost`. At
+  most one arc joins an ordered pair, and none the source and the sink. Arc
+  (i, j) consumes (d(i) + d(j)) / 2;
+- `cuts`, a list of objects: `customers`, their integer `multipliers` over
+  `denominator` (2 to 8), `penalty` (minus the dual, above 0), `memory_type`,
+  `"vertex"` or `"arc"` and the same for all, and `memory`, vertices (the
+  cut's customers among them) or positions in `arcs`. Along a route a cut's
+  sum is reset by a move outside its memory (into a vertex, or over an arc),
+  then grows by the head's multiplier, and the penalty is paid each time it
+  reaches the denominator, which is taken off it.
+
+Other fields are skipped, `bucket_arcs` among them: the arcs are whole, so the
+optimum can be below one found with those bucket arcs. `--write-sppg` refuses
+these files, and such a build also has `--write-routes DIR`, which writes the
+routes returned to `DIR/<stem>.routes.json`; a directory's files so named are
+not taken for instances.
 
 ## Malformed files
 

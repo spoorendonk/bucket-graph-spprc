@@ -188,11 +188,27 @@ if(NOT BGSPPRC_NG_WORDS MATCHES "^(0|[1-9][0-9]?)$")
                         "not '${BGSPPRC_NG_WORDS}'")
 endif()
 
+# The CLI's rank-1 cut state widths (#281), as a list of words: with any, it
+# also reads VRPSolver's pricing problems (.json) and takes for each file the
+# narrowest width that holds its cuts. Empty by default, as every width builds
+# the solver once more per executor.
+set(BGSPPRC_R1C_WORDS "" CACHE STRING
+    "Rank-1 cut state widths (words, as in 1;2;4) of a CLI that reads pricing files")
+if(NOT BGSPPRC_R1C_WORDS MATCHES "^([1-9][0-9]?(;[1-9][0-9]?)*)?$")
+    message(FATAL_ERROR "BGSPPRC_R1C_WORDS must be a list of whole numbers from 1 to 99, "
+                        "not '${BGSPPRC_R1C_WORDS}'")
+endif()
+set(_bgspprc_r1c_words ${BGSPPRC_R1C_WORDS})
+list(REMOVE_DUPLICATES _bgspprc_r1c_words)
+list(SORT _bgspprc_r1c_words COMPARE NATURAL)
+list(JOIN _bgspprc_r1c_words "," _bgspprc_r1c_words)
+
 # A Ninja job pool for the two heaviest translation units at -O2 (#225):
 # tests/test_stress.cpp (~2.2 GB, built twice) and cli/main.cpp (~1.4 GB,
-# built twice, three times with the tests); the next, tests/test_resource.cpp,
-# takes ~1.2 GB and is not pooled.
-# Unpooled, a -j8 build can run all five at once and swap a 14 GB machine.
+# built twice, four times with the tests, where bgspprc-solve-r1c's two cut
+# widths take ~1.9 GB); the next, tests/test_resource.cpp, takes ~1.2 GB and
+# is not pooled.
+# Unpooled, a -j8 build can run all six at once and swap a 14 GB machine.
 # One heavy compile per 6 GiB of the host's RAM by default (not a container's
 # limit, and fixed at the first configure: set the option to override);
 # other generators ignore pools. Only the CLI and tests use it. A parent
@@ -236,7 +252,8 @@ if(BGSPPRC_BUILD_CLI)
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(bgspprc-solve PRIVATE
         -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
-    target_compile_definitions(bgspprc-solve PRIVATE BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
+    target_compile_definitions(bgspprc-solve PRIVATE BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS}
+        BGSPPRC_R1C_WORDS=${_bgspprc_r1c_words})
 
     # Parity CLI with SIMD code paths disabled, used by benchmarks to isolate
     # the SIMD contribution (the *_base modes in run_benchmarks.sh).
@@ -249,7 +266,7 @@ if(BGSPPRC_BUILD_CLI)
     target_compile_options(bgspprc-solve-nosimd PRIVATE
         -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
     target_compile_definitions(bgspprc-solve-nosimd PRIVATE BGSPPRC_DISABLE_SIMD
-        BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS})
+        BGSPPRC_NG_WORDS=${BGSPPRC_NG_WORDS} BGSPPRC_R1C_WORDS=${_bgspprc_r1c_words})
     set_property(TARGET bgspprc-solve bgspprc-solve-nosimd PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
 endif()
 
@@ -345,7 +362,8 @@ if(BGSPPRC_BUILD_TESTS)
     endif()
 
     if(BGSPPRC_BUILD_CLI)
-        add_executable(test_cli tests/test_main.cpp tests/test_instance_io.cpp)
+        add_executable(test_cli tests/test_main.cpp tests/test_instance_io.cpp
+            tests/test_pricing_io.cpp)
         target_link_libraries(test_cli PRIVATE bgspprc doctest::doctest)
         target_include_directories(test_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cli)
         target_compile_definitions(test_cli PRIVATE
@@ -380,6 +398,24 @@ if(BGSPPRC_BUILD_TESTS)
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_ng_fallback.sh
                 $<TARGET_FILE:bgspprc-solve> $<TARGET_FILE:bgspprc-solve-ng2>)
         set_tests_properties(cli_ng_fallback PROPERTIES TIMEOUT 60)
+
+        # A CLI that reads pricing files with rank-1 cuts (#281), whatever
+        # BGSPPRC_R1C_WORDS is set to here.
+        add_executable(bgspprc-solve-r1c cli/main.cpp)
+        add_dependencies(bgspprc-solve-r1c bgspprc_version)
+        target_link_libraries(bgspprc-solve-r1c PRIVATE bgspprc)
+        target_include_directories(bgspprc-solve-r1c PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/cli
+            ${CMAKE_CURRENT_BINARY_DIR}/generated)
+        target_compile_options(bgspprc-solve-r1c PRIVATE
+            -Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
+        target_compile_definitions(bgspprc-solve-r1c PRIVATE BGSPPRC_R1C_WORDS=1,2)
+        set_property(TARGET bgspprc-solve-r1c PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
+        add_test(NAME cli_pricing
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_pricing.sh
+                $<TARGET_FILE:bgspprc-solve-r1c> $<TARGET_FILE:bgspprc-solve>
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        set_tests_properties(cli_pricing PROPERTIES TIMEOUT 60)
 
         # Two committed spprclib instances through the benchmark harness, so
         # the scripts behind the published tables keep working.
@@ -506,7 +542,8 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
         tests/test_thread_start.cpp tests/test_fuzz.cpp docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
-        list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp)
+        list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp
+            tests/test_pricing_io.cpp)
     endif()
     if(BGSPPRC_BUILD_EXAMPLES)
         list(APPEND BGSPPRC_LINT_UNITS

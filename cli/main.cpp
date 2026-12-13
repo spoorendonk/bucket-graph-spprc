@@ -2,12 +2,14 @@
 /// Its options are in kUsage below.
 
 #include "instance_io.h"
+#include "pricing_io.h"
 #include "sppg_io.h"
 #include "version.h"
 
 #include <algorithm>
 #include <array>
 #include <bgspprc/executor_thread.h>
+#include <bgspprc/r1c.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/ng_set.h>
@@ -30,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 using namespace bgspprc;
@@ -39,11 +42,29 @@ namespace fs = std::filesystem;
 #define BGSPPRC_NG_WORDS 0
 #endif
 
+#ifndef BGSPPRC_R1C_WORDS
+#define BGSPPRC_R1C_WORDS
+#endif
+
 /// Words of the global ng set (#223), from the CMake option BGSPPRC_NG_WORDS;
 /// 0 keeps the local remap, NgPathResource.
 constexpr std::size_t kNgWords = BGSPPRC_NG_WORDS;
 /// kNgWords as an NgSetData argument, which needs one word at least.
 constexpr std::size_t kNgSetWords = kNgWords > 0 ? kNgWords : 1;
+
+/// The rank-1 cut state widths, in words, that a pricing file's cuts may take
+/// (#281), ascending, from the CMake option BGSPPRC_R1C_WORDS. Without any,
+/// the default, the CLI reads no pricing files: .json is an unknown extension.
+using R1cWidths = std::index_sequence<BGSPPRC_R1C_WORDS>;
+constexpr bool kPricing = R1cWidths::size() > 0;
+
+/// The widths as text, as in "1,2,4".
+template <std::size_t... Words>
+static std::string r1c_widths(std::index_sequence<Words...> /*widths*/) {
+    std::string s;
+    ((s += (s.empty() ? "" : ",") + std::to_string(Words)), ...);
+    return s;
+}
 
 /// The banner of --version and of every run: a build on the global ng set
 /// says so, since with ng sets past 31 entries its costs differ.
@@ -51,6 +72,9 @@ static std::string version_line() {
     std::string s = std::format("bgspprc {} ({})", BGSPPRC_VERSION, BGSPPRC_GIT_HASH);
     if constexpr (kNgWords > 0) {
         s += std::format(" [ng set: {} words]", kNgWords);
+    }
+    if constexpr (kPricing) {
+        s += std::format(" [cut states: {} words]", r1c_widths(R1cWidths{}));
     }
     return s;
 }
@@ -83,6 +107,7 @@ struct Options {
     int threads = 0;                 // > 0: at most this many threads, the caller's included
     std::string write_sppg_dir;      // non-empty: convert to .sppg instead of solving
     std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
+    std::string write_routes_dir;    // non-empty: also write the routes found (kPricing)
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
@@ -191,6 +216,8 @@ struct Result {
     BuildTimings build_timings;
 
     GapResult gap;
+
+    std::vector<std::vector<int>> routes;  // every path's vertices, for --write-routes
 };
 
 // ── Helpers ──
@@ -289,6 +316,21 @@ static std::string compare_costs(int n_paths1, double cost1, int n_paths2, doubl
         return "differ";
     }
     return std::abs(cost1 - cost2) <= 1e-6 * std::max(1.0, std::abs(cost1)) ? "ok" : "differ";
+}
+
+/// Reprice the solve's paths with cost_of: an error where one is infeasible or
+/// costs anything else than the solve says, which would be a bug, and empty
+/// otherwise.
+template <typename Pack, Executor Exec>
+static std::string reprice(const Solver<Pack, Exec>& solver,
+                           const std::vector<typename Solver<Pack, Exec>::Path>& paths) {
+    for (std::size_t k = 0; k < paths.size(); ++k) {
+        const auto walk = solver.cost_of(paths[k].arcs);
+        if (!walk || compare_costs(1, walk->reduced_cost, 1, paths[k].reduced_cost) != "ok") {
+            return std::format("path {} of {} does not reprice to its cost", k + 1, paths.size());
+        }
+    }
+    return {};
 }
 
 /// --fix and --eliminate (#264), after the solve: fix the buckets, eliminate
@@ -399,6 +441,14 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     if (!paths.empty()) {
         r.cost = paths[0].reduced_cost;
         r.best_path = paths[0].vertices;
+    }
+    if constexpr (kPricing) {
+        r.error = reprice(solver, paths);
+        if (!opts.write_routes_dir.empty()) {
+            for (const auto& path : paths) {
+                r.routes.push_back(path.vertices);
+            }
+        }
     }
     // Before run_gap, whose labelling at the gap and solve again replace them.
     if (opts.stats || opts.csv) {
@@ -599,6 +649,71 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
     return r;
 }
 
+/// Calls f with the cuts at a state of Words words on the per-vertex layout
+/// and returns true, or returns false when they need more.
+template <std::size_t Words, typename Cut, typename F>
+static bool with_r1c_words(const ProblemView& pv, const std::vector<Cut>& cuts, F& f) {
+    using R1c = BasicR1CResource<Words>;
+    if (!R1c::fit(cuts, pv).unplaced.empty()) {
+        return false;
+    }
+    R1c r1c;
+    r1c.set_cuts(cuts, pv);
+    f(std::move(r1c));
+    return true;
+}
+
+/// Calls f with the cuts at the first of the widths that holds them all.
+/// Returns an error, and calls nothing, when none does: a cut left out would
+/// price another problem.
+template <typename Cut, typename F, std::size_t... Words>
+static std::string with_r1c(const ProblemView& pv, const std::vector<Cut>& cuts, F f,
+                            std::index_sequence<Words...> widths) {
+    if ((with_r1c_words<Words>(pv, cuts, f) || ...)) {
+        return {};
+    }
+    return std::format(
+        "its {} cuts need a wider state than this build's ({} words): configure with a larger "
+        "BGSPPRC_R1C_WORDS",
+        cuts.size(), r1c_widths(widths));
+}
+
+/// Solve a VRPSolver pricing problem (#281): the file's arcs, ng sets and
+/// rank-1 cuts. Its steps default to the library's ξ rule, as .sppg's do.
+template <Executor Exec>
+static Result run_pricing(const std::string& path, const Options& opts, Exec executor = {}) {
+    Result r;
+    r.name = fs::path(path).stem().string();
+    r.type = "json";
+    if (opts.ng >= 0) {
+        r.error = "its ng sets are the file's: drop --ng";
+        return r;
+    }
+
+    auto pricing = io::load_pricing(path);
+    const auto pv = pricing.inst.problem_view();
+    with_ng(pv, pricing.inst.ng_neighbors, [&](auto ng) {
+        const auto solve = [&](auto pack) {
+            solve_into(r, pv, std::move(pack), opts.step1, opts.step2, opts.auto_steps, opts,
+                       executor);
+        };
+        if (pricing.n_cuts() == 0) {
+            solve(make_resource_pack(std::move(ng)));
+            return;
+        }
+        const auto solve_cuts = [&](auto r1c) {
+            solve(make_resource_pack(std::move(ng), std::move(r1c)));
+        };
+        const std::string refused = pricing.arc_cuts.empty()
+                                        ? with_r1c(pv, pricing.vertex_cuts, solve_cuts, R1cWidths{})
+                                        : with_r1c(pv, pricing.arc_cuts, solve_cuts, R1cWidths{});
+        if (!refused.empty()) {
+            r.error = refused;
+        }
+    });
+    return r;
+}
+
 // ── Dispatch ──
 
 template <Executor Exec>
@@ -616,15 +731,26 @@ static Result run_instance(const std::string& path, const Options& opts, Exec ex
     if (ext == ".sppg") {
         return run_sppg(path, opts, executor);
     }
+    if constexpr (kPricing) {
+        if (ext == ".json") {
+            return run_pricing(path, opts, executor);
+        }
+    }
     Result r;
     r.name = fs::path(path).filename().string();
     r.error = "unknown extension";
     return r;
 }
 
+/// What --write-routes puts after an instance's stem.
+static constexpr std::string_view kRoutesSuffix = ".routes.json";
+
+/// Whether a directory's file is an instance to solve; the routes written
+/// beside one are not.
 static bool is_instance_file(const fs::path& p) {
     const auto ext = p.extension().string();
-    return ext == ".sppcc" || ext == ".vrp" || ext == ".graph" || ext == ".sppg";
+    return ext == ".sppcc" || ext == ".vrp" || ext == ".graph" || ext == ".sppg" ||
+           (kPricing && ext == ".json" && !p.filename().string().ends_with(kRoutesSuffix));
 }
 
 /// Write the instance at `path` as `<dir>/<stem>.sppg`: the view the solver
@@ -646,6 +772,8 @@ static std::string convert_to_sppg(const std::string& path, const std::string& d
             return read.error();
         }
         inst = std::move(*read);
+    } else if (kPricing && ext == ".json") {
+        return "--write-sppg does not take .json: .sppg carries neither cuts nor ng sets";
     } else {
         return "unknown extension";
     }
@@ -723,6 +851,38 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
         return "cannot write " + out_path.string();
     }
     std::println("{}", out_path.string());
+    return {};
+}
+
+/// The file --write-routes writes for the instance at path.
+static fs::path routes_path(const std::string& path, const Options& opts) {
+    return fs::path(opts.write_routes_dir) /
+           (fs::path(path).stem().string() + std::string(kRoutesSuffix));
+}
+
+/// Write the routes found for the instance at path, best first, as a JSON
+/// list of vertex lists. Returns an error message, or empty.
+static std::string write_routes(const std::string& path, const Options& opts,
+                                const std::vector<std::vector<int>>& routes) {
+    const auto out_path = routes_path(path, opts);
+    std::ofstream out(out_path);
+    out << '[';
+    for (std::size_t k = 0; k < routes.size(); ++k) {
+        out << (k == 0 ? "\n" : ",\n");
+        char sep = '[';
+        for (const int v : routes[k]) {
+            out << sep << v;
+            sep = ',';
+        }
+        out << ']';
+    }
+    out << "\n]\n";
+    out.close();
+    if (!out) {
+        std::error_code ec;
+        fs::remove(out_path, ec);
+        return "cannot write " + out_path.string();
+    }
     return {};
 }
 
@@ -930,6 +1090,16 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
             r.error = convert_to_sppg(path, opts.write_sppg_dir);
         } else if (!opts.write_ng_dir.empty()) {
             r.error = write_ng_sets(path, opts);
+        } else if (kPricing && !opts.write_routes_dir.empty()) {
+            // Before the solve, which may be long: never overwrite a file.
+            if (const auto out = routes_path(path, opts); fs::exists(out)) {
+                r.error = out.string() + " exists, not overwriting it";
+            } else {
+                r = run_instance(path, opts, executor);
+                if (r.error.empty()) {
+                    r.error = write_routes(path, opts, r.routes);
+                }
+            }
         } else {
             r = run_instance(path, opts, executor);
         }
@@ -1157,6 +1327,20 @@ Options:
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving)";
 
+/// What --help adds in a build that reads pricing files.
+static constexpr std::string_view kPricingUsage = R"(
+This build also reads .json, VRPSolver's pricing problems (vrpsolver-pricing-2),
+with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
+  --write-routes DIR  Also write the routes each solve returned (--max-paths)
+                  to DIR/<stem>.routes.json, a JSON list of vertex lists)";
+
+static void print_usage(std::FILE* out) {
+    std::println(out, "{}", kUsage);
+    if constexpr (kPricing) {
+        std::println(out, "{}", kPricingUsage);
+    }
+}
+
 static Stage parse_stage(const char* s) {
     if (std::strcmp(s, "heuristic1") == 0) {
         return Stage::Heuristic1;
@@ -1199,7 +1383,7 @@ static int run_main(int argc, char** argv) {
             return 0;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            std::println("{}", kUsage);
+            print_usage(stdout);
             return 0;
         }
         if (std::strcmp(argv[i], "--mono") == 0) {
@@ -1327,6 +1511,8 @@ static int run_main(int argc, char** argv) {
             opts.write_sppg_dir = argv[++i];
         } else if (std::strcmp(argv[i], "--write-ng") == 0 && i + 1 < argc) {
             opts.write_ng_dir = argv[++i];
+        } else if (kPricing && std::strcmp(argv[i], "--write-routes") == 0 && i + 1 < argc) {
+            opts.write_routes_dir = argv[++i];
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
@@ -1374,7 +1560,7 @@ static int run_main(int argc, char** argv) {
     }
 
     if (paths.empty()) {
-        std::println(stderr, "{}", kUsage);
+        print_usage(stderr);
         return 1;
     }
 
@@ -1441,6 +1627,11 @@ static int run_main(int argc, char** argv) {
             std::println(stderr, "--write-ng: {} is not a directory", opts.write_ng_dir);
             return 1;
         }
+    }
+
+    if (!opts.write_routes_dir.empty() && !fs::is_directory(opts.write_routes_dir)) {
+        std::println(stderr, "--write-routes: {} is not a directory", opts.write_routes_dir);
+        return 1;
     }
 
     if (opts.csv && opts.write_sppg_dir.empty() && opts.write_ng_dir.empty()) {

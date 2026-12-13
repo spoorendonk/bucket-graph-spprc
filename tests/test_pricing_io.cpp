@@ -1,0 +1,386 @@
+/// VRPSolver pricing problems (#281): the JSON reader, the checks of a file,
+/// and the problems solved with their cuts against a brute force.
+
+#include "instance_io.h"
+#include "json_reader.h"
+#include "pricing_io.h"
+
+#include <algorithm>
+#include <bgspprc/r1c.h>
+#include <bgspprc/resource.h>
+#include <bgspprc/resources/ng_path.h>
+#include <bgspprc/solver.h>
+#include <cstddef>
+#include <doctest/doctest.h>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+using namespace bgspprc;
+
+static std::string pricing_text(const std::string& name) {
+    std::ifstream file(std::string(FIXTURE_DIR) + "/pricing/" + name);
+    std::stringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+// ── JSON ──
+
+// The error of reading all of text as one value, or empty.
+static std::string json_error(const std::string& text) {
+    io::JsonReader in(text, "json");
+    try {
+        in.skip();
+        in.end();
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+
+TEST_CASE("JsonReader: reads what JSON allows") {
+    for (const char* text :
+         {"0", "-0", "-0.5e-3", "1E+2", "\"\"", R"("a\"\\\/\b\f\n\r\t\u00e9")", "true", "false",
+          "null", "[]", "{}", " [ 1 , [ ] , { } ] ", "{\"a\": 1, \"b\": {\"a\": [2, null]}}\r\n"}) {
+        CAPTURE(text);
+        CHECK(json_error(text).empty());
+    }
+    io::JsonReader in(R"( {"s": "a\n\u0041", "x": -2.5e1, "k": [3, -4]} )", "json");
+    std::string s;
+    double x = 0;
+    std::vector<int> k;
+    in.object([&](std::string_view key) {
+        if (key == "s") {
+            s = in.string();
+        } else if (key == "x") {
+            x = in.number();
+        } else {
+            in.array([&] { k.push_back(in.integer()); });
+        }
+    });
+    in.end();
+    CHECK(s == "a\n\\u0041");
+    CHECK(x == -25.0);
+    CHECK(k == std::vector<int>{3, -4});
+}
+
+TEST_CASE("JsonReader: refuses what JSON does not allow") {
+    for (const char* text : {"",          " ",          "nan",         "inf",
+                             "+1",        "01",         ".5",          "1.",
+                             "1e",        "-",          "0x1",         "tru",
+                             "nulls",     "[1,]",       "[,1]",        "[1 2]",
+                             "[1",        R"({"a" 1})", R"({"a":1,})", "{a:1}",
+                             R"({"a":1)", R"("a)",      R"("\x")",     R"("\u12g4")",
+                             "\"a\nb\"",  "1 2",        "'a'",         R"({"a":1,"a":2})",
+                             "[}"}) {
+        CAPTURE(text);
+        CHECK_FALSE(json_error(text).empty());
+    }
+    CHECK(json_error(std::string(64, '[') + std::string(64, ']')).empty());
+    CHECK(json_error(std::string(100000, '[')).contains("nested too deep"));
+    // The field and the byte, not the text there.
+    CHECK(json_error(R"({"a": {"b": [1, secret]}})") == "json: a.b: expected a number (byte 16)");
+}
+
+TEST_CASE("JsonReader: numbers keep to their type") {
+    const auto integer = [](std::string_view text) {
+        return io::JsonReader(text, "json").integer();
+    };
+    const auto number = [](std::string_view text) { return io::JsonReader(text, "json").number(); };
+    CHECK(integer("2147483647") == std::numeric_limits<int>::max());
+    CHECK_THROWS_WITH_AS(integer("2147483648"), "json: number out of range (byte 10)",
+                         std::runtime_error);
+    CHECK_THROWS_WITH_AS(integer("1.0"), "json: expected an integer (byte 3)", std::runtime_error);
+    CHECK_THROWS_WITH_AS(integer("1e2"), "json: expected an integer (byte 3)", std::runtime_error);
+    CHECK(number("0.1") == 0.1);
+    CHECK_THROWS_WITH_AS(number("1e999"), "json: number out of range (byte 5)", std::runtime_error);
+}
+
+// ── The file ──
+
+TEST_CASE("read_pricing: the problem of a file") {
+    std::istringstream in(pricing_text("tiny_arc.json"));
+    const auto p = io::read_pricing(in);
+    const io::Instance& inst = p.inst;
+    CHECK(inst.n_vertices == 8);
+    CHECK(inst.source == 0);
+    CHECK(inst.sink == 7);
+    CHECK(inst.n_main_resources == 1);
+    CHECK(inst.cap_ub == std::vector<double>(8, 10.0));
+    REQUIRE(inst.arc_cost.size() == 42);
+    // Arc 0 leaves the source, so it has the fixed cost; arc 7 is (1, 3).
+    CHECK(inst.arc_cost[0] == -2.75 + 23.5);
+    CHECK(inst.arc_demand[0] == 1.5);
+    CHECK(inst.arc_cost[7] == -16.75);
+    CHECK(inst.arc_demand[7] == 2.0);
+    CHECK(inst.ng_neighbors[4] == std::vector<int>{3, 4, 5});
+    CHECK(p.vertex_cuts.empty());
+    REQUIRE(p.n_cuts() == 5);
+    CHECK(p.arc_cuts[1].base_set == std::vector<int>{3, 4, 5});
+    CHECK(p.arc_cuts[1].dual_value == -6.0);
+    CHECK(p.arc_cuts[1].memory_arcs.front() == std::pair{14, 4});
+
+    std::istringstream by_vertex(pricing_text("tiny_vertex.json"));
+    const auto q = io::read_pricing(by_vertex);
+    CHECK(q.arc_cuts.empty());
+    CHECK(q.vertex_cuts.size() == 5);
+}
+
+struct PricingEdit {
+    std::string from;
+    std::string to;
+    std::string error;  // a part of the message
+};
+
+// Every edit of the fixture, at the first place it has `from`, must throw
+// std::runtime_error with its message.
+static void check_pricing_edits(const char* name, const std::vector<PricingEdit>& edits) {
+    for (const PricingEdit& edit : edits) {
+        CAPTURE(edit.from);
+        CAPTURE(edit.to);
+        std::string text = pricing_text(name);
+        const auto pos = text.find(edit.from);
+        REQUIRE(pos != std::string::npos);
+        text.replace(pos, edit.from.size(), edit.to);
+        std::istringstream in(text);
+        std::string error;
+        try {
+            io::read_pricing(in);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        CAPTURE(error);
+        CHECK(error.contains(edit.error));
+    }
+}
+
+TEST_CASE("read_pricing: data outside the format throws") {
+    check_pricing_edits(
+        "tiny_arc.json",
+        {
+            {.from = "pricing-2", .to = "pricing-3", .error = "format is not"},
+            {.from = R"("capacity": 10,)", .to = "", .error = "capacity is missing"},
+            {.from = R"("capacity": 10)", .to = R"("capacity": 0)", .error = "not positive"},
+            {.from = R"("capacity": 10)",
+             .to = R"("capacity": 10.5)",
+             .error = "capacity: expected"},
+            {.from = R"("capacity": 10,)",
+             .to = R"("capacity": 10, "capacity": 9,)",
+             .error = "capacity: given twice"},
+            {.from = R"("sink": 7)", .to = R"("sink": 6)", .error = "the sink not"},
+            {.from = R"("num_customers": 6)",
+             .to = R"("num_customers": 7)",
+             .error = "demand does"},
+            {.from = R"("num_customers": 6)",
+             .to = R"("num_customers": 2147483647)",
+             .error = "demand does"},
+            {.from = "[0, 3, 3, 1", .to = "[0, 3, -3, 1", .error = "a negative demand"},
+            {.from = "[0, 3, 3, 1", .to = "[1, 3, 3, 1", .error = "source or sink has a demand"},
+            {.from = "[[], [1, 3, 5], ", .to = "[[], ", .error = "ng does not have"},
+            {.from = "[[], [1", .to = "[[1], [1", .error = "source or sink has an ng set"},
+            {.from = "[[], [1, 3, 5]", .to = "[[], [1, 3, 3]", .error = "ng set of customer 1"},
+            {.from = "[[], [1, 3, 5]", .to = "[[], [1, 3, 7]", .error = "ng set of customer 1"},
+            {.from = "[[], [1, 3, 5]", .to = "[[], [3, 5]", .error = "customer is not in the ng"},
+            {.from = R"("tail": [0, )", .to = R"("tail": [)", .error = "differ in length"},
+            {.from = R"("tail": [0, )", .to = R"("tail": [8, )", .error = "arc 0 has a vertex"},
+            {.from = R"("tail": [0, )", .to = R"("tail": [7, )", .error = "arc 0 leaves the sink"},
+            {.from = R"("head": [1, )", .to = R"("head": [0, )", .error = "enters the source"},
+            {.from = R"("head": [1, )",
+             .to = R"("head": [7, )",
+             .error = "arc 0 is a route without"},
+            {.from = R"("head": [1, )", .to = R"("head": [2, )", .error = "two arcs join"},
+            {.from = "[-2.75, ", .to = "[NaN, ", .error = "arcs.reduced_cost: expected a number"},
+            {.from = R"("cuts": [)", .to = R"("cutz": [)", .error = "cuts is missing"},
+            {.from = R"("denominator": 2, )", .to = "", .error = "cuts: denominator is missing"},
+            {.from = R"("denominator": 2)", .to = R"("denominator": 9)", .error = "outside [2, 8]"},
+            {.from = R"("denominator": 2)", .to = R"("denominator": 1)", .error = "outside [2, 8]"},
+            {.from = "[1, 1, 1]", .to = "[1, 1]", .error = "not one multiplier for each"},
+            {.from = "[1, 1, 1]", .to = "[1, 0, 1]", .error = "multiplier outside (0, 1)"},
+            {.from = "[1, 1, 1]", .to = "[1, 2, 1]", .error = "multiplier outside (0, 1)"},
+            {.from = R"("customers": [2, 3, 5])",
+             .to = R"("customers": [2, 3, 3])",
+             .error = "customer out of range or twice"},
+            {.from = R"("customers": [2, 3, 5])",
+             .to = R"("customers": [2, 3, 7])",
+             .error = "customer out of range or twice"},
+            {.from = R"("penalty": 4.0)", .to = R"("penalty": 0)", .error = "not positive"},
+            {.from = R"("memory_type": "arc")",
+             .to = R"("memory_type": "node")",
+             .error = "unknown memory_type"},
+            {.from = "[7, 8, 10, 18, 20,", .to = "[42, 8, 10, 18, 20,", .error = "cut 0 has a mem"},
+            {.from = R"("buckets": [[)", .to = R"("buckets": [[x)", .error = "bucket_arcs.buckets"},
+        });
+    check_pricing_edits(
+        "tiny_vertex.json",
+        {
+            {.from = R"("memory_type": "vertex")",
+             .to = R"("memory_type": "arc")",
+             .error = "cut 1 changes the memory_type"},
+            {.from = "[2, 3, 4, 5]}",
+             .to = "[2, 3, 5]}",
+             .error = "cut 0 has a customer outside its vertex memory"},
+            {.from = "[2, 3, 4, 5]}", .to = "[2, 3, 4, 8]}", .error = "cut 0 has a memory entry"},
+        });
+}
+
+TEST_CASE("read_pricing: a file cut short throws") {
+    std::string text = pricing_text("tiny_vertex.json");
+    text.resize(text.rfind('}'));
+    for (std::size_t end = 0; end <= text.size(); ++end) {
+        std::istringstream in(text.substr(0, end));
+        CAPTURE(end);
+        CHECK_THROWS_AS(io::read_pricing(in), std::runtime_error);
+    }
+}
+
+// ── Against a brute force ──
+
+// The format's rules for a route, as they are written there: the arcs in
+// order, the load and the ng memory at each customer, and each cut's state.
+class BruteForce {
+public:
+    explicit BruteForce(const io::pricing_detail::Raw& raw) : raw_(raw) {
+        extend(0, 0, {}, raw.route_fixed_cost, std::vector<int>(raw.cuts.size(), 0));
+    }
+    double best = std::numeric_limits<double>::infinity();
+
+private:
+    void extend(int i, int load, const std::vector<int>& memory, double cost,
+                const std::vector<int>& states) {
+        for (std::size_t a = 0; a < raw_.tail.size(); ++a) {
+            if (raw_.tail[a] != i) {
+                continue;
+            }
+            const int j = raw_.head[a];
+            double next_cost = cost + raw_.reduced_cost[a];
+            std::vector<int> next_states = states;
+            for (std::size_t c = 0; c < states.size(); ++c) {
+                next_cost += move(static_cast<int>(a), j, raw_.cuts[c], next_states[c]);
+            }
+            if (j == raw_.sink) {
+                best = std::min(best, next_cost);
+                continue;
+            }
+            const int next_load = load + raw_.demand[static_cast<std::size_t>(j)];
+            if (next_load > raw_.capacity || std::ranges::contains(memory, j)) {
+                continue;
+            }
+            std::vector<int> next_memory{j};
+            std::ranges::copy_if(memory, std::back_inserter(next_memory), [&](int v) {
+                return std::ranges::contains(raw_.ng[static_cast<std::size_t>(j)], v);
+            });
+            extend(j, next_load, next_memory, next_cost, next_states);
+        }
+    }
+
+    // A cut's penalty on arc a into j, and its state after it.
+    static double move(int a, int j, const io::pricing_detail::RawCut& cut, int& state) {
+        if (!std::ranges::contains(cut.memory, cut.memory_type == "vertex" ? j : a)) {
+            state = 0;
+        }
+        if (const auto it = std::ranges::find(cut.customers, j); it != cut.customers.end()) {
+            state += cut.multipliers[static_cast<std::size_t>(it - cut.customers.begin())];
+        }
+        if (state < cut.denominator) {
+            return 0;
+        }
+        state -= cut.denominator;
+        return cut.penalty;
+    }
+
+    const io::pricing_detail::Raw& raw_;
+};
+
+static double solve_pricing(io::PricingInstance& p, bool bidir) {
+    const auto pv = p.inst.problem_view();
+    NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, p.inst.ng_neighbors);
+    R1CResource r1c;
+    if (p.arc_cuts.empty()) {
+        r1c.set_cuts(p.vertex_cuts, pv);
+    } else {
+        r1c.set_cuts(p.arc_cuts, pv);
+    }
+    Solver<ResourcePack<NgPathResource, R1CResource>> solver(
+        pv, make_resource_pack(std::move(ng), std::move(r1c)),
+        {.bidirectional = bidir, .theta = 1e9});
+    solver.build();
+    solver.set_stage(Stage::Exact);
+    const auto paths = solver.solve();
+    return paths.empty() ? std::numeric_limits<double>::infinity() : paths[0].reduced_cost;
+}
+
+// Other numbers on the fixture's arcs, so that the two fixtures stand for
+// many: costs, capacity, ng sets, and cuts of every denominator.
+static void perturb(io::pricing_detail::Raw& raw, std::mt19937& rng) {
+    const auto below = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+    const int n = raw.num_customers;
+    raw.capacity = 4 + below(5);
+    for (double& c : raw.reduced_cost) {
+        c += (below(33) - 16) / 4.0;
+    }
+    const auto with_others = [&](std::vector<int> ids) {
+        for (int v = 1; v <= n; ++v) {
+            if (below(2) == 0 && !std::ranges::contains(ids, v)) {
+                ids.push_back(v);
+            }
+        }
+        return ids;
+    };
+    for (int v = 1; v <= n; ++v) {
+        raw.ng[static_cast<std::size_t>(v)] = with_others({v});
+    }
+    for (auto& cut : raw.cuts) {
+        const int d = 2 + below(kR1CMaxDenominator - 1);
+        cut.denominator = d;
+        for (int& k : cut.multipliers) {
+            k = 1 + below(d - 1);
+        }
+        cut.penalty = (1 + below(32)) / 4.0;
+        if (cut.memory_type == "vertex") {
+            cut.memory = with_others(cut.customers);
+            continue;
+        }
+        cut.memory.clear();
+        for (int a = 0; a < static_cast<int>(raw.tail.size()); ++a) {
+            if (below(2) == 0) {
+                cut.memory.push_back(a);
+            }
+        }
+    }
+}
+
+TEST_CASE("Solve through parser: pricing problems against a brute force") {
+    const std::pair<const char*, double> fixtures[] = {{"tiny_vertex.json", -63.25},
+                                                       {"tiny_arc.json", -27.0}};
+    for (const auto& [name, optimum] : fixtures) {
+        CAPTURE(name);
+        const auto file = io::pricing_detail::read_raw(pricing_text(name));
+        CHECK(BruteForce(file).best == optimum);
+        auto pricing = io::pricing_detail::to_pricing(file);
+        for (const bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            CHECK(solve_pricing(pricing, bidir) == doctest::Approx(optimum));
+        }
+        for (unsigned seed = 0; seed < 40; ++seed) {
+            CAPTURE(seed);
+            std::mt19937 rng(seed);
+            auto raw = file;
+            perturb(raw, rng);
+            if (seed % 8 == 0 && raw.cuts.back().memory_type == "arc") {
+                raw.cuts.back().memory.clear();  // no arc keeps its sum
+            }
+            const double best = BruteForce(raw).best;
+            auto other = io::pricing_detail::to_pricing(raw);
+            CHECK(solve_pricing(other, false) == doctest::Approx(best));
+            CHECK(solve_pricing(other, true) == doctest::Approx(best));
+        }
+    }
+}
