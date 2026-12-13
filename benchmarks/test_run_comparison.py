@@ -266,6 +266,24 @@ def test_the_comparison_stops_at_8_hours(fake: Fake, capsys: pytest.CaptureFixtu
     assert fake.run("rcspp-ng8", "--over-8h") == 0
 
 
+def test_a_job_under_way_stops_at_8_hours(fake: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 3.6 s before the stop, on a clock that a call moves by 2 s.
+    (fake.out / "hours.csv").write_text("job,ended,hours\nspprclib-ng8,t,7.999\n")
+    now = [0.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    call = rc.Run.call
+
+    def slow_call(run: rc.Run, job: str, command: list[str]) -> None:
+        call(run, job, command)
+        now[0] += 2
+
+    monkeypatch.setattr(rc.Run, "call", slow_call)
+    assert fake.run("rcspp-ng8") == 3
+    assert len(fake.calls()) == 2
+    assert fake.run("rcspp-ng8") == 1  # its hours are counted now
+    assert fake.run("rcspp-ng8", "--over-8h") == 0
+
+
 # ── The machine ──
 
 

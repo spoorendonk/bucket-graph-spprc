@@ -10,7 +10,8 @@ Usage:
 starts no call of a run script once it is 45 min old (`--minutes`), and a call
 has at most 5 solves of at most 120 s, so it ends within an hour; it exits 0
 when it is complete and 3 when some is left: give the same command again. What
-is done is read from the CSVs under DIR, and nothing else is kept.
+is done is read from the CSVs under DIR. The timed comparison stops the same way
+once its jobs have taken 8 h (DIR/hours.csv), and goes on only with --over-8h.
 
   build      both solvers' builds, under DIR/builds
   checks     the instances against a fresh fetch, the build records, every
@@ -767,11 +768,14 @@ def status(run: Run, jobs: list[Job]) -> None:
 def run_job(run: Run, name: str, jobs: list[Job], over: bool) -> int:
     """A job by name: 0 when it is complete, 3 when some is left."""
     main_jobs = {j.name for j in jobs if j.experiment == "main"}
-    if name in main_jobs and not over and (taken := hours(run, main_jobs)) >= MAIN_HOURS:
-        raise JobError(
-            f"the comparison has taken {taken:.1f} h, its stop is at {MAIN_HOURS:.0f} h:"
-            " ask first, then give --over-8h"
-        )
+    if name in main_jobs and not over:
+        if (taken := hours(run, main_jobs)) >= MAIN_HOURS:
+            raise JobError(
+                f"the comparison has taken {taken:.1f} h, its stop is at {MAIN_HOURS:.0f} h:"
+                " ask first, then give --over-8h"
+            )
+        # A job under way stops there too, as at its time guard.
+        run.deadline = min(run.deadline, time.monotonic() + 3600 * (MAIN_HOURS - taken))
     check_pinning(run.cpus)
     actions: dict[str, Callable[[Run], None]] = {"build": build, "checks": checks}
     if name != "build":
