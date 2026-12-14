@@ -99,9 +99,11 @@ the setups is in every pair, and a spread over the instances does not cover
 it. The `bgspprc` rows were measured on the CLI's old `.graph` grid, up to
 thousands of buckets per vertex, and with capacity as the first resource, the
 one the bidirectional search splits on; it now takes the library's ξ = 100
-([#289](https://github.com/spoorendonk/bucket-graph-spprc/issues/289)) and time
-first ([#291](https://github.com/spoorendonk/bucket-graph-spprc/issues/291)),
-which these rows do not show.
+([#289](https://github.com/spoorendonk/bucket-graph-spprc/issues/289)), time
+first ([#291](https://github.com/spoorendonk/bucket-graph-spprc/issues/291)) and
+eager dominance
+([#294](https://github.com/spoorendonk/bucket-graph-spprc/issues/294)), which
+these rows do not show.
 
 <!-- compute_means: coverage -->
 <!-- compute_means: end -->

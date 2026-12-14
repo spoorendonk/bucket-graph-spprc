@@ -7032,7 +7032,8 @@ TEST_CASE("release_dominated, release_parents: same results with rank-1 cuts (#2
 
 TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
     using detail::resolve_eager_dominance;
-    // The rule, with the 2D default either way: the flip to on is one constant.
+    // On with two main resources since #294; the rule holds with it either way.
+    CHECK(kEagerDominanceOn2d);
     for (const bool on_in_2d : {false, true}) {
         CAPTURE(on_in_2d);
         CHECK_FALSE(resolve_eager_dominance(std::nullopt, 1, on_in_2d));

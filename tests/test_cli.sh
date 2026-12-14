@@ -459,6 +459,18 @@ check_no_eager() {
 run_test "--no-eager-dominance → the default on one main resource; last flag wins" \
   check_no_eager
 
+# Two main resources take eager dominance on by default (#294).
+graph_stats() { "$SOLVER" --ng 8 --theta 100 --stats "$@" "$FIXTURES/tiny.graph" 2>/dev/null; }
+check_eager_graph() {
+  local dflt on off
+  dflt=$(graph_stats) || return 1
+  on=$(graph_stats --eager-dominance | non_dominated) || return 1
+  off=$(graph_stats --no-eager-dominance | non_dominated) || return 1
+  grep -q "cost=9.000" <<<"$dflt" &&
+    [[ $(non_dominated <<<"$dflt") -eq $on && $on -lt $off ]]
+}
+run_test "eager dominance on by default on a .graph" check_eager_graph
+
 # --release-dominated (#231, on by default since #242): the same optimum and
 # label counts as --no-release-dominated, fewer slots; the last flag wins.
 # Without --release-parents (on by default since #248), whose cascade would

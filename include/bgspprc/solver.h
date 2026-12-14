@@ -91,11 +91,12 @@ public:
         /// against every bucket of its vertex that may hold a dominator, and
         /// takes out the labels it dominates in the others, so labels past
         /// the bidirectional midpoint reach the join filtered. Same optimal
-        /// costs; the label and dominance counts change. No effect in
+        /// costs; the label and dominance counts change, and the paths
+        /// returned beside the best one may, usually to fewer. No effect in
         /// enumeration or the first heuristic stage. Left unset it follows
         /// the grid (#226): off with one main resource, and with two
-        /// kEagerDominanceOn2d, also off; a value set here
-        /// always wins. eager_dominance() gives the setting in force.
+        /// kEagerDominanceOn2d, on since #294; a value set here always wins.
+        /// eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
         /// Gives a label dominance takes out of its bucket before it was
         /// extended back to the label pool (#231), whose next label in that

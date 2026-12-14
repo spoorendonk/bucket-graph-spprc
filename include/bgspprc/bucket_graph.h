@@ -526,10 +526,10 @@ struct BuildTimings {
 };
 
 /// Eager dominance's default on a grid with two main resources (#226), for
-/// an Options::eager_dominance left unset. Off: #226's timing found it about
-/// 5% slower there, with timeouts at ng 24 (#251). The CLI's --help says
-/// which, and checks it against this.
-inline constexpr bool kEagerDominanceOn2d = false;
+/// an Options::eager_dominance left unset. On (#294): #293's timing on the
+/// 56 rcspp graphs found it 0.78x the time there, with fewer label-capped
+/// solves. The CLI's --help says which, and checks it against this.
+inline constexpr bool kEagerDominanceOn2d = true;
 
 /// Core bucket graph engine for SPPRC labeling.
 ///
@@ -613,8 +613,9 @@ public:
         // extended, reach the join filtered. Skips the lazy check before
         // extension, which it makes redundant. No effect in Stage::Enumerate
         // or Stage::Heuristic1. Left unset it follows the grid (#226): off
-        // with one main resource, kEagerDominanceOn2d with two; a value set
-        // here always wins. eager_dominance() gives the setting in force.
+        // with one main resource, and with two kEagerDominanceOn2d, on since
+        // #294; a value set here always wins. eager_dominance() gives the
+        // setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
         // Gives a label dominance takes out of its bucket before it was
         // extended back to its pool (#231), for the next label of that bucket
