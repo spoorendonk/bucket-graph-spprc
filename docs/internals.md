@@ -42,7 +42,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 
 | Feature | Default | Options (CLI; library) |
 |---|---|---|
-| [Bucket steps](#bucket-graph) | ξ = 100 buckets per vertex, about √ξ per main resource on a 2D grid; `.graph` takes per-vertex steps in the CLI (`--help`) | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
+| [Bucket steps](#bucket-graph) | ξ = 100 buckets per vertex, about √ξ per main resource on a 2D grid | `--steps`, `--xi`, `--auto-steps`; `Options::bucket_steps`, `Options::xi` |
 | [Acyclic steps](#bucket-graph) | off | `--acyclic-steps`; `Options::acyclic_steps` |
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |

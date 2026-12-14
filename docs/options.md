@@ -30,13 +30,12 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule for sppcc/vrp, or 10,1 beside one given, so --steps
-                  10,1 is their default up to v0.2.0; per-vertex steps for
-                  graph, or 20,50 beside one given; the xi rule for sppg)
+                  rule, or beside one given 10,1 for sppcc/vrp and 20,50 for
+                  graph; up to v0.2.0 --steps 10,1 for sppcc/vrp and
+                  --auto-steps for graph)
   --xi X          Derive steps from xi = X buckets per vertex, about
-                  sqrt(X) per main resource on a 2D grid (default: 100
-                  where --steps takes the xi rule); not with --steps or
-                  --auto-steps
+                  sqrt(X) per main resource on a 2D grid (default: 100); not
+                  with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --acyclic-steps  First step just under the least first-resource use of an
                   arc off the depot, so no bucket cycle forms and each

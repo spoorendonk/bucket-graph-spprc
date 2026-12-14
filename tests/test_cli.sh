@@ -345,21 +345,24 @@ check_lap() {
 }
 run_test ".graph without sets or a size → --ng 8" check_lap
 
-# Grid sizes tell the steps apart: per-vertex, 20 and 50, or the ones given.
+# Grid sizes tell the steps apart: the library's xi rule (the default, #289),
+# per-vertex (--auto-steps), 20 and 50, or the ones given.
 buckets() { "$SOLVER" --stats "$@" "$TMP/lap.graph" 2>/dev/null | grep -o "n_buckets=[0-9]*"; }
 check_graph_steps() {
-  local auto given
-  auto=$(buckets) || return 1
+  local default auto given
+  default=$(buckets) || return 1
+  auto=$(buckets --auto-steps) || return 1
   given=$(buckets --steps 5,5) || return 1
-  [ "$auto" != "$given" ] &&
-    [ "$(buckets --steps 0,0)" = "$auto" ] &&
-    [ "$(buckets --steps -1,-1)" = "$auto" ] &&
-    [ "$(buckets --auto-steps)" = "$auto" ] &&
+  [ "$default" != "$auto" ] && [ "$default" != "$given" ] && [ "$auto" != "$given" ] &&
+    [ "$(buckets --xi 100)" = "$default" ] &&
+    [ "$(buckets --xi 25)" != "$default" ] &&
+    [ "$(buckets --steps 0,0)" = "$default" ] &&
+    [ "$(buckets --steps -1,-1)" = "$default" ] &&
     [ "$(buckets --auto-steps --steps 5,5)" = "$auto" ] &&
     [ "$(buckets --steps 5,0)" = "$(buckets --steps 5,50)" ] &&
     [ "$(buckets --steps 0,5)" = "$(buckets --steps 20,5)" ]
 }
-run_test "--steps and --auto-steps on .graph" check_graph_steps
+run_test ".graph: default = --xi 100; --steps and --auto-steps" check_graph_steps
 
 # --acyclic-steps (#221): the same optimum with no cyclic SCC; a second step
 # may be given, a first step or --auto-steps not; an arc that uses no first
@@ -827,8 +830,9 @@ compare_solves() {
 check_same() { compare_solves same "$@"; }
 check_differs() { compare_solves differs "$@"; }
 
-# .sppcc, .vrp and .sppg take the library's xi rule at xi = 100 (B-n45 and
-# tiny.vrp tell it from --steps 10,1, B-n45 written as .sppg from --xi 25),
+# Every type takes the library's xi rule at xi = 100 (B-n45 and tiny.vrp tell
+# it from --steps 10,1, B-n45 written as .sppg from --xi 25, and .graph's is
+# checked with its --steps above),
 # and every type's bidir the library's midpoint 0.5 (B-n45 and its .sppg
 # tell it from --mid-frac 0.55; .graph takes the same make_solver_opts, and
 # no fixture of it tells them apart). A single solve does not tell 0.5 from the moving

@@ -397,13 +397,13 @@ reduced cost of 0, which the default theta (−1e-6) leaves out, so give
 ```bash
 R101=benchmarks/instances/rcspp/ng8/R101.graph
 ./build/bgspprc-solve --fix 65.5 --theta 1e-3 $R101
-#   fixed_buckets=58/2666 (2.2%)  closed_fw=55  closed_bw=3  jump_arcs=0 (0.0%)
+#   fixed_buckets=90/1200 (7.5%)  closed_fw=41  closed_bw=49  jump_arcs=0 (0.0%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ./build/bgspprc-solve --eliminate 65.5 --theta 1e-3 $R101
-#   eliminated_arcs=143928/168625 (85.4%)  jump_arcs=3543 (2.1%)
+#   eliminated_arcs=60302/72181 (83.5%)  jump_arcs=1051 (1.5%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ./build/bgspprc-solve --eliminate 65.5 --no-jump-arcs --theta 1e-3 $R101
-#   eliminated_arcs=140387/168625 (83.3%)  jump_arcs=0 (0.0%)
+#   eliminated_arcs=59251/72181 (82.1%)  jump_arcs=0 (0.0%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ```
 

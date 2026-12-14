@@ -10,9 +10,9 @@
   [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d),
   run 2026-12-08 at its CLI defaults (ξ = 100, the midpoint fixed in the
   middle, a symmetric backward stopping rule), against PathWyse 1.1.0. The
-  pull labelling table is v0.2.0's CSV, at v0.2.0's CLI defaults (steps 10,1
-  for `.sppcc` and `.vrp`, a moving midpoint), the default build
-  (`para_bidir_vec`) on a 32-thread pool.
+  pull labelling table is v0.2.0's CSV, at v0.2.0's CLI defaults (per-vertex
+  steps for `.graph`, now `--auto-steps`, and a moving midpoint), the default
+  build (`para_bidir_vec`) on a 32-thread pool.
 - **Metric**: sgm, the shifted geometric mean of the times, shift 1 s, a
   timeout counted as 120 s; mean, their arithmetic mean; a lead is
   (slower sgm + 1) / (faster sgm + 1). In the PathWyse table a label-capped
@@ -96,7 +96,10 @@ the same machine with 32 threads and a 120 s limit, but from other code, a
 build and a date of their own; not rerun here. Unlike the PathWyse table,
 this one has no per-instance ratios or their spread: that difference between
 the setups is in every pair, and a spread over the instances does not cover
-it.
+it. The `bgspprc` rows were measured on the CLI's old `.graph` grid, up to
+thousands of buckets per vertex; it now takes the library's ξ = 100
+([#289](https://github.com/spoorendonk/bucket-graph-spprc/issues/289)), which
+these rows do not show.
 
 <!-- compute_means: coverage -->
 <!-- compute_means: end -->

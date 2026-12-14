@@ -256,7 +256,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     }
     if (opts.acyclic_steps) {
         // acyclic_steps sets the first step, and a second not given takes
-        // the xi rule, where .graph would pass 20 and 50.
+        // the xi rule.
         so.bucket_steps[0] = 0.0;
         if (!(opts.step2 > 0)) {
             so.bucket_steps[1] = 0.0;
@@ -295,14 +295,15 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_cyclic_sccs_bw = solver.n_cyclic_sccs(Direction::Backward);
 }
 
-/// .sppcc and .vrp steps: none (the Solver's xi rule) unless a step or
-/// --auto-steps was given, and then 10 or 1 for one not given (a step not
-/// above 0 is none, as a malformed --steps is).
-static std::array<double, 2> sppcc_steps(const Options& opts) {
+/// The steps of every type but .sppg: none (the Solver's xi rule) unless a
+/// step or --auto-steps was given, and then the type's fallback for one not
+/// given (a step not above 0 is none, as a malformed --steps is).
+static std::array<double, 2> default_steps(const Options& opts, double fallback1,
+                                           double fallback2) {
     if (!(opts.step1 > 0) && !(opts.step2 > 0) && !opts.auto_steps) {
         return {0.0, 0.0};
     }
-    return {opts.step1 > 0 ? opts.step1 : 10.0, opts.step2 > 0 ? opts.step2 : 1.0};
+    return {opts.step1 > 0 ? opts.step1 : fallback1, opts.step2 > 0 ? opts.step2 : fallback2};
 }
 
 /// Whether two solves' best paths agree: "ok" when both found one and the
@@ -482,7 +483,7 @@ template <Executor Exec>
 static Result run_sppcc(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_sppcc(path);
 
-    const auto [s1, s2] = sppcc_steps(opts);
+    const auto [s1, s2] = default_steps(opts, 10.0, 1.0);
 
     Result r;
     r.name = fs::path(path).stem().string();
@@ -506,7 +507,7 @@ template <Executor Exec>
 static Result run_vrp(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_roberti_vrp(path);
 
-    const auto [s1, s2] = sppcc_steps(opts);
+    const auto [s1, s2] = default_steps(opts, 10.0, 1.0);
 
     Result r;
     r.name = fs::path(path).stem().string();
@@ -530,13 +531,7 @@ template <Executor Exec>
 static Result run_graph(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_rcspp_graph(path);
 
-    // Per-vertex steps are the default: with no step given (a step of 0 or less
-    // is none), or asked for over the ones given. One step given alone leaves
-    // the other at 20 or 50.
-    double s1 = opts.step1 > 0 ? opts.step1 : 20.0;
-    double s2 = opts.step2 > 0 ? opts.step2 : 50.0;
-    bool use_auto = opts.auto_steps ||
-                    (!(opts.step1 > 0) && !(opts.step2 > 0) && opts.xi == 0 && !opts.acyclic_steps);
+    const auto [s1, s2] = default_steps(opts, 20.0, 50.0);
 
     Result r;
     r.name = inst.name.empty() ? fs::path(path).stem().string() : inst.name;
@@ -544,7 +539,7 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
 
     if (opts.ng == 0) {
         // --ng 0: disable ng-path, use EmptyPack
-        solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, use_auto, opts, executor);
+        solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     } else {
         // Use ng-path resource: the loader's sets, unless --ng asks for another size
         if (opts.ng > 0 && opts.ng != inst.ng_size) {
@@ -553,7 +548,8 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         }
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
-            solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, use_auto, opts, executor);
+            solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
+                       executor);
         });
     }
     return r;
@@ -1221,13 +1217,12 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule for sppcc/vrp, or 10,1 beside one given, so --steps
-                  10,1 is their default up to v0.2.0; per-vertex steps for
-                  graph, or 20,50 beside one given; the xi rule for sppg)
+                  rule, or beside one given 10,1 for sppcc/vrp and 20,50 for
+                  graph; up to v0.2.0 --steps 10,1 for sppcc/vrp and
+                  --auto-steps for graph)
   --xi X          Derive steps from xi = X buckets per vertex, about
-                  sqrt(X) per main resource on a 2D grid (default: 100
-                  where --steps takes the xi rule); not with --steps or
-                  --auto-steps
+                  sqrt(X) per main resource on a 2D grid (default: 100); not
+                  with --steps or --auto-steps
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --acyclic-steps  First step just under the least first-resource use of an
                   arc off the depot, so no bucket cycle forms and each
