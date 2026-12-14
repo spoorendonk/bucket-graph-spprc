@@ -1,0 +1,427 @@
+// The caller's bucket arc filter (#288): BucketGraph::set_bucket_arc_filter.
+//
+// A filter keeps arc a in a bucket only when one of a's intervals meets the
+// bucket's range of the first main resource. The search is then a relaxation
+// of "every arc taken at a load its intervals allow" (forward at the tail,
+// and in a bidirectional search backward at the head too), inside the whole
+// arcs. A brute force over all walks checks that the optimum lies between
+// the two, and equals the whole-arc optimum when the filter admits a route
+// attaining it.
+
+#include <algorithm>
+#include <bgspprc/bucket_graph.h>
+#include <bgspprc/resource.h>
+#include <cmath>
+#include <doctest/doctest.h>
+#include <limits>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+using namespace bgspprc;
+
+namespace {
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+/// A random instance: source 0, sink n - 1, integer loads in [0, Q] at
+/// every vertex. No arc enters the source or leaves the sink.
+struct Instance {
+    int n = 0;
+    double Q = 0;
+    std::vector<int> from, to;
+    std::vector<double> cost, load;
+    std::vector<double> lb, ub;
+    const double* res[1] = {};
+    const double* vlb[1] = {};
+    const double* vub[1] = {};
+    ProblemView pv;
+
+    Instance(int n_vertices, double capacity, std::mt19937& rng) : n(n_vertices), Q(capacity) {
+        std::uniform_int_distribution<int> load_d(1, 4);
+        std::uniform_int_distribution<int> cost_d(-6, 4);
+        std::bernoulli_distribution has_arc(0.45);
+        for (int i = 0; i < n - 1; ++i) {
+            for (int j = 1; j < n; ++j) {
+                if (i != j && has_arc(rng)) {
+                    from.push_back(i);
+                    to.push_back(j);
+                    cost.push_back(cost_d(rng));
+                    load.push_back(load_d(rng));
+                }
+            }
+        }
+        lb.assign(n, 0.0);
+        ub.assign(n, Q);
+        res[0] = load.data();
+        vlb[0] = lb.data();
+        vub[0] = ub.data();
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = n - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = res;
+        pv.vertex_lb = vlb;
+        pv.vertex_ub = vub;
+        pv.n_main_resources = 1;
+    }
+
+    [[nodiscard]] int n_arcs() const { return static_cast<int>(from.size()); }
+};
+
+/// Intervals per arc, owning the arrays an ArcIntervals borrows.
+struct OwnedIntervals {
+    std::vector<int> begin;
+    std::vector<double> lo, hi;
+
+    explicit OwnedIntervals(const std::vector<std::vector<std::pair<double, double>>>& per_arc) {
+        begin.push_back(0);
+        for (const auto& list : per_arc) {
+            for (const auto& [l, h] : list) {
+                lo.push_back(l);
+                hi.push_back(h);
+            }
+            begin.push_back(static_cast<int>(lo.size()));
+        }
+    }
+
+    [[nodiscard]] ArcIntervals view() const { return {begin, lo, hi}; }
+
+    [[nodiscard]] bool allows(int a, double q) const {
+        for (int k = begin[a]; k < begin[a + 1]; ++k) {
+            if (lo[k] <= q && q <= hi[k]) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+using Intervals = std::vector<std::vector<std::pair<double, double>>>;
+
+/// Random closed intervals within [0, Q], at multiples of 0.5.
+Intervals random_intervals(const Instance& inst, std::mt19937& rng) {
+    std::uniform_int_distribution<int> count_d(0, 2);
+    std::uniform_int_distribution<int> half_d(0, static_cast<int>(2 * inst.Q));
+    Intervals out(inst.n_arcs());
+    for (auto& list : out) {
+        for (int k = count_d(rng); k > 0; --k) {
+            double a = 0.5 * half_d(rng);
+            double b = 0.5 * half_d(rng);
+            list.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    return out;
+}
+
+/// Every walk from the source to the sink within the load window: its cost,
+/// and whether it respects fw (each arc at the load at its tail) and bw
+/// (each arc at Q less the load after its head). Calls f(cost, arcs, fw_ok,
+/// bw_ok).
+template <typename F>
+void for_each_route(const Instance& inst, const OwnedIntervals* fw, const OwnedIntervals* bw, F f) {
+    std::vector<int> arcs;
+    const auto visit = [&](auto&& self, int v, double q, double c) -> void {
+        if (v == inst.n - 1) {
+            bool fw_ok = true;
+            bool bw_ok = true;
+            double at = 0;
+            double total = q;
+            for (int a : arcs) {
+                if (fw != nullptr && !fw->allows(a, at)) {
+                    fw_ok = false;
+                }
+                at += inst.load[a];
+                // The load after the head is total - at; a backward label
+                // there holds Q less it.
+                if (bw != nullptr && !bw->allows(a, inst.Q - (total - at))) {
+                    bw_ok = false;
+                }
+            }
+            f(c, arcs, fw_ok, bw_ok);
+            return;
+        }
+        for (int a = 0; a < inst.n_arcs(); ++a) {
+            if (inst.from[a] != v || q + inst.load[a] > inst.Q) {
+                continue;
+            }
+            arcs.push_back(a);
+            self(self, inst.to[a], q + inst.load[a], c + inst.cost[a]);
+            arcs.pop_back();
+        }
+    };
+    visit(visit, 0, 0.0, 0.0);
+}
+
+struct Optima {
+    double whole = kInf;   // over every route
+    double strict = kInf;  // over the routes the filter allows exactly
+    std::vector<int> whole_route;
+};
+
+Optima brute_force(const Instance& inst, const OwnedIntervals& fw, const OwnedIntervals& bw,
+                   bool bidir) {
+    Optima o;
+    for_each_route(inst, &fw, &bw,
+                   [&](double c, const std::vector<int>& arcs, bool fw_ok, bool bw_ok) {
+                       if (c < o.whole) {
+                           o.whole = c;
+                           o.whole_route = arcs;
+                       }
+                       if (fw_ok && (!bidir || bw_ok)) {
+                           o.strict = std::min(o.strict, c);
+                       }
+                   });
+    return o;
+}
+
+struct Result {
+    double best = kInf;
+    std::vector<std::vector<int>> routes;
+    int64_t labels = 0;
+    int64_t non_dominated = 0;
+};
+
+/// The paths' least cost, after checking each is a route of the instance at
+/// its cost.
+Result solve(BucketGraph<EmptyPack>& bg, const Instance& inst) {
+    Result r;
+    for (const auto& p : bg.solve()) {
+        double c = 0;
+        double q = 0;
+        int v = 0;
+        for (int a : p.arcs) {
+            REQUIRE(inst.from[a] == v);
+            v = inst.to[a];
+            q += inst.load[a];
+            c += inst.cost[a];
+        }
+        REQUIRE(v == inst.n - 1);
+        REQUIRE(q <= inst.Q);
+        CHECK(p.reduced_cost == doctest::Approx(c));
+        r.best = std::min(r.best, c);
+        r.routes.push_back(p.arcs);
+    }
+    std::ranges::sort(r.routes);
+    r.labels = bg.labels_created();
+    r.non_dominated = bg.non_dominated_labels();
+    return r;
+}
+
+BucketGraph<EmptyPack>::Options options(double step, bool bidir, bool no_jump) {
+    return {
+        .bucket_steps = {step, 1.0}, .theta = 1e9, .bidirectional = bidir, .no_jump_arcs = no_jump};
+}
+
+/// Widens fw and bw so that the route keeps every arc at its own loads.
+void admit(const Instance& inst, const std::vector<int>& route, Intervals& fw, Intervals& bw) {
+    double total = 0;
+    for (int a : route) {
+        total += inst.load[a];
+    }
+    double at = 0;
+    for (int a : route) {
+        fw[a].emplace_back(at, at);
+        at += inst.load[a];
+        bw[a].emplace_back(inst.Q - (total - at), inst.Q - (total - at));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("bucket arc filter: optimum between whole arcs and the strict lists") {
+    std::mt19937 rng(288);
+    int checked = 0;
+    int strictly_between = 0;
+    for (int trial = 0; trial < 60; ++trial) {
+        const int n = 5 + (trial % 3);
+        const double Q = 8 + (trial % 5);
+        Instance inst(n, Q, rng);
+        if (inst.n_arcs() == 0) {
+            continue;
+        }
+        Intervals fw_iv = random_intervals(inst, rng);
+        Intervals bw_iv = random_intervals(inst, rng);
+        for (const double step : {1.0, 2.5, 3.0}) {
+            for (const bool bidir : {false, true}) {
+                for (const bool no_jump : {false, true}) {
+                    CAPTURE(trial);
+                    CAPTURE(step);
+                    CAPTURE(bidir);
+                    CAPTURE(no_jump);
+                    const OwnedIntervals fw(fw_iv);
+                    const OwnedIntervals bw(bw_iv);
+                    const Optima o = brute_force(inst, fw, bw, bidir);
+
+                    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(step, bidir, no_jump));
+                    bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+                    bg.build();
+                    const Result r = solve(bg, inst);
+                    if (o.whole == kInf) {
+                        CHECK(r.best == kInf);
+                        continue;
+                    }
+                    CHECK(r.best >= o.whole - 1e-9);
+                    CHECK(r.best <= o.strict + 1e-9);
+                    ++checked;
+                    if (o.whole < r.best && r.best < o.strict) {
+                        ++strictly_between;
+                    }
+
+                    // reset_elimination lays the arcs again and filters them
+                    // again: the same search.
+                    bg.reset_elimination();
+                    CHECK(solve(bg, inst).routes == r.routes);
+                }
+            }
+        }
+    }
+    CHECK(checked > 100);
+    MESSAGE("strictly between: " << strictly_between << " of " << checked);
+}
+
+TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing") {
+    std::mt19937 rng(2881);
+    int checked = 0;
+    for (int trial = 0; trial < 60; ++trial) {
+        Instance inst(5 + (trial % 3), 8 + (trial % 5), rng);
+        if (inst.n_arcs() == 0) {
+            continue;
+        }
+        const OwnedIntervals none(Intervals(inst.n_arcs()));
+        const Optima whole = brute_force(inst, none, none, false);
+        if (whole.whole == kInf) {
+            continue;
+        }
+        Intervals fw_iv = random_intervals(inst, rng);
+        Intervals bw_iv = random_intervals(inst, rng);
+        admit(inst, whole.whole_route, fw_iv, bw_iv);
+        const OwnedIntervals fw(fw_iv);
+        const OwnedIntervals bw(bw_iv);
+        for (const double step : {1.0, 2.5, 3.0}) {
+            for (const bool bidir : {false, true}) {
+                for (const bool no_jump : {false, true}) {
+                    CAPTURE(trial);
+                    CAPTURE(step);
+                    CAPTURE(bidir);
+                    CAPTURE(no_jump);
+                    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(step, bidir, no_jump));
+                    bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+                    bg.build();
+                    CHECK(solve(bg, inst).best == doctest::Approx(whole.whole));
+                    ++checked;
+                }
+            }
+        }
+    }
+    CHECK(checked > 100);
+}
+
+TEST_CASE("bucket arc filter: a filter allowing everything changes nothing") {
+    std::mt19937 rng(2882);
+    for (int trial = 0; trial < 20; ++trial) {
+        Instance inst(6, 10, rng);
+        const OwnedIntervals all(Intervals(inst.n_arcs(), {{-1e9, 1e9}}));
+        for (const bool bidir : {false, true}) {
+            for (const bool no_jump : {false, true}) {
+                CAPTURE(trial);
+                CAPTURE(bidir);
+                CAPTURE(no_jump);
+                BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, options(2.0, bidir, no_jump));
+                plain.build();
+                const Result a = solve(plain, inst);
+
+                BucketGraph<EmptyPack> filtered(inst.pv, EmptyPack{}, options(2.0, bidir, no_jump));
+                filtered.set_bucket_arc_filter(BucketArcFilter{all.view(), all.view()});
+                filtered.build();
+                const Result b = solve(filtered, inst);
+                CHECK(b.routes == a.routes);
+                CHECK(b.labels == a.labels);
+                CHECK(b.non_dominated == a.non_dominated);
+                CHECK(filtered.eliminated_bucket_arcs() == 0);
+                CHECK(filtered.n_jump_arcs() == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("bucket arc filter: setting, clearing and refusing") {
+    std::mt19937 rng(2883);
+    Instance inst(6, 10, rng);
+    REQUIRE(inst.n_arcs() > 0);
+    const OwnedIntervals empty(Intervals(inst.n_arcs()));
+
+    BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, options(2.0, true, false));
+    plain.build();
+    const Result whole = solve(plain, inst);
+
+    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(2.0, true, false));
+    bg.build();
+    bg.set_bucket_arc_filter(BucketArcFilter{empty.view(), empty.view()});
+    // The next solve builds with it: no arc is allowed, so no path.
+    CHECK(bg.solve().empty());
+    CHECK(bg.eliminated_bucket_arcs() == 0);  // counts only the engine's own
+    bg.set_bucket_arc_filter(std::nullopt);
+    CHECK_FALSE(bg.bucket_arc_filter().has_value());
+    CHECK(solve(bg, inst).routes == whole.routes);
+
+    SUBCASE("malformed intervals are refused, keeping the filter") {
+        OwnedIntervals bad(Intervals(inst.n_arcs()));
+        bad.begin.pop_back();
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{bad.view(), empty.view()}),
+                        std::invalid_argument);
+        OwnedIntervals reversed(Intervals(inst.n_arcs()));
+        reversed.begin.back() = 1;
+        reversed.lo = {2.0};
+        reversed.hi = {1.0};
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{empty.view(), reversed.view()}),
+                        std::invalid_argument);
+        OwnedIntervals nan_iv(Intervals(inst.n_arcs()));
+        nan_iv.begin.back() = 1;
+        nan_iv.lo = {std::nan("")};
+        nan_iv.hi = {1.0};
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{nan_iv.view(), empty.view()}),
+                        std::invalid_argument);
+        OwnedIntervals short_lo(Intervals(inst.n_arcs()));
+        short_lo.begin.back() = 1;
+        short_lo.hi = {1.0};
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{short_lo.view(), empty.view()}),
+                        std::invalid_argument);
+        CHECK_FALSE(bg.bucket_arc_filter().has_value());
+    }
+
+    SUBCASE("symmetric mode refuses a filter") {
+        int from[] = {0, 1, 2};
+        int to[] = {1, 2, 0};
+        double cost[] = {-1, -1, -1};
+        double load[] = {1, 1, 1};
+        double lb[] = {0, 0, 0};
+        double ub[] = {5, 5, 5};
+        const double* res[] = {load};
+        const double* vlb[] = {lb};
+        const double* vub[] = {ub};
+        ProblemView pv;
+        pv.n_vertices = 3;
+        pv.source = 0;
+        pv.sink = 0;
+        pv.n_arcs = 3;
+        pv.arc_from = from;
+        pv.arc_to = to;
+        pv.arc_base_cost = cost;
+        pv.n_resources = 1;
+        pv.arc_resource = res;
+        pv.vertex_lb = vlb;
+        pv.vertex_ub = vub;
+        pv.n_main_resources = 1;
+        BucketGraph<EmptyPack> sym(pv, EmptyPack{},
+                                   {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .symmetric = true});
+        const OwnedIntervals three(Intervals(3));
+        CHECK_THROWS_AS(sym.set_bucket_arc_filter(BucketArcFilter{three.view(), three.view()}),
+                        std::invalid_argument);
+    }
+}

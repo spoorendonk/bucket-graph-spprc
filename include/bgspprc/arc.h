@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 namespace bgspprc {
 
@@ -23,6 +24,24 @@ struct JumpArc {
     double cost;         // 8B — reduced_costs_[arc_id] or arc_base_cost[arc_id]
     double real_cost;    // 8B — always pv_.arc_base_cost[arc_id]
     double resource[2];  // 16B — pv_.arc_resource[0][arc_id], pv_.arc_resource[1][arc_id]
+};
+
+/// Per arc, closed intervals [lo[k], hi[k]] of the first main resource, for
+/// k in [begin[a], begin[a + 1]): arc a's. Borrowed, like the ProblemView.
+struct ArcIntervals {
+    std::span<const int> begin;  // n_arcs + 1 entries, from 0, never decreasing
+    std::span<const double> lo;  // begin[n_arcs] entries each, lo[k] <= hi[k]
+    std::span<const double> hi;
+};
+
+/// The bucket arcs a caller allows (#288; VRPSolver's after its own fixing):
+/// a label takes arc a only from a bucket whose range of the first main
+/// resource meets one of a's intervals. Forward, they hold q[0] of a label at
+/// the arc's tail; backward, q[0] of a label at its head. A bucket met in part
+/// keeps the arc. See BucketGraph::set_bucket_arc_filter.
+struct BucketArcFilter {
+    ArcIntervals forward;
+    ArcIntervals backward;
 };
 
 }  // namespace bgspprc

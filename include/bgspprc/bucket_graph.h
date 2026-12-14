@@ -918,11 +918,13 @@ public:
         // build_bucket_arcs below sizes its direction's for the new one.
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
         build_bucket_arcs(Direction::Forward);
+        filter_bucket_arcs(Direction::Forward);
         lap(build_timings_.bucket_arcs);
         if (concurrent_setup_active()) {
             // Each direction's SCCs read only the bucket arc tables and
             // write only that direction's SCC vectors (#257).
             build_bucket_arcs(Direction::Backward);
+            filter_bucket_arcs(Direction::Backward);
             lap(build_timings_.bucket_arcs);
             executor_.parallel_invoke([this] { compute_sccs(Direction::Forward); },
                                       [this] { compute_sccs(Direction::Backward); });
@@ -932,6 +934,7 @@ public:
             lap(build_timings_.sccs);
             if (opts_.bidirectional) {
                 build_bucket_arcs(Direction::Backward);
+                filter_bucket_arcs(Direction::Backward);
                 lap(build_timings_.bucket_arcs);
                 compute_sccs(Direction::Backward);
                 lap(build_timings_.sccs);
@@ -968,6 +971,44 @@ public:
         reduced_costs_ = reduced_costs;
         arc_costs_dirty_ = true;
         invalidate_proof();
+    }
+
+    /// Keep only the bucket arcs a caller allows (#288), such as VRPSolver's
+    /// after its own fixing; std::nullopt (the default) keeps them all. A
+    /// bucket b keeps arc a in a direction when one of a's intervals there
+    /// meets b's range of the first main resource, [lb, ub), closed at a
+    /// vertex's last bucket: a bucket met in part keeps it, so the search
+    /// stays a relaxation of "every arc taken at a load its list allows" at
+    /// any step. The dropped arcs go through the same repair as the engine's
+    /// own elimination (jump arcs, or with no_jump_arcs the arcs a later
+    /// bucket keeps, #274), so dominance loses no route of that relaxation.
+    /// The join and warm labels are not filtered. The backward intervals are
+    /// read only in a bidirectional build.
+    ///
+    /// The spans are borrowed: keep them alive and unchanged while the filter
+    /// is set, through every build() and reset_elimination(). Takes effect at
+    /// the next build(), which the next solve() makes first; until then the
+    /// last solve proves nothing. Throws std::invalid_argument in symmetric
+    /// mode, or for intervals that do not fit the view's arcs (begin not of
+    /// n_arcs + 1 entries from 0 and never decreasing, lo or hi not of
+    /// begin[n_arcs] entries, an interval with lo > hi or a NaN), keeping
+    /// the filter it had.
+    void set_bucket_arc_filter(std::optional<BucketArcFilter> filter) {
+        if (filter) {
+            if (opts_.symmetric) {
+                throw std::invalid_argument(
+                    "BucketGraph: a bucket arc filter is not supported in symmetric mode");
+            }
+            check_arc_intervals(filter->forward, "forward");
+            check_arc_intervals(filter->backward, "backward");
+        }
+        bucket_arc_filter_ = filter;
+        grid_whole_ = false;
+        invalidate_proof();
+    }
+
+    [[nodiscard]] const std::optional<BucketArcFilter>& bucket_arc_filter() const {
+        return bucket_arc_filter_;
     }
 
     /// Refresh inlined cost fields on all bucket arcs and jump arcs.
@@ -1716,8 +1757,10 @@ public:
             clear_jump_arcs(Direction::Backward);
             clear_multi_jump_fronts();
             build_bucket_arcs(Direction::Forward);
+            filter_bucket_arcs(Direction::Forward);
             if (opts_.bidirectional) {
                 build_bucket_arcs(Direction::Backward);
+                filter_bucket_arcs(Direction::Backward);
             }
         });
     }
@@ -2907,6 +2950,67 @@ private:
             eliminate();
         }
         obtain_jump_arcs(dir);
+    }
+
+    /// Drops the bucket arcs of direction dir the caller's filter refuses
+    /// (#288), right after build_bucket_arcs(dir), and repairs as the
+    /// engine's own elimination does. Nothing without a filter.
+    void filter_bucket_arcs(Direction dir) {
+        if (!bucket_arc_filter_) {
+            return;
+        }
+        const ArcIntervals& intervals =
+            dir == Direction::Forward ? bucket_arc_filter_->forward : bucket_arc_filter_->backward;
+        auto& table = bucket_arc_table(dir);
+        const int nb = static_cast<int>(buckets_.size());
+        eliminate_and_repair(dir, [&] {
+            executor_.parallel_for(0, nb, [&](int bi) {
+                const Bucket& b = buckets_[bi];
+                const int v = b.vertex;
+                const int nb1 = vertex_n_buckets_[v][1];
+                const bool last =
+                    (bi - vertex_bucket_start_[v]) / nb1 == vertex_n_buckets_[v][0] - 1;
+                table.erase_if(bi, [&](const BucketArc& ba) {
+                    const int a = ba.arc_id;
+                    for (int k = intervals.begin[a]; k < intervals.begin[a + 1]; ++k) {
+                        const double lo = intervals.lo[k];
+                        if ((lo < b.ub[0] || (last && lo <= b.ub[0])) &&
+                            intervals.hi[k] >= b.lb[0]) {
+                            return false;
+                        }
+                    }
+                    return true;
+                });
+            });
+        });
+    }
+
+    /// Refuses intervals that do not fit the view's arcs
+    /// (set_bucket_arc_filter).
+    void check_arc_intervals(const ArcIntervals& iv, const char* which) const {
+        const auto fail = [&](const char* what) {
+            throw std::invalid_argument(std::string("BucketGraph: bucket arc filter, ") + which +
+                                        ": " + what);
+        };
+        const auto n_arcs = static_cast<std::size_t>(pv_.n_arcs);
+        if (iv.begin.size() != n_arcs + 1 || iv.begin[0] != 0) {
+            fail("begin needs n_arcs + 1 entries from 0");
+        }
+        for (std::size_t a = 0; a < n_arcs; ++a) {
+            if (iv.begin[a + 1] < iv.begin[a]) {
+                fail("begin decreases");
+            }
+        }
+        const auto n = static_cast<std::size_t>(iv.begin[n_arcs]);
+        if (iv.lo.size() != n || iv.hi.size() != n) {
+            fail("lo and hi need begin[n_arcs] entries each");
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            // Also false for a NaN.
+            if (!(iv.lo[k] <= iv.hi[k])) {
+                fail("an interval has lo > hi or a NaN");
+            }
+        }
     }
 
     /// A direction's bucket arcs, bucket bi's at [begin[bi], begin[bi + 1]).
@@ -7414,7 +7518,8 @@ private:
     mutable int64_t dominance_checks_ = 0;  // same-bucket dominates() calls
     int64_t non_dominated_labels_ = 0;      // labels surviving dominance
 
-    int64_t initial_bucket_arc_count_ = 0;  // snapshot after build()
+    int64_t initial_bucket_arc_count_ = 0;              // snapshot after build()
+    std::optional<BucketArcFilter> bucket_arc_filter_;  // the caller's, borrowed (#288)
 
     BucketLabelPool<Pack> pool_;
     BucketLabelPool<Pack> bw_pool_;  // separate pool for backward labels in parallel mode

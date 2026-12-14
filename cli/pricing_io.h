@@ -19,9 +19,12 @@
 #include <bgspprc/problem_view.h>
 #include <bgspprc/r1c.h>
 #include <bgspprc/resources/ng_path.h>
+#include <cmath>
 #include <cstddef>
 #include <istream>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,12 +32,25 @@
 
 namespace bgspprc::io {
 
+/// Per arc, closed intervals of the load at which a label may take it: arc
+/// a's are [lo[k], hi[k]] for k in [begin[a], begin[a + 1]).
+struct ArcLoadIntervals {
+    std::vector<int> begin;
+    std::vector<double> lo;
+    std::vector<double> hi;
+};
+
 /// A pricing problem and its cuts, which are all of one memory type: at most
-/// one of the two lists has any.
+/// one of the two lists has any. The file's bucket arcs (#288) are VRPSolver's
+/// step and, per arc, the loads at which a forward and a backward label may
+/// take it.
 struct PricingInstance {
     Instance inst;
     std::vector<R1VertexCut> vertex_cuts;
     std::vector<R1Cut> arc_cuts;
+    double bucket_step = 0;
+    ArcLoadIntervals forward_loads;
+    ArcLoadIntervals backward_loads;
 
     [[nodiscard]] std::size_t n_cuts() const { return vertex_cuts.size() + arc_cuts.size(); }
 };
@@ -53,6 +69,14 @@ struct RawCut {
     std::vector<int> memory;
 };
 
+/// The file's bucket_arcs (#288): per arc, the buckets of its tail where
+/// VRPSolver still had it, as inclusive ranges [first, last, first, last, ...].
+struct RawBucketArcs {
+    double step = 0;
+    std::vector<int> num_buckets;
+    std::vector<std::vector<int>> buckets;
+};
+
 struct Raw {
     std::string format;
     int num_customers = 0;
@@ -66,6 +90,7 @@ struct Raw {
     std::vector<int> head;
     std::vector<double> reduced_cost;
     std::vector<RawCut> cuts;
+    RawBucketArcs bucket_arcs;
 };
 
 inline std::vector<int> read_integers(JsonReader& in) {
@@ -114,6 +139,22 @@ inline void read_arcs(JsonReader& in, Raw& raw) {
         {"tail", "head", "reduced_cost"});
 }
 
+inline void read_bucket_arcs(JsonReader& in, RawBucketArcs& out) {
+    in.object(
+        [&](std::string_view key) {
+            if (key == "step") {
+                out.step = in.number();
+            } else if (key == "num_buckets") {
+                out.num_buckets = read_integers(in);
+            } else if (key == "buckets") {
+                in.array([&] { out.buckets.push_back(read_integers(in)); });
+            } else {
+                in.skip();
+            }
+        },
+        {"step", "num_buckets", "buckets"});
+}
+
 inline Raw read_raw(std::string_view text) {
     Raw raw;
     JsonReader in(text, kKind);
@@ -139,12 +180,14 @@ inline Raw read_raw(std::string_view text) {
                 read_arcs(in, raw);
             } else if (key == "cuts") {
                 in.array([&] { raw.cuts.push_back(read_cut(in)); });
+            } else if (key == "bucket_arcs") {
+                read_bucket_arcs(in, raw.bucket_arcs);
             } else {
-                in.skip();  // name, origin, coordinates, bucket_arcs, reference
+                in.skip();  // name, origin, coordinates, reference
             }
         },
         {"format", "num_customers", "source", "sink", "capacity", "demand", "ng",
-         "route_fixed_cost", "arcs", "cuts"});
+         "route_fixed_cost", "arcs", "cuts", "bucket_arcs"});
     in.end();
     return raw;
 }
@@ -237,6 +280,112 @@ inline void check_cut(const Raw& raw, const RawCut& cut, const std::string& name
             name + " has a customer outside its vertex memory");
 }
 
+inline void check_bucket_arcs(const Raw& raw) {
+    const RawBucketArcs& b = raw.bucket_arcs;
+    require(b.step > 0, "bucket_arcs.step is not positive");
+    require(b.num_buckets.size() == raw.demand.size(),
+            "bucket_arcs.num_buckets does not have num_customers + 2 entries");
+    require(std::ranges::all_of(b.num_buckets, [](int k) { return k >= 1; }),
+            "bucket_arcs.num_buckets has an entry below 1");
+    require(b.buckets.size() == raw.tail.size(),
+            "bucket_arcs.buckets does not have one list for each arc");
+    for (std::size_t a = 0; a < b.buckets.size(); ++a) {
+        const auto& ranges = b.buckets[a];
+        const int n_tail = b.num_buckets[static_cast<std::size_t>(raw.tail[a])];
+        bool ok = ranges.size() % 2 == 0;
+        for (std::size_t k = 0; ok && k < ranges.size(); k += 2) {
+            ok = ranges[k] >= 0 && ranges[k] <= ranges[k + 1] && ranges[k + 1] < n_tail;
+        }
+        if (!ok) {
+            detail::invalid(kKind, "bucket_arcs.buckets of arc " + std::to_string(a) +
+                                       " is not a list of ranges of its tail's buckets");
+        }
+    }
+}
+
+/// VRPSolver's bucket of a load r (FORMAT §6).
+inline double vrpsolver_bucket(double r, double step) {
+    return std::floor((r + 1e-6) / step);
+}
+
+/// The least and the most load VRPSolver puts in buckets [first, last] of a
+/// vertex, among the loads a route can have there: multiples of 1/2 in
+/// [0, Q], as demands are integers and arc (i, j) consumes (d_i + d_j) / 2.
+/// Found with VRPSolver's own formula, so its 1e-6 and rounding at a bucket's
+/// edge move no load across it. None when no such load lies in them.
+inline std::optional<std::pair<double, double>> load_range(int first, int last, double step,
+                                                           int capacity) {
+    const auto bucket = [step](double r) { return vrpsolver_bucket(r, step); };
+    // In half units: r = h / 2. The first guesses are off by one at most.
+    const double q2 = 2.0 * capacity;
+    double lo = std::clamp(std::ceil(2.0 * first * step) - 1.0, 0.0, q2 + 1.0);
+    while (lo > 0 && bucket((lo - 1) / 2) >= first) {
+        --lo;
+    }
+    while (lo <= q2 && bucket(lo / 2) < first) {
+        ++lo;
+    }
+    double hi = std::clamp(std::floor(2.0 * (last + 1.0) * step), -1.0, q2);
+    while (hi < q2 && bucket((hi + 1) / 2) <= last) {
+        ++hi;
+    }
+    while (hi >= 0 && bucket(hi / 2) > last) {
+        --hi;
+    }
+    if (lo > hi) {
+        return std::nullopt;
+    }
+    return std::pair{lo / 2, hi / 2};
+}
+
+/// The file's bucket arcs as intervals of the library's first main resource
+/// (#288). Forward, a label's load at arc (i, j)'s tail is VRPSolver's,
+/// so its ranges convert as they are. Backward, VRPSolver reads the mirrored
+/// route (source, v_k, ..., v_1, sink), where arc (i, j) is the arc
+/// (m(j), m(i)), m swapping the source and the sink, and the load is counted
+/// from the route's end; a backward label of the library starts at Q at the
+/// sink and holds Q less that load. No mirrored arc, no interval.
+inline std::pair<ArcLoadIntervals, ArcLoadIntervals> bucket_arc_intervals(const Raw& raw) {
+    const RawBucketArcs& b = raw.bucket_arcs;
+    const int n_arcs = static_cast<int>(raw.tail.size());
+    std::vector<std::vector<std::pair<double, double>>> loads(raw.tail.size());
+    for (int a = 0; a < n_arcs; ++a) {
+        const auto& ranges = b.buckets[static_cast<std::size_t>(a)];
+        for (std::size_t k = 0; k < ranges.size(); k += 2) {
+            if (const auto r = load_range(ranges[k], ranges[k + 1], b.step, raw.capacity)) {
+                loads[static_cast<std::size_t>(a)].push_back(*r);
+            }
+        }
+    }
+    std::map<std::pair<int, int>, int> arc_of;
+    for (int a = 0; a < n_arcs; ++a) {
+        arc_of.emplace(std::pair{raw.tail[a], raw.head[a]}, a);
+    }
+    const auto mirror = [&](int v) {
+        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
+    };
+    std::pair<ArcLoadIntervals, ArcLoadIntervals> out;
+    auto& [fw, bw] = out;
+    fw.begin.push_back(0);
+    bw.begin.push_back(0);
+    for (int a = 0; a < n_arcs; ++a) {
+        for (const auto& [lo, hi] : loads[static_cast<std::size_t>(a)]) {
+            fw.lo.push_back(lo);
+            fw.hi.push_back(hi);
+        }
+        fw.begin.push_back(static_cast<int>(fw.lo.size()));
+        const auto it = arc_of.find({mirror(raw.head[a]), mirror(raw.tail[a])});
+        if (it != arc_of.end()) {
+            for (const auto& [lo, hi] : loads[static_cast<std::size_t>(it->second)]) {
+                bw.lo.push_back(raw.capacity - hi);
+                bw.hi.push_back(raw.capacity - lo);
+            }
+        }
+        bw.begin.push_back(static_cast<int>(bw.lo.size()));
+    }
+    return out;
+}
+
 inline R1VertexCut to_vertex_cut(const RawCut& cut) {
     R1VertexCut out;
     for (std::size_t k = 0; k < cut.customers.size(); ++k) {
@@ -268,8 +417,11 @@ inline R1Cut to_arc_cut(const RawCut& cut, const Raw& raw) {
 inline PricingInstance to_pricing(Raw raw) {
     check_vertices(raw);
     check_arcs(raw);
+    check_bucket_arcs(raw);
 
     PricingInstance out;
+    out.bucket_step = raw.bucket_arcs.step;
+    std::tie(out.forward_loads, out.backward_loads) = bucket_arc_intervals(raw);
     Instance& inst = out.inst;
     inst.n_vertices = raw.num_customers + 2;
     inst.source = raw.source;

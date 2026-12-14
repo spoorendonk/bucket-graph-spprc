@@ -197,6 +197,15 @@ public:
         invalidate_proof();
     }
 
+    /// Keep only the bucket arcs a caller allows, VRPSolver's after its own
+    /// fixing for one (#288); std::nullopt keeps them all. Borrowed, and in
+    /// force from the next build(), which the next solve() makes first:
+    /// BucketGraph::set_bucket_arc_filter() has the whole contract.
+    void set_bucket_arc_filter(std::optional<BucketArcFilter> filter) {
+        bg_.set_bucket_arc_filter(filter);
+        invalidate_proof();
+    }
+
     /// The reduced-cost cutoff of the next solve() (#228): it returns the
     /// paths costing below `theta`, and its prunes drop only labels that
     /// cannot reach one. Options::theta is the value a new solver starts

@@ -78,9 +78,25 @@ refused when none does. One JSON object, with
   sum is reset by a move outside its memory (into a vertex, or over an arc),
   then grows by the head's multiplier, and the penalty is paid each time it
   reaches the denominator, which is taken off it.
+- `bucket_arcs` (#288), VRPSolver's bucket arcs after its own fixing: `step`,
+  its bucket width (above 0), `num_buckets`, n+2 counts of at least 1, and
+  `buckets`, one list per arc of inclusive ranges `[first, last, ...]` of its
+  tail's buckets, each in `[0, num_buckets[tail])`. A load r is in bucket
+  `floor((r + 1e-6) / step)`.
 
-Other fields are skipped, `bucket_arcs` among them: the arcs are whole, so the
-optimum can be below one found with those bucket arcs. `--write-sppg` refuses
+Other fields are skipped. The bucket arcs are read and checked always, and
+used only with `--bucket-arcs`: without it the arcs are whole, so the optimum
+can be below one found with those bucket arcs. With it each range becomes the
+interval of the loads, multiples of 1/2 in [0, Q], that VRPSolver puts in it,
+forward at the arc's tail; backward, arc (i, j) takes the intervals of the
+mirrored arc (m(j), m(i)), m swapping the source and the sink, as
+[Q - hi, Q - lo] (none without such an arc). The engine keeps an arc in a
+bucket that meets one of its intervals, in part too
+(`BucketGraph::set_bucket_arc_filter`), and repairs what it drops as its own
+elimination does, so the optimum lies between the whole arcs' and that of
+the routes the lists allow at their exact loads. The join and warm labels are
+not filtered. `--file-step` takes `step` as the first bucket step, where our
+buckets are VRPSolver's forward. `--write-sppg` refuses
 these files, and such a build also has `--write-routes DIR`, which writes the
 routes returned to `DIR/<stem>.routes.json`; a directory's files so named are
 not taken for instances.

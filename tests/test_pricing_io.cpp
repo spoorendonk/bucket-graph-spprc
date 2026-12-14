@@ -6,15 +6,18 @@
 #include "pricing_io.h"
 
 #include <algorithm>
+#include <array>
 #include <bgspprc/r1c.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/solver.h>
+#include <cmath>
 #include <cstddef>
 #include <doctest/doctest.h>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -251,6 +254,7 @@ public:
         extend(0, 0, {}, raw.route_fixed_cost, std::vector<int>(raw.cuts.size(), 0));
     }
     double best = std::numeric_limits<double>::infinity();
+    std::vector<std::pair<double, std::vector<int>>> routes;  // each one's cost and arcs
 
 private:
     void extend(int i, int load, const std::vector<int>& memory, double cost,
@@ -265,21 +269,26 @@ private:
             for (std::size_t c = 0; c < states.size(); ++c) {
                 next_cost += move(static_cast<int>(a), j, raw_.cuts[c], next_states[c]);
             }
+            arcs_.push_back(static_cast<int>(a));
             if (j == raw_.sink) {
                 best = std::min(best, next_cost);
+                routes.emplace_back(next_cost, arcs_);
+                arcs_.pop_back();
                 continue;
             }
             const int next_load = load + raw_.demand[static_cast<std::size_t>(j)];
-            if (next_load > raw_.capacity || std::ranges::contains(memory, j)) {
-                continue;
+            if (next_load <= raw_.capacity && !std::ranges::contains(memory, j)) {
+                std::vector<int> next_memory{j};
+                std::ranges::copy_if(memory, std::back_inserter(next_memory), [&](int v) {
+                    return std::ranges::contains(raw_.ng[static_cast<std::size_t>(j)], v);
+                });
+                extend(j, next_load, next_memory, next_cost, next_states);
             }
-            std::vector<int> next_memory{j};
-            std::ranges::copy_if(memory, std::back_inserter(next_memory), [&](int v) {
-                return std::ranges::contains(raw_.ng[static_cast<std::size_t>(j)], v);
-            });
-            extend(j, next_load, next_memory, next_cost, next_states);
+            arcs_.pop_back();
         }
     }
+
+    std::vector<int> arcs_;  // the route so far
 
     // A cut's penalty on arc a into j, and its state after it.
     static double move(int a, int j, const io::pricing_detail::RawCut& cut, int& state) {
@@ -299,7 +308,8 @@ private:
     const io::pricing_detail::Raw& raw_;
 };
 
-static double solve_pricing(io::PricingInstance& p, bool bidir) {
+static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs = false,
+                            double step = 0) {
     const auto pv = p.inst.problem_view();
     NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, p.inst.ng_neighbors);
     R1CResource r1c;
@@ -310,7 +320,14 @@ static double solve_pricing(io::PricingInstance& p, bool bidir) {
     }
     Solver<ResourcePack<NgPathResource, R1CResource>> solver(
         pv, make_resource_pack(std::move(ng), std::move(r1c)),
-        {.bidirectional = bidir, .theta = 1e9});
+        {.bucket_steps = {step, 0.0}, .bidirectional = bidir, .theta = 1e9});
+    if (bucket_arcs) {
+        const auto view = [](const io::ArcLoadIntervals& iv) {
+            return ArcIntervals{iv.begin, iv.lo, iv.hi};
+        };
+        solver.set_bucket_arc_filter(
+            BucketArcFilter{view(p.forward_loads), view(p.backward_loads)});
+    }
     solver.build();
     solver.set_stage(Stage::Exact);
     const auto paths = solver.solve();
@@ -383,4 +400,203 @@ TEST_CASE("Solve through parser: pricing problems against a brute force") {
             CHECK(solve_pricing(other, true) == doctest::Approx(best));
         }
     }
+}
+
+// ── Bucket arcs (#288) ──
+
+TEST_CASE("read_pricing: malformed bucket arcs throw") {
+    check_pricing_edits(
+        "tiny_arc.json",
+        {
+            {.from = R"("step": 2.5)", .to = R"("step": 0)", .error = "step is not positive"},
+            {.from = R"("step": 2.5,)", .to = "", .error = "step is missing"},
+            {.from = "[1, 5, 5, 5, 5, 5, 5, 1]",
+             .to = "[1, 5, 5, 5, 5, 5, 1]",
+             .error = "num_buckets does not have"},
+            {.from = "[1, 5, 5, 5, 5, 5, 5, 1]",
+             .to = "[0, 5, 5, 5, 5, 5, 5, 1]",
+             .error = "num_buckets has an entry below 1"},
+            {.from = R"("buckets": [[0, 0], )",
+             .to = R"("buckets": [)",
+             .error = "one list for each arc"},
+            {.from = R"("buckets": [[0, 0], )",
+             .to = R"("buckets": [[0], )",
+             .error = "of arc 0 is not"},
+            {.from = R"("buckets": [[0, 0], )",
+             .to = R"("buckets": [[0, 1], )",
+             .error = "of arc 0 is not"},  // the source has one bucket
+            {.from = "[0, 4], [0, 4]]", .to = "[0, 4], [2, 1]]", .error = "is not a list"},
+            {.from = "[0, 4], [0, 4]]", .to = "[0, 4], [-1, 1]]", .error = "is not a list"},
+        });
+}
+
+TEST_CASE("read_pricing: bucket ranges snap to the loads VRPSolver puts in them") {
+    using io::pricing_detail::load_range;
+    using Range = std::optional<std::pair<double, double>>;
+    CHECK(load_range(1, 1, 2.0, 10) == Range{{2.0, 3.5}});
+    CHECK(load_range(0, 0, 2.0, 10) == Range{{0.0, 1.5}});
+    CHECK(load_range(4, 5, 2.0, 10) == Range{{8.0, 10.0}});  // up to the capacity
+    CHECK(load_range(1, 1, 1.5, 10) == Range{{1.5, 2.5}});
+    CHECK(load_range(1, 1, 0.3, 10) == Range{{0.5, 0.5}});
+    CHECK(load_range(2, 2, 0.3, 10) == std::nullopt);  // [0.6, 0.9) holds no half
+    CHECK(load_range(5, 5, 0.1, 10) == Range{{0.5, 0.5}});
+    CHECK(load_range(0, 0, 2.5, 10) == Range{{0.0, 2.0}});
+    CHECK(load_range(1, 3, 2.5, 10) == Range{{2.5, 9.5}});
+}
+
+// Whether a route keeps to the file's bucket arcs as the format has it:
+// forward, each arc listed at its tail's bucket of the load there; backward,
+// the mirrored route so, its load counted from the route's end.
+static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vector<int>& route,
+                              bool backward) {
+    const auto& b = raw.bucket_arcs;
+    const auto listed = [&](int a, double r) {
+        const int k = static_cast<int>(std::floor((r + 1e-6) / b.step));
+        const auto& ranges = b.buckets[static_cast<std::size_t>(a)];
+        for (std::size_t i = 0; i < ranges.size(); i += 2) {
+            if (ranges[i] <= k && k <= ranges[i + 1]) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto use = [&](int a) {
+        return (raw.demand[static_cast<std::size_t>(raw.tail[a])] +
+                raw.demand[static_cast<std::size_t>(raw.head[a])]) /
+               2.0;
+    };
+    double r = 0;
+    for (const int a : route) {
+        if (!listed(a, r)) {
+            return false;
+        }
+        r += use(a);
+    }
+    if (!backward) {
+        return true;
+    }
+    const auto m = [&](int v) {
+        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
+    };
+    r = 0;
+    for (auto it = route.rbegin(); it != route.rend(); ++it) {
+        const int a = *it;
+        int mirrored = -1;
+        for (std::size_t e = 0; e < raw.tail.size(); ++e) {
+            if (raw.tail[e] == m(raw.head[a]) && raw.head[e] == m(raw.tail[a])) {
+                mirrored = static_cast<int>(e);
+            }
+        }
+        if (mirrored < 0 || !listed(mirrored, r)) {
+            return false;
+        }
+        r += use(a);
+    }
+    return true;
+}
+
+// Random bucket arcs of width step: up to two ranges per arc.
+static void random_bucket_arcs(io::pricing_detail::Raw& raw, double step, std::mt19937& rng) {
+    auto& b = raw.bucket_arcs;
+    b.step = step;
+    const int n = static_cast<int>(std::floor(raw.capacity / step)) + 1;
+    b.num_buckets.assign(raw.demand.size(), n);
+    b.buckets.assign(raw.tail.size(), {});
+    for (auto& ranges : b.buckets) {
+        for (int k = static_cast<int>(rng() % 3); k > 0; --k) {
+            int first = static_cast<int>(rng() % static_cast<unsigned>(n));
+            int last = static_cast<int>(rng() % static_cast<unsigned>(n));
+            ranges.push_back(std::min(first, last));
+            ranges.push_back(std::max(first, last));
+        }
+    }
+}
+
+// Adds the buckets at which route takes each arc, forward and backward.
+static void admit_route(io::pricing_detail::Raw& raw, const std::vector<int>& route) {
+    auto& b = raw.bucket_arcs;
+    const auto use = [&](int a) {
+        return (raw.demand[static_cast<std::size_t>(raw.tail[a])] +
+                raw.demand[static_cast<std::size_t>(raw.head[a])]) /
+               2.0;
+    };
+    const auto add = [&](int a, double r) {
+        const int k = static_cast<int>(std::floor((r + 1e-6) / b.step));
+        b.buckets[static_cast<std::size_t>(a)].push_back(k);
+        b.buckets[static_cast<std::size_t>(a)].push_back(k);
+    };
+    double r = 0;
+    for (const int a : route) {
+        add(a, r);
+        r += use(a);
+    }
+    const auto m = [&](int v) {
+        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
+    };
+    r = 0;
+    for (auto it = route.rbegin(); it != route.rend(); ++it) {
+        for (std::size_t e = 0; e < raw.tail.size(); ++e) {
+            if (raw.tail[e] == m(raw.head[*it]) && raw.head[e] == m(raw.tail[*it])) {
+                add(static_cast<int>(e), r);
+            }
+        }
+        r += use(*it);
+    }
+}
+
+TEST_CASE("Solve through parser: bucket arcs between whole arcs and the file's lists") {
+    int checked = 0;
+    for (const char* name : {"tiny_vertex.json", "tiny_arc.json"}) {
+        const auto file = io::pricing_detail::read_raw(pricing_text(name));
+        for (unsigned seed = 0; seed < 40; ++seed) {
+            CAPTURE(name);
+            CAPTURE(seed);
+            std::mt19937 rng(seed + 288);
+            auto raw = file;
+            perturb(raw, rng);
+            if (seed % 4 == 1) {
+                raw.cuts.clear();
+            }
+            const double step = std::array{1.0, 1.5, 2.5, 3.0}[seed % 4];
+            random_bucket_arcs(raw, step, rng);
+            BruteForce whole(raw);
+            if (whole.routes.empty()) {
+                continue;
+            }
+            if (seed % 2 == 0) {
+                // Lists that admit a route attaining the optimum.
+                const auto best = std::ranges::min_element(
+                    whole.routes, {}, [](const auto& route) { return route.first; });
+                admit_route(raw, best->second);
+            }
+            double strict_fw = std::numeric_limits<double>::infinity();
+            double strict_both = strict_fw;
+            for (const auto& [cost, route] : whole.routes) {
+                if (keeps_bucket_arcs(raw, route, false)) {
+                    strict_fw = std::min(strict_fw, cost);
+                    if (keeps_bucket_arcs(raw, route, true)) {
+                        strict_both = std::min(strict_both, cost);
+                    }
+                }
+            }
+            auto pricing = io::pricing_detail::to_pricing(raw);
+            for (const double our_step : {step, 0.0}) {  // the file's width and ξ's
+                CAPTURE(our_step);
+                const double mono = solve_pricing(pricing, false, true, our_step);
+                const double bidir = solve_pricing(pricing, true, true, our_step);
+                CHECK(mono >= whole.best - 1e-9);
+                CHECK(mono <= strict_fw + 1e-9);
+                CHECK(bidir >= whole.best - 1e-9);
+                CHECK(bidir <= strict_both + 1e-9);
+                if (strict_both == whole.best) {
+                    CHECK(mono == doctest::Approx(whole.best));
+                    CHECK(bidir == doctest::Approx(whole.best));
+                }
+                ++checked;
+            }
+            // Without the option the lists change nothing.
+            CHECK(solve_pricing(pricing, true) == doctest::Approx(whole.best));
+        }
+    }
+    CHECK(checked > 100);
 }

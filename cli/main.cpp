@@ -109,6 +109,8 @@ struct Options {
     std::string write_sppg_dir;      // non-empty: convert to .sppg instead of solving
     std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
     std::string write_routes_dir;    // non-empty: also write the routes found (kPricing)
+    bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
+    bool file_step = false;          // the first step is the file's bucket width (kPricing)
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
@@ -405,7 +407,8 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
 
 template <typename Pack, Executor Exec>
 static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, double s2,
-                       bool auto_steps, const Options& opts, Exec executor) {
+                       bool auto_steps, const Options& opts, Exec executor,
+                       std::optional<BucketArcFilter> filter = std::nullopt) {
     r.n_verts = pv.n_vertices;
     r.n_arcs = pv.n_arcs;
 
@@ -417,6 +420,9 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     auto so = make_solver_opts<Pack, Exec>(s1, s2, opts);
     r.theta = so.theta;
     Solver<Pack, Exec> solver(pv, std::move(pack), so, executor);
+    if (filter) {
+        solver.set_bucket_arc_filter(filter);
+    }
     const auto t_constructed = Clock::now();
     if (auto_steps) {
         apply_auto_steps(solver);
@@ -693,10 +699,19 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
 
     auto pricing = io::load_pricing(path);
     const auto pv = pricing.inst.problem_view();
+    // The file's bucket arcs (#288), borrowed from `pricing` for the solve.
+    std::optional<BucketArcFilter> filter;
+    if (opts.bucket_arcs) {
+        const auto view = [](const io::ArcLoadIntervals& iv) {
+            return ArcIntervals{iv.begin, iv.lo, iv.hi};
+        };
+        filter = BucketArcFilter{view(pricing.forward_loads), view(pricing.backward_loads)};
+    }
+    const double step1 = opts.file_step ? pricing.bucket_step : opts.step1;
     with_ng(pv, pricing.inst.ng_neighbors, [&](auto ng) {
         const auto solve = [&](auto pack) {
-            solve_into(r, pv, std::move(pack), opts.step1, opts.step2, opts.auto_steps, opts,
-                       executor);
+            solve_into(r, pv, std::move(pack), step1, opts.step2, opts.auto_steps, opts, executor,
+                       filter);
         };
         if (pricing.n_cuts() == 0) {
             solve(make_resource_pack(std::move(ng)));
@@ -1339,7 +1354,12 @@ static constexpr std::string_view kPricingUsage = R"(
 This build also reads .json, VRPSolver's pricing problems (vrpsolver-pricing-2),
 with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
   --write-routes DIR  Also write the routes each solve returned (--max-paths)
-                  to DIR/<stem>.routes.json, a JSON list of vertex lists)";
+                  to DIR/<stem>.routes.json, a JSON list of vertex lists
+  --bucket-arcs   Keep only the bucket arcs the file lists (VRPSolver's after
+                  its fixing): a bucket keeps an arc when it meets one of the
+                  arc's load ranges, backward through the mirrored arc's.
+                  Without it the list is read and checked only
+  --file-step     Take the file's bucket width as the first step)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -1527,6 +1547,10 @@ static int run_main(int argc, char** argv) {
             opts.write_ng_dir = argv[++i];
         } else if (kPricing && std::strcmp(argv[i], "--write-routes") == 0 && i + 1 < argc) {
             opts.write_routes_dir = argv[++i];
+        } else if (kPricing && std::strcmp(argv[i], "--bucket-arcs") == 0) {
+            opts.bucket_arcs = true;
+        } else if (kPricing && std::strcmp(argv[i], "--file-step") == 0) {
+            opts.file_step = true;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
@@ -1537,6 +1561,14 @@ static int run_main(int argc, char** argv) {
 
     if (opts.xi > 0 && (opts.step1 > 0 || opts.step2 > 0 || opts.auto_steps)) {
         std::println(stderr, "--xi derives the steps: drop --steps and --auto-steps");
+        return 1;
+    }
+
+    if (opts.file_step &&
+        (opts.step1 > 0 || opts.xi > 0 || opts.auto_steps || opts.acyclic_steps)) {
+        std::println(stderr,
+                     "--file-step sets the first step: give --steps 0,S2 or none, and drop --xi, "
+                     "--auto-steps and --acyclic-steps");
         return 1;
     }
 
