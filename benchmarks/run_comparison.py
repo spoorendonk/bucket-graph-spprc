@@ -22,6 +22,9 @@ once its jobs have taken 8 h (DIR/hours.csv), and goes on only with --over-8h.
   SET-ngK-N  the timed comparison: bgspprc on every thread (`par`) and on two
              (`t2`), PWDefault and PWBucket on two
   rcspp-ng16 bgspprc on every thread, for the pull labelling table
+  rcspp-capacity
+             24 fixed rcspp rows with capacity as the first resource instead of
+             time, to set against the timed comparison's
   rcspp-theta, rcspp-ng4
              untimed: the costs on rcspp, see `compute_means.py rcspp-costs`
   smoke      a few rows of each family, not part of the run
@@ -32,7 +35,10 @@ and their order shifts by one each repetition; where an arm is one of several
 builds of a solver, so does the order of those.
 
 `report` merges the repetitions (merge_repetitions.py) of what is complete into
-DIR/results, and prints the tables and the build comparison.
+DIR/results, and prints the tables, the build comparison and, apart from the
+tables, the capacity-first rows.
+
+On rcspp every solver lists time first, but in rcspp-capacity.
 
 Arms on two threads are pinned to `--cpus`, two physical cores. Each call has a
 systemd scope with a memory limit and no swap. A job does not start on a busy
@@ -51,7 +57,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypeVar
@@ -60,6 +66,7 @@ from compute_means import (
     PW11_DIR,
     TIMEOUT,
     Row,
+    first_resource,
     rcspp_costs_table,
     script_failure,
     shifted_geomean,
@@ -93,6 +100,7 @@ class Arm:
     build: str  # its directory under DIR/builds
     args: tuple[str, ...]
     pinned: bool = True
+    first_resource: str = "time"  # on rcspp
 
 
 def bgspprc(name: str, *args: str, build: str = "bench", pinned: bool = True) -> Arm:
@@ -109,6 +117,7 @@ T2 = bgspprc("t2", "--threads", "2")
 THETA = bgspprc("theta", "--threads", "2", "--theta", "1e-3")
 PW = (pathwyse("PWDefault"), pathwyse("PWBucket"))
 FOUR = ((PAR,), (T2,), (PW[0],), (PW[1],))
+CAPACITY = tuple((replace(arm, first_resource="capacity"),) for arm in (T2, *PW))
 # Each solver's builds are a group, so that their order shifts within it.
 BUILDS = (
     (bgspprc("bg-bench", "--threads", "2"), bgspprc("bg-plain", "--threads", "2", build="plain")),
@@ -198,6 +207,12 @@ BUILD_ROWS = {
     ("rcspp", "8"): "R101 RC102 R103 RC104 RC201 RC202 R203 R208",
     ("rcspp", "24"): "R101 RC106 R106 C201 C205 RC205 R209 R211",
 }
+# The rows to run with capacity first too, fixed before any timing (#290's
+# decision): the first and the fourth instance of each Solomon class.
+CAPACITY_ROWS = {
+    ("rcspp", ng): "C101 C104 C201 C204 R101 R104 R201 R204 RC101 RC104 RC201 RC204"
+    for ng in ("8", "24")
+}
 SMOKE_ROWS = {
     ("spprclib", "8"): "P-n55-k15-88 B-n50-k8-40",
     ("spprclib", "24"): "P-n55-k15-88",
@@ -232,6 +247,7 @@ def all_jobs() -> list[Job]:
     return [
         *jobs,
         Job("rcspp-ng16", "pull", ((PAR,),), tuple(every(("rcspp", "16")))),
+        Job("rcspp-capacity", "capacity", CAPACITY, tuple(rows_of(CAPACITY_ROWS))),
         Job(
             "rcspp-theta",
             "theta",
@@ -317,7 +333,8 @@ class Run:
             "BGSPPRC_CSV": csv_path,
             "PATHWYSE_CSV": csv_path,
             "PATHWYSE_DIR": self.out / "builds" / arm.build,
-            "PATHWYSE_CONVERTED_DIR": self.out / "converted",
+            # A converted file has one order.
+            "PATHWYSE_CONVERTED_DIR": self.out / f"converted-{arm.first_resource}",
         }
         script = "run_benchmarks.sh" if arm.solver == "bgspprc" else "run_pathwyse.sh"
         return [
@@ -326,6 +343,8 @@ class Run:
             *(f"{k}={v}" for k, v in env.items()),
             str(BENCH / script),
             *arm.args,
+            "--first-resource",
+            arm.first_resource,
             "--ng",
             ng,
             "--timeout",
@@ -449,7 +468,7 @@ def build(run: Run) -> None:
     for name in ("patched", "flags", "released"):
         # The script builds before it solves: --build in place of --skip-build.
         arm = pathwyse("PWBucket", name)
-        arm = Arm(arm.name, arm.solver, arm.build, ("--build", name), arm.pinned)
+        arm = replace(arm, args=("--build", name))
         path = run.out / "builds" / f"{name}.csv"
         run.call("build", [*run.command(arm, path, small[1], 120), str(small[0])])
     (run.out / "commit.txt").write_text(commit + "\n")
@@ -502,9 +521,11 @@ def check_rows(run: Run) -> str:
     for arm in order(job.arms, 0):
         for r in read_runs(run.csv("checks", REPS[0], arm))[1].values():
             where = f"{arm.name} {r['instance']} ng{r['ng']}"
-            # Only the patch times the setup.
-            no_timer = arm.build in ("pathwyse-flags", "pathwyse-released")
-            empty = [c for c, v in r.items() if not v and not (no_timer and c == "setup_solve_s")]
+            # No row here is of a .graph file, and only the patch times the setup.
+            not_due = {"first_resource"}
+            if arm.build in ("pathwyse-flags", "pathwyse-released"):
+                not_due.add("setup_solve_s")
+            empty = [c for c, v in r.items() if not v and c not in not_due]
             if empty:
                 raise JobError(f"{where}: nothing in {', '.join(empty)} ({r['status']})")
             with open(INSTANCES / r["set"] / f"optimal-ng{r['ng']}.csv") as f:
@@ -681,6 +702,43 @@ def cost_differences(rows: dict[str, list[Row]], base: str, other: str) -> tuple
     return n, bad
 
 
+def capacity_report(main: dict[str, list[Row]], capacity: dict[str, list[Row]]) -> tuple[str, bool]:
+    """Every row of `CAPACITY_ROWS` with time first, from the comparison, and
+    with capacity first, per solver, each time as its tables have it; and
+    whether the orders' costs are equal. A row not solved shows its status and
+    counts as the timeout in a ratio."""
+    lines = [
+        "| files | instance | solver | time first (s) | capacity first (s) | capacity / time |",
+        "|-------|----------|--------|---------------:|-------------------:|----------------:|",
+    ]
+    ok = True
+    means, costs = [], []
+    for name, capacity_rows in capacity.items():
+        by_key = {(r["instance"], r["set"], r["ng"]): r for r in main[name]}
+        pairs = [(by_key[(r["instance"], r["set"], r["ng"])], r) for r in capacity_rows]
+        ratios = []
+        for pair in pairs:
+            if [first_resource(r) for r in pair] != ["time", "capacity"]:
+                raise JobError(f"{name} {pair[0]['instance']}: not a row of each resource order")
+            cells = [r.get("setup_solve_s") or r["time_s"] if r["cost"] else "" for r in pair]
+            seconds = [float(c or TIMEOUT) for c in cells]
+            ratios.append(seconds[1] / seconds[0])
+            said = [c or r["status"] for c, r in zip(cells, pair, strict=True)]
+            r = pair[0]
+            lines.append(
+                f"| {r['set']} | {r['instance']} | {name} | {said[0]} | {said[1]} |"
+                f" {ratios[-1]:.2f} |"
+            )
+        means.append(f"| all | geometric mean | {name} | | | {shifted_geomean(ratios, 0.0):.2f} |")
+        n, bad = cost_differences(
+            {"time": main[name], "capacity": capacity_rows}, "time", "capacity"
+        )
+        costs.append(f"Costs: {name} equal in both orders on {n - len(bad)} of {n} rows both solve")
+        costs += [f"  {b}" for b in bad]
+        ok = ok and not bad
+    return "\n".join([*lines, *means, "", *costs]), ok
+
+
 def report(run: Run, jobs: list[Job]) -> bool:
     """Print every complete experiment's results: whether all is well."""
     ok = True
@@ -716,6 +774,12 @@ def report(run: Run, jobs: list[Job]) -> bool:
             tables = [sys.executable, str(BENCH / "compute_means.py"), "pathwyse11"]
             tables += ["--shift", "0.01", "--bg11", str(where / "bgspprc.csv")]
             subprocess.run([*tables, "--pw11", str(where / "pathwyse.csv")], check=True)
+    if not (left["main"] or left["capacity"]):
+        table, costs_ok = capacity_report(
+            merged(run, order(FOUR, 0), "main"), merged(run, order(CAPACITY, 0), "capacity")
+        )
+        print(f"\nCapacity first on rcspp, not part of the tables above\n\n{table}")
+        ok = ok and costs_ok
     if not left["pull"]:
         merged(run, (PAR,), "pull")
         print(f"\npull: {run.out / 'results' / 'pull' / 'bgspprc.csv'}")

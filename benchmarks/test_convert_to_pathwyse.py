@@ -167,11 +167,41 @@ class TestWritePathwyse:
         assert "ORIGIN : 0" in content
         assert "DESTINATION : 3" in content
         assert "RESOURCES : 2" in content
-        assert "0 CAP" in content
-        assert "1 TW" in content
+        assert "0 TW" in content
+        assert "1 CAP" in content
         assert "EDGE_COST" in content
         assert "NODE_CONSUMPTION" in content
         assert "EDGE_CONSUMPTION" in content
+
+    def test_graph_resource_order(self, graph_instance: Path, tmp_path: Path) -> None:
+        """Time first unless told otherwise (#291), and the other order is the
+        same instance: every line with a resource id has the other one."""
+        inst = parse_graph(str(graph_instance))
+        write_pathwyse(inst, tmp_path / "default.txt")
+        write_pathwyse(inst, tmp_path / "cap.txt", first_resource="capacity")
+        scales = {n: (tmp_path / f"{n}.scales").read_text() for n in ("default", "cap")}
+        assert "first_resource=time\n" in scales["default"]
+        assert "first_resource=capacity\n" in scales["cap"]
+
+        def resource_lines(name: str, time: str) -> dict[str, list[str]]:
+            """Each section's lines, `T` or `C` for the resource id."""
+            found: dict[str, list[str]] = {}
+            section = ""
+            for line in (tmp_path / f"{name}.txt").read_text().splitlines():
+                if line.startswith(("RES_", "NODE_", "EDGE_")) and ":" not in line:
+                    section = line
+                elif line != "END" and section and section != "EDGE_COST":
+                    res, rest = line.split(" ", 1)
+                    found.setdefault(section, []).append(("T " if res == time else "C ") + rest)
+            return {k: sorted(v) for k, v in found.items()}
+
+        first = resource_lines("default", time="0")
+        assert first == resource_lines("cap", time="1")
+        assert first["RES_TYPE"] == ["C CAP", "T TW"]
+        assert all(line[0] == "C" for line in first["NODE_CONSUMPTION"])
+        assert all(line[0] == "T" for line in first["EDGE_CONSUMPTION"])
+        with pytest.raises(ValueError, match="first_resource"):
+            write_pathwyse(inst, tmp_path / "bad.txt", first_resource="cost")
 
     def test_sppcc_output(self, sppcc_instance: Path, tmp_path: Path) -> None:
         inst = parse_sppcc(str(sppcc_instance))
@@ -183,8 +213,9 @@ class TestWritePathwyse:
         assert "0 CAP" in content
         assert "EDGE_COST" in content
         assert "NODE_CONSUMPTION" in content
-        # No time window sections for sppcc
-        assert "1 TW" not in content
+        # No time window sections for sppcc, and no order of one resource.
+        assert "TW" not in content
+        assert "first_resource" not in (tmp_path / "out.scales").read_text()
 
     def test_vrp_output(self, vrp_instance: Path, tmp_path: Path) -> None:
         inst = parse_vrp(str(vrp_instance))

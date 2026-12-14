@@ -89,6 +89,7 @@ struct Options {
     int ng = -1;                     // -1 = use file default, 0 = disable ng-path
     int ng_metric = -1;              // -1 = auto: cost everywhere (parity with Pathwyse)
                                      //  0 = cost, 1 = distance
+    bool capacity_first = false;     // .graph: capacity, not time, is resource 0 (#291)
     double step1 = 0, step2 = 0;     // 0 = per-type default
     double xi = 0;                   // > 0: --xi X; 0: the Solver default
     bool auto_steps = false;         // use per-vertex auto-computed steps
@@ -530,8 +531,12 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
 template <Executor Exec>
 static Result run_graph(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_rcspp_graph(path);
+    inst.capacity_first = opts.capacity_first;
 
-    const auto [s1, s2] = default_steps(opts, 20.0, 50.0);
+    constexpr double kTimeStep = 50.0;
+    constexpr double kCapacityStep = 20.0;
+    const auto [s1, s2] = opts.capacity_first ? default_steps(opts, kCapacityStep, kTimeStep)
+                                              : default_steps(opts, kTimeStep, kCapacityStep);
 
     Result r;
     r.name = inst.name.empty() ? fs::path(path).stem().string() : inst.name;
@@ -753,7 +758,7 @@ static bool is_instance_file(const fs::path& p) {
 /// would get, so a .graph file's ng sets are not carried over. Never
 /// overwrites a file: two inputs sharing a stem, or an output that would
 /// replace its own input, are refused. Returns an error message, or empty.
-static std::string convert_to_sppg(const std::string& path, const std::string& dir) {
+static std::string convert_to_sppg(const std::string& path, const Options& opts) {
     const auto ext = fs::path(path).extension().string();
     io::Instance inst;
     if (ext == ".sppcc") {
@@ -762,6 +767,7 @@ static std::string convert_to_sppg(const std::string& path, const std::string& d
         inst = io::load_roberti_vrp(path);
     } else if (ext == ".graph") {
         inst = io::load_rcspp_graph(path);
+        inst.capacity_first = opts.capacity_first;
     } else if (ext == ".sppg") {
         auto read = io::load_sppg(path);
         if (!read) {
@@ -773,7 +779,8 @@ static std::string convert_to_sppg(const std::string& path, const std::string& d
     } else {
         return "unknown extension";
     }
-    const auto out_path = fs::path(dir) / (fs::path(path).stem().string() + ".sppg");
+    const auto out_path =
+        fs::path(opts.write_sppg_dir) / (fs::path(path).stem().string() + ".sppg");
     if (fs::exists(out_path)) {
         return out_path.string() + " exists, not overwriting it";
     }
@@ -1083,7 +1090,7 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
     // that ends the run.
     try {
         if (!opts.write_sppg_dir.empty()) {
-            r.error = convert_to_sppg(path, opts.write_sppg_dir);
+            r.error = convert_to_sppg(path, opts);
         } else if (!opts.write_ng_dir.empty()) {
             r.error = write_ng_sets(path, opts);
         } else if (kPricing && !opts.write_routes_dir.empty()) {
@@ -1217,9 +1224,14 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule, or beside one given 10,1 for sppcc/vrp and 20,50 for
-                  graph; up to v0.2.0 --steps 10,1 for sppcc/vrp and
-                  --auto-steps for graph)
+                  rule, or beside one given 10,1 for sppcc/vrp and, for
+                  graph, 50 for time and 20 for capacity; up to v0.2.0
+                  --steps 10,1 for sppcc/vrp and --auto-steps for graph)
+  --first-resource R  time|capacity: which of a .graph's two resources is the
+                  first (default: time; up to v0.2.0 capacity). The first is
+                  the one the bidir search splits on, and S1 is its step;
+                  also the order --write-sppg writes. Costs do not depend on
+                  it; no other type has both
   --xi X          Derive steps from xi = X buckets per vertex, about
                   sqrt(X) per main resource on a 2D grid (default: 100); not
                   with --steps or --auto-steps
@@ -1402,6 +1414,13 @@ static int run_main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--steps") == 0 && i + 1 < argc) {
             parse_steps(argv[++i], opts.step1, opts.step2);
+        } else if (std::strcmp(argv[i], "--first-resource") == 0 && i + 1 < argc) {
+            const std::string_view first = argv[++i];
+            if (first != "time" && first != "capacity") {
+                std::println(stderr, "Unknown first-resource: {} (use time|capacity)", first);
+                return 1;
+            }
+            opts.capacity_first = first == "capacity";
         } else if (std::strcmp(argv[i], "--xi") == 0 && i + 1 < argc) {
             char* end = nullptr;
             opts.xi = std::strtod(argv[++i], &end);

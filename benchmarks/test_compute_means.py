@@ -525,6 +525,30 @@ class TestJoinPathwyse11:
         shown = [c[:2] for c in _cells(pathwyse11_table(bg, pw)) if c[3] == "bgspprc"]
         assert shown == [["spprclib", "24"], ["rcspp", "8"], ["rcspp", "24"]]
 
+    def test_two_resource_orders_are_refused(self, tmp_path: Path) -> None:
+        def join(bg_order: str | None, pw_order: str | None) -> list[dict[str, str]]:
+            """None: a CSV from before the column, capacity first (#291)."""
+
+            def csv_of(name: str, header: str, rows: list[str], order: str | None) -> Path:
+                if order is not None:
+                    header += ",first_resource"
+                    rows = [f"{r},{order if ',ng8,' in r else ''}" for r in rows]
+                return _write(tmp_path, name, header, rows)
+
+            sets = ("ng8", "spprclib")
+            bg = [f"P,{s},8,bidir_vec,-1,1,1.000,t" for s in sets]
+            pw = [f"P,{s},8,{a},0,OK,-1,1.000,1,t" for s in sets for a in ("PWDefault", "PWBucket")]
+            return join_pathwyse11(
+                csv_of("bgspprc.csv", BG_HEADER, bg, bg_order),
+                csv_of("pathwyse.csv", PW11_HEADER, pw, pw_order),
+            )
+
+        for bg_order, pw_order in (("time", "time"), ("capacity", None), (None, None)):
+            assert len(join(bg_order, pw_order)) == 2
+        for order, other in (("time", "capacity"), ("time", None), (None, "time")):
+            with pytest.raises(SystemExit, match="rcspp rows with capacity and time first"):
+                join(order, other)
+
     def test_rcspp_costs_are_reported_apart(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

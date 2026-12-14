@@ -97,9 +97,11 @@ build and a date of their own; not rerun here. Unlike the PathWyse table,
 this one has no per-instance ratios or their spread: that difference between
 the setups is in every pair, and a spread over the instances does not cover
 it. The `bgspprc` rows were measured on the CLI's old `.graph` grid, up to
-thousands of buckets per vertex; it now takes the library's ξ = 100
-([#289](https://github.com/spoorendonk/bucket-graph-spprc/issues/289)), which
-these rows do not show.
+thousands of buckets per vertex, and with capacity as the first resource, the
+one the bidirectional search splits on; it now takes the library's ξ = 100
+([#289](https://github.com/spoorendonk/bucket-graph-spprc/issues/289)) and time
+first ([#291](https://github.com/spoorendonk/bucket-graph-spprc/issues/291)),
+which these rows do not show.
 
 <!-- compute_means: coverage -->
 <!-- compute_means: end -->
@@ -131,8 +133,9 @@ python3 benchmarks/compute_means.py --check README.md docs/results.md
 python3 benchmarks/compute_means.py --write README.md docs/results.md
 # Fetch the benchmark instances (once)
 benchmarks/fetch_instances.sh
-# Rerun bgspprc, every mode, set and ng (hours)
-benchmarks/regen_all_modes.sh
+# Rerun bgspprc, every mode, set and ng (hours), into a CSV of its own: the
+# committed one has its rcspp rows with capacity first, and the two do not mix
+BGSPPRC_CSV=$PWD/rerun.csv benchmarks/regen_all_modes.sh
 ```
 
 The PathWyse 1.1.0 rerun (bgspprc's two lines, then both PathWyse

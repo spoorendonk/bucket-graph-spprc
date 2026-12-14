@@ -72,6 +72,17 @@ def test_unsolved_with_one_of_three(tmp_path: Path, order: tuple[int, ...]) -> N
     assert {row[c] for c in ("cost", "paths", "time_s", "solve_s")} == {""}
 
 
+def test_runs_of_two_resource_orders_are_refused(tmp_path: Path) -> None:
+    def run(order: str) -> list[str]:
+        return [f"{_bg(time='1.0').replace('spprclib', 'ng8')},{order}"]
+
+    header = BG + ",first_resource"
+    (row,) = _merge(tmp_path, [run("time")] * 4, header)
+    assert row["first_resource"] == "time"
+    with pytest.raises(MergeError, match=r"A ng8 8 .*first_resource differs"):
+        _merge(tmp_path, [run("time"), run("time"), run("capacity"), run("time")], header)
+
+
 def test_a_row_the_warmup_did_not_finish_stands(tmp_path: Path) -> None:
     (row,) = _merge(tmp_path, [[_bg("TIMEOUT", kib="900")], [], [], []])
     assert row["status"] == "TIMEOUT" and row["peak_kib"] == "900"

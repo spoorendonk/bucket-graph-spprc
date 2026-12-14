@@ -31,6 +31,9 @@
 #   --theta T      Pass --theta T to solver, and record the rows under mode
 #                  M-thetaT (M-tN-thetaT with --threads), in no timed table:
 #                  compute_means.py rcspp-costs reads them.
+#   --first-resource time|capacity
+#                  The resource a .graph file lists first (default: time), as
+#                  the solver's option; give run_pathwyse.sh the same one.
 #   --timeout S    Per-instance timeout in seconds (default: 120).
 #
 # Environment:
@@ -45,7 +48,7 @@
 # Output:
 #   benchmarks/bgspprc.csv — CSV with columns:
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status,
-#     solve_s, wall_s, peak_kib
+#     solve_s, wall_s, peak_kib, first_resource
 #   mode is M, or M-tN with --threads N, and -thetaT after it with --theta T.
 #   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
 #   (it exited cleanly without a result row) or CAPPED (the label cap cut the
@@ -54,11 +57,13 @@
 #   (its `ms`), solve_s the solve alone (its `solve_ms`, empty from a binary
 #   without it). wall_s is the process's wall time and peak_kib its peak
 #   resident memory (measure.py), whatever the status; peak_kib needs GNU time
-#   as /usr/bin/time on Linux and is empty without it.
+#   as /usr/bin/time on Linux and is empty without it. first_resource is
+#   --first-resource on a .graph row and empty on the others.
 #   Existing rows for the same (instance, set, ng, mode) are replaced; other
 #   rows preserved. A CSV from before a column gets it on the next run: status
-#   is OK where a row has a cost and a time, else TIMEOUT, and the others are
-#   empty.
+#   is OK where a row has a cost and a time, else TIMEOUT, first_resource is
+#   capacity on the sets ngK, which had it first then, and the others are
+#   empty. A run on .graph files refuses a CSV with rows of the other order.
 #   The CSV's name with .build.txt for .csv — the compiler and the compile and
 #   link lines of the solver (build_record.py), a block per build that ran.
 #   Published runs use the benchmark build (README.md, "Benchmark build").
@@ -95,6 +100,7 @@ THREADS=""
 THETA_FLAG=()
 THETA=""
 TIMEOUT=120
+FIRST_RESOURCE="time"
 MODE="para_bidir_vec"
 PATHS=()
 
@@ -105,6 +111,7 @@ while [[ $# -gt 0 ]]; do
     --max-paths) MAX_PATHS_FLAG=(--max-paths "$2"); shift 2 ;;
     --threads)   THREADS="$2"; THREADS_FLAG=(--threads "$2"); shift 2 ;;
     --theta)     THETA="$2"; THETA_FLAG=(--theta "$2"); shift 2 ;;
+    --first-resource) FIRST_RESOURCE="$2"; shift 2 ;;
     --timeout)   TIMEOUT="$2"; shift 2 ;;
     -h|--help)   usage ;;
     *)           PATHS+=("$1"); shift ;;
@@ -157,6 +164,9 @@ source "$SCRIPTDIR/timeout_cmd.sh"
 resolve_timeout_cmd
 # shellcheck source=solver_output.sh
 source "$SCRIPTDIR/solver_output.sh"
+# shellcheck source=resource_order.sh
+source "$SCRIPTDIR/resource_order.sh"
+check_first_resource "$FIRST_RESOURCE"
 
 # Default paths
 if [[ ${#PATHS[@]} -eq 0 ]]; then
@@ -196,34 +206,37 @@ fi
 LEGACY_HEADER="instance,set,ng,mode,cost,paths,time_s,timestamp"
 # Before the solve-only time, the process wall time and the peak memory (#282).
 STATUS_HEADER="$LEGACY_HEADER,status"
-EXPECTED_HEADER="$STATUS_HEADER,solve_s,wall_s,peak_kib"
+# Before the order of a .graph file's resources (#291).
+MEASURED_HEADER="$STATUS_HEADER,solve_s,wall_s,peak_kib"
+EXPECTED_HEADER="$MEASURED_HEADER,first_resource"
 if [[ ! -f "$CSV" ]]; then
   mkdir -p "$(dirname "$CSV")"
   echo "$EXPECTED_HEADER" > "$CSV"
-else
-  existing_header="$(head -1 "$CSV")"
-  if [[ "$existing_header" == "$LEGACY_HEADER" ]]; then
-    tmp="$(mktemp)"
-    awk -F, -v header="$EXPECTED_HEADER" \
-      'NR==1 {print header; next} NF==0 {next} {print $0 "," ($5 == "" || $7 == "" ? "TIMEOUT" : "OK") ",,,"}' \
-      "$CSV" > "$tmp"
-    mv "$tmp" "$CSV"
-    echo "Note: added the status column to $CSV (OK with a cost and a time, else TIMEOUT)," \
-      "and empty solve_s, wall_s and peak_kib" >&2
-  elif [[ "$existing_header" == "$STATUS_HEADER" ]]; then
-    tmp="$(mktemp)"
-    awk -v header="$EXPECTED_HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,,"}' \
-      "$CSV" > "$tmp"
-    mv "$tmp" "$CSV"
-    echo "Note: added empty solve_s, wall_s and peak_kib to $CSV" >&2
-  elif [[ "$existing_header" != "$EXPECTED_HEADER" ]]; then
+fi
+if [[ "$(head -1 "$CSV")" == "$LEGACY_HEADER" ]]; then
+  tmp="$(mktemp)"
+  awk -F, -v header="$STATUS_HEADER" \
+    'NR==1 {print header; next} NF==0 {next} {print $0 "," ($5 == "" || $7 == "" ? "TIMEOUT" : "OK")}' \
+    "$CSV" > "$tmp"
+  mv "$tmp" "$CSV"
+  echo "Note: added the status column to $CSV (OK with a cost and a time, else TIMEOUT)" >&2
+fi
+case "$(head -1 "$CSV")" in
+  "$EXPECTED_HEADER") ;;
+  "$STATUS_HEADER")
+    add_columns "$CSV" "$EXPECTED_HEADER" ",,,"
+    echo "Note: added empty solve_s, wall_s and peak_kib to $CSV, and first_resource" >&2 ;;
+  "$MEASURED_HEADER")
+    add_columns "$CSV" "$EXPECTED_HEADER" ""
+    echo "Note: added first_resource to $CSV" >&2 ;;
+  *)
     echo "Error: $CSV has an outdated header." >&2
     echo "  expected: $EXPECTED_HEADER" >&2
-    echo "  found:    $existing_header" >&2
+    echo "  found:    $(head -1 "$CSV")" >&2
     echo "Remove the file and re-run to regenerate with the current schema." >&2
-    exit 1
-  fi
-fi
+    exit 1 ;;
+esac
+refuse_other_order "$CSV" "$FIRST_RESOURCE" "${FILES[@]}"
 
 # ── Infer set and ng from path ──
 infer_set() {
@@ -269,6 +282,13 @@ for file in "${FILES[@]}"; do
   stem="${stem%.*}"
   set_name="$(infer_set "$file")"
   ng_val="$(infer_ng "$file")"
+  # Given to the solver even when it is the default: one from before the option
+  # fails, and is not recorded with an order it did not run.
+  order="" ORDER_FLAG=()
+  if [[ "$file" == *.graph ]]; then
+    order="$FIRST_RESOURCE"
+    ORDER_FLAG=(--first-resource "$order")
+  fi
 
   # Run solver with timeout. An empty array is spelled ${A[@]+"${A[@]}"}:
   # bash before 4.4 (macOS's 3.2) takes a bare "${A[@]}" of one as unbound
@@ -282,7 +302,7 @@ for file in "${FILES[@]}"; do
     "$TIMEOUT_CMD" "${TIMEOUT}s" "$SOLVE_BIN" \
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
-    ${THETA_FLAG[@]+"${THETA_FLAG[@]}"} \
+    ${THETA_FLAG[@]+"${THETA_FLAG[@]}"} ${ORDER_FLAG[@]+"${ORDER_FLAG[@]}"} \
     --csv "$file" 2>&1); then
     :
   else
@@ -337,7 +357,7 @@ for file in "${FILES[@]}"; do
   fi
 
   # Append result (even for failures, with empty fields and their status)
-  echo "${stem},${set_name},${ng_val},${ROW_MODE},${cost},${paths},${time_s},${TIMESTAMP},${status},${solve_s},${wall_s},${peak_kib}" >> "$CSV"
+  echo "${stem},${set_name},${ng_val},${ROW_MODE},${cost},${paths},${time_s},${TIMESTAMP},${status},${solve_s},${wall_s},${peak_kib},${order}" >> "$CSV"
 done
 
 echo

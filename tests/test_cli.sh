@@ -346,7 +346,8 @@ check_lap() {
 run_test ".graph without sets or a size → --ng 8" check_lap
 
 # Grid sizes tell the steps apart: the library's xi rule (the default, #289),
-# per-vertex (--auto-steps), 20 and 50, or the ones given.
+# per-vertex (--auto-steps), 50 for time and 20 for capacity, or the ones
+# given.
 buckets() { "$SOLVER" --stats "$@" "$TMP/lap.graph" 2>/dev/null | grep -o "n_buckets=[0-9]*"; }
 check_graph_steps() {
   local default auto given
@@ -359,10 +360,53 @@ check_graph_steps() {
     [ "$(buckets --steps 0,0)" = "$default" ] &&
     [ "$(buckets --steps -1,-1)" = "$default" ] &&
     [ "$(buckets --auto-steps --steps 5,5)" = "$auto" ] &&
-    [ "$(buckets --steps 5,0)" = "$(buckets --steps 5,50)" ] &&
-    [ "$(buckets --steps 0,5)" = "$(buckets --steps 20,5)" ]
+    [ "$(buckets --steps 5,0)" = "$(buckets --steps 5,20)" ] &&
+    [ "$(buckets --steps 0,5)" = "$(buckets --steps 50,5)" ]
 }
 run_test ".graph: default = --xi 100; --steps and --auto-steps" check_graph_steps
+
+# The first resource of a .graph (#291): time by default, and then --steps is
+# time, capacity; --first-resource capacity swaps both. lap.graph's windows are
+# 20 long and its capacity 100, so the steps tell the two apart.
+check_first_resource() {
+  local time capacity
+  time=$(buckets --steps 50,5) || return 1
+  capacity=$(buckets --first-resource capacity --steps 50,5) || return 1
+  [ "$time" != "$capacity" ] &&
+    [ "$(buckets --first-resource time --steps 50,5)" = "$time" ] &&
+    [ "$(buckets --first-resource capacity --steps 5,50)" = "$time" ] &&
+    [ "$(buckets --first-resource capacity --steps 5,0)" = \
+      "$(buckets --first-resource capacity --steps 5,50)" ] &&
+    [ "$(buckets --first-resource capacity --steps 0,5)" = \
+      "$(buckets --first-resource capacity --steps 20,5)" ]
+}
+run_test ".graph: time first, --first-resource capacity swaps" check_first_resource
+check_orders_agree() {
+  local args a b
+  for args in "--ng 0" "--ng 2" "--ng 8" "--ng 8 --mono"; do
+    # shellcheck disable=SC2086  # one or more options, split
+    a=$(solve_lap $args) && b=$(solve_lap $args --first-resource capacity) || return 1
+    [ -n "$a" ] && [ "$a" = "$b" ] || return 1
+  done
+}
+run_test ".graph: the same cost in both orders" check_orders_agree
+# An .sppg keeps its file's order, which --write-sppg takes from the option:
+# the w line's first window is time's or capacity's.
+check_sppg_order() {
+  local dir
+  for dir in time capacity; do
+    mkdir "$TMP/first-$dir" || return 1
+    "$SOLVER" --first-resource "$dir" --write-sppg "$TMP/first-$dir" "$TMP/lap.graph" \
+      >/dev/null 2>&1 || return 1
+  done
+  mkdir "$TMP/first-default" || return 1
+  "$SOLVER" --write-sppg "$TMP/first-default" "$TMP/lap.graph" >/dev/null 2>&1 || return 1
+  cmp -s "$TMP/first-default/lap.sppg" "$TMP/first-time/lap.sppg" &&
+    ! cmp -s "$TMP/first-time/lap.sppg" "$TMP/first-capacity/lap.sppg"
+}
+run_test "--write-sppg writes a .graph's resources in the order chosen" check_sppg_order
+run_test "--first-resource with neither resource → exit 1" \
+  expect_exit_and_output 1 "use time|capacity" "$SOLVER" --first-resource demand "$TMP/lap.graph"
 
 # --acyclic-steps (#221): the same optimum with no cyclic SCC; a second step
 # may be given, a first step or --auto-steps not; an arc that uses no first
@@ -385,6 +429,9 @@ run_test "--acyclic-steps with --auto-steps → exit 1" \
   "$FIXTURES/tiny.sppcc"
 run_test "--acyclic-steps on a .graph with a free arc → exit 1" \
   expect_exit_and_output 1 "acyclic_steps needs every arc" "$SOLVER" --acyclic-steps \
+  --first-resource capacity "$FIXTURES/tiny.graph"
+run_test "--acyclic-steps on it with time first → exit 0" \
+  expect_exit_and_output 0 "cost=9.000" "$SOLVER" --acyclic-steps --theta 1e9 \
   "$FIXTURES/tiny.graph"
 
 # --eager-dominance (#222): the same optimum, fewer labels kept.

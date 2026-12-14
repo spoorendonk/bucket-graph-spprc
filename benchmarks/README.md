@@ -58,11 +58,12 @@ benchmarks/
 cmake -B build
 cmake --build build
 
-# 3. Run all benchmarks across the 6-mode cross-product (bidir × SIMD)
-./benchmarks/regen_all_modes.sh
+# 3. Run all benchmarks across the 6-mode cross-product (bidir × SIMD), into a
+#    CSV of their own (the committed one has another resource order on rcspp)
+BGSPPRC_CSV=$PWD/rerun.csv ./benchmarks/regen_all_modes.sh
 
 # 4. Verify
-./benchmarks/check_optimal.sh
+./benchmarks/check_optimal.sh --csv rerun.csv
 ```
 
 ### Benchmark build
@@ -107,14 +108,14 @@ and says on stderr when it is not the benchmark build.
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
 | `fetch_instances.sh` | Download all instance sets | — | `instances/`, or `$INSTANCES_DIR` |
-| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--timeout S` | `bgspprc.csv` |
+| `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--first-resource R` ([below](#the-first-resource-of-graph-files)), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
-| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
+| `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` or `pathwyse.csv` |
 | `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
-| `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
+| `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
 
@@ -125,6 +126,9 @@ and says on stderr when it is not the benchmark build.
 ```bash
 # spprclib + roberti + rcspp at ng=8,16,24 across all 6 modes.
 # regen_all_modes.sh wraps the nested loop below and is the recommended entry point.
+# Both refuse to add rcspp rows to the committed bgspprc.csv, which has them with
+# capacity first (below): give them a CSV of their own.
+export BGSPPRC_CSV=$PWD/rerun.csv
 ./benchmarks/regen_all_modes.sh
 
 # Expanded form, for reference:
@@ -149,6 +153,22 @@ axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled); the default mode is
 | `bidir_vec`         | `bgspprc-solve`         | `--no-parallel-bidir`                      |
 | `para_bidir_base`   | `bgspprc-solve-nosimd`  | default (bidir + parallel + parallel_bidir)|
 | `para_bidir_vec`    | `bgspprc-solve`         | default                                    |
+
+### The first resource of `.graph` files
+
+A `.graph` file has two resources, time and capacity, and ranks neither. The
+first is the one a bidirectional search splits on, so it changes the times, not
+the costs. Since [#291](https://github.com/spoorendonk/bucket-graph-spprc/issues/291)
+it is time for both solvers; before, and so in the committed rcspp rows
+(`bgspprc.csv`), it was capacity.
+
+`--first-resource time|capacity` on `run_benchmarks.sh` and `run_pathwyse.sh`
+chooses it (`bgspprc-solve` and `convert_to_pathwyse.py` have the same option):
+give both the same one. Each row records it, in the column `first_resource`. A
+run on `.graph` files stops before its first solve when the CSV has rows of the
+other order, and `compute_means.py` refuses to compare rows of two.
+`run_pathwyse.sh` also checks the order of each converted file it runs: give
+two orders run at once a `PATHWYSE_CONVERTED_DIR` each.
 
 ### Verification
 
@@ -336,7 +356,9 @@ bgspprc at c629c6d, ng 8 and 24, the `par` and `t2` lines (PathWyse
 `run_comparison.py` makes the run that is to replace those CSVs
 ([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)): the
 benchmark builds, rcspp too, a warm-up and three repetitions, the two-thread
-arms pinned to two cores, and the side runs (builds compared, costs on rcspp).
+arms pinned to two cores, and the side runs (builds compared, costs on rcspp,
+and `rcspp-capacity`: 24 rcspp rows, fixed before any timing, with capacity
+first instead of time, which `report` prints apart from the tables).
 It is cut into jobs of under an hour; `status` lists them in order:
 
 ```bash
@@ -397,13 +419,13 @@ reduced cost of 0, which the default theta (−1e-6) leaves out, so give
 ```bash
 R101=benchmarks/instances/rcspp/ng8/R101.graph
 ./build/bgspprc-solve --fix 65.5 --theta 1e-3 $R101
-#   fixed_buckets=90/1200 (7.5%)  closed_fw=41  closed_bw=49  jump_arcs=0 (0.0%)
+#   fixed_buckets=96/1200 (8.0%)  closed_fw=41  closed_bw=55  jump_arcs=0 (0.0%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ./build/bgspprc-solve --eliminate 65.5 --theta 1e-3 $R101
-#   eliminated_arcs=60302/72181 (83.5%)  jump_arcs=1051 (1.5%)
+#   eliminated_arcs=60198/72181 (83.4%)  jump_arcs=264 (0.4%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ./build/bgspprc-solve --eliminate 65.5 --no-jump-arcs --theta 1e-3 $R101
-#   eliminated_arcs=59251/72181 (82.1%)  jump_arcs=0 (0.0%)
+#   eliminated_arcs=59934/72181 (83.0%)  jump_arcs=0 (0.0%)
 #   resolve: cost=0.000  paths=1 ... check=ok
 ```
 
@@ -460,9 +482,11 @@ docs/results.md` rewrites every marked table and claim.
 | `solve_s` | Seconds of `Solver::solve()` alone (the solver's `solve_ms`); empty from a binary without it |
 | `wall_s` | Wall time of the whole process in seconds, whatever the status: its start, reading the instance and `timeout` included, a wait in `RUN_PREFIX` not (`measure.py`) |
 | `peak_kib` | Peak resident memory of the process in KiB, whatever the status, from GNU time (`/usr/bin/time -f %M`, Linux only; empty elsewhere) |
+| `first_resource` | The resource a `.graph` file listed first, `time` or `capacity` ([above](#the-first-resource-of-graph-files)); empty on the other sets |
 
-Rows from before `solve_s`, `wall_s` and `peak_kib` have them empty;
-`run_benchmarks.sh` adds the columns to a CSV without them.
+Rows from before `solve_s`, `wall_s` and `peak_kib` have them empty, and those
+from before `first_resource` had capacity first; `run_benchmarks.sh` adds the
+columns to a CSV without them, with `capacity` on the rcspp sets.
 
 ### `pathwyse.csv`
 
@@ -479,6 +503,7 @@ picks the last-seen row). Empty `cost`/`time_s` means Pathwyse timed out.
 | `time_s` | Pathwyse wall-clock time in seconds |
 | `cost_scale` | Per-instance int32 scaling used by `convert_to_pathwyse.py` |
 | `timestamp` | ISO-8601 UTC time the row was written |
+| `first_resource` | As in `bgspprc.csv` |
 
 ### `pathwyse-1.1.0/pathwyse.csv`
 

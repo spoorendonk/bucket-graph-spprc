@@ -3,7 +3,8 @@
 
 Usage:
     python3 benchmarks/convert_to_pathwyse.py [--outdir DIR] [--cost-scale N]
-        [--time-scale N] [--cap-scale N] [--wide-costs] PATH...
+        [--time-scale N] [--cap-scale N] [--wide-costs]
+        [--first-resource time|capacity] PATH...
     python3 benchmarks/convert_to_pathwyse.py --write-ng DIR --ng K FILE.graph...
 
 Arguments:
@@ -17,6 +18,10 @@ Arguments:
     --cap-scale N   Multiplier for capacity bounds and demands (default: 1).
     --wide-costs    PathWyse >= 1.1.0 keeps costs in int64 (up to 12 digits):
                     default cost scales become sppcc=1, vrp=10^6, graph=10^6.
+    --first-resource time|capacity
+                    The resource a .graph file's output lists first, as
+                    `bgspprc-solve --first-resource` (default: time). Give both
+                    solvers the same one.
     --write-ng DIR  With --ng K: convert nothing, but write the ng sets that
                     `bgspprc-solve --ng K` uses on each .graph file to
                     DIR/<stem>.ngK.csv, in the form PathWyse 1.1.0 reads
@@ -26,7 +31,7 @@ Arguments:
 Converts:
     .sppcc  → Pathwyse format with CAP resource (capacity-constrained).
     .vrp    → Pathwyse format with CAP resource (CVRP pricing).
-    .graph  → Pathwyse format with CAP + TW resources (time windows + capacity).
+    .graph  → Pathwyse format with TW + CAP resources (time windows, then capacity).
 
 Pathwyse reads every numeric field with std::stoi, so fractional values are
 truncated at the decimal point. To preserve precision, we pre-multiply each
@@ -34,7 +39,8 @@ field by the appropriate scale and round to int. Consumers must divide the
 reported Obj by cost-scale to recover the true objective value.
 
 The scales used are written to a sidecar `<stem>.scales` file next to each
-converted `.txt` so downstream scripts can read them back.
+converted `.txt` so downstream scripts can read them back, and for a .graph
+file the resource order (`first_resource=time` or `capacity`).
 
 The conversion models the same graph structure as bgspprc's loaders:
     - Source/sink split: depot becomes source (vertex 0), sink is added as last vertex.
@@ -93,6 +99,10 @@ DEFAULT_COST_SCALES = {".sppcc": 1, ".vrp": 1000, ".graph": 1000}
 WIDE_COST_SCALES = {".sppcc": 1, ".vrp": 1_000_000, ".graph": 1_000_000}
 DEFAULT_TIME_SCALE = 1_000
 DEFAULT_CAP_SCALE = 1
+
+# The resource a .graph file's output lists first, the default first: the same
+# names and default as `bgspprc-solve --first-resource`.
+FIRST_RESOURCES = ("time", "capacity")
 
 # bgspprc's kMaxNgNeighbors (include/bgspprc/resources/ng_path.h) and
 # kDefaultNgSize (cli/instance_io.h).
@@ -437,6 +447,7 @@ def write_pathwyse(
     time_scale: int = DEFAULT_TIME_SCALE,
     cap_scale: int = DEFAULT_CAP_SCALE,
     wide_costs: bool = False,
+    first_resource: str = FIRST_RESOURCES[0],
 ) -> None:
     """Write instance in Pathwyse format. All numeric fields are scaled and
     rounded to int since Pathwyse parses every value with std::stoi.
@@ -447,7 +458,12 @@ def write_pathwyse(
     DEFAULT_COST_SCALES[ext]; this function only enforces the per-arc bound
     as a final safety check. With `wide_costs` (PathWyse >= 1.1.0) costs are
     int64 and a cost may have up to 12 integer digits (WIDE_COST_SCALES).
+
+    `first_resource` orders the two resources of an instance with time windows;
+    one without has capacity alone, as resource 0, whatever it says.
     """
+    if first_resource not in FIRST_RESOURCES:
+        raise ValueError(f"first_resource must be one of {FIRST_RESOURCES}, not {first_resource!r}")
     nv = inst["n_vertices"]
     source = inst["source"]
     sink = inst["sink"]
@@ -471,16 +487,14 @@ def write_pathwyse(
             f"instance {inst['name']}; reduce --cost-scale"
         )
 
-    # Determine resources
-    n_res = 0
-    res_types: list[str] = []
-    # Resource 0: capacity (CAP)
-    res_types.append("CAP")
-    n_res += 1
-    # Resource 1: time window (TW) if present
+    # The resources, capacity (CAP) and the time windows (TW) if present, and
+    # their ids: the position in this list.
+    res_types = ["CAP"]
     if has_tw:
-        res_types.append("TW")
-        n_res += 1
+        res_types.insert(0 if first_resource == "time" else 1, "TW")
+    n_res = len(res_types)
+    cap_id = res_types.index("CAP")
+    tw_id = 1 - cap_id
 
     with open(outpath, "w") as f:
         # Header
@@ -508,13 +522,15 @@ def write_pathwyse(
 
         # Global resource bounds
         f.write("RES_BOUND\n")
-        f.write(f"0 0 {_scale_int(inst['cap_ub'], cap_scale)}\n")
+        bounds = {cap_id: (0, _scale_int(inst["cap_ub"], cap_scale))}
         if tw:
             tw_lb, tw_ub = tw
             # Global time window: [min_tw_lb, max_tw_ub]
-            f.write(
-                f"1 {_scale_int(tw_lb[source], time_scale)} {_scale_int(tw_ub[sink], time_scale)}\n"
+            bounds[tw_id] = (
+                _scale_int(tw_lb[source], time_scale),
+                _scale_int(tw_ub[sink], time_scale),
             )
+        f.writelines(f"{res} {lb} {ub}\n" for res, (lb, ub) in sorted(bounds.items()))
         f.write("END\n")
 
         # Per-node resource bounds (time windows)
@@ -522,7 +538,8 @@ def write_pathwyse(
             tw_lb, tw_ub = tw
             f.write("RES_NODE_BOUND\n")
             f.writelines(
-                f"1 {v} {_scale_int(tw_lb[v], time_scale)} {_scale_int(tw_ub[v], time_scale)}\n"
+                f"{tw_id} {v} {_scale_int(tw_lb[v], time_scale)} "
+                f"{_scale_int(tw_ub[v], time_scale)}\n"
                 for v in range(nv)
             )
             f.write("END\n")
@@ -532,7 +549,7 @@ def write_pathwyse(
         if cap_per_v:
             f.write("RES_NODE_BOUND\n")
             for v in range(nv):
-                f.write(f"0 {v} 0 {_scale_int(cap_per_v[v], cap_scale)}\n")
+                f.write(f"{cap_id} {v} 0 {_scale_int(cap_per_v[v], cap_scale)}\n")
             f.write("END\n")
 
         # Edge costs
@@ -548,31 +565,34 @@ def write_pathwyse(
         # but our arc costs already include target duals. So all node costs = 0.
         # No NODE_COST section needed (defaults to 0).
 
-        # Node consumption: capacity (resource 0)
+        # Node consumption: capacity
         # Pathwyse CAP resources use node consumption (demand at each vertex).
         f.write("NODE_CONSUMPTION\n")
         demands = inst["demands"]
         for v in range(nv):
             if demands[v] != 0:
-                f.write(f"0 {v} {_scale_int(demands[v], cap_scale)}\n")
+                f.write(f"{cap_id} {v} {_scale_int(demands[v], cap_scale)}\n")
         f.write("END\n")
 
-        # Edge consumption: time (resource 1)
+        # Edge consumption: time
         arc_times = inst["arc_times"]
         if has_tw and arc_times:
             f.write("EDGE_CONSUMPTION\n")
             for i, arc in enumerate(inst["arcs"]):
                 time_val = arc_times[i]
                 if time_val != 0:
-                    f.write(f"1 {arc[0]} {arc[1]} {_scale_int(time_val, time_scale)}\n")
+                    f.write(f"{tw_id} {arc[0]} {arc[1]} {_scale_int(time_val, time_scale)}\n")
             f.write("END\n")
 
-    # Sidecar file with the scales used, so compare_pathwyse.sh can divide Obj back.
+    # Sidecar file with the scales used, so run_pathwyse.sh can divide Obj back,
+    # and the resource order, which it checks.
     scales_path = str(outpath).rsplit(".", 1)[0] + ".scales"
     with open(scales_path, "w") as f:
         f.write(f"cost_scale={cost_scale}\n")
         f.write(f"time_scale={time_scale}\n")
         f.write(f"cap_scale={cap_scale}\n")
+        if has_tw:
+            f.write(f"first_resource={first_resource}\n")
 
 
 def convert_file(
@@ -582,6 +602,7 @@ def convert_file(
     time_scale: int,
     cap_scale: int,
     wide_costs: bool = False,
+    first_resource: str = FIRST_RESOURCES[0],
 ) -> str | None:
     """Convert a single instance file to Pathwyse format.
 
@@ -610,7 +631,9 @@ def convert_file(
     os.makedirs(outsubdir, exist_ok=True)
 
     outpath = outsubdir / (filepath.stem + ".txt")
-    write_pathwyse(inst, str(outpath), cost_scale, time_scale, cap_scale, wide_costs)
+    write_pathwyse(
+        inst, str(outpath), cost_scale, time_scale, cap_scale, wide_costs, first_resource
+    )
     return str(outpath)
 
 
@@ -650,6 +673,13 @@ def main() -> None:
         "default cost scales sppcc=1, vrp=1000000, graph=1000000.",
     )
     parser.add_argument(
+        "--first-resource",
+        choices=FIRST_RESOURCES,
+        default=FIRST_RESOURCES[0],
+        help="The resource a .graph file's output lists first, as "
+        f"bgspprc-solve --first-resource (default: {FIRST_RESOURCES[0]})",
+    )
+    parser.add_argument(
         "--write-ng",
         metavar="DIR",
         help="With --ng K: only write the ng sets bgspprc uses on each .graph "
@@ -685,6 +715,7 @@ def main() -> None:
                 args.time_scale,
                 args.cap_scale,
                 args.wide_costs,
+                args.first_resource,
             )
             if out:
                 print(f"  {p.name} -> {out}")
@@ -702,6 +733,7 @@ def main() -> None:
                         args.time_scale,
                         args.cap_scale,
                         args.wide_costs,
+                        args.first_resource,
                     )
                     if out:
                         print(f"  {f.name} -> {out}")

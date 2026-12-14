@@ -9,7 +9,8 @@
 # Usage:
 #   ./benchmarks/run_pathwyse.sh [--pathwyse V] [--algo A] [--parallel P]
 #                                [--ng K] [--timeout S] [--skip-build]
-#                                [--build B] [--append] [PATH...]
+#                                [--build B] [--append]
+#                                [--first-resource time|capacity] [PATH...]
 #
 # Arguments:
 #   PATH              Instance file or directory of instances.
@@ -31,6 +32,10 @@
 #                     searches in turn, 1 runs them concurrently
 #                     (`algo/default/parallel`).
 #   --ng K            ng-neighborhood size (default: 8).
+#   --first-resource time|capacity
+#                     The resource a .graph file lists first (default: time), as
+#                     convert_to_pathwyse.py's option; give run_benchmarks.sh
+#                     the same one.
 #   --timeout S       Per-instance Pathwyse timeout in seconds (default: 120).
 #   --skip-build      Skip cloning/building Pathwyse (reuse existing build).
 #                     One without the 1.1.0 patch leaves setup_solve_s empty.
@@ -64,10 +69,10 @@
 #                     shared machine's lock per instance.
 #
 # Output (0.2.0): benchmarks/pathwyse.csv — CSV with columns:
-#     instance, set, ng, cost, time_s, cost_scale, timestamp
+#     instance, set, ng, cost, time_s, cost_scale, timestamp, first_resource
 # Output (1.1.0): benchmarks/pathwyse-1.1.0/pathwyse.csv — CSV with columns:
 #     instance, set, ng, algo, parallel, status, cost, time_s, cost_scale,
-#     timestamp, wall_s, peak_kib, setup_solve_s
+#     timestamp, wall_s, peak_kib, setup_solve_s, first_resource
 #   cost_scale is the per-instance integer scaling used by
 #   convert_to_pathwyse.py; downstream consumers use it to size
 #   float-comparison tolerances. 1.1.0's status is OK, TIMEOUT, ERROR(rc)
@@ -76,8 +81,11 @@
 #   whatever the status; peak_kib needs GNU time as /usr/bin/time on Linux and
 #   is empty without it. time_s is PathWyse's own `<algo> Time`, which leaves
 #   its setup out; setup_solve_s is the patch's: from the instance read to the
-#   end of the solve, less the read of the ng sets. A 1.1.0 CSV from before the
-#   last three columns gets them, empty, on the next run.
+#   end of the solve, less the read of the ng sets. first_resource is
+#   --first-resource on a .graph row and empty on the others. A kept CSV from
+#   before one of the last columns gets it on the next run: first_resource is
+#   capacity on the sets ngK, which had it first then, and the others are empty.
+#   A run on .graph files refuses a CSV with rows of the other order.
 #   The CSV's name with .build.txt for .csv (1.1.0) — the compiler and the
 #   compile and link lines of PathWyse (build_record.py), a block per build.
 set -euo pipefail
@@ -94,6 +102,7 @@ ALGO="PWBucket"
 PARALLEL=0
 ALGO_GIVEN=0
 BUILD="patched"
+FIRST_RESOURCE="time"
 PATHS=()
 
 # ── Usage ──
@@ -109,6 +118,7 @@ while [[ $# -gt 0 ]]; do
     --algo)       ALGO="$2"; ALGO_GIVEN=1; shift 2 ;;
     --parallel)   PARALLEL="$2"; ALGO_GIVEN=1; shift 2 ;;
     --ng)         NG="$2"; shift 2 ;;
+    --first-resource) FIRST_RESOURCE="$2"; shift 2 ;;
     --timeout)    TIMEOUT="$2"; shift 2 ;;
     --build)      BUILD="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
@@ -164,6 +174,9 @@ source "$SCRIPTDIR/timeout_cmd.sh"
 resolve_timeout_cmd
 # shellcheck source=solver_output.sh
 source "$SCRIPTDIR/solver_output.sh"
+# shellcheck source=resource_order.sh
+source "$SCRIPTDIR/resource_order.sh"
+check_first_resource "$FIRST_RESOURCE"
 
 # Default paths.
 if [[ ${#PATHS[@]} -eq 0 ]]; then
@@ -296,7 +309,7 @@ fi
 echo
 echo "Converting instances to Pathwyse format..."
 python3 "$SCRIPTDIR/convert_to_pathwyse.py" ${CONVERT_FLAGS[@]+"${CONVERT_FLAGS[@]}"} \
-  --outdir "$CONVERTED_DIR" "${PATHS[@]}"
+  --first-resource "$FIRST_RESOURCE" --outdir "$CONVERTED_DIR" "${PATHS[@]}"
 
 # ── Collect instance files ──
 collect_files() {
@@ -415,6 +428,19 @@ read_cost_scale() {
   echo "$val"
 }
 
+# The resource a converted .graph file lists first, from its sidecar: the order
+# PathWyse gets, which a run of the other order into the same directory may have
+# changed since this one converted.
+check_converted_order() {
+  local scales_file="${1%.txt}.scales" val
+  val="$(awk -F= '$1=="first_resource" {print $2; exit}' "$scales_file")"
+  if [[ "$val" != "$FIRST_RESOURCE" ]]; then
+    echo "Error: ${1} lists ${val:-an unknown resource} first, not $FIRST_RESOURCE:" \
+      "give each order its own PATHWYSE_CONVERTED_DIR" >&2
+    exit 1
+  fi
+}
+
 # ng sets for 1.1.0, as the bgspprc-solve of this checkout builds them for the
 # same --ng (and its default ng metric, cost); for .graph, which its --write-ng
 # does not take, convert_to_pathwyse.py's: the file's own, or built alike.
@@ -442,36 +468,45 @@ ng_set_file() {
 }
 
 # ── CSV header ──
+mkdir -p "$(dirname "$OUT_CSV")"
 if [[ "$VERSION" == "0.2.0" ]]; then
-  HEADER="instance,set,ng,cost,time_s,cost_scale,timestamp"
-  if [[ $APPEND -eq 0 ]]; then
+  OLD_HEADER="instance,set,ng,cost,time_s,cost_scale,timestamp"
+  HEADER="$OLD_HEADER,first_resource"  # the order of a .graph file's resources (#291)
+  if [[ $APPEND -eq 0 || ! -f "$OUT_CSV" ]]; then
     echo "$HEADER" > "$OUT_CSV"
   fi
+  case "$(head -1 "$OUT_CSV")" in
+    "$HEADER") ;;
+    "$OLD_HEADER")
+      add_columns "$OUT_CSV" "$HEADER" ""
+      echo "Note: added first_resource to $OUT_CSV" >&2 ;;
+    *) echo "Error: $OUT_CSV has another header than $HEADER" >&2; exit 1 ;;
+  esac
 else
   # Before the process wall time and the peak memory (#282).
   OLD_HEADER="instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
   MEASURED_HEADER="$OLD_HEADER,wall_s,peak_kib"
-  HEADER="$MEASURED_HEADER,setup_solve_s"  # the patch's timer (#283)
-  mkdir -p "$(dirname "$OUT_CSV")"
+  TIMER_HEADER="$MEASURED_HEADER,setup_solve_s"  # the patch's timer (#283)
+  HEADER="$TIMER_HEADER,first_resource"  # the order of a .graph file's resources (#291)
   if [[ ! -f "$OUT_CSV" ]]; then
     echo "$HEADER" > "$OUT_CSV"
-  elif [[ "$(head -1 "$OUT_CSV")" == "$OLD_HEADER" ]]; then
-    tmp="$(mktemp "$OUT_CSV.XXXXXX")"
-    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ",,,"}' \
-      "$OUT_CSV" > "$tmp"
-    mv "$tmp" "$OUT_CSV"
-    echo "Note: added empty wall_s, peak_kib and setup_solve_s to $OUT_CSV" >&2
-  elif [[ "$(head -1 "$OUT_CSV")" == "$MEASURED_HEADER" ]]; then
-    tmp="$(mktemp "$OUT_CSV.XXXXXX")"
-    awk -v header="$HEADER" 'NR==1 {print header; next} NF==0 {next} {print $0 ","}' \
-      "$OUT_CSV" > "$tmp"
-    mv "$tmp" "$OUT_CSV"
-    echo "Note: added an empty setup_solve_s to $OUT_CSV" >&2
-  elif [[ "$(head -1 "$OUT_CSV")" != "$HEADER" ]]; then
-    echo "Error: $OUT_CSV has another header than $HEADER" >&2
-    exit 1
   fi
+  case "$(head -1 "$OUT_CSV")" in
+    "$HEADER") ;;
+    "$OLD_HEADER")
+      add_columns "$OUT_CSV" "$HEADER" ",,,"
+      echo "Note: added empty wall_s, peak_kib and setup_solve_s to $OUT_CSV, and" \
+        "first_resource" >&2 ;;
+    "$MEASURED_HEADER")
+      add_columns "$OUT_CSV" "$HEADER" ","
+      echo "Note: added an empty setup_solve_s to $OUT_CSV, and first_resource" >&2 ;;
+    "$TIMER_HEADER")
+      add_columns "$OUT_CSV" "$HEADER" ""
+      echo "Note: added first_resource to $OUT_CSV" >&2 ;;
+    *) echo "Error: $OUT_CSV has another header than $HEADER" >&2; exit 1 ;;
+  esac
 fi
+refuse_other_order "$OUT_CSV" "$FIRST_RESOURCE" "${FILES[@]}"
 
 # Pathwyse reads pathwyse.set from its working directory. 0.2.0's settings are
 # ng-dependent, not instance-dependent, so are written once into the checkout
@@ -521,6 +556,12 @@ for file in "${FILES[@]}"; do
   if [[ "$VERSION" == "1.1.0" ]]; then
     ng_file="$(ng_set_file "$file" "$stem")"  # a plain assignment: set -e sees a failure
     write_pathwyse_settings_1_1 "$RUN_DIR/pathwyse.set" "$ng_file"
+  fi
+
+  order=""
+  if [[ "$file" == *.graph ]]; then
+    check_converted_order "$pw_file"
+    order="$FIRST_RESOURCE"
   fi
 
   pw_cost="" pw_time_s="" pw_setup_solve_s="" pw_status="OK"
@@ -585,7 +626,7 @@ for file in "${FILES[@]}"; do
     "$stem" "$NG" "${pw_time_s:--}" "${pw_cost:--}" "$pw_status" "$IDX" "$TOTAL"
 
   if [[ "$VERSION" == "0.2.0" ]]; then
-    echo "${stem},${set_label},${NG},${pw_cost},${pw_time_s},${pw_cost_scale},${ts}" >> "$OUT_CSV"
+    echo "${stem},${set_label},${NG},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${order}" >> "$OUT_CSV"
   else
     # Empty where measure.py never ran, as when RUN_PREFIX failed.
     wall_s="" peak_kib=""
@@ -595,7 +636,7 @@ for file in "${FILES[@]}"; do
     awk -F, -v i="$stem" -v s="$set_label" -v n="$NG" -v a="$ALGO" -v p="$PARALLEL" \
       'NR==1 || !($1==i && $2==s && $3==n && $4==a && $5==p)' "$OUT_CSV" > "$tmp"
     mv "$tmp" "$OUT_CSV"
-    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${wall_s},${peak_kib},${pw_setup_solve_s}" >> "$OUT_CSV"
+    echo "${stem},${set_label},${NG},${ALGO},${PARALLEL},${pw_status},${pw_cost},${pw_time_s},${pw_cost_scale},${ts},${wall_s},${peak_kib},${pw_setup_solve_s},${order}" >> "$OUT_CSV"
   fi
 
   if [[ -n "$pw_time_s" && "$pw_status" == "OK" ]]; then

@@ -18,7 +18,8 @@ from test_build_record import make_build_dir
 BENCH = Path(__file__).parent
 LEGACY_HEADER = "instance,set,ng,mode,cost,paths,time_s,timestamp"
 STATUS_HEADER = LEGACY_HEADER + ",status"
-HEADER = STATUS_HEADER + ",solve_s,wall_s,peak_kib"
+MEASURED_HEADER = STATUS_HEADER + ",solve_s,wall_s,peak_kib"
+HEADER = MEASURED_HEADER + ",first_resource"
 
 # A stand-in for bgspprc-solve, its behaviour picked by the instance's name. It
 # prints a row of --csv or a line of text, as the script asks; old is a binary
@@ -192,8 +193,56 @@ def test_csv_from_before_the_measured_columns_gains_them_empty(tmp_path: Path) -
     res = _run(tmp_path, out, "ok")
     assert "added empty solve_s, wall_s and peak_kib" in res.stderr
     lines = out.read_text().splitlines()
-    assert lines[:2] == [HEADER, kept + ",,,"]
+    assert lines[:2] == [HEADER, kept + ",,,,"]
     assert _rows(out)["ok"]["status"] == "OK"
+
+
+def _run_graph(
+    tmp_path: Path, *args: str, check: bool = True
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """run_benchmarks.sh on ng8/ok.graph and spprclib/ok.sppcc."""
+    out = tmp_path / "bgspprc.csv"
+    graph = tmp_path / "ng8" / "ok.graph"
+    graph.parent.mkdir(exist_ok=True)
+    graph.touch()
+    return _run(tmp_path, out, "ok", args=(*args, str(graph)), check=check), out
+
+
+def _orders(csv_path: Path) -> dict[str, str]:
+    with open(csv_path) as f:
+        return {r["set"]: r["first_resource"] for r in csv.DictReader(f)}
+
+
+@pytest.mark.parametrize("order", ["time", "capacity"])
+def test_graph_rows_record_their_resource_order(tmp_path: Path, order: str) -> None:
+    _, out = _run_graph(tmp_path, *(() if order == "time" else ("--first-resource", order)))
+    assert _orders(out) == {"ng8": order, "spprclib": ""}
+    # The solver is always told on a .graph, so that one without the option fails.
+    for line in (tmp_path / "args.log").read_text().splitlines():
+        assert (f"--first-resource {order}" in line) == line.endswith(".graph")
+
+
+def test_two_resource_orders_in_one_csv_are_refused(tmp_path: Path) -> None:
+    _, out = _run_graph(tmp_path)
+    before = out.read_text()
+    res, _ = _run_graph(tmp_path, "--first-resource", "capacity", check=False)
+    assert res.returncode == 1 and "another resource first than capacity" in res.stderr
+    assert out.read_text() == before
+    # Files without an order are not held up by it.
+    _run(tmp_path, out, "ok", args=("--first-resource", "capacity"))
+    res, _ = _run_graph(tmp_path, "--first-resource", "cost", check=False)
+    assert res.returncode == 1 and "must be time or capacity" in res.stderr
+
+
+def test_rows_from_before_the_order_are_capacity_first(tmp_path: Path) -> None:
+    out = tmp_path / "bgspprc.csv"
+    old = [f"a,{s},8,mono_vec,-2,1,0.1,t,OK,0.1,0.2,9" for s in ("ng8", "roberti")]
+    out.write_text("\n".join([MEASURED_HEADER, *old]) + "\n")
+    res, _ = _run_graph(tmp_path, check=False)
+    assert res.returncode == 1 and "another resource first than time" in res.stderr
+    assert out.read_text().splitlines() == [HEADER, old[0] + ",capacity", old[1] + ","]
+    _run_graph(tmp_path, "--first-resource", "capacity")
+    assert _orders(out) == {"ng8": "capacity", "roberti": "", "spprclib": ""}
 
 
 def test_capped_solve_is_not_recorded_as_ok(tmp_path: Path) -> None:

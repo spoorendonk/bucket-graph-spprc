@@ -86,7 +86,8 @@ the per-instance ratios ([metrics](docs/results.md); the
 
 At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 7 of 8 cells and tied in 1 (ratios 1.00×–5.55×), and solves at least as many instances in each<!-- compute_means: end -->.
 On 32 threads, v0.2.0 is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
-on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, not rerun here.
+on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, not rerun here;
+v0.2.0 split its bidirectional search on capacity there, where the CLI now splits on time.
 [Results](docs/results.md): both comparisons in full and the commands for every table.
 
 Known issue: v0.2.0 prices at the base costs after a bucket-arc rebuild ([known issues](docs/results.md#known-issues)).

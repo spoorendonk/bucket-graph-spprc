@@ -391,6 +391,22 @@ def pathwyse11_set(csv_set: str, ng: str) -> str:
     return csv_set if csv_set in SET_ORDER else ""
 
 
+def first_resource(r: Row) -> str:
+    """The resource a row's solve listed first, on rcspp: the run scripts'
+    column, `capacity` for a row from before it (#291), '' on the other sets."""
+    if r["set"] not in SET_DISPLAY:
+        return ""
+    return r.get("first_resource") or "capacity"
+
+
+def one_order(paths: list[Path], rows: list[Row]) -> None:
+    """Refuse rcspp rows of two resource orders: both solvers split their
+    bidirectional search on the first resource, so their times do not compare."""
+    if len(orders := {first_resource(r) for r in rows} - {""}) > 1:
+        names = ", ".join(map(str, paths))
+        raise SystemExit(f"error: {names}: rcspp rows with {' and '.join(sorted(orders))} first")
+
+
 def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
     """bgspprc ⋈ PathWyse 1.1.0 (PWDefault and PWBucket) on (instance, set, ng),
     per thread line of `PW11_LINES`, over the rows `pathwyse11_set` takes; its
@@ -399,7 +415,8 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
     An (instance, set, ng, line) is joined only when bgspprc and both algorithms
     have a row for it, so every solver in a table line covers the same
     instances. Empty times stay '' (downstream substitutes the timeout);
-    PathWyse's are those of `pathwyse11_time_column`.
+    PathWyse's are those of `pathwyse11_time_column`. Rows of two resource
+    orders are refused (`one_order`).
     Each solver's row status is kept (`bgspprc_status`, `<algo>_status`; ''
     for a PathWyse CSV without the column); the table drops failed rows. Sorted by (line, ng,
     instance)."""
@@ -416,6 +433,7 @@ def join_pathwyse11(bg_path: Path, pw_path: Path) -> list[Row]:
     for r in pw_rows:
         if s := pathwyse11_set(r["set"], r["ng"]):
             pw[(r["instance"], s, r["ng"], r["algo"], r["parallel"])] = r  # last wins
+    one_order([bg_path, pw_path], [*bg.values(), *pw.values()])
 
     rows = []
     for line, mode, parallel, _, _ in PW11_LINES:
@@ -731,11 +749,14 @@ def rcspp_costs_table(bg_paths: list[Path], pw_paths: list[Path]) -> tuple[str, 
             for r in csv.DictReader(f):
                 if r["set"] in SET_DISPLAY:
                     pw[(r["instance"], r["set"], r["ng"], r["algo"])] = r
-    tags: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
-    ok = True
+    bg = []
     for path in bg_paths:
         with open(path) as f:
-            rows = list(csv.DictReader(f))
+            bg.append(list(csv.DictReader(f)))
+    one_order([*bg_paths, *pw_paths], [*(r for rows in bg for r in rows), *pw.values()])
+    tags: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+    ok = True
+    for rows in bg:
         for b in rows:
             m = THETA_MODE.search(b["mode"])
             if m is None or b["set"] not in SET_DISPLAY:

@@ -13,6 +13,7 @@ from compute_means import Row
 # Stands in for both run scripts: a row per instance in the CSV the driver
 # names, replacing the one before, with the status `plan.json` has for
 # "REP/ARM/INSTANCE" (else OK). A call goes to calls.txt as "REP ARM NG NAMES".
+# With capacity first a solve takes twice as long, and `plan.json`'s `cost`.
 FAKE_SCRIPT = """#!{python}
 import csv, json, os, sys
 from pathlib import Path
@@ -29,12 +30,18 @@ with open(here / "calls.txt", "a") as f:
 if plan.get("exit"):
     sys.exit(plan["exit"])
 if bg:
-    columns = "instance,set,ng,mode,cost,paths,time_s,timestamp,status,solve_s,wall_s,peak_kib"
+    columns = (
+        "instance,set,ng,mode,cost,paths,time_s,timestamp,status,solve_s,wall_s,peak_kib"
+        ",first_resource"
+    )
 else:
     columns = (
         "instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp,wall_s,peak_kib"
-        ",setup_solve_s"
+        ",setup_solve_s,first_resource"
     )
+order = args[args.index("--first-resource") + 1]
+capacity = order == "capacity"
+assert bg or Path(os.environ["PATHWYSE_CONVERTED_DIR"]).name == f"converted-{{order}}"
 rows = list(csv.DictReader(open(out))) if out.exists() else []
 for p in files:
     status = plan.get(f"{{out.parent.name}}/{{out.stem}}/{{p.stem}}", "OK")
@@ -42,13 +49,16 @@ for p in files:
     row = dict.fromkeys(columns.split(","), "")
     row.update(instance=p.stem, set=p.parent.name, ng=ng, status=status, timestamp="t")
     row.update(wall_s="0.5", peak_kib="2048")
+    row.update(first_resource=order if p.suffix == ".graph" else "")
     if bg:
         row.update(mode=args[args.index("--mode") + 1])
     else:
         row.update(algo=args[args.index("--algo") + 1], parallel="1", cost_scale="1")
     if ok:
-        row.update(cost="-1.5", time_s="0.25")
-        row.update({{"paths": "1", "solve_s": "0.2"}} if bg else {{"setup_solve_s": "0.3"}})
+        cost = plan.get("cost", "-1.5") if capacity else "-1.5"
+        row.update(cost=cost, time_s="0.5" if capacity else "0.25")
+        setup = "0.6" if capacity else "0.3"
+        row.update({{"paths": "1", "solve_s": "0.2"}} if bg else {{"setup_solve_s": setup}})
     rows = [r for r in rows if (r["instance"], r["set"], r["ng"]) != (p.stem, p.parent.name, ng)]
     rows.append(row)
 out.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +84,7 @@ class Fake:
         real = Path(rc.__file__).parent
         for name in ("compute_means.py", "bgspprc.csv"):
             (self.bench / name).symlink_to(real / name)
-        tables = (rc.BUILD_ROWS, rc.SMOKE_ROWS, {("rcspp", "16"): "R101"})
+        tables = (rc.BUILD_ROWS, rc.SMOKE_ROWS, rc.CAPACITY_ROWS, {("rcspp", "16"): "R101"})
         for (family, ng), names in ((c, n) for t in tables for c, n in t.items()):
             where, suffix = {
                 "spprclib": ("spprclib", ".sppcc"),
@@ -179,12 +189,15 @@ def test_jobs_in_the_order_to_run_them(fake: Fake, capsys: pytest.CaptureFixture
         "rcspp-ng24-2",
         "rcspp-ng24-3",
         "rcspp-ng16",
+        "rcspp-capacity",
         "rcspp-theta",
         "rcspp-ng4",
         "smoke",
     ]
     # 11 rows, 4 arms, 4 runs.
     assert lines[-1][1] == str(11 * 4 * 4)
+    # 24 rows, 3 arms, 4 runs.
+    assert next(n for job, n, *_ in lines if job == "rcspp-capacity") == str(24 * 3 * 4)
 
 
 # ── A job, stopped and picked up ──
@@ -284,6 +297,35 @@ def test_a_job_under_way_stops_at_8_hours(fake: Fake, monkeypatch: pytest.Monkey
     assert fake.run("rcspp-ng8", "--over-8h") == 0
 
 
+def test_capacity_first_is_reported_apart(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    (fake.out / "hours.csv").write_text("job,ended,hours\nspprclib-ng8,t,8.1\n")
+    fake.plan(**{"warmup/t2/R101": "TIMEOUT"})
+    assert fake.run("rcspp-capacity") == 0  # not part of the 8 h
+    assert {c[1] for c in fake.calls()} == {"t2", "PWDefault", "PWBucket"}
+    assert fake.run("report") == 0
+    assert "Capacity first" not in capsys.readouterr().out  # nothing to set it against
+    fake.plan()
+    for job in rc.MAIN_PARTS:
+        name = "-ng".join(job)
+        parts = rc.MAIN_PARTS[job]
+        for part in [name] if parts == 1 else [f"{name}-{i + 1}" for i in range(parts)]:
+            assert fake.run(part, "--over-8h") == 0
+    capsys.readouterr()
+    assert fake.run("report") == 0
+    out = capsys.readouterr().out
+    table = out[out.index("Capacity first on rcspp") :]
+    rows = [line for line in table.splitlines() if line.startswith("| ng")]
+    assert len(rows) == 24 * 3
+    assert "| ng8 | C101 | t2 | 0.25 | 0.5 | 2.00 |" in rows
+    assert "| ng24 | RC204 | PWBucket | 0.3 | 0.6 | 2.00 |" in rows
+    assert "| ng8 | R101 | t2 | 0.25 | TIMEOUT | 480.00 |" in rows
+    assert "| all | geometric mean | PWDefault | | | 2.00 |" in table
+    assert "Costs: t2 equal in both orders on 22 of 22 rows both solve" in table
+    for experiment, order in (("main", "time"), ("capacity", "capacity")):
+        with open(fake.out / "results" / experiment / "pathwyse.csv") as f:
+            assert {r["first_resource"] for r in csv.DictReader(f)} - {""} == {order}
+
+
 # ── The machine ──
 
 
@@ -349,3 +391,13 @@ def test_cost_differences() -> None:
     n, bad = rc.cost_differences(rows, "a", "b")
     assert n == 2
     assert bad == ["i1 spprclib ng8: -1.0 and -1.002"]
+
+
+def test_capacity_report_names_other_costs_and_orders() -> None:
+    def rows(order: str, cost: str) -> dict[str, list[Row]]:
+        return {"t2": [{**r, "set": "ng8", "first_resource": order} for r in _rows(1.0, cost=cost)]}
+
+    table, ok = rc.capacity_report(rows("time", "-1.0"), rows("capacity", "-1.002"))
+    assert not ok and "  i0 ng8 ng8: -1.0 and -1.002" in table
+    with pytest.raises(rc.JobError, match="not a row of each resource order"):
+        rc.capacity_report(rows("time", "-1.0"), rows("time", "-1.0"))

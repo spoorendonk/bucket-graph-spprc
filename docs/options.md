@@ -30,9 +30,14 @@ Options:
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
                   malformed S1,S2 warns and takes both (default: the xi
-                  rule, or beside one given 10,1 for sppcc/vrp and 20,50 for
-                  graph; up to v0.2.0 --steps 10,1 for sppcc/vrp and
-                  --auto-steps for graph)
+                  rule, or beside one given 10,1 for sppcc/vrp and, for
+                  graph, 50 for time and 20 for capacity; up to v0.2.0
+                  --steps 10,1 for sppcc/vrp and --auto-steps for graph)
+  --first-resource R  time|capacity: which of a .graph's two resources is the
+                  first (default: time; up to v0.2.0 capacity). The first is
+                  the one the bidir search splits on, and S1 is its step;
+                  also the order --write-sppg writes. Costs do not depend on
+                  it; no other type has both
   --xi X          Derive steps from xi = X buckets per vertex, about
                   sqrt(X) per main resource on a 2D grid (default: 100); not
                   with --steps or --auto-steps

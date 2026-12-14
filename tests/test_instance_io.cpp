@@ -135,6 +135,24 @@ TEST_CASE("load_rcspp_graph: parse tiny.graph") {
     CHECK(inst.ng_neighbors[0].size() == 3);
 }
 
+TEST_CASE("problem_view: a .graph's time comes before its capacity, unless capacity_first") {
+    auto inst = io::load_rcspp_graph(fixture("tiny.graph"));
+    for (const bool capacity_first : {false, true}) {
+        CAPTURE(capacity_first);
+        inst.capacity_first = capacity_first;
+        const auto pv = inst.problem_view();
+        REQUIRE(pv.n_resources == 2);
+        CHECK(pv.n_main_resources == 2);
+        const int time = capacity_first ? 1 : 0;
+        CHECK(pv.arc_resource[time] == inst.arc_time.data());
+        CHECK(pv.vertex_lb[time] == inst.tw_lb.data());
+        CHECK(pv.vertex_ub[time] == inst.tw_ub.data());
+        CHECK(pv.arc_resource[1 - time] == inst.arc_demand.data());
+        CHECK(pv.vertex_lb[1 - time] == inst.cap_lb.data());
+        CHECK(pv.vertex_ub[1 - time] == inst.cap_ub.data());
+    }
+}
+
 // Write text to a fresh file under the temp directory and return its path.
 // The pid in the name keeps overlapping test runs from sharing a file.
 static std::string write_temp(const char* name, const std::string& text) {

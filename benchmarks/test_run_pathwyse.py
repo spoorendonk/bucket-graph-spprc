@@ -66,9 +66,14 @@ GRAPH = textwrap.dedent("""\
 
 OLD_HEADER = "instance,set,ng,algo,parallel,status,cost,time_s,cost_scale,timestamp"
 OLD_ROW = "kept,roberti,8,PWBucket,1,OK,-1.000000,0.5,1,t"
-# With and without wall_s and peak_kib (#282), both before setup_solve_s (#283).
-OLD_CSVS = [(OLD_HEADER, OLD_ROW), (OLD_HEADER + ",wall_s,peak_kib", OLD_ROW + ",0.7,")]
-HEADER = OLD_HEADER + ",wall_s,peak_kib,setup_solve_s"
+# Before wall_s and peak_kib (#282), setup_solve_s (#283) and first_resource (#291).
+TIMER_HEADER = OLD_HEADER + ",wall_s,peak_kib,setup_solve_s"
+OLD_CSVS = [
+    (OLD_HEADER, OLD_ROW),
+    (OLD_HEADER + ",wall_s,peak_kib", OLD_ROW + ",0.7,"),
+    (TIMER_HEADER, OLD_ROW + ",0.7,,0.6"),
+]
+HEADER = TIMER_HEADER + ",first_resource"
 
 
 def _bashes() -> list[str]:
@@ -99,10 +104,11 @@ def _run(
     pathwyse: str,
     old_csv: str | None = None,
     instances: Path | None = None,
+    args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """run_pathwyse.sh --skip-build on one instance and a given PathWyse."""
     pw_dir = tmp_path / "pathwyse"
-    (pw_dir / "bin").mkdir(parents=True)
+    (pw_dir / "bin").mkdir(parents=True, exist_ok=True)
     _exe(pw_dir / "bin" / "pathwyse", pathwyse)
     if instances is None:
         instances = tmp_path / "spprclib"
@@ -120,7 +126,7 @@ def _run(
         "SOLVE": str(_exe(tmp_path / "solve", FAKE_SOLVE)),
     }
     res = subprocess.run(
-        [bash, str(SCRIPT), "--pathwyse", version, "--skip-build", str(instances)],
+        [bash, str(SCRIPT), "--pathwyse", version, "--skip-build", *args, str(instances)],
         env=env,
         cwd=tmp_path,
         capture_output=True,
@@ -189,6 +195,38 @@ def test_graph_gets_its_own_ng_sets(tmp_path: Path) -> None:
     assert row["setup_solve_s"] == "0.625"
     assert float(row["wall_s"]) > 0
     assert row["peak_kib"].isdigit() == (gnu_time() is not None)
+
+
+@pytest.mark.parametrize("version", ["0.2.0", "1.1.0"])
+def test_graph_resource_order(tmp_path: Path, version: str) -> None:
+    """Time first unless told otherwise (#291): in the file PathWyse reads and
+    in the row, and no CSV gets rows of both."""
+    ng8 = tmp_path / "ng8"
+    ng8.mkdir()
+    (ng8 / "tiny.graph").write_text(GRAPH)
+    keep = f'grep -A1 RES_TYPE "$1" > {tmp_path / "type"}\n'
+    append = ("--append",) if version == "0.2.0" else ()
+
+    def run(*args: str, old_csv: str | None = None) -> tuple[int, str, list[str]]:
+        res, out = _run(
+            tmp_path, _bashes()[0], version, FAKE_PATHWYSE + keep, old_csv, ng8, (*append, *args)
+        )
+        with open(out) as f:
+            return res.returncode, res.stderr, [r["first_resource"] for r in csv.DictReader(f)]
+
+    assert run()[::2] == (0, ["time"])
+    assert (tmp_path / "type").read_text() == "RES_TYPE\n0 TW\n"
+    rc, err, orders = run("--first-resource", "capacity")
+    assert (rc, orders) == (1, ["time"]) and "another resource first than capacity" in err
+    (tmp_path / "pathwyse.csv").unlink()
+    assert run("--first-resource", "capacity")[::2] == (0, ["capacity"])
+    assert (tmp_path / "type").read_text() == "RES_TYPE\n0 CAP\n"
+    # Rows from before the column had capacity first.
+    old = (OLD_HEADER, OLD_ROW.replace("roberti", "ng8"))
+    if version == "0.2.0":
+        old = ("instance,set,ng,cost,time_s,cost_scale,timestamp", "kept,ng8,8,-1.0,0.5,1,t")
+    rc, err, orders = run(old_csv="\n".join(old) + "\n")
+    assert (rc, orders) == (1, ["capacity"]) and "another resource first than time" in err
 
 
 def test_pathwyse_without_the_timer_patch(tmp_path: Path) -> None:

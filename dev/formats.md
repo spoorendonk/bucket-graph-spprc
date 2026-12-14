@@ -38,7 +38,9 @@ DIMACS-like Solomon RCSPP instances, with `c` comment lines. `p name n m k`
 `e id from to cost time` an arc, whose demand is `d` of its head; `n v w ...`
 v's ng set. The `p` line comes first, with one `v` line per vertex and m `e`
 lines (ids 0 to m-1) after it, and at most one `n` line per vertex. Ids from
-0; vertex 0 is the source and n-1 the sink. Resources: capacity and time.
+0; vertex 0 is the source and n-1 the sink. Resources: time and capacity, in
+that order, or capacity first with `--first-resource capacity`; the file ranks
+neither.
 
 ## `.sppg`
 

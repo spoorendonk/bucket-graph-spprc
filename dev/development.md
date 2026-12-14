@@ -232,7 +232,9 @@ directory). Canonicalize to a single `rcspp` bucket before grouping by set
 (`compute_means.py` does this via `SET_DISPLAY`). The PathWyse 1.1.0 tables
 take rcspp rows, each directory at its own ng (`pathwyse11_set`), since
 `run_pathwyse.sh` gives PathWyse the files' ng sets (#284); the committed CSVs
-have none yet (#254). The superseded PathWyse 0.2.0 tables exclude them
-(`INCLUDED_SETS = {spprclib, roberti}`), because 0.2.0 builds its own sets,
+have none yet (#254). Rows of one table must have one resource order
+(`one_order` on the column `first_resource`, #291): a row without it, as the
+committed ones, had capacity first. The superseded PathWyse 0.2.0 tables exclude
+rcspp (`INCLUDED_SETS = {spprclib, roberti}`), because 0.2.0 builds its own sets,
 which are not a `.graph` file's. rcspp is also compared against the paper
 (`pull_algo_runtimes.csv`).

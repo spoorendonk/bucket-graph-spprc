@@ -311,8 +311,11 @@ struct Instance {
     std::vector<double> cap_lb;  // capacity lower bound (always 0)
     std::vector<double> cap_ub;  // capacity upper bound
 
-    int n_main_resources = 0;  // 1 (time-only) or 2 (time + capacity)
-    int ng_size = 0;           // ng-neighborhood size (from file or default)
+    int n_main_resources = 0;  // 1 (capacity) or 2 (time and capacity)
+    // With both, time is the first resource and capacity the second, or the
+    // other way round: the file ranks neither (#290).
+    bool capacity_first = false;
+    int ng_size = 0;  // ng-neighborhood size (from file or default)
 
     // Ng-neighborhood: ng_neighbors[v] = list of neighbor vertex IDs
     std::vector<std::vector<int>> ng_neighbors;
@@ -353,16 +356,15 @@ struct Instance {
                 v_ub_ptrs.push_back(res_ub[r].data());
             }
         } else {
-            // Always have capacity as resource 0
             arc_res_ptrs.push_back(arc_demand.data());
             v_lb_ptrs.push_back(cap_lb.data());
             v_ub_ptrs.push_back(cap_ub.data());
-        }
-
-        if (!general_resources && !arc_time.empty()) {
-            arc_res_ptrs.push_back(arc_time.data());
-            v_lb_ptrs.push_back(tw_lb.data());
-            v_ub_ptrs.push_back(tw_ub.data());
+            if (!tw_lb.empty()) {
+                const auto time_at = capacity_first ? 1 : 0;
+                arc_res_ptrs.insert(arc_res_ptrs.begin() + time_at, arc_time.data());
+                v_lb_ptrs.insert(v_lb_ptrs.begin() + time_at, tw_lb.data());
+                v_ub_ptrs.insert(v_ub_ptrs.begin() + time_at, tw_ub.data());
+            }
         }
 
         ProblemView pv;
@@ -1005,7 +1007,7 @@ inline Instance read_rcspp_graph(detail::InputFile& file) {
         inst.cap_ub[i] = vertices[i].Q;
     }
 
-    // Two main resources: capacity + time
+    // Two main resources: time and capacity (Instance::capacity_first)
     inst.n_main_resources = 2;
     inst.ng_size = ng_size;
 

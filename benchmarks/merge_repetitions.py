@@ -18,7 +18,8 @@ with the same columns, which `compute_means.py` reads like any other:
     leaves out the one and scores the other.
   - `peak_kib` is the highest of the row's runs, the warm-up among them.
 
-It refuses, naming the row, runs whose costs differ by more than 0.001, a row
+It refuses, naming the row, runs whose costs differ by more than 0.001 or that
+list another resource first (`first_resource`, where the CSVs have it), a row
 some repetition lacks, and a failure of the scripts or from outside
 (`script_failure`), which is to be run again, not scored. A run killed for
 memory (137) is the solver's own failure, named on stderr.
@@ -131,6 +132,8 @@ def merge(warmup_path: Path, rep_paths: list[Path]) -> tuple[list[str], list[Row
                 raise MergeError(f"{name}: {r['status']} is no result: run it again")
             if r["status"] == KILLED:
                 print(f"killed (137, out of memory?): {name}", file=sys.stderr)
+        if len(orders := {r.get("first_resource", "") for r in runs}) > 1:
+            raise MergeError(f"{name}: first_resource differs between runs: {sorted(orders)}")
         if w["status"] != "OK":
             if len(runs) > 1:
                 raise MergeError(f"{name}: repeated, though its warm-up is {w['status']}")
