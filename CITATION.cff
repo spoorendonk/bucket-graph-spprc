@@ -12,7 +12,7 @@ abstract: "Header-only C++ template library for the bucket graph labeling algori
 version: "0.3.0"
 repository-code: "https://github.com/spoorendonk/bucket-graph-spprc"
 url: "https://github.com/spoorendonk/bucket-graph-spprc"
-date-released: "2026-12-13"
+date-released: "2026-12-14"
 license: MIT
 # Concept DOI, resolving to the latest version and listing every version's own
 # DOI. Zenodo mints a version's DOI only after its tag, so this file cannot name
