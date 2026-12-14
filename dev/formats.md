@@ -78,16 +78,19 @@ refused when none does. One JSON object, with
   sum is reset by a move outside its memory (into a vertex, or over an arc),
   then grows by the head's multiplier, and the penalty is paid each time it
   reaches the denominator, which is taken off it.
-- `bucket_arcs` (#288), VRPSolver's bucket arcs after its own fixing: `step`,
-  its bucket width (above 0), `num_buckets`, n+2 counts of at least 1, and
+- `bucket_arcs` (#288, optional), VRPSolver's bucket arcs after its own
+  fixing: `step`, its bucket width (above 0 and finite), `num_buckets`, n+2
+  counts of at least 1, and
   `buckets`, one list per arc of inclusive ranges `[first, last, ...]` of its
   tail's buckets, each in `[0, num_buckets[tail])`. A load r is in bucket
   `floor((r + 1e-6) / step)`.
 
-Other fields are skipped. The bucket arcs are read and checked always, and
-used only with `--bucket-arcs`: without it the arcs are whole, so the optimum
-can be below one found with those bucket arcs. With it each range becomes the
-interval of the loads, multiples of 1/2 in [0, Q], that VRPSolver puts in it,
+Other fields are skipped. The bucket arcs, when the file has them, are read
+and checked always, and used only with `--bucket-arcs` (which, like
+`--file-step`, refuses a file without them): without it the arcs are whole,
+so the optimum can be below one found with those bucket arcs. With it each
+range becomes the interval of the loads, multiples of 1/2 in [0, Q], that
+VRPSolver puts in it, up to Q when the range ends at the tail's last bucket,
 forward at the arc's tail; backward, arc (i, j) takes the intervals of the
 mirrored arc (m(j), m(i)), m swapping the source and the sink, as
 [Q - hi, Q - lo] (none without such an arc). The engine keeps an arc in a

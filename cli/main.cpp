@@ -698,6 +698,10 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
     }
 
     auto pricing = io::load_pricing(path);
+    if ((opts.bucket_arcs || opts.file_step) && !pricing.has_bucket_arcs) {
+        r.error = "the file has no bucket_arcs: drop --bucket-arcs and --file-step";
+        return r;
+    }
     const auto pv = pricing.inst.problem_view();
     // The file's bucket arcs (#288), borrowed from `pricing` for the solve.
     std::optional<BucketArcFilter> filter;

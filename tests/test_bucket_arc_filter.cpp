@@ -282,7 +282,110 @@ TEST_CASE("bucket arc filter: optimum between whole arcs and the strict lists") 
         }
     }
     CHECK(checked > 100);
-    MESSAGE("strictly between: " << strictly_between << " of " << checked);
+    // The filter cuts some searches below the whole arcs' optimum.
+    CHECK(strictly_between > 0);
+}
+
+namespace {
+
+/// lb[0] of vertex 1's buckets that hold arc a in direction dir, sorted.
+std::vector<double> keeping(const BucketGraph<EmptyPack>& bg, int a, Direction dir) {
+    std::vector<double> out;
+    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+        const Bucket& b = bg.buckets()[bi];
+        if (b.vertex == 1 && std::ranges::any_of(bg.bucket_arcs(bi, dir), [a](const BucketArc& ba) {
+                return ba.arc_id == a;
+            })) {
+            out.push_back(b.lb[0]);
+        }
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("bucket arc filter: a bucket keeps an arc when an interval meets its range") {
+    // Source 0, vertex 1, sink 2; arcs 0 -> 1 and 1 -> 2 consume 1 of the
+    // load in window [0, 6], at step 2: vertex 1's buckets start at 0, 2 and
+    // 4, the last closed at 6. Arc 1 is filtered forward (at its tail) and arc
+    // 0 backward (at its head), both at vertex 1. A second main resource
+    // splits each load bucket in two, which the filter does not read.
+    int from[] = {0, 1};
+    int to[] = {1, 2};
+    double cost[] = {-1, -1};
+    double load[] = {1, 1};
+    double time[] = {1, 1};
+    double lb[] = {0, 0, 0};
+    double ub[] = {6, 6, 6};
+    double tlb[] = {0, 0, 0};
+    double tub[] = {4, 4, 4};
+    const double* res[] = {load, time};
+    const double* vlb[] = {lb, tlb};
+    const double* vub[] = {ub, tub};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = 2;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.arc_resource = res;
+    pv.vertex_lb = vlb;
+    pv.vertex_ub = vub;
+
+    struct Case {
+        double lo, hi;
+        std::vector<double> kept;  // lb[0] of the load buckets keeping the arc
+    };
+    const Case cases[] = {
+        {0.0, 2.0, {0.0, 2.0}},  // hi at the second bucket's lb
+        {1.0, 1.5, {0.0}},       // inside one bucket
+        {2.0, 3.99, {2.0}},      // inside one bucket, from its lb
+        {4.0, 4.0, {4.0}},       // lo at the second bucket's ub, which is open
+        {6.0, 6.0, {4.0}},       // lo at the last bucket's ub, which is closed
+        {6.5, 9.0, {}},          // past every bucket
+        {-3.0, -1.0, {}},        // before every bucket
+        {-1.0, 9.0, {0.0, 2.0, 4.0}},
+    };
+    const Intervals all(2, {{-1e9, 1e9}});
+    for (const int n_main : {1, 2}) {
+        CAPTURE(n_main);
+        pv.n_resources = n_main;
+        pv.n_main_resources = n_main;
+        const auto copies = [n_main](const std::vector<double>& lbs) {
+            std::vector<double> out;
+            for (const double l : lbs) {
+                out.insert(out.end(), static_cast<std::size_t>(n_main), l);
+            }
+            return out;
+        };
+        const BucketGraph<EmptyPack>::Options opts{
+            .bucket_steps = {2.0, 2.0}, .theta = 1e9, .bidirectional = true};
+        BucketGraph<EmptyPack> plain(pv, EmptyPack{}, opts);
+        plain.build();
+        REQUIRE(keeping(plain, 1, Direction::Forward) == copies({0.0, 2.0, 4.0}));
+        REQUIRE(keeping(plain, 0, Direction::Backward) == copies({0.0, 2.0, 4.0}));
+        for (const Case& c : cases) {
+            CAPTURE(c.lo);
+            CAPTURE(c.hi);
+            Intervals fw_iv = all;
+            Intervals bw_iv = all;
+            fw_iv[1] = {{c.lo, c.hi}};
+            bw_iv[0] = {{c.lo, c.hi}};
+            const OwnedIntervals fw(fw_iv);
+            const OwnedIntervals bw(bw_iv);
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
+            bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+            bg.build();
+            CHECK(keeping(bg, 1, Direction::Forward) == copies(c.kept));
+            CHECK(keeping(bg, 0, Direction::Backward) == copies(c.kept));
+            // The arcs it does not filter stay everywhere.
+            CHECK(keeping(bg, 0, Direction::Forward) == keeping(plain, 0, Direction::Forward));
+            CHECK(keeping(bg, 1, Direction::Backward) == keeping(plain, 1, Direction::Backward));
+        }
+    }
 }
 
 TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing") {
@@ -343,7 +446,7 @@ TEST_CASE("bucket arc filter: a filter allowing everything changes nothing") {
                 CHECK(b.routes == a.routes);
                 CHECK(b.labels == a.labels);
                 CHECK(b.non_dominated == a.non_dominated);
-                CHECK(filtered.eliminated_bucket_arcs() == 0);
+                CHECK(filtered.n_bucket_arcs() == plain.n_bucket_arcs());
                 CHECK(filtered.n_jump_arcs() == 0);
             }
         }
@@ -371,6 +474,8 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
     CHECK(solve(bg, inst).routes == whole.routes);
 
     SUBCASE("malformed intervals are refused, keeping the filter") {
+        const OwnedIntervals all(Intervals(inst.n_arcs(), {{-1e9, 1e9}}));
+        bg.set_bucket_arc_filter(BucketArcFilter{all.view(), all.view()});
         OwnedIntervals bad(Intervals(inst.n_arcs()));
         bad.begin.pop_back();
         CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{bad.view(), empty.view()}),
@@ -392,7 +497,9 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
         short_lo.hi = {1.0};
         CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{short_lo.view(), empty.view()}),
                         std::invalid_argument);
-        CHECK_FALSE(bg.bucket_arc_filter().has_value());
+        REQUIRE(bg.bucket_arc_filter().has_value());
+        CHECK(bg.bucket_arc_filter()->forward.lo.data() == all.lo.data());
+        CHECK(bg.bucket_arc_filter()->backward.lo.data() == all.lo.data());
     }
 
     SUBCASE("symmetric mode refuses a filter") {

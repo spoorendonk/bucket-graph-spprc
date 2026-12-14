@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <istream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -41,13 +42,14 @@ struct ArcLoadIntervals {
 };
 
 /// A pricing problem and its cuts, which are all of one memory type: at most
-/// one of the two lists has any. The file's bucket arcs (#288) are VRPSolver's
-/// step and, per arc, the loads at which a forward and a backward label may
-/// take it.
+/// one of the two lists has any. The file's bucket arcs (#288), when it has
+/// them, are VRPSolver's step and, per arc, the loads at which a forward and
+/// a backward label may take it.
 struct PricingInstance {
     Instance inst;
     std::vector<R1VertexCut> vertex_cuts;
     std::vector<R1Cut> arc_cuts;
+    bool has_bucket_arcs = false;
     double bucket_step = 0;
     ArcLoadIntervals forward_loads;
     ArcLoadIntervals backward_loads;
@@ -90,7 +92,7 @@ struct Raw {
     std::vector<int> head;
     std::vector<double> reduced_cost;
     std::vector<RawCut> cuts;
-    RawBucketArcs bucket_arcs;
+    std::optional<RawBucketArcs> bucket_arcs;  // a file may leave it out
 };
 
 inline std::vector<int> read_integers(JsonReader& in) {
@@ -181,13 +183,13 @@ inline Raw read_raw(std::string_view text) {
             } else if (key == "cuts") {
                 in.array([&] { raw.cuts.push_back(read_cut(in)); });
             } else if (key == "bucket_arcs") {
-                read_bucket_arcs(in, raw.bucket_arcs);
+                read_bucket_arcs(in, raw.bucket_arcs.emplace());
             } else {
                 in.skip();  // name, origin, coordinates, reference
             }
         },
         {"format", "num_customers", "source", "sink", "capacity", "demand", "ng",
-         "route_fixed_cost", "arcs", "cuts", "bucket_arcs"});
+         "route_fixed_cost", "arcs", "cuts"});
     in.end();
     return raw;
 }
@@ -281,8 +283,8 @@ inline void check_cut(const Raw& raw, const RawCut& cut, const std::string& name
 }
 
 inline void check_bucket_arcs(const Raw& raw) {
-    const RawBucketArcs& b = raw.bucket_arcs;
-    require(b.step > 0, "bucket_arcs.step is not positive");
+    const RawBucketArcs& b = *raw.bucket_arcs;
+    require(b.step > 0 && std::isfinite(b.step), "bucket_arcs.step is not positive and finite");
     require(b.num_buckets.size() == raw.demand.size(),
             "bucket_arcs.num_buckets does not have num_customers + 2 entries");
     require(std::ranges::all_of(b.num_buckets, [](int k) { return k >= 1; }),
@@ -344,15 +346,21 @@ inline std::optional<std::pair<double, double>> load_range(int first, int last, 
 /// route (source, v_k, ..., v_1, sink), where arc (i, j) is the arc
 /// (m(j), m(i)), m swapping the source and the sink, and the load is counted
 /// from the route's end; a backward label of the library starts at Q at the
-/// sink and holds Q less that load. No mirrored arc, no interval.
+/// sink and holds Q less that load. No mirrored arc, no interval. A range
+/// that ends at its tail's last bucket reaches Q: FORMAT §6 does not say that
+/// num_buckets covers every load, and a load past it is taken to be in the
+/// last bucket, so the intervals never refuse an arc VRPSolver kept.
 inline std::pair<ArcLoadIntervals, ArcLoadIntervals> bucket_arc_intervals(const Raw& raw) {
-    const RawBucketArcs& b = raw.bucket_arcs;
+    const RawBucketArcs& b = *raw.bucket_arcs;
     const int n_arcs = static_cast<int>(raw.tail.size());
     std::vector<std::vector<std::pair<double, double>>> loads(raw.tail.size());
     for (int a = 0; a < n_arcs; ++a) {
         const auto& ranges = b.buckets[static_cast<std::size_t>(a)];
+        const int n_tail = b.num_buckets[static_cast<std::size_t>(raw.tail[a])];
         for (std::size_t k = 0; k < ranges.size(); k += 2) {
-            if (const auto r = load_range(ranges[k], ranges[k + 1], b.step, raw.capacity)) {
+            const int last =
+                ranges[k + 1] == n_tail - 1 ? std::numeric_limits<int>::max() : ranges[k + 1];
+            if (const auto r = load_range(ranges[k], last, b.step, raw.capacity)) {
                 loads[static_cast<std::size_t>(a)].push_back(*r);
             }
         }
@@ -417,11 +425,14 @@ inline R1Cut to_arc_cut(const RawCut& cut, const Raw& raw) {
 inline PricingInstance to_pricing(Raw raw) {
     check_vertices(raw);
     check_arcs(raw);
-    check_bucket_arcs(raw);
 
     PricingInstance out;
-    out.bucket_step = raw.bucket_arcs.step;
-    std::tie(out.forward_loads, out.backward_loads) = bucket_arc_intervals(raw);
+    if (raw.bucket_arcs) {
+        check_bucket_arcs(raw);
+        out.has_bucket_arcs = true;
+        out.bucket_step = raw.bucket_arcs->step;
+        std::tie(out.forward_loads, out.backward_loads) = bucket_arc_intervals(raw);
+    }
     Instance& inst = out.inst;
     inst.n_vertices = raw.num_customers + 2;
     inst.source = raw.source;

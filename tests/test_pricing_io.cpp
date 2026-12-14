@@ -444,12 +444,41 @@ TEST_CASE("read_pricing: bucket ranges snap to the loads VRPSolver puts in them"
     CHECK(load_range(1, 3, 2.5, 10) == Range{{2.5, 9.5}});
 }
 
+TEST_CASE("read_pricing: bucket arcs are optional, and a tail's last bucket reaches Q") {
+    auto raw = io::pricing_detail::read_raw(pricing_text("tiny_arc.json"));
+    REQUIRE(raw.bucket_arcs.has_value());
+    CHECK(io::pricing_detail::to_pricing(raw).has_bucket_arcs);
+
+    // Two buckets of width 1 at every vertex, fewer than the loads need: a
+    // load past them is in the last one, so a range ending there reaches Q.
+    auto& b = *raw.bucket_arcs;
+    b.step = 1.0;
+    b.num_buckets.assign(raw.demand.size(), 2);
+    b.buckets.assign(raw.tail.size(), {});
+    b.buckets[0] = {0, 0};
+    b.buckets[1] = {1, 1};
+    const double Q = raw.capacity;
+    REQUIRE(Q > 2);
+    const auto p = io::pricing_detail::to_pricing(raw);
+    REQUIRE(p.forward_loads.begin.size() == raw.tail.size() + 1);
+    CHECK(p.forward_loads.begin[1] == 1);
+    CHECK(p.forward_loads.begin[2] == 2);
+    CHECK(p.forward_loads.lo == std::vector<double>{0.0, 1.0});
+    CHECK(p.forward_loads.hi == std::vector<double>{0.5, Q});
+
+    raw.bucket_arcs.reset();
+    const auto without = io::pricing_detail::to_pricing(raw);
+    CHECK_FALSE(without.has_bucket_arcs);
+    CHECK(without.forward_loads.begin.empty());
+    CHECK(without.inst.arc_from == p.inst.arc_from);
+}
+
 // Whether a route keeps to the file's bucket arcs as the format has it:
 // forward, each arc listed at its tail's bucket of the load there; backward,
 // the mirrored route so, its load counted from the route's end.
 static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vector<int>& route,
                               bool backward) {
-    const auto& b = raw.bucket_arcs;
+    const auto& b = *raw.bucket_arcs;
     const auto listed = [&](int a, double r) {
         const int k = static_cast<int>(std::floor((r + 1e-6) / b.step));
         const auto& ranges = b.buckets[static_cast<std::size_t>(a)];
@@ -497,7 +526,7 @@ static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vec
 
 // Random bucket arcs of width step: up to two ranges per arc.
 static void random_bucket_arcs(io::pricing_detail::Raw& raw, double step, std::mt19937& rng) {
-    auto& b = raw.bucket_arcs;
+    auto& b = raw.bucket_arcs.emplace();
     b.step = step;
     const int n = static_cast<int>(std::floor(raw.capacity / step)) + 1;
     b.num_buckets.assign(raw.demand.size(), n);
@@ -514,7 +543,7 @@ static void random_bucket_arcs(io::pricing_detail::Raw& raw, double step, std::m
 
 // Adds the buckets at which route takes each arc, forward and backward.
 static void admit_route(io::pricing_detail::Raw& raw, const std::vector<int>& route) {
-    auto& b = raw.bucket_arcs;
+    auto& b = *raw.bucket_arcs;
     const auto use = [&](int a) {
         return (raw.demand[static_cast<std::size_t>(raw.tail[a])] +
                 raw.demand[static_cast<std::size_t>(raw.head[a])]) /
