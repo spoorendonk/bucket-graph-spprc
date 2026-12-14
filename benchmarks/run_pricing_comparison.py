@@ -51,9 +51,11 @@ reference.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -73,6 +75,7 @@ STOP_HOURS = 15.0  # the blocks stop here until the hub says go on
 SECONDS = 120  # a solve's limit, timed or not
 REFERENCE_TOLERANCE = 1e-5  # the validation's, against the reference
 MAX_PATHS = "150"
+DEFAULT_THETA = -1e-6  # the CLI's cutoff
 GRID = ("--bucket-arcs", "--file-step")
 
 
@@ -149,16 +152,21 @@ def write_manifest(run: rc.Run, entries: list[Entry]) -> None:
 
 
 def read_manifest(run: rc.Run, data: Path) -> list[Entry]:
-    """The manifest the job `checks` wrote, checked against PKG's names."""
+    """The manifest the job `checks` wrote, checked against PKG's files."""
     path = manifest_path(run)
     if not path.exists():
         raise rc.JobError("no manifest: run the job `checks` first")
     entries = [Entry(**e) for e in json.loads(path.read_text())]
     listed, there = {e.name for e in entries}, set(file_names(data))
-    if listed != there:
+    changed = sum(
+        hashlib.sha256((data / "instances" / e.name).read_bytes()).hexdigest() != e.sha256
+        for e in entries
+        if e.name in there
+    )
+    if listed != there or changed:
         raise rc.JobError(
             f"PKG/instances differs from the manifest: {len(there - listed)} files new,"
-            f" {len(listed - there)} gone"
+            f" {len(listed - there)} gone, {changed} changed"
         )
     return entries
 
@@ -228,6 +236,13 @@ class PricingRun(rc.Run):
 
     def name(self, solve: rc.Solve) -> str:
         return self.ids.get(solve[0].name, "?")
+
+    def log(self, job: str, text: str) -> None:
+        """Text into DIR/log/JOB.log, redacted."""
+        log = self.out / "log" / f"{job}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as f:
+            f.write(self.redact(text))
 
     def capture(
         self, job: str, command: list[str], timeout: float | None = None
@@ -397,8 +412,14 @@ def check_extremes(run: PricingRun) -> str | None:
 
 def checks(run: PricingRun, digests: Path | None) -> bool:
     """Job 1 with the build: whether it is complete."""
+    (run.out / "checks.txt").unlink(missing_ok=True)
     run.use(scan(run.data))
     print(f"files: {check_digests(run, digests)}", flush=True)
+    # What is done in DIR (validations, timed rows) is of these files only.
+    if manifest_path(run).exists():
+        old = {e["name"]: e["sha256"] for e in json.loads(manifest_path(run).read_text())}
+        if old != {e.name: e.sha256 for e in run.entries}:
+            raise rc.JobError("DIR has a manifest of other files: give a new --out")
     write_manifest(run, run.entries)
     if (rows := check_rows(run)) is None:
         return False
@@ -464,13 +485,22 @@ def verdict(
         return found | {"verdict": "FAIL error"}
     found["n_labels_created"] = int(row["n_labels_created"])
     capped = ": warning: the label cap" in text or "memory limit stopped" in text
-    instance = checker.load_instance(str(run.path(e)))
     routes = json.loads(routes_file.read_text())
-    results = [checker.evaluate(instance, r) for r in routes]
+    # The checker's own output, warnings too, goes to the log redacted.
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        instance = checker.load_instance(str(run.path(e)))
+        results = [checker.evaluate(instance, r) for r in routes]
+    if said.getvalue():
+        run.log("validate-grid" if grid else "validate-arcs", said.getvalue())
     found["routes"] = len(routes)
     if bad := [m for ok, _, m in results if not ok]:
         return found | {"verdict": "FAIL infeasible", "why": bad[:3]}
     if not routes:
+        # None below the cutoff: the CLI's default, or --theta 1.
+        cutoff = 1.0 if e.call == "last" else DEFAULT_THETA
+        if not capped and e.reference is not None and e.reference >= cutoff - REFERENCE_TOLERANCE:
+            return found | {"reference": e.reference}
         return found | {"verdict": "capped" if capped else "FAIL no route"}
     best = min(c for _, c, _ in results)
     found |= {"best": best, "printed": float(row["cost"]), "reference": e.reference}
@@ -586,6 +616,8 @@ def report(run: PricingRun, timed: list[rc.Job]) -> bool:
         raise rc.JobError(f"the blocks have {left} solves left")
     rows = rc.merged(run, ARMS, "timed", apart=True)
     by_stem = {Path(e.name).stem: e for e in run.entries}
+    if unknown := sum(r["instance"] not in by_stem for arm in ARMS for r in rows[arm.name]):
+        raise rc.JobError(f"{unknown} rows of files not in the manifest: give a new --out")
     ok = True
     for arm in ARMS:
         counts = Counter(r["status"] if r["cost"] else "no cost" for r in rows[arm.name])

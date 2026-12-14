@@ -61,23 +61,26 @@ path = Path(args[-1])
 plan = json.loads((Path(__file__).parent / "plan.json").read_text())
 ref = json.loads(path.read_text())["reference"]["best_reduced_cost"]
 cost = ref + plan.get(path.stem, 0.0)
+# A file whose reference is past the cutoff (the offset 10) has no route.
+found = [] if plan.get(path.stem) == 10 else [[0, 1, 7]]
 routes = Path(args[args.index("--write-routes") + 1]) / f"{{path.stem}}.routes.json"
-routes.write_text(json.dumps([[0, 1, 7]]) + "\\n")
+routes.write_text(json.dumps(found) + "\\n")
 (Path(__file__).parent / "theta.txt").open("a").write(
     f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}}\\n"
 )
 print(f"{{path}}: solved", file=sys.stderr)
 print("name,type,cost,n_paths,n_labels_created")
-print(f"{{path.stem}},json,{{cost:.3f}},1,42")
+print(f"{{path.stem}},json,{{cost if found else 0.0:.3f}},{{len(found)}},42")
 """
 
 # Stands in for the package's checker: every route feasible, at the cost
-# the stand-in solver gave it.
+# the stand-in solver gave it. It names the file on stdout.
 FAKE_CHECKER = """
 import json
 from pathlib import Path
 
 def load_instance(path):
+    print("loading", path)
     d = json.loads(Path(path).read_text())
     plan = json.loads((Path(path).parent.parent / "plan.json").read_text())
     return d["reference"]["best_reduced_cost"] + plan.get(Path(path).stem, 0.0)
@@ -329,6 +332,38 @@ def test_redact_names_files_by_id(fake: Fake) -> None:
     text = f"{run.path(e)} {e.name} {Path(e.name).stem}: x"
     assert run.redact(text) == f"{e.id} {e.id} {e.id}: x"
     assert run.redact(f"'{fake.data}/instances/other.json'") == f"'{fake.data}/instances/<file>'"
+
+
+def test_no_route_passes_only_past_the_cutoff(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = fake.data / "instances" / "secret-arc-last-0.json"
+    d = json.loads(path.read_text())
+    d["reference"]["best_reduced_cost"] = 1.5  # above --theta 1
+    path.write_text(json.dumps(d))
+    fake.write_digests()
+    assert fake.run("checks") == 0
+    fake.plan(**{"secret-arc-last-0": 10, "secret-arc-first-1": 10})
+    assert fake.run("validate-arcs") == 1
+    out, err = capsys.readouterr()
+    assert "validate-arcs: 24 of 24 files: 1 FAIL no route, 23 pass" in out
+    assert "secret" not in out + err + fake.logs()
+    assert "loading" in fake.logs()
+
+
+def test_files_changed_after_the_checks_stop_the_jobs(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    path = fake.data / "instances" / "secret-arc-first-0.json"
+    path.write_text(path.read_text() + " ")
+    assert fake.run("validate-arcs") == 1
+    assert "0 files new, 0 gone, 1 changed" in capsys.readouterr().err
+    # Checked again, they are other files than DIR's.
+    fake.write_digests()
+    assert fake.run("checks") == 1
+    assert "a manifest of other files" in capsys.readouterr().err
+    assert not (fake.out / "checks.txt").exists()
 
 
 def test_an_unexpected_error_names_no_file(
