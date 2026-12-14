@@ -2,10 +2,10 @@
 
 ## 0.3.0 (2026-12-14)
 
-bucket-graph-spprc 0.3.0 fixes every known case, beyond rounding (#245, #247), where a solve could miss a path, return one twice or misprice one while `exact_complete()` was true; most were in 0.2.0 too, so upgrade from it. It also changes the defaults (ξ = 100, a fixed midpoint), takes less memory, and adds rank-1 cuts with denominators up to 8 and an opt-in filter of a caller's bucket arcs.
+bucket-graph-spprc 0.3.0 fixes every known case, beyond rounding (#245, #247), where a solve could miss a path, return one twice or misprice one while `exact_complete()` was true; most were in 0.2.0 too, so upgrade from it. It also changes the defaults (ξ = 100, a fixed midpoint, eager dominance with two main resources), takes less memory, and adds rank-1 cuts with denominators up to 8 and an opt-in filter of a caller's bucket arcs.
 
 - **Wrong results fixed** (under Fixed): the reduced costs after a rebuild (#175), a rebuild over changed consumptions (#277), elimination and fixing on old bounds after `update_arc_costs()` (#160), a proof kept after a solve that threw (#183), dominance (#247, #252), bucket edges (#269), symmetric mode (#253, #263, #268, #270), negative consumptions (#271), bucket fixing and elimination across cost changes (#273, #274), completion bounds on negative cycles (#244, #245), and paths returned twice (#164, #266, #275).
-- **Changed defaults** (under Breaking changes and Performance): `xi` 100 and `mid_frac` 0.5 (#224), label memory given back as the solve goes (#242, #248, #249, #250), and in the CLI `.graph` files on the library's grid with time as the first resource (#289, #291).
+- **Changed defaults** (under Breaking changes and Performance): `xi` 100 and `mid_frac` 0.5 (#224), eager dominance on with two main resources (#294; a solve that returns several paths may then return fewer or other non-optimal ones), label memory given back as the solve goes (#242, #248, #249, #250), and in the CLI `.graph` files on the library's grid with time as the first resource (#289, #291).
 - **Breaking for code that reads the bucket graph's internals**: `Bucket`, `BucketArc`, `Label`'s flags and `NgPathData::ArcInfo` changed layout.
 
 ### Added
