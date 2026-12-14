@@ -98,7 +98,8 @@ def synthetic(memory: str, call: str, i: int) -> dict[str, Any]:
     d["origin"] = {"call": call}
     d["cuts"] = [] if memory == "none" else d["cuts"][: 1 + i]
     d["num_customers"] = 6 + i
-    d["reference"]["best_reduced_cost"] = -27.0 + i if call == "first" else 0.5
+    # Not at the CLI's 3 decimals: its rounding is within the tolerances.
+    d["reference"]["best_reduced_cost"] = -27.0004 + i if call == "first" else 0.5004
     return d
 
 
@@ -327,3 +328,41 @@ def test_redact_names_files_by_id(fake: Fake) -> None:
     e = run.entries[0]
     text = f"{run.path(e)} {e.name} {Path(e.name).stem}: x"
     assert run.redact(text) == f"{e.id} {e.id} {e.id}: x"
+    assert run.redact(f"'{fake.data}/instances/other.json'") == f"'{fake.data}/instances/<file>'"
+
+
+def test_an_unexpected_error_names_no_file(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def scan(data: Path) -> list[prc.Entry]:
+        raise PermissionError(f"denied: '{data}/instances/secret-x.json'")
+
+    monkeypatch.setattr(prc, "scan", scan)
+    assert fake.run("checks") == 1
+    err = capsys.readouterr().err
+    assert "PermissionError" in err and "secret" not in err
+
+
+def test_a_new_build_needs_new_checks_and_validations(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for job in ("checks", "validate-arcs", "validate-grid"):
+        assert fake.run(job) == 0
+    checks = fake.out / "checks.txt"
+    head = checks.read_text()
+    checks.write_text("another\n")
+    assert fake.run("validate-arcs") == 1
+    assert fake.run("block-01") == 1
+    assert capsys.readouterr().err.count("checks are not done on this build") == 2
+    checks.write_text(head)
+    # The rows of another build are not done.
+    arcs = fake.out / "validate" / "arcs.jsonl"
+    rows = [json.loads(line) | {"commit": "another"} for line in arcs.read_text().splitlines()]
+    arcs.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert fake.run("block-01") == 1
+    assert "validate-arcs: 0 of 24 files pass" in capsys.readouterr().err
+    (fake.solver_dir / "theta.txt").unlink()
+    assert fake.run("validate-arcs") == 0
+    assert len((fake.solver_dir / "theta.txt").read_text().splitlines()) == len(fake.stems)
+    assert fake.run("block-01") == 0
+    assert list((fake.out / "validate" / "routes").iterdir()) == []

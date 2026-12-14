@@ -55,6 +55,7 @@ import csv
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -222,7 +223,8 @@ class PricingRun(rc.Run):
         """The text with each file named by its id."""
         for name, id_ in self.names:
             text = text.replace(name, id_)
-        return text
+        # A file the manifest does not know yet, as in an error of the scan.
+        return re.sub(r"instances/[^\s'\"]+", "instances/<file>", text)
 
     def name(self, solve: rc.Solve) -> str:
         return self.ids.get(solve[0].name, "?")
@@ -314,12 +316,13 @@ def small_first(entries: list[Entry]) -> Entry:
     return min(candidates, key=lambda e: (e.customers, e.cuts, e.id))
 
 
-def check_rows(run: PricingRun) -> str:
-    """Every arm on one small file: each column filled, the reference cost."""
+def check_rows(run: PricingRun) -> str | None:
+    """Every arm on one small file: each column filled, the reference cost;
+    None when out of time."""
     e = small_first(run.entries)
     job = rc.Job("checks", "checks", FOUR, run.solves([e]), SECONDS, repeated=False)
     if not run.solve(job):
-        raise rc.JobError("out of time")
+        return None
     want = expected_cost(e)
     costs: dict[str, float] = {}
     for arm in ARMS:
@@ -397,15 +400,29 @@ def checks(run: PricingRun, digests: Path | None) -> bool:
     run.use(scan(run.data))
     print(f"files: {check_digests(run, digests)}", flush=True)
     write_manifest(run, run.entries)
-    print(f"rows: {check_rows(run)}", flush=True)
+    if (rows := check_rows(run)) is None:
+        return False
+    print(f"rows: {rows}", flush=True)
     print(f"build: {check_records(run)}", flush=True)
     print(f"memory: {rc.check_memory()}", flush=True)
     print(f"threads: {check_threads(run)}", flush=True)
     if (said := check_extremes(run)) is None:
         return False
     print(f"extremes: {said}", flush=True)
-    (run.out / "checks.txt").write_text(rc.head() + "\n")
+    (run.out / "checks.txt").write_text(built(run) + "\n")
     return True
+
+
+def built(run: rc.Run) -> str:
+    """The commit of the build."""
+    path = run.out / "commit.txt"
+    return path.read_text().strip() if path.exists() else ""
+
+
+def checked(run: rc.Run) -> bool:
+    """Whether the checks are done on this build."""
+    path = run.out / "checks.txt"
+    return path.exists() and path.read_text().strip() == built(run)
 
 
 # ── The validations ──
@@ -449,7 +466,6 @@ def verdict(
     capped = ": warning: the label cap" in text or "memory limit stopped" in text
     instance = checker.load_instance(str(run.path(e)))
     routes = json.loads(routes_file.read_text())
-    routes_file.unlink()
     results = [checker.evaluate(instance, r) for r in routes]
     found["routes"] = len(routes)
     if bad := [m for ok, _, m in results if not ok]:
@@ -472,12 +488,12 @@ def verdict(
 
 
 def validated(run: rc.Run, name: str) -> dict[str, dict[str, Any]]:
-    """The files a validation has done, by name."""
+    """The files a validation has done on this build, by name."""
     path = run.out / "validate" / f"{name.removeprefix('validate-')}.jsonl"
     if not path.exists():
         return {}
     rows = [json.loads(line) for line in path.read_text().splitlines() if line]
-    return {r["file"]: r for r in rows}
+    return {r["file"]: r for r in rows if r["commit"] == built(run)}
 
 
 def validate(run: PricingRun, name: str) -> int:
@@ -499,10 +515,15 @@ def validate(run: PricingRun, name: str) -> int:
             command += [*VALIDATIONS[name], "--csv", "--write-routes", str(routes)]
             command += ["--theta", "1"] if e.call == "last" else []
             start = time.monotonic()
-            found = verdict(
-                run, e, grid, checker, run.capture(name, [*command, str(run.path(e))], SECONDS)
-            )
-            found = {"file": e.name, "id": e.id, **found}
+            # No routes of an earlier call are read, and none is left behind.
+            routes_file = routes / f"{Path(e.name).stem}.routes.json"
+            routes_file.unlink(missing_ok=True)
+            try:
+                result = run.capture(name, [*command, str(run.path(e))], SECONDS)
+                found = verdict(run, e, grid, checker, result)
+            finally:
+                routes_file.unlink(missing_ok=True)
+            found = {"file": e.name, "id": e.id, "commit": built(run), **found}
             found["seconds"] = round(time.monotonic() - start, 3)
             sink.write(json.dumps(found) + "\n")
             sink.flush()
@@ -521,8 +542,8 @@ def validate(run: PricingRun, name: str) -> int:
 def check_ready(run: PricingRun) -> None:
     """The blocks start only once the checks are done and every file passes
     both validations."""
-    if not (run.out / "checks.txt").exists():
-        raise rc.JobError("the checks are not done: run the job `checks` first")
+    if not checked(run):
+        raise rc.JobError("the checks are not done on this build: run the job `checks` first")
     for name in VALIDATIONS:
         done = validated(run, name)
         passed = sum(r["verdict"] == "pass" for r in done.values())
@@ -534,10 +555,8 @@ def check_ready(run: PricingRun) -> None:
 
 
 def status(run: PricingRun, timed: list[rc.Job]) -> None:
-    built = (run.out / "commit.txt").exists()
-    checked = (run.out / "checks.txt").exists()
-    print(f"{'build':<16} {'done' if built else 'not done'}")
-    print(f"{'checks':<16} {'done' if checked else 'not done'}")
+    print(f"{'build':<16} {'done' if built(run) else 'not done'}")
+    print(f"{'checks':<16} {'done' if checked(run) else 'not done'}")
     if not run.entries:
         print("no manifest yet: the job `checks` writes it")
         return
@@ -581,7 +600,7 @@ def report(run: PricingRun, timed: list[rc.Job]) -> bool:
         grid = arm in (PAR_GRID, T1_GRID)
         bad_ids = []
         for r in rows[arm.name]:
-            if not r["cost"]:
+            if r["status"] != "OK" or not r["cost"]:
                 continue
             want, cost = expected_cost(by_stem[r["instance"]]), float(r["cost"])
             if abs(cost - want) > COST_TOLERANCE if grid else cost > want + COST_TOLERANCE:
@@ -626,6 +645,8 @@ def run_job(run: PricingRun, name: str, timed: list[rc.Job], args: argparse.Name
         if name == "checks":
             code = 0 if checks(run, args.digests) else 3
         elif name in VALIDATIONS:
+            if not checked(run):
+                raise rc.JobError("the checks are not done on this build: run `checks` first")
             code = validate(run, name)
         else:
             job = next(j for j in timed if j.name == name)
@@ -660,6 +681,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     run = PricingRun(args)
     run.out.mkdir(parents=True, exist_ok=True)
+    names = ["build", "checks", *VALIDATIONS, *(f"block-{b + 1:02d}" for b in range(BLOCKS))]
+    if args.job not in (*names, "status", "report"):
+        ap.error(f"no job {args.job}: one of {', '.join(names)}, status or report")
     try:
         if args.job not in ("build", "checks") and (
             args.job != "status" or manifest_path(run).exists()
@@ -671,12 +695,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.job == "report":
             return 0 if report(run, timed) else 1
-        names = ["build", "checks", *VALIDATIONS, *(f"block-{b + 1:02d}" for b in range(BLOCKS))]
-        if args.job not in names:
-            ap.error(f"no job {args.job}: one of {', '.join(names)}")
         return run_job(run, args.job, timed, args)
     except (rc.JobError, MergeError) as e:
         print(f"error: {run.redact(str(e))}", file=sys.stderr)
+        return 1
+    except Exception as e:  # a traceback could name a file
+        print(f"error: {type(e).__name__}: {run.redact(str(e))}", file=sys.stderr)
         return 1
 
 
