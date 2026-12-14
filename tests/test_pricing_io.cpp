@@ -323,10 +323,10 @@ static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs
         {.bucket_steps = {step, 0.0}, .bidirectional = bidir, .theta = 1e9});
     if (bucket_arcs) {
         const auto view = [](const io::ArcLoadIntervals& iv) {
-            return ArcIntervals{iv.begin, iv.lo, iv.hi};
+            return ArcIntervals{.begin = iv.begin, .lo = iv.lo, .hi = iv.hi};
         };
         solver.set_bucket_arc_filter(
-            BucketArcFilter{view(p.forward_loads), view(p.backward_loads)});
+            BucketArcFilter{.forward = view(p.forward_loads), .backward = view(p.backward_loads)});
     }
     solver.build();
     solver.set_stage(Stage::Exact);

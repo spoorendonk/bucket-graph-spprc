@@ -91,7 +91,7 @@ struct OwnedIntervals {
         }
     }
 
-    [[nodiscard]] ArcIntervals view() const { return {begin, lo, hi}; }
+    [[nodiscard]] ArcIntervals view() const { return {.begin = begin, .lo = lo, .hi = hi}; }
 
     [[nodiscard]] bool allows(int a, double q) const {
         for (int k = begin[a]; k < begin[a + 1]; ++k) {
@@ -261,7 +261,8 @@ TEST_CASE("bucket arc filter: optimum between whole arcs and the strict lists") 
                     const Optima o = brute_force(inst, fw, bw, bidir);
 
                     BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(step, bidir, no_jump));
-                    bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+                    bg.set_bucket_arc_filter(
+                        BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                     bg.build();
                     const Result r = solve(bg, inst);
                     if (o.whole == kInf) {
@@ -297,7 +298,7 @@ TEST_CASE("bucket arc filter: a concurrent build filters both directions as a se
         Instance inst(6, 10, rng);
         const OwnedIntervals fw(random_intervals(inst, rng));
         const OwnedIntervals bw(random_intervals(inst, rng));
-        const BucketArcFilter filter{fw.view(), bw.view()};
+        const BucketArcFilter filter{.forward = fw.view(), .backward = bw.view()};
         for (const bool no_jump : {false, true}) {
             CAPTURE(trial);
             CAPTURE(no_jump);
@@ -389,14 +390,21 @@ TEST_CASE("bucket arc filter: a bucket keeps an arc when an interval meets its r
         std::vector<double> kept;  // lb[0] of the load buckets keeping the arc
     };
     const Case cases[] = {
-        {0.0, 2.0, {0.0, 2.0}},  // hi at the second bucket's lb
-        {1.0, 1.5, {0.0}},       // inside one bucket
-        {2.0, 3.99, {2.0}},      // inside one bucket, from its lb
-        {4.0, 4.0, {4.0}},       // lo at the second bucket's ub, which is open
-        {6.0, 6.0, {4.0}},       // lo at the last bucket's ub, which is closed
-        {6.5, 9.0, {}},          // past every bucket
-        {-3.0, -1.0, {}},        // before every bucket
-        {-1.0, 9.0, {0.0, 2.0, 4.0}},
+        // hi at the second bucket's lb
+        {.lo = 0.0, .hi = 2.0, .kept = {0.0, 2.0}},
+        // inside one bucket
+        {.lo = 1.0, .hi = 1.5, .kept = {0.0}},
+        // inside one bucket, from its lb
+        {.lo = 2.0, .hi = 3.99, .kept = {2.0}},
+        // lo at the second bucket's ub, which is open
+        {.lo = 4.0, .hi = 4.0, .kept = {4.0}},
+        // lo at the last bucket's ub, which is closed
+        {.lo = 6.0, .hi = 6.0, .kept = {4.0}},
+        // past every bucket
+        {.lo = 6.5, .hi = 9.0, .kept = {}},
+        // before every bucket
+        {.lo = -3.0, .hi = -1.0, .kept = {}},
+        {.lo = -1.0, .hi = 9.0, .kept = {0.0, 2.0, 4.0}},
     };
     const Intervals all(2, {{-1e9, 1e9}});
     for (const int n_main : {1, 2}) {
@@ -426,7 +434,7 @@ TEST_CASE("bucket arc filter: a bucket keeps an arc when an interval meets its r
             const OwnedIntervals fw(fw_iv);
             const OwnedIntervals bw(bw_iv);
             BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
-            bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+            bg.set_bucket_arc_filter(BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
             bg.build();
             CHECK(keeping(bg, 1, Direction::Forward) == copies(c.kept));
             CHECK(keeping(bg, 0, Direction::Backward) == copies(c.kept));
@@ -463,7 +471,8 @@ TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing"
                     CAPTURE(bidir);
                     CAPTURE(no_jump);
                     BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(step, bidir, no_jump));
-                    bg.set_bucket_arc_filter(BucketArcFilter{fw.view(), bw.view()});
+                    bg.set_bucket_arc_filter(
+                        BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                     bg.build();
                     CHECK(solve(bg, inst).best == doctest::Approx(whole.whole));
                     ++checked;
@@ -489,7 +498,8 @@ TEST_CASE("bucket arc filter: a filter allowing everything changes nothing") {
                 const Result a = solve(plain, inst);
 
                 BucketGraph<EmptyPack> filtered(inst.pv, EmptyPack{}, options(2.0, bidir, no_jump));
-                filtered.set_bucket_arc_filter(BucketArcFilter{all.view(), all.view()});
+                filtered.set_bucket_arc_filter(
+                    BucketArcFilter{.forward = all.view(), .backward = all.view()});
                 filtered.build();
                 const Result b = solve(filtered, inst);
                 CHECK(b.routes == a.routes);
@@ -514,7 +524,7 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
 
     BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, options(2.0, true, false));
     bg.build();
-    bg.set_bucket_arc_filter(BucketArcFilter{empty.view(), empty.view()});
+    bg.set_bucket_arc_filter(BucketArcFilter{.forward = empty.view(), .backward = empty.view()});
     // The next solve builds with it: no arc is allowed, so no path.
     CHECK(bg.solve().empty());
     CHECK(bg.eliminated_bucket_arcs() == 0);  // counts only the engine's own
@@ -524,31 +534,38 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
 
     SUBCASE("malformed intervals are refused, keeping the filter") {
         const OwnedIntervals all(Intervals(inst.n_arcs(), {{-1e9, 1e9}}));
-        bg.set_bucket_arc_filter(BucketArcFilter{all.view(), all.view()});
+        bg.set_bucket_arc_filter(BucketArcFilter{.forward = all.view(), .backward = all.view()});
         OwnedIntervals bad(Intervals(inst.n_arcs()));
         bad.begin.pop_back();
-        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{bad.view(), empty.view()}),
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(
+                            BucketArcFilter{.forward = bad.view(), .backward = empty.view()}),
                         std::invalid_argument);
         OwnedIntervals reversed(Intervals(inst.n_arcs()));
         reversed.begin.back() = 1;
         reversed.lo = {2.0};
         reversed.hi = {1.0};
-        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{empty.view(), reversed.view()}),
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(
+                            BucketArcFilter{.forward = empty.view(), .backward = reversed.view()}),
                         std::invalid_argument);
         OwnedIntervals nan_iv(Intervals(inst.n_arcs()));
         nan_iv.begin.back() = 1;
         nan_iv.lo = {std::nan("")};
         nan_iv.hi = {1.0};
-        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{nan_iv.view(), empty.view()}),
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(
+                            BucketArcFilter{.forward = nan_iv.view(), .backward = empty.view()}),
                         std::invalid_argument);
         OwnedIntervals short_lo(Intervals(inst.n_arcs()));
         short_lo.begin.back() = 1;
         short_lo.hi = {1.0};
-        CHECK_THROWS_AS(bg.set_bucket_arc_filter(BucketArcFilter{short_lo.view(), empty.view()}),
+        CHECK_THROWS_AS(bg.set_bucket_arc_filter(
+                            BucketArcFilter{.forward = short_lo.view(), .backward = empty.view()}),
                         std::invalid_argument);
-        REQUIRE(bg.bucket_arc_filter().has_value());
-        CHECK(bg.bucket_arc_filter()->forward.lo.data() == all.lo.data());
-        CHECK(bg.bucket_arc_filter()->backward.lo.data() == all.lo.data());
+        const auto& kept = bg.bucket_arc_filter();
+        REQUIRE(kept.has_value());
+        if (kept.has_value()) {
+            CHECK(kept->forward.lo.data() == all.lo.data());
+            CHECK(kept->backward.lo.data() == all.lo.data());
+        }
     }
 
     SUBCASE("symmetric mode refuses a filter") {
@@ -577,7 +594,8 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
         BucketGraph<EmptyPack> sym(pv, EmptyPack{},
                                    {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .symmetric = true});
         const OwnedIntervals three(Intervals(3));
-        CHECK_THROWS_AS(sym.set_bucket_arc_filter(BucketArcFilter{three.view(), three.view()}),
+        CHECK_THROWS_AS(sym.set_bucket_arc_filter(
+                            BucketArcFilter{.forward = three.view(), .backward = three.view()}),
                         std::invalid_argument);
     }
 }

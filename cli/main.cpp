@@ -707,9 +707,10 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
     std::optional<BucketArcFilter> filter;
     if (opts.bucket_arcs) {
         const auto view = [](const io::ArcLoadIntervals& iv) {
-            return ArcIntervals{iv.begin, iv.lo, iv.hi};
+            return ArcIntervals{.begin = iv.begin, .lo = iv.lo, .hi = iv.hi};
         };
-        filter = BucketArcFilter{view(pricing.forward_loads), view(pricing.backward_loads)};
+        filter = BucketArcFilter{.forward = view(pricing.forward_loads),
+                                 .backward = view(pricing.backward_loads)};
     }
     const double step1 = opts.file_step ? pricing.bucket_step : opts.step1;
     with_ng(pv, pricing.inst.ng_neighbors, [&](auto ng) {
