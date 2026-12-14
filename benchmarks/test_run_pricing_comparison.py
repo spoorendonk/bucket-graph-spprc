@@ -1,0 +1,329 @@
+"""Tests for run_pricing_comparison.py: the blocks' rule, the whole job list in
+order on stand-ins, what stops it, and that no file name reaches a log."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import run_comparison as rc
+import run_pricing_comparison as prc
+
+FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "pricing"
+
+# Stands in for run_benchmarks.sh: a row per file in the CSV the driver names,
+# its cost the one the file's reference gives at the CLI's default cutoff, and
+# the build record beside it. A call goes to calls.txt as "REP ARM STEMS", and
+# the progress line names the file, as the script's does.
+FAKE_SCRIPT = """#!{python}
+import csv, json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+assert "--ng" not in args
+files = [Path(a) for a in args[args.index("--timeout") + 2 :]]
+out = Path(os.environ["BGSPPRC_CSV"])
+with open(Path(__file__).parent / "calls.txt", "a") as f:
+    print(out.parent.name, out.stem, *(p.stem for p in files), file=f)
+columns = (
+    "instance,set,ng,mode,cost,paths,time_s,timestamp,status,solve_s,wall_s,peak_kib"
+    ",first_resource"
+).split(",")
+rows = list(csv.DictReader(open(out))) if out.exists() else []
+for p in files:
+    print(p.stem, "OK")
+    ref = json.loads(p.read_text())["reference"]["best_reduced_cost"]
+    row = dict.fromkeys(columns, "")
+    row.update(instance=p.stem, set=p.parent.name, mode=args[args.index("--mode") + 1])
+    row.update(cost=f"{{min(ref, 0.0):.3f}}", paths="1", time_s="0.25", timestamp="t")
+    row.update(status="OK", solve_s="0.2", wall_s="0.5", peak_kib="2048")
+    rows = [r for r in rows if r["instance"] != p.stem]
+    rows.append(row)
+out.parent.mkdir(parents=True, exist_ok=True)
+with open(out, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=columns, lineterminator="\\n")
+    w.writeheader()
+    w.writerows(rows)
+out.with_suffix(".build.txt").write_text("benchmark flags: yes\\n")
+"""
+
+# Stands in for the CLI in the validations: one route, its cost the reference
+# (or the reference plus `plan.json`'s offset for the file's stem), a CSV row,
+# and a line on stderr that names the file.
+FAKE_SOLVER = """#!{python}
+import json, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+path = Path(args[-1])
+plan = json.loads((Path(__file__).parent / "plan.json").read_text())
+ref = json.loads(path.read_text())["reference"]["best_reduced_cost"]
+cost = ref + plan.get(path.stem, 0.0)
+routes = Path(args[args.index("--write-routes") + 1]) / f"{{path.stem}}.routes.json"
+routes.write_text(json.dumps([[0, 1, 7]]) + "\\n")
+(Path(__file__).parent / "theta.txt").open("a").write(
+    f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}}\\n"
+)
+print(f"{{path}}: solved", file=sys.stderr)
+print("name,type,cost,n_paths,n_labels_created")
+print(f"{{path.stem}},json,{{cost:.3f}},1,42")
+"""
+
+# Stands in for the package's checker: every route feasible, at the cost
+# the stand-in solver gave it.
+FAKE_CHECKER = """
+import json
+from pathlib import Path
+
+def load_instance(path):
+    d = json.loads(Path(path).read_text())
+    plan = json.loads((Path(path).parent.parent / "plan.json").read_text())
+    return d["reference"]["best_reduced_cost"] + plan.get(Path(path).stem, 0.0)
+
+def evaluate(instance, route):
+    return True, instance, ""
+"""
+
+MEMORY = ("arc", "vertex", "none")
+CALLS = ("first", "last")
+PER_GROUP = 4
+
+
+def synthetic(memory: str, call: str, i: int) -> dict[str, Any]:
+    """A copy of #281's synthetic fixtures with the fields the manifest reads."""
+    source = "tiny_vertex" if memory == "vertex" else "tiny_arc"
+    d: dict[str, Any] = json.loads((FIXTURES / f"{source}.json").read_text())
+    d["origin"] = {"call": call}
+    d["cuts"] = [] if memory == "none" else d["cuts"][: 1 + i]
+    d["num_customers"] = 6 + i
+    d["reference"]["best_reduced_cost"] = -27.0 + i if call == "first" else 0.5
+    return d
+
+
+class Fake:
+    """A package of synthetic files under names that must not leak, stand-in
+    scripts, and a run directory built at the commit checked out."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.bench = tmp_path / "benchmarks"
+        self.data = tmp_path / "pkg"
+        self.out = tmp_path / "out"
+        (self.data / "instances").mkdir(parents=True)
+        (self.data / "tools").mkdir()
+        (self.data / "tools" / "check_routes.py").write_text(FAKE_CHECKER)
+        self.stems = []
+        for memory in MEMORY:
+            for call in CALLS:
+                for i in range(PER_GROUP):
+                    stem = f"secret-{memory}-{call}-{i}"
+                    self.stems.append(stem)
+                    path = self.data / "instances" / f"{stem}.json"
+                    path.write_text(json.dumps(synthetic(memory, call, i)))
+        self.bench.mkdir()
+        script = self.bench / "run_benchmarks.sh"
+        script.write_text(FAKE_SCRIPT.format(python=sys.executable))
+        script.chmod(0o755)
+        solver = self.out / "builds" / "bench" / "bgspprc-solve"
+        solver.parent.mkdir(parents=True)
+        solver.write_text(FAKE_SOLVER.format(python=sys.executable))
+        solver.chmod(0o755)
+        self.solver_dir = solver.parent
+        (self.out / "commit.txt").write_text(rc.head() + "\n")
+        self.plan()
+        self.digests = tmp_path / "digests.txt"
+        self.write_digests()
+
+    def plan(self, **offsets: float) -> None:
+        for where in (self.solver_dir, self.data):
+            (where / "plan.json").write_text(json.dumps(offsets))
+
+    def write_digests(self) -> None:
+        lines = [f"{e.sha256}  instances/{e.name}" for e in prc.scan(self.data)]
+        self.digests.write_text("\n".join(lines) + "\n")
+
+    def calls(self) -> list[list[str]]:
+        path = self.bench / "calls.txt"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return [line.split() for line in lines]
+
+    def run(self, job: str, *options: str) -> int:
+        common = ["--data", str(self.data), "--out", str(self.out), "--memory", "none"]
+        return prc.main([job, *common, "--digests", str(self.digests), *options])
+
+    def logs(self) -> str:
+        return "".join(p.read_text() for p in sorted((self.out / "log").glob("*.log")))
+
+
+@pytest.fixture
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
+    f = Fake(tmp_path)
+    monkeypatch.setattr(rc, "BENCH", f.bench)
+    monkeypatch.setattr(rc, "wait_for_idle", lambda max_busy: None)
+    monkeypatch.setattr(rc, "check_memory", lambda: "stubbed")
+    monkeypatch.setattr(prc, "check_threads", lambda run: "stubbed")
+    return f
+
+
+def _entry(i: int, memory: str = "arc", call: str = "first", cuts: int = 1) -> prc.Entry:
+    return prc.Entry(f"f{i:03d}", f"n{i}.json", memory, call, cuts, 10, -1.0, "0")
+
+
+# ── The rules ──
+
+
+def test_blocks_deal_the_manifest_back_and_forth() -> None:
+    entries = [_entry(i) for i in range(311)]
+    dealt = prc.blocks(entries)
+    assert [len(b) for b in dealt] == [15] * 9 + [16] * 11
+    ids = [[int(e.id[1:]) for e in b] for b in dealt]
+    assert ids[0][:3] == [0, 39, 40] and ids[19][:3] == [19, 20, 59]
+    assert sorted(i for b in ids for i in b) == list(range(311))
+
+
+def test_extremes_are_the_ends_of_each_memory_type_and_call() -> None:
+    entries = [
+        _entry(i, memory, call, cuts)
+        for i, (memory, call, cuts) in enumerate(
+            (m, c, k) for m in MEMORY for c in CALLS for k in range(3)
+        )
+    ]
+    picked = prc.extremes(entries)
+    assert len(picked) == 2 * len(MEMORY) * len(CALLS)
+    assert {e.cuts for e in picked} == {0, 2}
+    assert prc.extremes([_entry(0)]) == [_entry(0)]
+
+
+def test_the_manifest_is_sorted_by_memory_call_cuts_customers(fake: Fake) -> None:
+    entries = prc.scan(fake.data)
+    keys = [(e.memory, e.call, e.cuts, e.customers, e.name) for e in entries]
+    assert keys == sorted(keys)
+    assert [e.id for e in entries] == [f"f{i:03d}" for i in range(len(fake.stems))]
+
+
+# ── The job list ──
+
+
+def test_the_whole_job_list_runs_in_order_and_names_no_file(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("status") == 0
+    assert fake.run("checks") == 0
+    calls = fake.calls()
+    # One solve per arm, then t1 and t1-grid on the extremes.
+    assert [c[:2] for c in calls[:4]] == [
+        ["warmup", a] for a in ("par", "t1", "par-grid", "t1-grid")
+    ]
+    extremes = 2 * len(MEMORY) * len(CALLS)
+    assert sum(len(c) - 2 for c in calls[4:]) == 2 * extremes
+    assert fake.run("block-01") == 1  # before the validations
+    for name in ("validate-arcs", "validate-grid"):
+        assert fake.run(name) == 0
+    seen = (fake.solver_dir / "theta.txt").read_text().splitlines()
+    assert all((s.split()[1] == "True") == ("-last-" in s) for s in seen)
+    assert {s.split()[2] for s in seen} == {"True", "False"}
+    for b in range(prc.BLOCKS):
+        assert fake.run(f"block-{b + 1:02d}") == 0
+    calls = fake.calls()
+    assert sorted(s for c in calls if c[0] == "rep3" and c[1] == "par" for s in c[2:]) == sorted(
+        fake.stems
+    )
+    assert fake.run("status") == 0
+    assert fake.run("report") == 0
+    out, err = capsys.readouterr()
+    assert "0 costs differ" in out and "24 OK" in out
+    for text in (out, err, fake.logs(), (fake.out / "hours.csv").read_text()):
+        assert "secret" not in text
+    assert "f000" in fake.logs()
+
+
+def test_a_validation_failure_stops_the_plan(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    fake.plan(**{"secret-arc-first-2": 0.5})
+    assert fake.run("validate-arcs") == 1
+    assert fake.run("validate-grid") == 1
+    out, _ = capsys.readouterr()
+    assert "1 FAIL above reference, 23 pass" in out
+    assert "1 FAIL not the reference, 23 pass" in out
+    # A failure is kept: the job is not run again on it.
+    fake.plan()
+    assert fake.run("validate-arcs") == 1
+    assert fake.run("block-01") == 1
+    _, err = capsys.readouterr()
+    assert "validate-arcs: 23 of 24 files pass" in err
+
+
+def test_a_stopped_validation_goes_on_where_it_was(fake: Fake) -> None:
+    assert fake.run("checks") == 0
+    assert fake.run("validate-arcs", "--minutes", "0") == 3
+    assert not (fake.solver_dir / "theta.txt").exists()
+    assert fake.run("validate-arcs") == 0
+    lines = (fake.out / "validate" / "arcs.jsonl").read_text().splitlines()
+    assert len(lines) == len(fake.stems)
+
+
+def test_a_stopped_block_leaves_a_continuation(fake: Fake) -> None:
+    for job in ("checks", "validate-arcs", "validate-grid"):
+        assert fake.run(job) == 0
+    fake.calls()
+    assert fake.run("block-01", "--minutes", "0") == 3
+    assert fake.calls() == []
+    assert fake.run("block-01") == 0
+    assert fake.calls()
+    assert fake.run("block-01") == 0
+    assert fake.calls() == []
+
+
+def test_the_blocks_stop_at_15_hours(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    for job in ("checks", "validate-arcs", "validate-grid"):
+        assert fake.run(job) == 0
+    with open(fake.out / "hours.csv", "a") as f:
+        f.write("block-01,t,9.0\nvalidate-arcs,t,9.0\nblock-02,t,6.0\n")
+    assert fake.run("block-03") == 1
+    assert "stop is at 15 h" in capsys.readouterr().err
+    assert fake.run("block-03", "--over-15h") == 0
+
+
+def test_checks_refuse_other_digests(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    lines = fake.digests.read_text().splitlines()
+    fake.digests.write_text("\n".join(["0" * 64 + lines[0][64:], *lines[2:]]) + "\n")
+    assert fake.run("checks") == 1
+    err = capsys.readouterr().err
+    assert "1 differ, 0 missing, 1 not listed" in err and "secret" not in err
+
+
+def test_later_jobs_refuse_a_changed_directory(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    (fake.data / "instances" / "secret-arc-first-0.json").unlink()
+    assert fake.run("validate-arcs") == 1
+    err = capsys.readouterr().err
+    assert "0 files new, 1 gone" in err and "secret" not in err
+
+
+def test_t1_takes_one_cpu(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    assert fake.run("checks", "--cpu", "4,5") == 1
+    assert "`t1` takes one CPU" in capsys.readouterr().err
+
+
+def test_redact_names_files_by_id(fake: Fake) -> None:
+    run = prc.PricingRun(
+        argparse.Namespace(
+            out=fake.out,
+            data=fake.data,
+            checker=None,
+            cpus="4",
+            memory="none",
+            max_busy=0.05,
+            minutes=45,
+        )
+    )
+    run.use(prc.scan(fake.data))
+    e = run.entries[0]
+    text = f"{run.path(e)} {e.name} {Path(e.name).stem}: x"
+    assert run.redact(text) == f"{e.id} {e.id} {e.id}: x"

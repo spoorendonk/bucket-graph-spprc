@@ -326,7 +326,8 @@ class Run:
         return self.out / "builds" / build / "bgspprc-solve"
 
     def command(self, arm: Arm, csv_path: Path, ng: str, timeout: int) -> list[str]:
-        """The run script's command line, without the instances."""
+        """The run script's command line, without the instances; `--ng` only
+        with an ng, as a file with ng sets of its own takes none."""
         env = {
             "SOLVE": self.solver(arm.build if arm.solver == "bgspprc" else "bench"),
             "RUN_PREFIX": f"taskset -c {self.cpus}" if arm.pinned else "",
@@ -345,8 +346,7 @@ class Run:
             *arm.args,
             "--first-resource",
             arm.first_resource,
-            "--ng",
-            ng,
+            *(("--ng", ng) if ng else ()),
             "--timeout",
             str(timeout),
         ]
@@ -384,18 +384,22 @@ class Run:
                     if time.monotonic() >= self.deadline:
                         return False
                     ng = due[0][1]
-                    names = " ".join(s[0].stem for s in due)
-                    print(f"{rep} {arm.name} ng{ng}: {names}", flush=True)
+                    where = f"{rep} {arm.name}" + (f" ng{ng}" if ng else "")
+                    print(f"{where}: {' '.join(map(self.name, due))}", flush=True)
                     path = self.csv(job.experiment, rep, arm)
                     command = self.command(arm, path, ng, job.timeout)
                     self.call(job.name, [*command, *(str(s[0]) for s in due)])
                     if failed := self.left(job, rep, arm, due):
                         done = statuses(path)
                         what = ", ".join(
-                            f"{s[0].stem} {done.get(row_key(s), 'no row')}" for s in failed
+                            f"{self.name(s)} {done.get(row_key(s), 'no row')}" for s in failed
                         )
-                        raise JobError(f"{rep} {arm.name} ng{ng} has no result: {what}")
+                        raise JobError(f"{where} has no result: {what}")
         return True
+
+    def name(self, solve: Solve) -> str:
+        """How a job's output names a solve."""
+        return solve[0].stem
 
 
 # ── The machine ──

@@ -9,7 +9,9 @@
 #   ./benchmarks/run_benchmarks.sh [--ng K] [--mode M] [--timeout S] [PATH...]
 #
 # Arguments:
-#   PATH           Instance file or directory of instances.
+#   PATH           Instance file or directory of instances (.sppcc, .vrp,
+#                  .graph, and the pricing .json a build with
+#                  -DBGSPPRC_R1C_WORDS reads, not the .routes.json it writes).
 #                  Default: benchmarks/instances/spprclib and
 #                  benchmarks/instances/roberti.
 #   --ng K         Pass --ng K to solver (ng-neighborhood size).
@@ -31,6 +33,10 @@
 #   --theta T      Pass --theta T to solver, and record the rows under mode
 #                  M-thetaT (M-tN-thetaT with --threads), in no timed table:
 #                  compute_means.py rcspp-costs reads them.
+#   --bucket-arcs, --file-step
+#                  Pass the option to the solver, which takes it on a pricing
+#                  .json only (#288), and record the rows under the mode with
+#                  -bucket-arcs, -file-step after the rest (#292).
 #   --first-resource time|capacity
 #                  The resource a .graph file lists first (default: time), as
 #                  the solver's option; give run_pathwyse.sh the same one.
@@ -49,7 +55,8 @@
 #   benchmarks/bgspprc.csv — CSV with columns:
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status,
 #     solve_s, wall_s, peak_kib, first_resource
-#   mode is M, or M-tN with --threads N, and -thetaT after it with --theta T.
+#   mode is M, or M-tN with --threads N, and -thetaT after it with --theta T,
+#   then -bucket-arcs and -file-step with those options.
 #   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
 #   (it exited cleanly without a result row) or CAPPED (the label cap cut the
 #   solve, so its result is not exact); cost, paths, time_s and solve_s are
@@ -99,6 +106,8 @@ THREADS_FLAG=()
 THREADS=""
 THETA_FLAG=()
 THETA=""
+BUCKET_ARCS=""
+FILE_STEP=""
 TIMEOUT=120
 FIRST_RESOURCE="time"
 MODE="para_bidir_vec"
@@ -111,6 +120,8 @@ while [[ $# -gt 0 ]]; do
     --max-paths) MAX_PATHS_FLAG=(--max-paths "$2"); shift 2 ;;
     --threads)   THREADS="$2"; THREADS_FLAG=(--threads "$2"); shift 2 ;;
     --theta)     THETA="$2"; THETA_FLAG=(--theta "$2"); shift 2 ;;
+    --bucket-arcs) BUCKET_ARCS=1; shift ;;
+    --file-step) FILE_STEP=1; shift ;;
     --first-resource) FIRST_RESOURCE="$2"; shift 2 ;;
     --timeout)   TIMEOUT="$2"; shift 2 ;;
     -h|--help)   usage ;;
@@ -152,6 +163,16 @@ if [[ ${#THETA_FLAG[@]} -gt 0 ]]; then
   fi
   ROW_MODE="${ROW_MODE}-theta${THETA}"
 fi
+# In this order whatever the order given, so one run is one mode.
+ARCS_FLAG=()
+if [[ -n "$BUCKET_ARCS" ]]; then
+  ARCS_FLAG+=(--bucket-arcs)
+  ROW_MODE="${ROW_MODE}-bucket-arcs"
+fi
+if [[ -n "$FILE_STEP" ]]; then
+  ARCS_FLAG+=(--file-step)
+  ROW_MODE="${ROW_MODE}-file-step"
+fi
 
 if [[ ! -x "$SOLVE_BIN" ]]; then
   echo "Solver binary not found or not executable: $SOLVE_BIN" >&2
@@ -182,7 +203,8 @@ collect_files() {
     elif [[ -d "$p" ]]; then
       while IFS= read -r -d '' f; do
         files+=("$f")
-      done < <(find "$p" -maxdepth 2 -type f \( -name '*.sppcc' -o -name '*.vrp' -o -name '*.graph' \) -print0 | sort -z)
+      done < <(find "$p" -maxdepth 2 -type f \( -name '*.sppcc' -o -name '*.vrp' -o -name '*.graph' \
+        -o \( -name '*.json' ! -name '*.routes.json' \) \) -print0 | sort -z)
     else
       echo "Warning: $p not found, skipping" >&2
     fi
@@ -303,6 +325,7 @@ for file in "${FILES[@]}"; do
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
     ${THETA_FLAG[@]+"${THETA_FLAG[@]}"} ${ORDER_FLAG[@]+"${ORDER_FLAG[@]}"} \
+    ${ARCS_FLAG[@]+"${ARCS_FLAG[@]}"} \
     --csv "$file" 2>&1); then
     :
   else

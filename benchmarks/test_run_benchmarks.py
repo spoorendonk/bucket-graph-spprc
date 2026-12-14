@@ -306,6 +306,29 @@ def test_theta_reaches_the_solver_and_the_mode(tmp_path: Path) -> None:
     assert res.returncode == 1 and "Invalid --theta" in res.stderr
 
 
+def test_bucket_arc_options_reach_the_solver_and_the_mode(tmp_path: Path) -> None:
+    out = tmp_path / "bgspprc.csv"
+    pricing = tmp_path / "pricing"
+    pricing.mkdir()
+    for name in ("ok.json", "ok.routes.json", "other.txt"):
+        (pricing / name).touch()
+    # Given in either order, one mode; a directory's pricing files, not the routes.
+    for args in (("--file-step", "--bucket-arcs"), ("--threads", "1", "--bucket-arcs"), ()):
+        _run(tmp_path, out, args=(*args, str(pricing)))
+    calls = (tmp_path / "args.log").read_text().splitlines()
+    assert [c.split()[-1] for c in calls] == [str(pricing / "ok.json")] * 3
+    assert "--bucket-arcs --file-step" in calls[0]
+    assert "--bucket-arcs" in calls[1] and "--file-step" not in calls[1]
+    assert "--bucket-arcs" not in calls[2] and "--file-step" not in calls[2]
+    with open(out) as f:
+        modes = sorted((r["set"], r["mode"]) for r in csv.DictReader(f))
+    assert modes == [
+        ("pricing", "para_bidir_vec"),
+        ("pricing", "para_bidir_vec-bucket-arcs-file-step"),
+        ("pricing", "para_bidir_vec-t1-bucket-arcs"),
+    ]
+
+
 def _check_consistency(csv_path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(BENCH / "check_consistency.py"), "--csv", str(csv_path)],
