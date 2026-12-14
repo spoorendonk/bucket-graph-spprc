@@ -739,6 +739,13 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
 template <Executor Exec>
 static Result run_instance(const std::string& path, const Options& opts, Exec executor = {}) {
     auto ext = fs::path(path).extension().string();
+    if ((opts.bucket_arcs || opts.file_step) && ext != ".json") {
+        // Only a pricing file has bucket arcs (#288): never solve without them.
+        Result r;
+        r.name = fs::path(path).filename().string();
+        r.error = "--bucket-arcs and --file-step read only .json pricing files";
+        return r;
+    }
     if (ext == ".sppcc") {
         return run_sppcc(path, opts, executor);
     }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <bgspprc/bucket_graph.h>
+#include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
 #include <cmath>
 #include <doctest/doctest.h>
@@ -189,7 +190,8 @@ struct Result {
 
 /// The paths' least cost, after checking each is a route of the instance at
 /// its cost.
-Result solve(BucketGraph<EmptyPack>& bg, const Instance& inst) {
+template <class Graph>
+Result solve(Graph& bg, const Instance& inst) {
     Result r;
     for (const auto& p : bg.solve()) {
         double c = 0;
@@ -284,6 +286,53 @@ TEST_CASE("bucket arc filter: optimum between whole arcs and the strict lists") 
     CHECK(checked > 100);
     // The filter cuts some searches below the whole arcs' optimum.
     CHECK(strictly_between > 0);
+}
+
+TEST_CASE("bucket arc filter: a concurrent build filters both directions as a sequential one") {
+    // concurrent_setup lays and filters the backward arcs on its own path of
+    // build() (#257), on a parallel executor.
+    std::mt19937 rng(2884);
+    int bw_dropped = 0;
+    for (int trial = 0; trial < 20; ++trial) {
+        Instance inst(6, 10, rng);
+        const OwnedIntervals fw(random_intervals(inst, rng));
+        const OwnedIntervals bw(random_intervals(inst, rng));
+        const BucketArcFilter filter{fw.view(), bw.view()};
+        for (const bool no_jump : {false, true}) {
+            CAPTURE(trial);
+            CAPTURE(no_jump);
+            BucketGraph<EmptyPack> seq(inst.pv, EmptyPack{}, options(2.0, true, no_jump));
+            seq.set_bucket_arc_filter(filter);
+            seq.build();
+            using Concurrent = BucketGraph<EmptyPack, StdThreadExecutor>;
+            Concurrent con(inst.pv, EmptyPack{},
+                           Concurrent::Options{.bucket_steps = {2.0, 1.0},
+                                               .theta = 1e9,
+                                               .bidirectional = true,
+                                               .no_jump_arcs = no_jump,
+                                               .concurrent_setup = true});
+            con.set_bucket_arc_filter(filter);
+            con.build();
+            BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, options(2.0, true, no_jump));
+            plain.build();
+            CHECK(con.n_bucket_arcs() == seq.n_bucket_arcs());
+            CHECK(con.n_jump_arcs() == seq.n_jump_arcs());
+            for (int bi = 0; bi < seq.n_buckets(); ++bi) {
+                for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+                    const auto a = seq.bucket_arcs(bi, dir);
+                    const auto b = con.bucket_arcs(bi, dir);
+                    CHECK(std::ranges::equal(a, b, {}, &BucketArc::arc_id, &BucketArc::arc_id));
+                    if (dir == Direction::Backward &&
+                        !std::ranges::equal(a, plain.bucket_arcs(bi, dir), {}, &BucketArc::arc_id,
+                                            &BucketArc::arc_id)) {
+                        ++bw_dropped;
+                    }
+                }
+            }
+            CHECK(solve(con, inst).routes == solve(seq, inst).routes);
+        }
+    }
+    CHECK(bw_dropped > 0);  // the filter dropped backward arcs
 }
 
 namespace {

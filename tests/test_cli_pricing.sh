@@ -89,6 +89,28 @@ expect_cost -63.250 "$TMP/wide_vertex.json"
 expect_cost -27.000 "$TMP/wide_arc.json"
 
 expect_error "drop --ng" "$SOLVE" --ng 8 "$DIR/tiny_arc.json"
+
+# The file's bucket arcs (#288) admit the fixtures' optimal routes, at the
+# file's width and at ξ's.
+for mode in "--bucket-arcs" "--bucket-arcs --file-step" "--bucket-arcs --mono" \
+  "--bucket-arcs --file-step --no-jump-arcs" "--file-step --steps 0,1"; do
+  # shellcheck disable=SC2086 # a mode is a list of options
+  expect_cost -63.250 "$DIR/tiny_vertex.json" $mode
+  # shellcheck disable=SC2086
+  expect_cost -27.000 "$DIR/tiny_arc.json" $mode
+done
+# A file may leave them out, and then neither option solves it.
+sed 's/"bucket_arcs"/"no_bucket_arcs"/' "$DIR/tiny_arc.json" >"$TMP/no_bucket_arcs.json"
+expect_cost -27.000 "$TMP/no_bucket_arcs.json"
+expect_error "has no bucket_arcs" "$SOLVE" --bucket-arcs "$TMP/no_bucket_arcs.json"
+expect_error "has no bucket_arcs" "$SOLVE" --file-step "$TMP/no_bucket_arcs.json"
+# Nor does any other input, which has none.
+expect_error "read only .json" "$SOLVE" --bucket-arcs "$3/tiny.sppcc"
+expect_error "read only .json" "$SOLVE" --file-step "$3/tiny.sppg"
+for other in "--steps 1,1" "--xi 50" "--auto-steps" "--acyclic-steps"; do
+  # shellcheck disable=SC2086
+  expect_error "--file-step sets the first step" "$SOLVE" --file-step $other "$DIR/tiny_arc.json"
+done
 mkdir "$TMP/sppg"
 expect_error "does not take .json" "$SOLVE" --write-sppg "$TMP/sppg" "$DIR/tiny_arc.json"
 
