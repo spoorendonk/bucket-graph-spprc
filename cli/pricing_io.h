@@ -282,8 +282,8 @@ inline void check_cut(const Raw& raw, const RawCut& cut, const std::string& name
             name + " has a customer outside its vertex memory");
 }
 
-inline void check_bucket_arcs(const Raw& raw) {
-    const RawBucketArcs& b = *raw.bucket_arcs;
+/// Checks the file's bucket_arcs `b` against the rest of `raw`.
+inline void check_bucket_arcs(const Raw& raw, const RawBucketArcs& b) {
     require(b.step > 0 && std::isfinite(b.step), "bucket_arcs.step is not positive and finite");
     require(b.num_buckets.size() == raw.demand.size(),
             "bucket_arcs.num_buckets does not have num_customers + 2 entries");
@@ -350,8 +350,8 @@ inline std::optional<std::pair<double, double>> load_range(int first, int last, 
 /// that ends at its tail's last bucket reaches Q: FORMAT §6 does not say that
 /// num_buckets covers every load, and a load past it is taken to be in the
 /// last bucket, so the intervals never refuse an arc VRPSolver kept.
-inline std::pair<ArcLoadIntervals, ArcLoadIntervals> bucket_arc_intervals(const Raw& raw) {
-    const RawBucketArcs& b = *raw.bucket_arcs;
+inline std::pair<ArcLoadIntervals, ArcLoadIntervals> bucket_arc_intervals(const Raw& raw,
+                                                                          const RawBucketArcs& b) {
     const int n_arcs = static_cast<int>(raw.tail.size());
     std::vector<std::vector<std::pair<double, double>>> loads(raw.tail.size());
     for (int a = 0; a < n_arcs; ++a) {
@@ -370,7 +370,13 @@ inline std::pair<ArcLoadIntervals, ArcLoadIntervals> bucket_arc_intervals(const 
         arc_of.emplace(std::pair{raw.tail[a], raw.head[a]}, a);
     }
     const auto mirror = [&](int v) {
-        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
+        if (v == raw.source) {
+            return raw.sink;
+        }
+        if (v == raw.sink) {
+            return raw.source;
+        }
+        return v;
     };
     std::pair<ArcLoadIntervals, ArcLoadIntervals> out;
     auto& [fw, bw] = out;
@@ -427,11 +433,12 @@ inline PricingInstance to_pricing(Raw raw) {
     check_arcs(raw);
 
     PricingInstance out;
-    if (raw.bucket_arcs) {
-        check_bucket_arcs(raw);
+    if (raw.bucket_arcs.has_value()) {
+        const RawBucketArcs& b = *raw.bucket_arcs;
+        check_bucket_arcs(raw, b);
         out.has_bucket_arcs = true;
-        out.bucket_step = raw.bucket_arcs->step;
-        std::tie(out.forward_loads, out.backward_loads) = bucket_arc_intervals(raw);
+        out.bucket_step = b.step;
+        std::tie(out.forward_loads, out.backward_loads) = bucket_arc_intervals(raw, b);
     }
     Instance& inst = out.inst;
     inst.n_vertices = raw.num_customers + 2;

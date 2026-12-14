@@ -19,6 +19,7 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -451,7 +452,7 @@ TEST_CASE("read_pricing: bucket arcs are optional, and a tail's last bucket reac
 
     // Two buckets of width 1 at every vertex, fewer than the loads need: a
     // load past them is in the last one, so a range ending there reaches Q.
-    auto& b = *raw.bucket_arcs;
+    auto& b = raw.bucket_arcs.emplace();
     b.step = 1.0;
     b.num_buckets.assign(raw.demand.size(), 2);
     b.buckets.assign(raw.tail.size(), {});
@@ -476,9 +477,20 @@ TEST_CASE("read_pricing: bucket arcs are optional, and a tail's last bucket reac
 // Whether a route keeps to the file's bucket arcs as the format has it:
 // forward, each arc listed at its tail's bucket of the load there; backward,
 // the mirrored route so, its load counted from the route's end.
-static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vector<int>& route,
-                              bool backward) {
-    const auto& b = *raw.bucket_arcs;
+// The vertex v stands for on the mirrored route: the source and the sink swap.
+static int mirror(const io::pricing_detail::Raw& raw, int v) {
+    if (v == raw.source) {
+        return raw.sink;
+    }
+    if (v == raw.sink) {
+        return raw.source;
+    }
+    return v;
+}
+
+static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw,
+                              const io::pricing_detail::RawBucketArcs& b,
+                              const std::vector<int>& route, bool backward) {
     const auto listed = [&](int a, double r) {
         const int k = static_cast<int>(std::floor((r + 1e-6) / b.step));
         const auto& ranges = b.buckets[static_cast<std::size_t>(a)];
@@ -504,15 +516,12 @@ static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vec
     if (!backward) {
         return true;
     }
-    const auto m = [&](int v) {
-        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
-    };
     r = 0;
-    for (auto it = route.rbegin(); it != route.rend(); ++it) {
-        const int a = *it;
+    for (const int a : std::views::reverse(route)) {
         int mirrored = -1;
         for (std::size_t e = 0; e < raw.tail.size(); ++e) {
-            if (raw.tail[e] == m(raw.head[a]) && raw.head[e] == m(raw.tail[a])) {
+            if (raw.tail[e] == mirror(raw, raw.head[a]) &&
+                raw.head[e] == mirror(raw, raw.tail[a])) {
                 mirrored = static_cast<int>(e);
             }
         }
@@ -525,7 +534,8 @@ static bool keeps_bucket_arcs(const io::pricing_detail::Raw& raw, const std::vec
 }
 
 // Random bucket arcs of width step: up to two ranges per arc.
-static void random_bucket_arcs(io::pricing_detail::Raw& raw, double step, std::mt19937& rng) {
+static io::pricing_detail::RawBucketArcs& random_bucket_arcs(io::pricing_detail::Raw& raw,
+                                                             double step, std::mt19937& rng) {
     auto& b = raw.bucket_arcs.emplace();
     b.step = step;
     const int n = static_cast<int>(std::floor(raw.capacity / step)) + 1;
@@ -539,11 +549,12 @@ static void random_bucket_arcs(io::pricing_detail::Raw& raw, double step, std::m
             ranges.push_back(std::max(first, last));
         }
     }
+    return b;
 }
 
 // Adds the buckets at which route takes each arc, forward and backward.
-static void admit_route(io::pricing_detail::Raw& raw, const std::vector<int>& route) {
-    auto& b = *raw.bucket_arcs;
+static void admit_route(const io::pricing_detail::Raw& raw, io::pricing_detail::RawBucketArcs& b,
+                        const std::vector<int>& route) {
     const auto use = [&](int a) {
         return (raw.demand[static_cast<std::size_t>(raw.tail[a])] +
                 raw.demand[static_cast<std::size_t>(raw.head[a])]) /
@@ -559,17 +570,15 @@ static void admit_route(io::pricing_detail::Raw& raw, const std::vector<int>& ro
         add(a, r);
         r += use(a);
     }
-    const auto m = [&](int v) {
-        return v == raw.source ? raw.sink : v == raw.sink ? raw.source : v;
-    };
     r = 0;
-    for (auto it = route.rbegin(); it != route.rend(); ++it) {
+    for (const int a : std::views::reverse(route)) {
         for (std::size_t e = 0; e < raw.tail.size(); ++e) {
-            if (raw.tail[e] == m(raw.head[*it]) && raw.head[e] == m(raw.tail[*it])) {
+            if (raw.tail[e] == mirror(raw, raw.head[a]) &&
+                raw.head[e] == mirror(raw, raw.tail[a])) {
                 add(static_cast<int>(e), r);
             }
         }
-        r += use(*it);
+        r += use(a);
     }
 }
 
@@ -587,7 +596,7 @@ TEST_CASE("Solve through parser: bucket arcs between whole arcs and the file's l
                 raw.cuts.clear();
             }
             const double step = std::array{1.0, 1.5, 2.5, 3.0}[seed % 4];
-            random_bucket_arcs(raw, step, rng);
+            auto& b = random_bucket_arcs(raw, step, rng);
             BruteForce whole(raw);
             if (whole.routes.empty()) {
                 continue;
@@ -596,14 +605,14 @@ TEST_CASE("Solve through parser: bucket arcs between whole arcs and the file's l
                 // Lists that admit a route attaining the optimum.
                 const auto best = std::ranges::min_element(
                     whole.routes, {}, [](const auto& route) { return route.first; });
-                admit_route(raw, best->second);
+                admit_route(raw, b, best->second);
             }
             double strict_fw = std::numeric_limits<double>::infinity();
             double strict_both = strict_fw;
             for (const auto& [cost, route] : whole.routes) {
-                if (keeps_bucket_arcs(raw, route, false)) {
+                if (keeps_bucket_arcs(raw, b, route, false)) {
                     strict_fw = std::min(strict_fw, cost);
-                    if (keeps_bucket_arcs(raw, route, true)) {
+                    if (keeps_bucket_arcs(raw, b, route, true)) {
                         strict_both = std::min(strict_both, cost);
                     }
                 }
