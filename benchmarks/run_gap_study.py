@@ -48,7 +48,8 @@ medians of the step's and second solve's times too) of each complete job
 into DIR/results/STUDY/ARM.csv, the rows of root gap 0 apart in
 DIR/results/STUDY/gap0/ARM.csv, and checks every solved row: an exact first
 solve, the second solve's cost equal to the first's (`cost_check=ok`), and
-no rebuilt grid. It exits 1 where one fails.
+no rebuilt grid. It exits 1 where one fails. It then prints each study's
+tables (compute_means.py's gap-fix and gap-elim).
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import run_comparison as rc
-from compute_means import Row
+from compute_means import Row, gap_report
 from merge_repetitions import MergeError, read_runs, write_rows
 
 SCALES = (1.0, 0.5, 0.25)  # G as a share of the root gap
@@ -490,6 +491,8 @@ def report(run: GapRun, jobs: list[rc.Job]) -> bool:
         where = "" if experiment == "smoke" else f" ({run.out / 'results' / experiment})"
         print(f"\n{experiment}{where}")
         print("\n".join(lines))
+        if experiment != "smoke":
+            print(f"\n{gap_report(run.out / 'results', experiment)}")
         ok = ok and good
     return ok
 

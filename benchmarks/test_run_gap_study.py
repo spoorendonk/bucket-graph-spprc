@@ -280,6 +280,10 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
     # 0, so it runs at 1× only and is counted and merged apart.
     assert "elim: 64 solves left" in out
     assert f"rows: {4 * 16} OK" in out and f"rows of gap 0: {4 * 2} OK" in out
+    # Then the study's tables (compute_means.py's gap-fix), gap 0 apart.
+    assert "| ng | gap | threads | solved |" in out and "T_fix (s) |" in out
+    assert "% fixed by Solomon class, on `par`:" in out
+    assert "| 8  | 0   | par     |    1/1 |" in out
     merged = read_runs(fake.out / "results" / "fix" / "par-x1.csv")[1]
     assert sorted(k[0] for k in merged) == ["R101", "R101", "R101", "RC105"]
     zero = read_runs(fake.out / "results" / "fix" / "gap0" / "par-x1.csv")[1]

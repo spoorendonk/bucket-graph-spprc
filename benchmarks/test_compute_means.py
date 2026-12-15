@@ -16,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
+    GAP_SHARES,
     OLD_SHIFT,
     SEED,
     best_cells,
@@ -25,6 +26,11 @@ from compute_means import (
     costs_agree,
     coverage_lines,
     faster_tied_slower,
+    gap_arm,
+    gap_class_table,
+    gap_report,
+    gap_rows,
+    gap_table,
     instance_ranges,
     join_pathwyse,
     join_pathwyse11,
@@ -47,6 +53,7 @@ from compute_means import (
     rcspp_table,
     script_failure,
     shifted_geomean,
+    solomon_class,
     solver_failure,
     speed_claim,
     summary_table,
@@ -1436,3 +1443,186 @@ class TestInlineAndWrite:
         doc.write_text("<!-- compute_means: e -->\n- gone\n<!-- compute_means: end -->\n")
         assert check_files([doc], {"e": lambda: ""}, write=True) == 0
         assert doc.read_text() == "<!-- compute_means: e -->\n<!-- compute_means: end -->\n"
+
+
+GAP_HEADER = (
+    "instance,ng,mode,status,cost,solve_s,fix_ms,elim_ms,resolve_ms,resolve_cost,cost_check,"
+    "peak_kib,n_buckets,gap_fixed_share,gap_closed_fw_buckets,gap_closed_bw_buckets,"
+    "gap_eliminated_share,gap_jump_share"
+)
+
+
+def _gap_row(
+    instance: str,
+    arm: str,
+    ng: str = "8",
+    status: str = "OK",
+    times: tuple[str, str, str] = ("0.9", "400", "400"),
+    shares: tuple[str, str, str] = ("0.1", "5", "10"),
+    kib: str = "1024",
+    check: str = "ok",
+) -> str:
+    """A merged row of run_gap_study.py: the first solve in s, the step's and
+    the second solve's in ms; the share fixed (or eliminated) and the buckets
+    closed fw and bw of 100 (or the jump arcs' share)."""
+    t0, step, t1 = times if status == "OK" else ("", "", "")
+    fixed, fw, bw = shares
+    cells = [instance, ng, arm, status, "0", t0, step, step, t1, "0", check if t0 else ""]
+    return ",".join([*cells, kib, "100", fixed, fw, bw, fixed, bw])
+
+
+def _gap_dir(tmp_path: Path, study: str, files: dict[str, list[str]]) -> Path:
+    """DIR/results/STUDY/NAME.csv per entry of `files`, NAME possibly
+    `gap0/ARM`; returns DIR/results."""
+    for name, rows in files.items():
+        path = tmp_path / "results" / study / f"{name}.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path.parent, path.name, GAP_HEADER, rows)
+    return tmp_path / "results"
+
+
+def _table_lines(table: str) -> list[list[str]]:
+    return [[c.strip() for c in line.strip("|").split("|")] for line in table.splitlines()[2:]]
+
+
+class TestGapStudy:
+    def test_arm_names(self) -> None:
+        assert gap_arm("par-bound-nojumps-x0.25") == ("par", "bound-nojumps", "x0.25")
+        assert gap_arm("t2-x1") == ("t2", "", "x1")
+        for bad in ("par-x2", "t4-x1", "x1"):
+            with pytest.raises(ValueError, match="not an arm"):
+                gap_arm(bad)
+
+    def test_solomon_classes(self) -> None:
+        assert [solomon_class(n) for n in ("C101", "C208", "R112", "R201", "RC105", "RC201")] == [
+            "C1",
+            "C2",
+            "R1",
+            "R2",
+            "RC1",
+            "RC2",
+        ]
+        with pytest.raises(ValueError, match="not a Solomon"):
+            solomon_class("A-n32-k5")
+
+    def test_fix_table(self, tmp_path: Path) -> None:
+        results = _gap_dir(
+            tmp_path,
+            "fix",
+            {
+                "par-x1": [
+                    _gap_row("R101", "par-x1", ng="16", check="ne"),
+                    _gap_row("R101", "par-x1", shares=("0.1", "5", "10")),
+                    _gap_row("R102", "par-x1", shares=("0.3", "15", "30"), kib="4096"),
+                    _gap_row("R103", "par-x1", status="TIMEOUT", kib="2048"),
+                ],
+                "par-x0.5": [_gap_row("R101", "par-x0.5")],
+                "gap0/par-x1": [_gap_row("C101", "par-x1")],
+            },
+        )
+        lines = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        # ng 8 before 16 (not as strings), gap 1, 1/2, then the rows of gap 0.
+        assert [line[:3] for line in lines] == [
+            ["8", "1", "par"],
+            ["8", "1/2", "par"],
+            ["8", "0", "par"],
+            ["16", "1", "par"],
+        ]
+        # A timeout counts as unsolved, its memory in; the times are over the
+        # solved rows: 0.9 s, then 0.4 s and 0.4 s.
+        assert lines[0][3:] == [
+            "2/3",
+            "0.9000 / 0.9000",
+            "0.4000 / 0.4000",
+            "0.4000 / 0.4000",
+            "2.25 / 2.25",
+            "0.89 / 0.89",
+            "20.0 (10.0–30.0)",
+            "10.0 (5.0–15.0)",
+            "20.0 (10.0–30.0)",
+            "2.0",
+            "4.0",
+            "0",
+        ]
+        assert lines[3][-1] == "1"
+
+    def test_unsolved_group(self, tmp_path: Path) -> None:
+        results = _gap_dir(
+            tmp_path, "fix", {"t2-x1": [_gap_row("R101", "t2-x1", status="TIMEOUT")]}
+        )
+        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        assert line[3:9] == ["0/1", "", "", "", "", ""]
+        assert line[-3:] == ["1.0", "1.0", "0"]
+
+    def test_no_ratio_over_times_recorded_as_zero(self, tmp_path: Path) -> None:
+        results = _gap_dir(
+            tmp_path, "fix", {"par-x1": [_gap_row("R101", "par-x1", times=("0.9", "0.0", "0.0"))]}
+        )
+        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        assert line[7:9] == ["– / –", "0.00 / 0.00"]
+
+    def test_elim_class_tables(self, tmp_path: Path) -> None:
+        arms = ("par-bound-jumps-x1", "par-bound-nojumps-x1", "t2-bound-jumps-x1")
+        results = _gap_dir(
+            tmp_path,
+            "elim",
+            {
+                arm: [
+                    _gap_row("R101", arm, shares=("0.5", "", "0.02")),
+                    _gap_row("R102", arm, shares=("0.7", "", "0.04")),
+                    _gap_row("RC201", arm, shares=("0.2", "", "0.1")),
+                ]
+                for arm in arms
+            },
+        )
+        rows = gap_rows(results, "elim")
+        lines = _table_lines(gap_table(rows, "elim"))
+        assert [line[:5] for line in lines] == [
+            ["8", "1", "par", "bound", "jumps"],
+            ["8", "1", "par", "bound", "nojumps"],
+            ["8", "1", "t2", "bound", "jumps"],
+        ]
+        _, (_, share) = GAP_SHARES["elim"]
+        # On `par` only, and the jump arcs of the arms that add them.
+        jumps = _table_lines(gap_class_table(rows, "elim", "% jump arcs", share))
+        assert jumps == [
+            ["8", "1", "bound-jumps", "", "", "3.0 (2.0–4.0)", "", "", "10.0 (10.0–10.0)"]
+        ]
+        (_, eliminated), _ = GAP_SHARES["elim"]
+        assert len(_table_lines(gap_class_table(rows, "elim", "% arcs elim.", eliminated))) == 2
+
+    def test_report_lists_cost_differences(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        results = _gap_dir(
+            tmp_path,
+            "elim",
+            {
+                "par-label-nojumps-x0.25": [
+                    _gap_row("R101", "par-label-nojumps-x0.25", check="ne"),
+                    _gap_row("R102", "par-label-nojumps-x0.25", status="ERROR(6)"),
+                ]
+            },
+        )
+        report = gap_report(results, "elim")
+        assert "keeps the arcs the jump arcs would stand in for (#274)" in report
+        assert "Second solve of another cost:\n- par-label-nojumps-x0.25 R101 ng8: cost 0" in report
+        assert "no result: par-label-nojumps-x0.25 R102 ng8: ERROR(6)" in capsys.readouterr().err
+
+    def test_main(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _gap_dir(tmp_path, "fix", {"par-x1": [_gap_row("R101", "par-x1")]})
+        monkeypatch.setattr(sys, "argv", ["compute_means.py", "gap-fix", "--gap", str(tmp_path)])
+        assert main() == 0
+        assert "| 8  | 1   | par     |    1/1 |" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", ["compute_means.py", "gap-elim", "--gap", str(tmp_path)])
+        assert main() == 1
+        assert "error: no rows under" in capsys.readouterr().err
+        for argv in (["gap-fix"], ["summary", "--gap", str(tmp_path)]):
+            monkeypatch.setattr(sys, "argv", ["compute_means.py", *argv])
+            with pytest.raises(SystemExit):
+                main()

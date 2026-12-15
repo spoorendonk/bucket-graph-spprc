@@ -477,6 +477,13 @@ repetitions, 120 s, a 45 min job guard, a resume), and each study stops at
 its planned hours until `--over`. `report` merges the repetitions, with the
 medians of `fix_ms`, `elim_ms` and `resolve_ms`, into `DIR/results/` and
 checks every run: an exact first solve, `cost_check=ok`, no rebuilt grid.
+It then prints each study's tables, which `compute_means.py gap-fix --gap DIR`
+and `gap-elim --gap DIR` print too (#298): per ng, gap, threads and arm, the
+first solve's, the step's and the second solve's times (geometric mean,
+shifted by 0.1 s and not) and their ratios, the shares of buckets fixed and
+closed or of arcs eliminated and jump arcs added (median and range, overall
+and per Solomon class), peak memory, and the rows whose second solve's cost
+differs.
 
 ```bash
 python3 benchmarks/run_gap_study.py --out DIR status

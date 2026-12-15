@@ -35,6 +35,14 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              set, ng). Exits 1 where a cost differs or a row is missing.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only; on no page since #156.
+  gap-fix, gap-elim
+             the bucket fixing (#279) and arc elimination (#265) studies:
+             run_gap_study.py's merged rows under `--gap DIR`, per (ng, gap,
+             threads, arm), each time's geometric mean (shifted by
+             GAP_SHIFT, and not), their ratios, the shares fixed, closed,
+             eliminated or added (median and range, overall and per Solomon
+             class), peak memory and the rows whose second solve's cost
+             differs. run_gap_study.py's `report` prints them too.
 
 `all` prints the published tables: pathwyse11 and rcspp.
 
@@ -55,6 +63,7 @@ printed as github-flavored markdown, as README.md and docs/results.md show it.
 Usage:
     python3 benchmarks/compute_means.py [TABLE] [--rows] [--shift S]
     python3 benchmarks/compute_means.py rcspp-costs --theta-bg CSV... --theta-pw CSV...
+    python3 benchmarks/compute_means.py gap-fix|gap-elim --gap DIR
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
 
@@ -1357,6 +1366,309 @@ def coverage_lines(csv_path: Path) -> str:
     return "\n".join(lines)
 
 
+# ── The gap study (#265, #279): run_gap_study.py's merged CSVs ──
+
+# The shift of the gap tables' geometric means, in seconds (#298).
+GAP_SHIFT = 0.1
+# The CLI prints its times in ms to one decimal: 0.1 ms, in seconds.
+GAP_RESOLUTION = 1e-4
+# The arms' gaps, as run_gap_study.py names them, in table order, then the
+# rows of root gap 0 (DIR/results/STUDY/gap0/), which run at 1× only.
+GAP_SCALES = {"x1": "1", "x0.5": "1/2", "x0.25": "1/4"}
+GAP_ZERO = "0"
+GAP_THREADS = ("par", "t2")
+SOLOMON_CLASSES = ("C1", "C2", "R1", "R2", "RC1", "RC2")
+# Per study: the step's time column, in ms, and its name in the tables.
+GAP_STEPS = {"fix": ("fix_ms", "T_fix"), "elim": ("elim_ms", "T_elim")}
+
+
+class GapArm(NamedTuple):
+    """An arm of run_gap_study.py, from its name (`par-bound-jumps-x0.5`)."""
+
+    threads: str  # par or t2
+    variant: str  # elim: bound or label, jumps or nojumps; fix: ""
+    scale: str  # a key of GAP_SCALES
+
+
+def gap_arm(name: str) -> GapArm:
+    parts = name.split("-")
+    if len(parts) < 2 or parts[0] not in GAP_THREADS or parts[-1] not in GAP_SCALES:
+        raise ValueError(f"not an arm of run_gap_study.py: {name}")
+    return GapArm(parts[0], "-".join(parts[1:-1]), parts[-1])
+
+
+def solomon_class(instance: str) -> str:
+    """C1, C2, R1, R2, RC1 or RC2 of a Solomon instance's name."""
+    m = re.fullmatch(r"(RC|R|C)([12])\d\d", instance)
+    if not m:
+        raise ValueError(f"not a Solomon instance: {instance}")
+    return m[1] + m[2]
+
+
+def closed_share(direction: str) -> Callable[[Row], float]:
+    """The share of the grid's buckets closed to labels of a direction."""
+
+    def share(r: Row) -> float:
+        n = int(r["n_buckets"])
+        return int(r[f"gap_closed_{direction}_buckets"]) / n if n else 0.0
+
+    return share
+
+
+def column_share(column: str) -> Callable[[Row], float]:
+    return lambda r: float(r[column])
+
+
+# Per study, the shares its tables show: a header and how to read it off a row.
+GAP_SHARES: dict[str, tuple[tuple[str, Callable[[Row], float]], ...]] = {
+    "elim": (
+        ("% arcs elim.", column_share("gap_eliminated_share")),
+        ("% jump arcs", column_share("gap_jump_share")),
+    ),
+    "fix": (
+        ("% fixed", column_share("gap_fixed_share")),
+        ("% closed fw", closed_share("fw")),
+        ("% closed bw", closed_share("bw")),
+    ),
+}
+
+
+def gap_rows(results: Path, study: str) -> list[Row]:
+    """Every row of a study's merged CSVs under `results` (run_gap_study.py's
+    DIR/results), each with `gap_group`: its arm's gap (a value of
+    GAP_SCALES), or GAP_ZERO for the rows of gap0/."""
+    rows = []
+    for where, zero in ((results / study, False), (results / study / "gap0", True)):
+        for path in sorted(where.glob("*.csv")):
+            with open(path) as f:
+                for r in csv.DictReader(f):
+                    r["gap_group"] = GAP_ZERO if zero else GAP_SCALES[gap_arm(r["mode"]).scale]
+                    rows.append(r)
+    if not rows:
+        raise ValueError(f"no rows under {results / study}: run run_gap_study.py's report")
+    return rows
+
+
+class GapTimes(NamedTuple):
+    """A solved row's times in seconds: the first solve, the step, the second."""
+
+    t0: float
+    step: float
+    t1: float
+
+
+def gap_times(r: Row, study: str) -> GapTimes:
+    try:
+        return GapTimes(
+            float(r["solve_s"]),
+            float(r[GAP_STEPS[study][0]]) / 1000,
+            float(r["resolve_ms"]) / 1000,
+        )
+    except ValueError:
+        raise ValueError(
+            f"{r['mode']} {r['instance']} ng{r['ng']}: solved, without its times"
+        ) from None
+
+
+GapKey = tuple[str, str, str, str]  # ng, gap group, threads, variant
+
+
+def gap_groups(rows: list[Row]) -> list[tuple[GapKey, list[Row]]]:
+    """`rows` by (ng, gap, threads, variant), in table order."""
+    grouped: dict[GapKey, list[Row]] = defaultdict(list)
+    for r in rows:
+        arm = gap_arm(r["mode"])
+        grouped[(r["ng"], r["gap_group"], arm.threads, arm.variant)].append(r)
+    gaps = [*GAP_SCALES.values(), GAP_ZERO]
+
+    def order(k: GapKey) -> tuple[int, str, int, int, str]:
+        ng = NG_ORDER.index(k[0]) if k[0] in NG_ORDER else len(NG_ORDER)
+        return ng, k[0], gaps.index(k[1]), GAP_THREADS.index(k[2]), k[3]
+
+    return [(k, grouped[k]) for k in sorted(grouped, key=order)]
+
+
+def markdown(head: list[str], body: list[list[str]], left: int) -> list[str]:
+    """A markdown table, each column padded to its width; the first `left`
+    columns are aligned left, the rest right."""
+    widths = [max(len(c) for c in col) for col in zip(head, *body, strict=True)]
+
+    def line(cells: list[str]) -> str:
+        padded = (
+            c.ljust(w) if i < left else c.rjust(w)
+            for i, (c, w) in enumerate(zip(cells, widths, strict=True))
+        )
+        return "| " + " | ".join(padded) + " |"
+
+    rule = (
+        "|"
+        + "|".join("-" * (w + 1) + ("-" if i < left else ":") for i, w in enumerate(widths))
+        + "|"
+    )
+    return [line(head), rule, *map(line, body)]
+
+
+def share_cell(values: list[float]) -> str:
+    """The median of shares, and their range, in percent."""
+    if not values:
+        return ""
+    lo, med, hi = min(values), statistics.median(values), max(values)
+    return f"{100 * med:.1f} ({100 * lo:.1f}–{100 * hi:.1f})"
+
+
+def means(values: list[float]) -> tuple[float, float]:
+    """The geometric mean shifted by GAP_SHIFT, and unshifted."""
+    return shifted_geomean(values, GAP_SHIFT), shifted_geomean(values, 0.0)
+
+
+def means_cell(m: tuple[float, float]) -> str:
+    return f"{m[0]:.4f} / {m[1]:.4f}"
+
+
+def ratio_cell(num: tuple[float, float], den: tuple[float, float]) -> str:
+    """Each mean's ratio; none over a mean of times recorded as 0 (under half
+    the CLI's 0.1 ms: a shifted mean of them is 0 but for rounding)."""
+    return " / ".join(
+        f"{n / d:.2f}" if d >= GAP_RESOLUTION / 2 else "–" for n, d in zip(num, den, strict=True)
+    )
+
+
+def gap_table(rows: list[Row], study: str) -> str:
+    """One line per (ng, gap, threads, variant) of `rows` (`gap_rows`): the
+    rows solved, the means of each time and their ratios, each share's median
+    and range, the peak memory and the rows whose second solve's cost differs
+    from the first's."""
+    _, step = GAP_STEPS[study]
+    shares = GAP_SHARES[study]
+    head = [
+        "ng",
+        "gap",
+        "threads",
+        *(("elimination", "jump arcs") if study == "elim" else ()),
+        "solved",
+        "T0 (s)",
+        f"{step} (s)",
+        "T1 (s)",
+        "T0/T1",
+        f"({step}+T1)/T0",
+        *(h for h, _ in shares),
+        "mem geo (MiB)",
+        "mem max (MiB)",
+        "cost ≠",
+    ]
+    body = []
+    for (ng, gap, threads, variant), rs in gap_groups(rows):
+        solved = [r for r in rs if r["status"] == "OK"]
+        times = [gap_times(r, study) for r in solved]
+        cells = ["", "", "", "", ""]
+        if times:
+            t0 = means([t.t0 for t in times])
+            t1 = means([t.t1 for t in times])
+            after = means([t.step + t.t1 for t in times])
+            cells = [
+                means_cell(t0),
+                means_cell(means([t.step for t in times])),
+                means_cell(t1),
+                ratio_cell(t0, t1),
+                ratio_cell(after, t0),
+            ]
+        mib = [int(r["peak_kib"]) / 1024 for r in rs if r["peak_kib"]]
+        memory = [f"{shifted_geomean(mib, 0.0):.1f}", f"{max(mib):.1f}"] if mib else ["", ""]
+        differ = sum(1 for r in solved if r["cost_check"] != "ok")
+        body.append(
+            [
+                ng,
+                gap,
+                threads,
+                *(variant.split("-") if study == "elim" else ()),
+                f"{len(solved)}/{len(rs)}",
+                *cells,
+                *(share_cell([f(r) for r in solved]) for _, f in shares),
+                *memory,
+                str(differ),
+            ]
+        )
+    return "\n".join(markdown(head, body, 5 if study == "elim" else 3))
+
+
+def gap_class_table(rows: list[Row], study: str, header: str, share: Callable[[Row], float]) -> str:
+    """A share's median and range per Solomon class, one line per (ng, gap,
+    variant) of `rows` (`gap_rows`) solved on every thread (`par`: the shares
+    do not depend on the threads). Of elimination's jump arcs, only the arms
+    that add them."""
+    solved = [r for r in rows if r["status"] == "OK" and gap_arm(r["mode"]).threads == "par"]
+    if header == "% jump arcs":
+        solved = [r for r in solved if gap_arm(r["mode"]).variant.endswith("-jumps")]
+    head = ["ng", "gap", *(("arm",) if study == "elim" else ()), *SOLOMON_CLASSES]
+    body = []
+    for (ng, gap, _, variant), rs in gap_groups(solved):
+        by_class: dict[str, list[float]] = defaultdict(list)
+        for r in rs:
+            by_class[solomon_class(r["instance"])].append(share(r))
+        body.append(
+            [
+                ng,
+                gap,
+                *((variant,) if study == "elim" else ()),
+                *(share_cell(by_class[c]) for c in SOLOMON_CLASSES),
+            ]
+        )
+    return "\n".join(markdown(head, body, 3 if study == "elim" else 2))
+
+
+GAP_NOTES = {
+    "elim": (
+        "Arc elimination (#265): the exact solve (T0), elimination at the gap"
+        " (T_elim) and the solve again at the same costs (T1). `bound` is"
+        " bound-based elimination, `label` label-based (--eliminate-label-based);"
+        " jump arcs `nojumps` is --no-jump-arcs: elimination then keeps the arcs"
+        " the jump arcs would stand in for (#274), so it eliminates fewer."
+        " `% jump arcs` is the jump arcs added, as a share of the bucket arcs."
+    ),
+    "fix": (
+        "Bucket fixing (#279): the exact solve (T0), fixing at the gap (T_fix)"
+        " and the solve again at the same costs (T1). `% closed` is the share of"
+        " the grid's buckets closed to forward and to backward labels."
+    ),
+}
+GAP_NOTE = (
+    "The gap is a share of the root gap θ = UB − LB (root_bounds.csv); gap 0"
+    " is the rows whose θ is 0, apart. Threads: `par` every thread, `t2` two."
+    " `solved` counts the rows whose whole run finished within the time limit;"
+    " the times are over those, each the geometric mean shifted by"
+    f" {GAP_SHIFT:g} s / the unshifted one, and the ratios are those of the"
+    " means. A share is the median over the solved rows (min–max), in percent."
+    " Memory is the peak of the whole run. `cost ≠` counts the solved rows whose"
+    " second solve's cost differs from the first's (listed below the tables)."
+)
+
+
+def gap_report(results: Path, study: str) -> str:
+    """A study's tables (`gap_table`, a `gap_class_table` per share), their
+    notes and the rows whose costs differ."""
+    rows = gap_rows(results, study)
+    for r in rows:
+        if r["status"] not in RESULT_STATUSES:
+            print(
+                f"no result: {r['mode']} {r['instance']} ng{r['ng']}: {r['status']}",
+                file=sys.stderr,
+            )
+    parts = [gap_table(rows, study), f"{GAP_NOTES[study]} {GAP_NOTE}"]
+    for header, share in GAP_SHARES[study]:
+        parts += [
+            f"{header} by Solomon class, on `par`:",
+            gap_class_table(rows, study, header, share),
+        ]
+    differ = [
+        f"- {r['mode']} {r['instance']} ng{r['ng']}: cost {r['cost']}, then {r['resolve_cost']}"
+        for r in rows
+        if r["status"] == "OK" and r["cost_check"] != "ok"
+    ]
+    if differ:
+        parts.append("Second solve of another cost:\n" + "\n".join(differ))
+    return "\n\n".join(parts)
+
+
 MARK = re.compile(r"<!-- compute_means: (\S+) -->")
 MARK_END = "<!-- compute_means: end -->"
 # A claim inside a line of prose: its opening mark, the text, the end mark.
@@ -1488,8 +1800,15 @@ def main() -> int:
             "rcspp-costs",
             "rcspp",
             "modes",
+            "gap-fix",
+            "gap-elim",
             "all",
         ],
+    )
+    ap.add_argument(
+        "--gap",
+        metavar="DIR",
+        help="gap-fix and gap-elim: run_gap_study.py's --out, whose report merged the rows",
     )
     pages_mode = ap.add_mutually_exclusive_group()
     pages_mode.add_argument(
@@ -1544,6 +1863,17 @@ def main() -> int:
     if pages and (args.table or args.rows):
         ap.error("--check and --write take no table and no --rows: they do every mark")
     args.table = args.table or "all"
+    if (args.gap is None) != (args.table not in ("gap-fix", "gap-elim")):
+        ap.error("gap-fix and gap-elim take --gap DIR, and no other table does")
+    if args.gap is not None:
+        if args.rows:
+            ap.error("gap-fix and gap-elim take no --rows")
+        try:
+            print(gap_report(Path(args.gap) / "results", args.table.removeprefix("gap-")))
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.table == "rcspp-costs":
         if args.rows or not (args.theta_bg and args.theta_pw):
             ap.error("rcspp-costs takes --theta-bg and --theta-pw, and no --rows")
