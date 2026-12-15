@@ -10,14 +10,16 @@
 # Arguments:
 #   --timeout S         Per-instance timeout in seconds (default: 120).
 #   --experiments N,... Comma-separated list of experiment numbers to run
-#                       (default: all, 1-10). Example: --experiments 1,3,5
+#                       (default: all, 1-10 but 3). Example: --experiments 1,4,5
 #   PATH                Instance file or directory. Defaults to standard
 #                       benchmark instances.
 #
 # Experiments:
 #    1  Bucket step sensitivity (steps 5/10/15/20/30/50)
 #    2  Bidirectional crossover point (mono vs bidir)
-#    3  Jump arc effectiveness (with/without jump arcs)
+#    3  Retired (#297): it compared two identical runs, since only arc
+#       elimination makes jump arcs; run_gap_study.py's elim jobs measure
+#       them with and without
 #    4  Label state scaling (ng-path sizes 0/4/8/12/16/24)
 #    5  Stages, one solve each (heuristic1/heuristic2/exact)
 #    6  Dominance tradeoffs (ng-path + mono/bidir cross)
@@ -60,7 +62,7 @@ resolve_timeout_cmd
 mkdir -p "$RESDIR"
 
 # Build experiment list
-ALL_EXPERIMENTS=(1 2 3 4 5 6 7 8 9 10)
+ALL_EXPERIMENTS=(1 2 4 5 6 7 8 9 10)
 if [[ -n "$EXPERIMENTS" ]]; then
   IFS=',' read -ra RUN_EXPERIMENTS <<< "$EXPERIMENTS"
 else
@@ -70,7 +72,6 @@ fi
 EXPERIMENT_SCRIPTS=(
   [1]="01_bucket_steps.sh"
   [2]="02_bidirectional.sh"
-  [3]="03_jump_arcs.sh"
   [4]="04_label_state.sh"
   [5]="05_stage_progression.sh"
   [6]="06_dominance.sh"
@@ -83,7 +84,6 @@ EXPERIMENT_SCRIPTS=(
 EXPERIMENT_NAMES=(
   [1]="bucket_steps"
   [2]="bidirectional"
-  [3]="jump_arcs"
   [4]="label_state"
   [5]="stage_progression"
   [6]="dominance"
@@ -100,6 +100,11 @@ FAILED=0
 
 for exp in "${RUN_EXPERIMENTS[@]}"; do
   IDX=$((IDX + 1))
+  if [[ -z "${EXPERIMENT_SCRIPTS[$exp]+set}" ]]; then
+    echo "[$IDX/$TOTAL] Experiment $exp: none (3 is retired), skipping"
+    FAILED=$((FAILED + 1))
+    continue
+  fi
   script="${EXPERIMENT_SCRIPTS[$exp]}"
   name="${EXPERIMENT_NAMES[$exp]}"
   outfile="$RESDIR/$(printf '%02d' "$exp")_${name}.csv"

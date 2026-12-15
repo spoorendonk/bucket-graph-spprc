@@ -387,8 +387,7 @@ class Run:
                     where = f"{rep} {arm.name}" + (f" ng{ng}" if ng else "")
                     print(f"{where}: {' '.join(map(self.name, due))}", flush=True)
                     path = self.csv(job.experiment, rep, arm)
-                    command = self.command(arm, path, ng, job.timeout)
-                    self.call(job.name, [*command, *(str(s[0]) for s in due)])
+                    self.run_call(job, arm, path, due)
                     if failed := self.left(job, rep, arm, due):
                         done = statuses(path)
                         what = ", ".join(
@@ -396,6 +395,11 @@ class Run:
                         )
                         raise JobError(f"{where} has no result: {what}")
         return True
+
+    def run_call(self, job: Job, arm: Arm, path: Path, due: list[Solve]) -> None:
+        """One call of a run script: the solves `due`, of one ng, into `path`."""
+        command = self.command(arm, path, due[0][1], job.timeout)
+        self.call(job.name, [*command, *(str(s[0]) for s in due)])
 
     def name(self, solve: Solve) -> str:
         """How a job's output names a solve."""

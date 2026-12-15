@@ -32,6 +32,7 @@ benchmarks/
 ├── merge_repetitions.py   merge a solver's repeated runs into one CSV of medians
 ├── run_comparison.py      the next published comparison, job by job (#254): drives the scripts above
 ├── run_pricing_comparison.py  the same for VRPSolver's pricing files (#278), kept outside the repository
+├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
@@ -461,6 +462,27 @@ R101=benchmarks/instances/rcspp/ng8/R101.graph
 empty; `--eliminate-label-based` eliminates from the labels instead of the
 completion bounds, and `--enumerate` (with `--max-paths 0`) lists the paths
 below the gap.
+
+`run_gap_study.py` runs the two studies on run_comparison.py's machinery:
+[#279](https://github.com/spoorendonk/bucket-graph-spprc/issues/279)'s
+fixing (`fix-ngK`) and
+[#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265)'s
+elimination, bound-based and label-based, with and without jump arcs
+(`elim-ngK`), each at G = 1, 1/2 and 1/4 of every row's θ, on every thread
+and on two, with `--theta 1e-3`. A row of θ 0 runs at 1× only. The CLI runs
+once per row (θ differs per row), measured as run_benchmarks.sh measures it,
+and its whole `--csv` row is kept; the protocol is #254's (a warm-up and three
+repetitions, 120 s, a 45 min job guard, a resume), and each study stops at
+its planned hours until `--over`. `report` merges the repetitions, with the
+medians of `fix_ms`, `elim_ms` and `resolve_ms`, into `DIR/results/` and
+checks every run: an exact first solve, `cost_check=ok`, no rebuilt grid.
+
+```bash
+python3 benchmarks/run_gap_study.py --out DIR status
+xk lock -- python3 benchmarks/run_gap_study.py --out DIR build
+xk lock -- python3 benchmarks/run_gap_study.py --out DIR smoke   # untimed, every arm
+python3 benchmarks/run_gap_study.py --out DIR report
+```
 
 ## Results
 

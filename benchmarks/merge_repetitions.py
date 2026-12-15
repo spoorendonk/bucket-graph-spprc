@@ -42,7 +42,9 @@ KEYS = {
     "mode": ("instance", "set", "ng", "mode"),  # run_benchmarks.sh
     "algo": ("instance", "set", "ng", "algo", "parallel"),  # run_pathwyse.sh
 }
-TIMES = ("time_s", "solve_s", "setup_solve_s")
+# The CLI's step and second-solve times with --fix and --eliminate, which
+# run_gap_study.py keeps, each a median of its own (#297).
+TIMES = ("time_s", "solve_s", "setup_solve_s", "fix_ms", "elim_ms", "resolve_ms")
 COST_TOLERANCE = 1e-3 + 1e-9  # costs printed to 0.001, and their difference's rounding
 KILLED = "ERROR(137)"  # SIGKILL: the memory limit
 
