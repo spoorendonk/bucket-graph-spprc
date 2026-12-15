@@ -481,7 +481,9 @@ checks every run: an exact first solve, `cost_check=ok`, no rebuilt grid.
 python3 benchmarks/run_gap_study.py --out DIR status
 xk lock -- python3 benchmarks/run_gap_study.py --out DIR build
 xk lock -- python3 benchmarks/run_gap_study.py --out DIR smoke   # untimed, every arm
-python3 benchmarks/run_gap_study.py --out DIR report
+xk lock -- python3 benchmarks/run_gap_study.py --out DIR checks
+xk lock -- python3 benchmarks/run_gap_study.py --out DIR fix-ng8   # then elim-ng8, fix-ng24, ...
+python3 benchmarks/run_gap_study.py --out DIR report   # θ = 0 rows apart, in results/STUDY/gap0/
 ```
 
 ## Results

@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 import run_comparison as rc
 import run_gap_study as gs
-from merge_repetitions import read_runs
+from merge_repetitions import read_runs, write_rows
 
 # Stands in for bgspprc-solve --csv with --fix or --eliminate: a header and a
 # row, cost 0 on both solves, unless `plan.json` has for the instance `exit`
-# (an exit code), `cost_check` (the CLI's verdict) or `capped` (the cap's
-# warning). A call goes to calls.txt as "INSTANCE NG STEP G OPTIONS...".
+# (an exit code), `cost_check` (the CLI's verdict), `capped` (the cap's
+# warning), `silent` (no row), `row` (columns' values) or `drop` (columns an
+# older build lacks). A call goes to calls.txt as "INSTANCE NG STEP G OPTIONS...".
 FAKE_CLI = """#!{python}
 import json, sys
 from pathlib import Path
@@ -30,7 +31,9 @@ plan = json.loads((here / "plan.json").read_text()).get(file.stem, {{}})
 if plan.get("exit"):
     sys.exit(plan["exit"])
 print("warning: nothing", file=sys.stderr)
-cols = {columns!r}
+if plan.get("silent"):
+    sys.exit(0)
+cols = [c for c in {columns!r} if c not in plan.get("drop", [])]
 row = dict.fromkeys(cols, "1")
 row.update(name=file.stem, cost="0.000", n_paths="1", ms="12.5", solve_ms="10.0")
 row.update(gap=g, gap_exact="1", resolve_cost="0.000", resolve_rebuilt="0")
@@ -40,6 +43,7 @@ if step == "--fix":
 else:
     row.update(fix_ms="", gap_fixed_buckets="", gap_fixed_share="")
     row.update(gap_closed_fw_buckets="", gap_closed_bw_buckets="")
+row.update(plan.get("row", {{}}))
 print(",".join(cols))
 print(",".join(row[c] for c in cols))
 if plan.get("capped"):
@@ -220,10 +224,15 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
         assert fake.run(job) == 0
     assert fake.run("report") == 0
     out = capsys.readouterr().out
-    # 5 rows at 1× and 4 at 0.5× (C101's gap is 0), on two arms, four runs each.
-    assert "elim: 64 solves left" in out and f"rows: {4 * 18} OK" in out
+    # 4 rows at 1× and 4 at 0.5×, on two arms, four runs each; C101's gap is
+    # 0, so it runs at 1× only and is counted and merged apart.
+    assert "elim: 64 solves left" in out
+    assert f"rows: {4 * 16} OK" in out and f"rows of gap 0: {4 * 2} OK" in out
     merged = read_runs(fake.out / "results" / "fix" / "par-x1.csv")[1]
-    assert len(merged) == 5
+    assert sorted(k[0] for k in merged) == ["R101", "R101", "R101", "RC105"]
+    zero = read_runs(fake.out / "results" / "fix" / "gap0" / "par-x1.csv")[1]
+    assert [k[0] for k in zero] == ["C101"]
+    assert not (fake.out / "results" / "fix" / "gap0" / "par-x0.5.csv").exists()
 
     # One repetition only differs: the merged row keeps another's verdict.
     fake.plan(R101={"cost_check": "differ"})
@@ -232,6 +241,99 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
         assert fake.run(job) == 0
     assert fake.run("report") == 1
     assert "par-x1 R101 ng8: cost_check=differ" in capsys.readouterr().out
+
+
+def test_the_report_checks_exactness_and_rebuilds(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake.plan(R101={"row": {"gap_exact": "0"}}, RC105={"row": {"resolve_rebuilt": "1"}})
+    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+        assert fake.run(job) == 0
+    assert fake.run("report") == 1
+    out = capsys.readouterr().out
+    assert "par-x1 R101 ng8: the first solve is not exact" in out
+    assert "t2-x0.5 RC105 ng8: the second solve rebuilt the grid" in out
+
+
+def test_the_report_takes_the_medians_of_the_step_times(fake: Fake) -> None:
+    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+        assert fake.run(job) == 0
+    # The medians come from different repetitions, so no one run's row has both.
+    for rep, fix_ms, resolve_ms in (("rep1", "1", "8"), ("rep2", "3", "7"), ("rep3", "2", "9")):
+        path = fake.out / "fix" / rep / "par-x1.csv"
+        columns, rows = read_runs(path)
+        rows[("R101", "ng8", "8", "par-x1")].update(fix_ms=fix_ms, resolve_ms=resolve_ms)
+        write_rows(path, columns, list(rows.values()))
+    assert fake.run("report") == 0
+    r = read_runs(fake.out / "results" / "fix" / "par-x1.csv")[1][("R101", "ng8", "8", "par-x1")]
+    assert (r["fix_ms"], r["resolve_ms"]) == ("2", "8")
+
+
+def test_a_row_without_output_is_unparsed(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    fake.plan(R101={"silent": True})
+    # Like an error, and unlike a timeout, it stops the job.
+    assert fake.run("fix-ng8") == 1
+    assert "R101 UNPARSED" in capsys.readouterr().err
+    rows = read_runs(fake.out / "fix" / "warmup" / "par-x1.csv")[1]
+    assert rows[("R101", "ng8", "8", "par-x1")]["status"] == "UNPARSED"
+
+
+def test_an_older_build_stops_the_job(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    fake.plan(R101={"drop": ["resolve_rebuilt"]})
+    assert fake.run("fix-ng8") == 1
+    assert "no column resolve_rebuilt: an older build?" in capsys.readouterr().err
+
+
+def test_a_study_stops_under_way_at_its_hours(fake: Fake) -> None:
+    taken = gs.STOP_HOURS["fix"] - 1e-9
+    (fake.out / "hours.csv").write_text(f"job,ended,hours\nfix-ng24,t,{taken}\n")
+    assert fake.run("fix-ng8") == 3
+    assert len(fake.calls()) < 4 * 10
+
+
+def test_checks_runs_every_arm_on_its_rows(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(rc, "check_instances", lambda run: "as fetched")
+    monkeypatch.setattr(rc, "check_memory", lambda: "measured")
+    assert fake.run("checks") == 0
+    # C101 at 1× only: 2 rows on the two 1× arms, 1 on each of the 6 others.
+    assert "rows: 10 solves with every column" in capsys.readouterr().out
+    assert (fake.out / "checks.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("plan", "said"),
+    [
+        ({"row": {"gap_jump_arcs": ""}}, "R101 ng8: nothing in gap_jump_arcs"),
+        ({"exit": 124}, "R101 ng8: TIMEOUT"),
+        ({"row": {"resolve_rebuilt": "1"}}, "R101 ng8: the second solve rebuilt the grid"),
+    ],
+)
+def test_checks_refuses_a_row_it_cannot_use(
+    fake: Fake,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plan: dict[str, object],
+    said: str,
+) -> None:
+    monkeypatch.setattr(rc, "check_instances", lambda run: "as fetched")
+    monkeypatch.setattr(rc, "check_memory", lambda: "measured")
+    fake.plan(R101=plan)
+    assert fake.run("checks") == 1
+    assert said in capsys.readouterr().err
+    assert not (fake.out / "checks.txt").exists()
+
+
+def test_an_unknown_row_or_no_root_gaps_is_an_error(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(gs, "SMOKE_ROWS", {"8": "R101 NOPE"})
+    assert fake.run("status") == 1
+    assert "ng8: no instance with a root gap named NOPE" in capsys.readouterr().err
+    (fake.bench / "root_bounds.csv").unlink()
+    assert fake.run("status") == 1
+    assert "root_bounds.csv: the root gaps come from it" in capsys.readouterr().err
 
 
 def test_the_smoke_is_reported_from_its_one_run(

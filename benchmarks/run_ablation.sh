@@ -101,7 +101,11 @@ FAILED=0
 for exp in "${RUN_EXPERIMENTS[@]}"; do
   IDX=$((IDX + 1))
   if [[ -z "${EXPERIMENT_SCRIPTS[$exp]+set}" ]]; then
-    echo "[$IDX/$TOTAL] Experiment $exp: none (3 is retired), skipping"
+    if [[ "$exp" == 3 ]]; then
+      echo "[$IDX/$TOTAL] Experiment 3 is retired (run_gap_study.py's elim jobs replace it, #265), skipping"
+    else
+      echo "[$IDX/$TOTAL] Experiment $exp: no such experiment, skipping"
+    fi
     FAILED=$((FAILED + 1))
     continue
   fi

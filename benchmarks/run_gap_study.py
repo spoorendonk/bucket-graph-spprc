@@ -44,7 +44,8 @@ and goes on only with --over.
 
 `report` merges the repetitions (merge_repetitions.py, which takes the
 medians of the step's and second solve's times too) of each complete job
-into DIR/results/STUDY/ARM.csv, and checks every solved row: an exact first
+into DIR/results/STUDY/ARM.csv, the rows of root gap 0 apart in
+DIR/results/STUDY/gap0/ARM.csv, and checks every solved row: an exact first
 solve, the second solve's cost equal to the first's (`cost_check=ok`), and
 no rebuilt grid. It exits 1 where one fails.
 """
@@ -179,7 +180,10 @@ def groups(arms: Iterable[GapArm]) -> tuple[tuple[rc.Arm, ...], ...]:
 
 def root_gaps() -> dict[tuple[str, str], float]:
     """θ by (instance, ng), in the instances' cost units, as --fix takes it."""
-    with open(rc.BENCH / "root_bounds.csv") as f:
+    path = rc.BENCH / "root_bounds.csv"
+    if not path.exists():
+        raise rc.JobError(f"no {path}: the root gaps come from it (#264)")
+    with open(path) as f:
         return {(r["instance"], r["ng"]): float(r["theta"]) for r in csv.DictReader(f)}
 
 
@@ -189,6 +193,8 @@ def rows(ng: str, names: str = "") -> tuple[rc.Solve, ...]:
     found = [(f, ng) for f in rc.files("rcspp", ng) if (f.stem, ng) in gaps]
     if names:
         by_name = {f.stem: (f, n) for f, n in found}
+        if unknown := [n for n in names.split() if n not in by_name]:
+            raise rc.JobError(f"ng{ng}: no instance with a root gap named {', '.join(unknown)}")
         return tuple(by_name[n] for n in names.split())
     return tuple(found)
 
@@ -234,6 +240,10 @@ class GapRun(rc.Run):
 
     def gap(self, solve: rc.Solve, arm: GapArm) -> float:
         return self.gaps[(solve[0].stem, solve[1])] * arm.scale
+
+    def zero_gap(self, row: Row) -> bool:
+        """Whether a result row's instance has a root gap of 0."""
+        return self.gaps[(row["instance"], row["ng"])] == 0.0
 
     def left(
         self, job: rc.Job, rep: str, arm: rc.Arm, solves: Iterable[rc.Solve]
@@ -380,19 +390,40 @@ def checks(run: GapRun) -> None:
 # ── Results ──
 
 
-def verdict(arms: Iterable[rc.Arm], rows_of: dict[str, list[Row]]) -> tuple[list[str], bool]:
-    """Lines on an experiment's rows by status, and on each solved row that
-    fails `row_problems`; whether none does."""
-    statuses: Counter[str] = Counter()
+def verdict(
+    run: GapRun, arms: Iterable[rc.Arm], rows_of: dict[str, list[Row]]
+) -> tuple[list[str], bool]:
+    """Lines on an experiment's rows by status, those of root gap 0 apart,
+    and on each solved row that fails `row_problems`; whether none does."""
+    statuses: dict[bool, Counter[str]] = {False: Counter(), True: Counter()}
     bad = []
     for arm in arms:
         assert isinstance(arm, GapArm)
         for r in rows_of[arm.name]:
-            statuses[r["status"]] += 1
+            statuses[run.zero_gap(r)][r["status"]] += 1
             if r["status"] == "OK" and (said := row_problems(arm, r)):
                 bad.append(f"  {arm.name} {r['instance']} ng{r['ng']}: {'; '.join(said)}")
-    counts = ", ".join(f"{n} {s}" for s, n in sorted(statuses.items()))
-    return [f"rows: {counts}", *bad], not bad
+    lines = [
+        f"rows{label}: " + ", ".join(f"{n} {s}" for s, n in sorted(statuses[zero].items()))
+        for zero, label in ((False, ""), (True, " of gap 0"))
+        if statuses[zero]
+    ]
+    return [*lines, *bad], not bad
+
+
+def split_zero_gap(run: GapRun, experiment: str, arms: Iterable[rc.Arm]) -> None:
+    """Move the rows of root gap 0 out of each merged DIR/results/STUDY/ARM.csv
+    into DIR/results/STUDY/gap0/ARM.csv: they run at 1× only, and the gap
+    cannot fix or eliminate there what it can elsewhere."""
+    where = run.out / "results" / experiment
+    for arm in arms:
+        path = where / f"{arm.name}.csv"
+        columns, merged = read_runs(path)
+        zero = [r for r in merged.values() if run.zero_gap(r)]
+        if not zero:
+            continue
+        write_rows(path, columns, [r for r in merged.values() if not run.zero_gap(r)])
+        write_rows(where / "gap0" / f"{arm.name}.csv", columns, zero)
 
 
 def report(run: GapRun, jobs: list[rc.Job]) -> bool:
@@ -406,6 +437,7 @@ def report(run: GapRun, jobs: list[rc.Job]) -> bool:
         arms = [a for (a,) in mine[0].arms]
         if experiment != "smoke":
             rc.merged(run, arms, experiment, apart=True)
+            split_zero_gap(run, experiment, arms)
         # Every run is checked, not the merged row, which keeps one run's.
         rows_of = {
             a.name: [
@@ -416,7 +448,7 @@ def report(run: GapRun, jobs: list[rc.Job]) -> bool:
             ]
             for a in arms
         }
-        lines, good = verdict(arms, rows_of)
+        lines, good = verdict(run, arms, rows_of)
         where = "" if experiment == "smoke" else f" ({run.out / 'results' / experiment})"
         print(f"\n{experiment}{where}")
         print("\n".join(lines))
@@ -489,9 +521,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--over", action="store_true", help="go on past a study's STOP_HOURS")
     args = ap.parse_args(argv)
-    run = GapRun(args)
-    run.out.mkdir(parents=True, exist_ok=True)
     try:
+        run = GapRun(args)
+        run.out.mkdir(parents=True, exist_ok=True)
         jobs = all_jobs()
         if args.job == "status":
             status(run, jobs)
