@@ -29,7 +29,8 @@ The jobs, in the order to run them:
   elim-ngK     #265: bound-based (`bound`) and label-based (`label`)
                elimination, with jump arcs (`jumps`) and without
                (`nojumps`, --no-jump-arcs: elimination then keeps the arcs
-               they would stand in for, #274), on `par` and `t2`, at each gap
+               they would stand in for, #274), on `par` at each gap and on
+               `t2` at 1× only
   smoke        every arm on a few rows, once, untimed; not part of the run
 
 K is 8, 24 and 16, in that order. A timed job has a warm-up and three
@@ -71,9 +72,9 @@ from merge_repetitions import MergeError, read_runs, write_rows
 SCALES = (1.0, 0.5, 0.25)  # G as a share of the root gap
 THETA = "1e-3"  # above the optimum 0, so both solves return a path
 NGS = ("8", "24", "16")
-# Hours a study's jobs may take before they stop: the size plan's, OK'd by the
-# hub (#265, #279).
-STOP_HOURS = {"fix": 12.0, "elim": 30.0}
+# Hours a study's jobs may take before they stop: about 1.5 times the size
+# plan's estimate (fix 2.2 h, elim 9.7 h), OK'd by the hub (#265, #279).
+STOP_HOURS = {"fix": 4.0, "elim": 15.0}
 # The rows `checks` runs every arm on: one of gap 0 and one not.
 CHECK_ROWS = {"8": "C101 R101"}
 SMOKE_ROWS = {"8": "C101 R101 RC105", "24": "R101"}
@@ -122,7 +123,31 @@ GAP_COLUMNS = [
     "enum_ms",
     "enum_complete",
 ]
-CLI_COLUMNS = ["n_buckets", "n_labels_created", "n_non_dominated", *GAP_COLUMNS]
+# The CLI's columns that become run_benchmarks.sh's (merge_repetitions.py
+# takes the medians of time_s and solve_s, in seconds).
+CLI_MAPPED = {"name": "instance", "cost": "cost", "n_paths": "paths", "ms": "time_s"}
+CLI_MAPPED["solve_ms"] = "solve_s"
+# The rest of its --csv row, kept whole (cli/main.cpp, print_csv_header): a
+# column the driver does not know stops the job, so none is dropped unseen.
+CLI_COLUMNS = [
+    "type",
+    "n_verts",
+    "n_arcs",
+    "theta",
+    "n_buckets",
+    "n_labels_created",
+    "n_dominance_checks",
+    "n_non_dominated",
+    "n_fixed_buckets",
+    "n_eliminated_arcs",
+    "label_state_bytes",
+    "n_dominance_checks_fw",
+    "n_dominance_checks_bw",
+    "n_non_dominated_fw",
+    "n_non_dominated_bw",
+    "n_label_slots",
+    *GAP_COLUMNS,
+]
 COLUMNS = [*BASE_COLUMNS, *CLI_COLUMNS]
 # Columns a solved row leaves empty: the other step's, and the enumeration's.
 EMPTY = {
@@ -160,10 +185,12 @@ def gap_arm(threads: str, scale: float, step: str, *extra: str, name: str = "") 
 
 
 FIX_ARMS = tuple(gap_arm(t, s, "--fix") for s in SCALES for t in ("par", "t2"))
+# Elimination on two threads at 1× only: the size plan's cut (#265).
 ELIM_ARMS = tuple(
     gap_arm(t, s, "--eliminate", *by, *jumps, name=f"{method}-{jump}")
     for s in SCALES
     for t in ("par", "t2")
+    if t == "par" or s == 1.0
     for method, by in (("bound", ()), ("label", ("--eliminate-label-based",)))
     for jump, jumps in (("jumps", ()), ("nojumps", ("--no-jump-arcs",)))
 )
@@ -310,8 +337,13 @@ class GapRun(rc.Run):
         elif any(w in output for w in CAPPED):
             row["status"] = "CAPPED"
         else:
-            if missing := [c for c in CLI_COLUMNS if c not in cli]:
+            if missing := [c for c in (*CLI_MAPPED, *CLI_COLUMNS) if c not in cli]:
                 raise rc.JobError(f"the solver has no column {', '.join(missing)}: an older build?")
+            if unknown := [c for c in cli if c not in CLI_MAPPED and c not in CLI_COLUMNS]:
+                raise rc.JobError(
+                    f"the solver has columns {', '.join(unknown)} the driver does not keep:"
+                    " add them to CLI_COLUMNS"
+                )
             row.update({c: cli[c] for c in CLI_COLUMNS})
             row.update(status="OK", cost=cli["cost"], paths=cli["n_paths"])
             row.update(time_s=seconds(cli["ms"]), solve_s=seconds(cli["solve_ms"]))
@@ -357,13 +389,14 @@ def row_problems(arm: GapArm, r: Row) -> list[str]:
     return said
 
 
-def check_rows(run: GapRun) -> str:
-    """Every arm on `CHECK_ROWS`: each column filled, both costs equal."""
+def check_rows(run: GapRun) -> str | None:
+    """Every arm on `CHECK_ROWS`: each column filled, both costs equal; None
+    when the time guard left some unsolved."""
     solves = tuple(s for ng, names in CHECK_ROWS.items() for s in rows(ng, names))
     arms = groups((*FIX_ARMS, *ELIM_ARMS))
     job = rc.Job("checks", "checks", arms, solves, repeated=False)
     if not run.solve(job):
-        raise rc.JobError("out of time")
+        return None
     n = 0
     for (arm,) in arms:
         assert isinstance(arm, GapArm)
@@ -380,11 +413,16 @@ def check_rows(run: GapRun) -> str:
     return f"{n} solves with every column and both costs equal"
 
 
-def checks(run: GapRun) -> None:
+def checks(run: GapRun) -> bool:
+    """The checks; whether they are complete (else give the command again)."""
     print(f"instances: {rc.check_instances(run)}", flush=True)
     print(f"memory: {rc.check_memory()}", flush=True)
-    print(f"rows: {check_rows(run)}", flush=True)
+    if (said := check_rows(run)) is None:
+        print("checks: rows left, as at the time guard", flush=True)
+        return False
+    print(f"rows: {said}", flush=True)
     (run.out / "checks.txt").write_text(rc.head() + "\n")
+    return True
 
 
 # ── Results ──
@@ -494,8 +532,7 @@ def run_job(run: GapRun, name: str, jobs: list[rc.Job], over: bool) -> int:
             build(run)
             return 0
         if name == "checks":
-            checks(run)
-            return 0
+            return 0 if checks(run) else 3
         assert job is not None
         complete = run.solve(job)
     finally:

@@ -1,6 +1,7 @@
 """Tests for run_gap_study.py: its arms, the gaps it passes, what a job leaves
 and picks up again, the statuses, the stop, and the report, on a fake CLI."""
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -13,8 +14,9 @@ from merge_repetitions import read_runs, write_rows
 # Stands in for bgspprc-solve --csv with --fix or --eliminate: a header and a
 # row, cost 0 on both solves, unless `plan.json` has for the instance `exit`
 # (an exit code), `cost_check` (the CLI's verdict), `capped` (the cap's
-# warning), `silent` (no row), `row` (columns' values) or `drop` (columns an
-# older build lacks). A call goes to calls.txt as "INSTANCE NG STEP G OPTIONS...".
+# warning), `silent` (no row), `row` (columns' values), `drop` (columns an
+# older build lacks) or `add` (those of a newer one). A call goes to calls.txt
+# as "INSTANCE NG STEP G OPTIONS...".
 FAKE_CLI = """#!{python}
 import json, sys
 from pathlib import Path
@@ -33,7 +35,7 @@ if plan.get("exit"):
 print("warning: nothing", file=sys.stderr)
 if plan.get("silent"):
     sys.exit(0)
-cols = [c for c in {columns!r} if c not in plan.get("drop", [])]
+cols = [c for c in {columns!r} if c not in plan.get("drop", [])] + plan.get("add", [])
 row = dict.fromkeys(cols, "1")
 row.update(name=file.stem, cost="0.000", n_paths="1", ms="12.5", solve_ms="10.0")
 row.update(gap=g, gap_exact="1", resolve_cost="0.000", resolve_rebuilt="0")
@@ -49,7 +51,55 @@ print(",".join(row[c] for c in cols))
 if plan.get("capped"):
     print("bgspprc-solve: warning: the label cap cut the solve", file=sys.stderr)
 """
-CLI_HEADER = ["name", "type", "cost", "n_paths", "ms", "solve_ms", *gs.CLI_COLUMNS]
+# The real CLI's --csv header with --fix or --eliminate (cli/main.cpp,
+# print_csv_header and kGapCsvColumns), copied, not taken from the driver.
+CLI_HEADER = [
+    "name",
+    "type",
+    "n_verts",
+    "n_arcs",
+    "theta",
+    "cost",
+    "n_paths",
+    "ms",
+    "n_buckets",
+    "n_labels_created",
+    "n_dominance_checks",
+    "n_non_dominated",
+    "n_fixed_buckets",
+    "n_eliminated_arcs",
+    "label_state_bytes",
+    "n_dominance_checks_fw",
+    "n_dominance_checks_bw",
+    "n_non_dominated_fw",
+    "n_non_dominated_bw",
+    "n_label_slots",
+    "solve_ms",
+    "gap",
+    "gap_exact",
+    "fix_ms",
+    "elim_ms",
+    "resolve_ms",
+    "gap_fixed_buckets",
+    "gap_fixed_share",
+    "gap_closed_fw_buckets",
+    "gap_closed_bw_buckets",
+    "gap_bucket_arcs",
+    "gap_eliminated_arcs",
+    "gap_eliminated_share",
+    "gap_jump_arcs",
+    "gap_jump_share",
+    "resolve_cost",
+    "resolve_paths",
+    "resolve_labels_created",
+    "resolve_non_dominated",
+    "resolve_dominance_checks",
+    "resolve_rebuilt",
+    "cost_check",
+    "enum_paths",
+    "enum_ms",
+    "enum_complete",
+]
 GAPS = {("C101", "8"): 0.0, ("R101", "8"): 10.0, ("RC105", "8"): 4.0, ("R101", "24"): 8.0}
 GAPS[("R101", "16")] = 6.0
 
@@ -101,7 +151,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
     # Fewer arms: one gap below 1× is enough to see the rule.
     monkeypatch.setattr(gs, "SCALES", (1.0, 0.5))
     fix = tuple(a for a in gs.FIX_ARMS if a.scale in (1.0, 0.5))
-    elim = tuple(a for a in gs.ELIM_ARMS if a.scale == 0.5 and a.name.startswith("t2"))
+    elim = tuple(a for a in gs.ELIM_ARMS if a.scale == 0.5)
     monkeypatch.setattr(gs, "FIX_ARMS", fix)
     monkeypatch.setattr(gs, "ELIM_ARMS", elim)
     monkeypatch.setattr(gs, "STUDIES", {"fix": fix, "elim": elim})
@@ -112,10 +162,12 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
 
 
 def test_the_arms_cover_each_study() -> None:
-    assert len(gs.FIX_ARMS) == 2 * 3 and len(gs.ELIM_ARMS) == 2 * 2 * 2 * 3
+    # Elimination on two threads at 1× only (#265's size plan).
+    assert len(gs.FIX_ARMS) == 2 * 3 and len(gs.ELIM_ARMS) == 2 * 2 * (3 + 1)
     names = [a.name for a in (*gs.FIX_ARMS, *gs.ELIM_ARMS)]
     assert len(set(names)) == len(names)
-    assert "t2-label-nojumps-x0.25" in names and "par-x0.5" in names
+    assert "par-label-nojumps-x0.25" in names and "t2-label-nojumps-x1" in names
+    assert "t2-label-nojumps-x0.25" not in names and "t2-x0.25" in names
     for a in (*gs.FIX_ARMS, *gs.ELIM_ARMS):
         assert a.args[:2] == ("--theta", gs.THETA)
         assert a.pinned == ("--threads" in a.args) == a.name.startswith("t2")
@@ -173,7 +225,7 @@ def test_elimination_passes_its_options(fake: Fake) -> None:
     calls = {tuple(c) for c in fake.calls()}
     label, nojumps = ("--eliminate-label-based",), ("--no-jump-arcs",)
     assert calls == {
-        ("R101", "24", "--eliminate", "4", "--threads", *extra)
+        ("R101", "24", "--eliminate", "4", *extra)
         for extra in ((), nojumps, label, label + nojumps)
     }
 
@@ -282,6 +334,48 @@ def test_an_older_build_stops_the_job(fake: Fake, capsys: pytest.CaptureFixture[
     fake.plan(R101={"drop": ["resolve_rebuilt"]})
     assert fake.run("fix-ng8") == 1
     assert "no column resolve_rebuilt: an older build?" in capsys.readouterr().err
+
+
+def test_a_newer_build_stops_the_job(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    fake.plan(R101={"add": ["n_new"]})
+    assert fake.run("fix-ng8") == 1
+    assert "columns n_new the driver does not keep" in capsys.readouterr().err
+
+
+def test_the_whole_row_is_kept(fake: Fake) -> None:
+    assert fake.run("fix-ng8") == 0
+    columns = read_runs(fake.out / "fix" / "rep1" / "par-x1.csv")[0]
+    mapped = {"name", "cost", "n_paths", "ms", "solve_ms"}
+    # The base columns, then every one of the CLI's but those mapped to them.
+    assert columns[: len(gs.BASE_COLUMNS)] == gs.BASE_COLUMNS
+    assert columns[len(gs.BASE_COLUMNS) :] == [c for c in CLI_HEADER if c not in mapped]
+
+
+def test_the_command_pins_t2_and_limits_memory(fake: Fake) -> None:
+    ns = argparse.Namespace(out=fake.out, cpus="4,6", memory="8G", max_busy=0.05, minutes=45)
+    run = gs.GapRun(ns)
+    solve = (fake.bench / "instances" / "rcspp" / "ng8" / "R101.graph", "8")
+    arms = {a.name: a for a in gs.FIX_ARMS}
+    for name, pinned in (("par-x1", False), ("t2-x1", True)):
+        cmd = run.solve_command(arms[name], Path("m"), solve, 120)
+        assert cmd[:4] == ["systemd-run", "--user", "--scope", "--quiet"]
+        assert "MemoryMax=8G" in cmd and "MemorySwapMax=0" in cmd
+        assert (cmd[cmd.index("--") + 1 :][:3] == ["taskset", "-c", "4,6"]) == pinned
+        assert cmd[-4:] == ["--fix", "10", "--csv", str(solve[0])]
+    ns.memory = "none"
+    assert gs.GapRun(ns).solve_command(arms["par-x1"], Path("m"), solve, 120)[0] == sys.executable
+
+
+def test_checks_out_of_time_resumes(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(rc, "check_instances", lambda run: "as fetched")
+    monkeypatch.setattr(rc, "check_memory", lambda: "measured")
+    assert fake.run("checks", "--minutes", "0") == 3
+    assert "rows left" in capsys.readouterr().out
+    assert not (fake.out / "checks.txt").exists()
+    assert fake.run("checks") == 0
+    assert (fake.out / "checks.txt").exists()
 
 
 def test_a_study_stops_under_way_at_its_hours(fake: Fake) -> None:

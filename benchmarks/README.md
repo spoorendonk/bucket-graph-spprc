@@ -469,7 +469,8 @@ fixing (`fix-ngK`) and
 [#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265)'s
 elimination, bound-based and label-based, with and without jump arcs
 (`elim-ngK`), each at G = 1, 1/2 and 1/4 of every row's θ, on every thread
-and on two, with `--theta 1e-3`. A row of θ 0 runs at 1× only. The CLI runs
+and on two (elimination on two at 1× only), with `--theta 1e-3`. A row of θ 0
+runs at 1× only. The CLI runs
 once per row (θ differs per row), measured as run_benchmarks.sh measures it,
 and its whole `--csv` row is kept; the protocol is #254's (a warm-up and three
 repetitions, 120 s, a 45 min job guard, a resume), and each study stops at
