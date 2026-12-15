@@ -28,6 +28,7 @@ from compute_means import (
     faster_tied_slower,
     gap_arm,
     gap_class_table,
+    gap_differences,
     gap_report,
     gap_rows,
     gap_table,
@@ -1514,13 +1515,14 @@ class TestGapStudy:
                     _gap_row("R101", "par-x1", ng="16", check="ne"),
                     _gap_row("R101", "par-x1", shares=("0.1", "5", "10")),
                     _gap_row("R102", "par-x1", shares=("0.3", "15", "30"), kib="4096"),
-                    _gap_row("R103", "par-x1", status="TIMEOUT", kib="2048"),
+                    _gap_row("R103", "par-x1", status="TIMEOUT", kib="8192"),
                 ],
                 "par-x0.5": [_gap_row("R101", "par-x0.5")],
                 "gap0/par-x1": [_gap_row("C101", "par-x1")],
             },
         )
-        lines = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        rows = gap_rows(results, "fix")
+        lines = _table_lines(gap_table(rows, "fix", gap_differences(tmp_path, "fix", rows)))
         # ng 8 before 16 (not as strings), gap 1, 1/2, then the rows of gap 0.
         assert [line[:3] for line in lines] == [
             ["8", "1", "par"],
@@ -1528,8 +1530,8 @@ class TestGapStudy:
             ["8", "0", "par"],
             ["16", "1", "par"],
         ]
-        # A timeout counts as unsolved, its memory in; the times are over the
-        # solved rows: 0.9 s, then 0.4 s and 0.4 s.
+        # A timeout counts as unsolved; the times and the memory are over the
+        # solved rows: 0.9 s, then 0.4 s and 0.4 s; 1 and 4 MiB.
         assert lines[0][3:] == [
             "2/3",
             "0.9000 / 0.9000",
@@ -1550,15 +1552,15 @@ class TestGapStudy:
         results = _gap_dir(
             tmp_path, "fix", {"t2-x1": [_gap_row("R101", "t2-x1", status="TIMEOUT")]}
         )
-        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix", {}))
         assert line[3:9] == ["0/1", "", "", "", "", ""]
-        assert line[-3:] == ["1.0", "1.0", "0"]
+        assert line[-3:] == ["", "", "0"]
 
     def test_no_ratio_over_times_recorded_as_zero(self, tmp_path: Path) -> None:
         results = _gap_dir(
             tmp_path, "fix", {"par-x1": [_gap_row("R101", "par-x1", times=("0.9", "0.0", "0.0"))]}
         )
-        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix"))
+        (line,) = _table_lines(gap_table(gap_rows(results, "fix"), "fix", {}))
         assert line[7:9] == ["– / –", "0.00 / 0.00"]
 
     def test_elim_class_tables(self, tmp_path: Path) -> None:
@@ -1576,7 +1578,7 @@ class TestGapStudy:
             },
         )
         rows = gap_rows(results, "elim")
-        lines = _table_lines(gap_table(rows, "elim"))
+        lines = _table_lines(gap_table(rows, "elim", {}))
         assert [line[:5] for line in lines] == [
             ["8", "1", "par", "bound", "jumps"],
             ["8", "1", "par", "bound", "nojumps"],
@@ -1594,20 +1596,26 @@ class TestGapStudy:
     def test_report_lists_cost_differences(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        results = _gap_dir(
-            tmp_path,
-            "elim",
-            {
-                "par-label-nojumps-x0.25": [
-                    _gap_row("R101", "par-label-nojumps-x0.25", check="ne"),
-                    _gap_row("R102", "par-label-nojumps-x0.25", status="ERROR(6)"),
-                ]
-            },
-        )
-        report = gap_report(results, "elim")
+        arm = "par-label-nojumps-x0.25"
+        merged = [
+            _gap_row("R101", arm, check="ne"),
+            _gap_row("R102", arm, status="ERROR(6)"),
+            _gap_row("R103", arm),
+        ]
+        _gap_dir(tmp_path, "elim", {arm: merged})
+        # The merged row keeps another run's verdict: rep2's differs.
+        runs = tmp_path / "elim" / "rep2"
+        runs.mkdir(parents=True)
+        _write(runs, f"{arm}.csv", GAP_HEADER, [_gap_row("R103", arm, check="ne")])
+        report = gap_report(tmp_path, "elim")
         assert "keeps the arcs the jump arcs would stand in for (#274)" in report
-        assert "Second solve of another cost:\n- par-label-nojumps-x0.25 R101 ng8: cost 0" in report
-        assert "no result: par-label-nojumps-x0.25 R102 ng8: ERROR(6)" in capsys.readouterr().err
+        assert (
+            "Second solve of another cost:\n"
+            f"- {arm} R101 ng8: merged: cost 0, then 0\n"
+            f"- {arm} R103 ng8: rep2: cost 0, then 0"
+        ) in report
+        assert _table_lines(report.split("\n\n")[0])[0][-1] == "2"
+        assert f"no result: {arm} R102 ng8: ERROR(6)" in capsys.readouterr().err
 
     def test_main(
         self,

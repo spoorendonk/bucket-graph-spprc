@@ -492,7 +492,11 @@ def report(run: GapRun, jobs: list[rc.Job]) -> bool:
         print(f"\n{experiment}{where}")
         print("\n".join(lines))
         if experiment != "smoke":
-            print(f"\n{gap_report(run.out / 'results', experiment)}")
+            try:
+                print(f"\n{gap_report(run.out, experiment)}")
+            except ValueError as e:  # a row the tables cannot read
+                print(f"\n{experiment}: no tables: {e}")
+                good = False
         ok = ok and good
     return ok
 

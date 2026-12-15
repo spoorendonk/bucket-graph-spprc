@@ -299,6 +299,22 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
     assert "par-x1 R101 ng8: cost_check=differ" in capsys.readouterr().out
 
 
+def test_a_table_error_fails_the_report_and_spares_the_rest(
+    fake: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+        assert fake.run(job) == 0
+
+    def unreadable(out: Path, study: str) -> str:
+        raise ValueError("not a Solomon instance: X")
+
+    monkeypatch.setattr(gs, "gap_report", unreadable)
+    assert fake.run("report") == 1
+    out = capsys.readouterr().out
+    assert "fix: no tables: not a Solomon instance: X" in out
+    assert "elim: 64 solves left" in out
+
+
 def test_the_report_checks_exactness_and_rebuilds(
     fake: Fake, capsys: pytest.CaptureFixture[str]
 ) -> None:

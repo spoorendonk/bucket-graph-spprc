@@ -1533,10 +1533,34 @@ def ratio_cell(num: tuple[float, float], den: tuple[float, float]) -> str:
     )
 
 
-def gap_table(rows: list[Row], study: str) -> str:
+GapRun = tuple[str, str, str]  # arm, instance, ng
+
+
+def gap_differences(out: Path, study: str, rows: list[Row]) -> dict[GapRun, list[str]]:
+    """Per (arm, instance, ng), the runs whose second solve's cost differs
+    from the first's: every run under DIR/STUDY/RUN/ARM.csv (`out` is DIR),
+    since a merged row keeps one run's `cost_check`, and the merged `rows`
+    themselves."""
+    found: dict[GapRun, list[str]] = defaultdict(list)
+    runs = [(p.parent.name, p) for p in sorted((out / study).glob("*/*.csv"))]
+    for run, path in runs:
+        with open(path) as f:
+            for r in csv.DictReader(f):
+                if r["status"] == "OK" and r["cost_check"] != "ok":
+                    said = f"{run}: cost {r['cost']}, then {r['resolve_cost']}"
+                    found[(r["mode"], r["instance"], r["ng"])].append(said)
+    for r in rows:
+        key = (r["mode"], r["instance"], r["ng"])
+        if r["status"] == "OK" and r["cost_check"] != "ok" and key not in found:
+            found[key].append(f"merged: cost {r['cost']}, then {r['resolve_cost']}")
+    return found
+
+
+def gap_table(rows: list[Row], study: str, differ: dict[GapRun, list[str]]) -> str:
     """One line per (ng, gap, threads, variant) of `rows` (`gap_rows`): the
     rows solved, the means of each time and their ratios, each share's median
-    and range, the peak memory and the rows whose second solve's cost differs
+    and range, the peak memory and the rows of which a run (`differ`, from
+    `gap_differences`) had a second solve's cost differ
     from the first's."""
     _, step = GAP_STEPS[study]
     shares = GAP_SHARES[study]
@@ -1572,9 +1596,9 @@ def gap_table(rows: list[Row], study: str) -> str:
                 ratio_cell(t0, t1),
                 ratio_cell(after, t0),
             ]
-        mib = [int(r["peak_kib"]) / 1024 for r in rs if r["peak_kib"]]
+        mib = [int(r["peak_kib"]) / 1024 for r in solved if r["peak_kib"]]
         memory = [f"{shifted_geomean(mib, 0.0):.1f}", f"{max(mib):.1f}"] if mib else ["", ""]
-        differ = sum(1 for r in solved if r["cost_check"] != "ok")
+        n_differ = sum(1 for r in rs if (r["mode"], r["instance"], r["ng"]) in differ)
         body.append(
             [
                 ng,
@@ -1585,7 +1609,7 @@ def gap_table(rows: list[Row], study: str) -> str:
                 *cells,
                 *(share_cell([f(r) for r in solved]) for _, f in shares),
                 *memory,
-                str(differ),
+                str(n_differ),
             ]
         )
     return "\n".join(markdown(head, body, 5 if study == "elim" else 3))
@@ -1638,34 +1662,35 @@ GAP_NOTE = (
     " the times are over those, each the geometric mean shifted by"
     f" {GAP_SHIFT:g} s / the unshifted one, and the ratios are those of the"
     " means. A share is the median over the solved rows (min–max), in percent."
-    " Memory is the peak of the whole run. `cost ≠` counts the solved rows whose"
-    " second solve's cost differs from the first's (listed below the tables)."
+    " Memory is the peak of the whole run, over the solved rows. `cost ≠` counts"
+    " the rows of which a run's second solve had a cost other than the first's"
+    " (listed below the tables)."
 )
 
 
-def gap_report(results: Path, study: str) -> str:
+def gap_report(out: Path, study: str) -> str:
     """A study's tables (`gap_table`, a `gap_class_table` per share), their
-    notes and the rows whose costs differ."""
-    rows = gap_rows(results, study)
+    notes and the runs whose costs differ; `out` is run_gap_study.py's DIR."""
+    rows = gap_rows(out / "results", study)
+    differ = gap_differences(out, study, rows)
     for r in rows:
         if r["status"] not in RESULT_STATUSES:
             print(
                 f"no result: {r['mode']} {r['instance']} ng{r['ng']}: {r['status']}",
                 file=sys.stderr,
             )
-    parts = [gap_table(rows, study), f"{GAP_NOTES[study]} {GAP_NOTE}"]
+    parts = [gap_table(rows, study, differ), f"{GAP_NOTES[study]} {GAP_NOTE}"]
     for header, share in GAP_SHARES[study]:
         parts += [
             f"{header} by Solomon class, on `par`:",
             gap_class_table(rows, study, header, share),
         ]
-    differ = [
-        f"- {r['mode']} {r['instance']} ng{r['ng']}: cost {r['cost']}, then {r['resolve_cost']}"
-        for r in rows
-        if r["status"] == "OK" and r["cost_check"] != "ok"
+    listed = [
+        f"- {arm} {instance} ng{ng}: {'; '.join(said)}"
+        for (arm, instance, ng), said in sorted(differ.items())
     ]
-    if differ:
-        parts.append("Second solve of another cost:\n" + "\n".join(differ))
+    if listed:
+        parts.append("Second solve of another cost:\n" + "\n".join(listed))
     return "\n\n".join(parts)
 
 
@@ -1869,7 +1894,7 @@ def main() -> int:
         if args.rows:
             ap.error("gap-fix and gap-elim take no --rows")
         try:
-            print(gap_report(Path(args.gap) / "results", args.table.removeprefix("gap-")))
+            print(gap_report(Path(args.gap), args.table.removeprefix("gap-")))
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
