@@ -328,7 +328,8 @@ if(BGSPPRC_BUILD_TESTS)
 
     # StdThreadExecutor when a thread cannot start or memory runs out (#181).
     # Its own executables, since they replace pthread_create and operator new.
-    # A failure is often a hang, hence the timeout.
+    # A failure is often a hang, hence the timeout, which ctest holds per test
+    # case (each takes about a tenth of a second).
     foreach(_variant thread_start thread_start_nosimd)
         add_executable(test_${_variant} tests/test_thread_start.cpp)
         target_link_libraries(test_${_variant} PRIVATE bgspprc Catch2::Catch2WithMain
