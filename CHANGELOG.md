@@ -9,6 +9,7 @@
 ### Tooling
 
 - **Instances and optima from rcspp-dataset** (#306): `benchmarks/fetch_instances.sh` downloads all three sets with their reference optima from [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset) at a pinned commit (with curl and tar; no unzip, nothing from cptp), and downloads again when the pin moves. The spprclib tables and roberti's elementary one are no longer tracked here; roberti's ng tables are, until the dataset has them (#304). `check_optimal.sh` reads rcspp's optima from the dataset's tables in place of 0 for all, and checks a roberti ng row only against its ng table; `gen_optimal_ng.py` no longer writes tables but reports where the consensus differs from them (spprclib and rcspp by default).
+- **PathWyse's elementary optima** (#307): `benchmarks/run_pathwyse.sh --elementary` runs PathWyse 1.1.0 with its DSSR over the ng relaxation, so a finished run is an elementary optimum, for the reference tables; its rows go to `benchmarks/pathwyse-1.1.0/pathwyse-elementary.csv`.
 - **The tests use Catch2 v3** (#300), in place of doctest, as the other spoorendonk repos do. ctest runs each test case as a test of its own, `<executable's test>: <test case>`, labelled with the executable's test (`unit_tests`, `cli_unit_tests`, ...). A build that takes bucket-graph-spprc as a dependency builds no tests and fetches no Catch2, as before.
 
 ## 0.3.0 (2026-12-14)

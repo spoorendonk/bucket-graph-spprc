@@ -229,6 +229,30 @@ def test_graph_resource_order(tmp_path: Path, version: str) -> None:
     assert (rc, orders) == (1, ["capacity"]) and "another resource first than time" in err
 
 
+@pytest.mark.parametrize(("args", "dssr"), [((), "off"), (("--elementary",), "standard")])
+def test_elementary_turns_dssr_on(tmp_path: Path, args: tuple[str, ...], dssr: str) -> None:
+    """--elementary (#307) runs DSSR over the ng relaxation, and only then."""
+    keep = f"cp pathwyse.set {tmp_path / 'kept.set'}\n"
+    res, out = _run(tmp_path, _bashes()[0], "1.1.0", FAKE_PATHWYSE + TIMER_LINE + keep, args=args)
+    assert res.returncode == 0, res.stdout + res.stderr
+    settings = (tmp_path / "kept.set").read_text().splitlines()
+    assert f"algo/default/dssr = {dssr}" in settings
+    assert "algo/default/ng = standard" in settings
+    with open(out) as f:
+        (row,) = csv.DictReader(f)
+    assert (row["status"], row["ng"]) == ("OK", "8")
+
+
+def test_elementary_is_for_1_1_0() -> None:
+    res = subprocess.run(
+        [_bashes()[0], str(SCRIPT), "--pathwyse", "0.2.0", "--elementary"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "Error: --elementary is for --pathwyse 1.1.0" in res.stderr
+
+
 def test_pathwyse_without_the_timer_patch(tmp_path: Path) -> None:
     """A stock build under --skip-build still runs, and says what it lacks."""
     res, out = _run(tmp_path, _bashes()[0], "1.1.0", FAKE_PATHWYSE)

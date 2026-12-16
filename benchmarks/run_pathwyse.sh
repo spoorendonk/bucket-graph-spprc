@@ -32,6 +32,11 @@
 #                     searches in turn, 1 runs them concurrently
 #                     (`algo/default/parallel`).
 #   --ng K            ng-neighborhood size (default: 8).
+#   --elementary      1.1.0 only: solve the elementary problem, with PathWyse's
+#                     DSSR on top of the ng relaxation of --ng K (#307), so
+#                     an OK row is a proven elementary optimum. Its rows go
+#                     to pathwyse-elementary.csv beside the ng ones, where
+#                     ng is the relaxation DSSR starts from.
 #   --first-resource time|capacity
 #                     The resource a .graph file lists first (default: time), as
 #                     convert_to_pathwyse.py's option; give run_benchmarks.sh
@@ -53,7 +58,9 @@
 #                     ./build/pathwyse for 0.2.0, ./build/pathwyse-1.1.0, with
 #                     -flags or -released after it for such a --build).
 #   PATHWYSE_CSV      Output CSV (default: benchmarks/pathwyse.csv for 0.2.0,
-#                     benchmarks/pathwyse-1.1.0/pathwyse.csv for 1.1.0).
+#                     benchmarks/pathwyse-1.1.0/pathwyse.csv for 1.1.0, and
+#                     benchmarks/pathwyse-1.1.0/pathwyse-elementary.csv for
+#                     1.1.0 with --elementary).
 #   PATHWYSE_CONVERTED_DIR
 #                     Where the converted instances go (default:
 #                     benchmarks/instances/pathwyse for 0.2.0,
@@ -103,6 +110,7 @@ PARALLEL=0
 ALGO_GIVEN=0
 BUILD="patched"
 FIRST_RESOURCE="time"
+ELEMENTARY=0
 PATHS=()
 
 # ── Usage ──
@@ -118,6 +126,7 @@ while [[ $# -gt 0 ]]; do
     --algo)       ALGO="$2"; ALGO_GIVEN=1; shift 2 ;;
     --parallel)   PARALLEL="$2"; ALGO_GIVEN=1; shift 2 ;;
     --ng)         NG="$2"; shift 2 ;;
+    --elementary) ELEMENTARY=1; shift ;;
     --first-resource) FIRST_RESOURCE="$2"; shift 2 ;;
     --timeout)    TIMEOUT="$2"; shift 2 ;;
     --build)      BUILD="$2"; shift 2 ;;
@@ -155,6 +164,10 @@ case "$BUILD" in
 esac
 if [[ "$VERSION" == "0.2.0" && "$BUILD" != "patched" ]]; then
   echo "Error: --build is for --pathwyse 1.1.0" >&2
+  exit 1
+fi
+if [[ "$VERSION" == "0.2.0" && $ELEMENTARY -eq 1 ]]; then
+  echo "Error: --elementary is for --pathwyse 1.1.0" >&2
   exit 1
 fi
 if [[ "$VERSION" == "1.1.0" && "$NG" -le 0 ]]; then
@@ -231,7 +244,9 @@ else
     BUILD_FLAGS+=("-DCMAKE_CXX_COMPILER=$solve_cxx")
   fi
   PATHWYSE_DIR="${PATHWYSE_DIR:-$default_dir}"
-  OUT_CSV="${PATHWYSE_CSV:-$SCRIPTDIR/pathwyse-1.1.0/pathwyse.csv}"
+  default_csv="$SCRIPTDIR/pathwyse-1.1.0/pathwyse.csv"
+  [[ $ELEMENTARY -eq 1 ]] && default_csv="${default_csv%.csv}-elementary.csv"
+  OUT_CSV="${PATHWYSE_CSV:-$default_csv}"
   CONVERTED_DIR="${PATHWYSE_CONVERTED_DIR:-$SCRIPTDIR/instances/pathwyse-1.1.0}"
   CONVERT_FLAGS=(--wide-costs)
 fi
@@ -379,10 +394,13 @@ SETTINGS
 # Costs come pre-scaled to integers (--wide-costs), so decimal_digits = 0
 # keeps PathWyse from scaling them again. No time limit inside PathWyse: the
 # outer `timeout` decides, so a run it cuts off is never a returned cost.
+# --elementary turns DSSR on (standard), which PathWyse applies after the ng
+# relaxation and which ends on an elementary path.
 write_pathwyse_settings_1_1() {
   local settingsfile="$1" ng_file="$2"
-  local join="bucket_node"
+  local join="bucket_node" dssr="off"
   [[ "$ALGO" == "PWDefault" ]] && join="ordered"
+  [[ $ELEMENTARY -eq 1 ]] && dssr="standard"
 
   cat > "$settingsfile" <<SETTINGS
 verbosity = 1
@@ -400,7 +418,7 @@ algo/default/compare_unreachables = 1
 algo/two_cycle_elimination = 0
 algo/default/ng = standard
 algo/default/ng/set_path = ${ng_file}
-algo/default/dssr = off
+algo/default/dssr = ${dssr}
 algo/default/join/type = ${join}
 algo/bucket/size_mode = min_res_consumption
 data_collection/level = -1
