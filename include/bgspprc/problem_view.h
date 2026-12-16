@@ -4,14 +4,14 @@
 // flowty/pull-rcspp#23; decision flowty/flowty#58.
 //
 // This file is one copy of a shared header: flowty, bucket-graph-spprc
-// (bgspprc), pull-rcspp, single-resource-spp, time-indexed-spp and spp-graph
-// each carry it. `ProblemView` (originally bgspprc's struct), `AdjacencyView`
-// and the owning CSR adjacency match in every copy, field for field and
-// accessor for accessor, modulo namespace and, in bgspprc, the owning
-// adjacency's name (below). The copies are duplicated rather than depended on:
-// the BCP core fills one layout and hands it to every pricer in the family. DO
-// NOT rename or reorder a field in one copy alone -- a change is made in all of
-// them together.
+// (bgspprc) and spp-graph each carry it, and pull-rcspp, single-resource-spp
+// and time-indexed-spp take spp-graph's. `ProblemView` (originally bgspprc's
+// struct), `AdjacencyView` and the owning CSR adjacency match in every copy,
+// field for field and accessor for accessor, modulo namespace and, in bgspprc,
+// the owning adjacency's name (below). The copies are duplicated rather than
+// depended on: the BCP core fills one layout and hands it to every pricer in
+// the family. DO NOT rename or reorder a field in one copy alone -- a change is
+// made in all of them together.
 //
 // `ProblemView` is a *non-owning view*: every array stays owned by the core.
 // That is what makes pass-by-reference work, and it matters more than it looks

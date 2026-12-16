@@ -4,12 +4,12 @@
 // flowty/pull-rcspp#23; decision flowty/flowty#58.
 //
 // This file is one copy of a shared header: flowty, bucket-graph-spprc
-// (bgspprc), pull-rcspp, single-resource-spp, time-indexed-spp and spp-graph
-// each carry it, byte-identical modulo namespace. The copies are duplicated
-// rather than depended on: C++ concepts are structural, so a type of this
-// shape satisfies every copy's `Executor` alike, and the BCP core can hand one
-// executor to each pricer. DO NOT change a signature in one copy alone -- a
-// change is made in all of them together.
+// (bgspprc) and spp-graph each carry it, byte-identical modulo namespace, and
+// pull-rcspp, single-resource-spp and time-indexed-spp take spp-graph's. The
+// copies are duplicated rather than depended on: C++ concepts are structural,
+// so a type of this shape satisfies every copy's `Executor` alike, and the BCP
+// core can hand one executor to each pricer. DO NOT change a signature in one
+// copy alone -- a change is made in all of them together.
 //
 // bgspprc's `StdThreadExecutor` (in its executor_thread.h, outside this
 // contract) reaches for a leaked, process-lifetime global pool with detached
