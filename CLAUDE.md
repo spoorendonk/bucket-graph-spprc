@@ -92,14 +92,14 @@ pre-push counts these Markdown paths (one regex a line) as code, since
 Other useful commands:
 
 ```bash
-# Run a specific test by name (doctest)
-./build/test_runner --test-case="Bucket construction"
+# Run a specific test by name (Catch2)
+./build/test_runner "Bucket construction"
 
 # Run tests matching a pattern
-./build/test_runner -tc="*NgPath*"
+./build/test_runner "*NgPath*"
 
 # List all test cases
-./build/test_runner --list-test-cases
+./build/test_runner --list-tests
 
 # Fetch benchmark instances (once)
 benchmarks/fetch_instances.sh
@@ -186,13 +186,15 @@ Naming, as enforced by `.clang-tidy`:
 ## CMake
 
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy — top-level only, so a consumer embedding us doesn't get its compile db clobbered.
-- Use FetchContent for dependencies (doctest is fetched this way).
+- Use FetchContent for dependencies (Catch2 is fetched this way).
 - The root `CMakeLists.txt` covers the library, CLI, tests and the docs figure's dump program (`docs/figures/bucket_graph.cpp`); `examples/` has its own. Sources under `cli/` and `tests/` are listed from the root file.
 
-## Testing (doctest)
+## Testing (Catch2 v3.7.1)
 
 - Test files: `test_<module>.cpp` in `tests/`.
-- Name test cases descriptively: `TEST_CASE("solver returns optimal for feasible input")`.
+- Name test cases descriptively: `TEST_CASE("solver returns optimal for feasible input")`. Catch2 refuses two test cases of one name in an executable.
+- A test executable links `Catch2::Catch2WithMain` and is registered with `bgspprc_discover_tests(<target> <name>)`, which makes each test case a ctest test `<name>: <case>`, labelled `<name>` (#300).
+- Compare doubles with `approx(x)` (`tests/approx.h`), not `Catch::Approx`: it keeps doctest's tolerance, 100 float epsilons of 1 + the magnitude, where `Catch::Approx` is exact at 0. Catch2's assertions are not thread-safe (doctest's were): never `CHECK` or `REQUIRE` inside a task an executor may run on a worker thread, a resource's hooks under parallel bidir included; collect what the task saw and check it after.
 - Every test target is built twice — once normally and once with `BGSPPRC_DISABLE_SIMD` — so a SIMD path that diverges from its scalar fallback fails the suite. Keep both registered when adding a target. SIMD needs libstdc++'s `<experimental/simd>`: on libc++ (macOS, Apple clang) both builds take the scalar path, so only a libstdc++ gate checks the SIMD code.
 - `test_grid_size.cpp` is also built alone with `-fsanitize=float-cast-overflow,signed-integer-overflow -fno-sanitize-recover=all` (`grid_ubsan`, `grid_ubsan_nosimd`) where the compiler has it; configure warns and drops them otherwise.
 

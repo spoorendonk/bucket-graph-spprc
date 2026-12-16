@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <bgspprc/scc.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cstdint>
-#include <doctest/doctest.h>
 #include <random>
 #include <vector>
 
@@ -180,7 +180,7 @@ TEST_CASE("tarjan_scc handles a deep chain without recursion") {
     std::int64_t hits = 0;
     std::int64_t calls = 0;
 
-    SUBCASE("acyclic chain: one component per node, sink first") {
+    SECTION("acyclic chain: one component per node, sink first") {
         const int n_comp = tarjan_scc(
             kN,
             [&](int v, int k) {
@@ -202,7 +202,7 @@ TEST_CASE("tarjan_scc handles a deep chain without recursion") {
         CHECK(reverse_topo);
     }
 
-    SUBCASE("chain closed into a cycle: one component") {
+    SECTION("chain closed into a cycle: one component") {
         const int n_comp = tarjan_scc(
             kN,
             [&](int v, int k) {

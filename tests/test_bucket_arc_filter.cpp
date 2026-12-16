@@ -8,12 +8,14 @@
 // the two, and equals the whole-arc optimum when the filter admits a route
 // attaining it.
 
+#include "approx.h"
+
 #include <algorithm>
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <doctest/doctest.h>
 #include <limits>
 #include <optional>
 #include <random>
@@ -205,7 +207,7 @@ Result solve(Graph& bg, const Instance& inst) {
         }
         REQUIRE(v == inst.n - 1);
         REQUIRE(q <= inst.Q);
-        CHECK(p.reduced_cost == doctest::Approx(c));
+        CHECK(p.reduced_cost == approx(c));
         r.best = std::min(r.best, c);
         r.routes.push_back(p.arcs);
     }
@@ -474,7 +476,7 @@ TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing"
                     bg.set_bucket_arc_filter(
                         BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                     bg.build();
-                    CHECK(solve(bg, inst).best == doctest::Approx(whole.whole));
+                    CHECK(solve(bg, inst).best == approx(whole.whole));
                     ++checked;
                 }
             }
@@ -532,7 +534,7 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
     CHECK_FALSE(bg.bucket_arc_filter().has_value());
     CHECK(solve(bg, inst).routes == whole.routes);
 
-    SUBCASE("malformed intervals are refused, keeping the filter") {
+    SECTION("malformed intervals are refused, keeping the filter") {
         const OwnedIntervals all(Intervals(inst.n_arcs(), {{-1e9, 1e9}}));
         bg.set_bucket_arc_filter(BucketArcFilter{.forward = all.view(), .backward = all.view()});
         OwnedIntervals bad(Intervals(inst.n_arcs()));
@@ -568,7 +570,7 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
         }
     }
 
-    SUBCASE("symmetric mode refuses a filter") {
+    SECTION("symmetric mode refuses a filter") {
         int from[] = {0, 1, 2};
         int to[] = {1, 2, 0};
         double cost[] = {-1, -1, -1};

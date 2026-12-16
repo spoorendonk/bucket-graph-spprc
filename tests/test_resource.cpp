@@ -1,3 +1,5 @@
+#include "approx.h"
+
 #include <algorithm>
 #include <array>
 #include <bgspprc/bucket_graph.h>
@@ -10,10 +12,10 @@
 #include <bgspprc/resources/side.h>
 #include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <doctest/doctest.h>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -1555,7 +1557,7 @@ TEST_CASE("Solver: ng-path blocks cycles, mono and bidir agree") {
     auto mono_paths = mono.solve();
 
     REQUIRE(!mono_paths.empty());
-    CHECK(mono_paths[0].reduced_cost == doctest::Approx(-9.0));
+    CHECK(mono_paths[0].reduced_cost == approx(-9.0));
     check_elementary(mono_paths);
 
     // Bidir — must agree
@@ -1567,7 +1569,7 @@ TEST_CASE("Solver: ng-path blocks cycles, mono and bidir agree") {
     auto bidir_paths = bidir.solve();
 
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(-9.0));
+    CHECK(bidir_paths[0].reduced_cost == approx(-9.0));
     check_elementary(bidir_paths);
 }
 
@@ -1635,7 +1637,7 @@ TEST_CASE("Solver: borrowed ng data solves like the owning resource") {
         solver.set_stage(Stage::Exact);
         auto paths = solver.solve();
         REQUIRE(!paths.empty());
-        CHECK(paths[0].reduced_cost == doctest::Approx(-9.0));
+        CHECK(paths[0].reduced_cost == approx(-9.0));
         check_elementary(paths);
     }
 }
@@ -1709,7 +1711,7 @@ TEST_CASE("Solver: bidir across-arc splice finds optimal elementary path") {
     mono.set_stage(Stage::Exact);
     auto mono_paths = mono.solve();
     REQUIRE(!mono_paths.empty());
-    CHECK(mono_paths[0].reduced_cost == doctest::Approx(-21.0));
+    CHECK(mono_paths[0].reduced_cost == approx(-21.0));
     check_elementary(mono_paths);
 
     // Bidir must find same cost via across-arc splice
@@ -1790,7 +1792,7 @@ TEST_CASE("Solver: bidir with cycle + concatenation") {
         auto paths = solver.solve();
         REQUIRE(!paths.empty());
         mono_best = paths[0].reduced_cost;
-        CHECK(mono_best == doctest::Approx(-19.0));
+        CHECK(mono_best == approx(-19.0));
         check_elementary(paths);
     }
 
@@ -1835,15 +1837,15 @@ TEST_CASE("CumulativeCostResource: extend_along_arc forward") {
 
     // Start: S=0, T=0. Extend arc 0: delta = w*(T+l) = 2*(0+3) = 6
     auto [s1, c1] = res.extend_along_arc(Direction::Forward, {.S = 0.0, .T_or_W = 0.0}, 0);
-    CHECK(s1.S == doctest::Approx(6.0));
-    CHECK(s1.T_or_W == doctest::Approx(3.0));
-    CHECK(c1 == doctest::Approx(6.0));
+    CHECK(s1.S == approx(6.0));
+    CHECK(s1.T_or_W == approx(3.0));
+    CHECK(c1 == approx(6.0));
 
     // Continue: S=6, T=3. Extend arc 1: delta = 1*(3+5) = 8
     auto [s2, c2] = res.extend_along_arc(Direction::Forward, s1, 1);
-    CHECK(s2.S == doctest::Approx(14.0));
-    CHECK(s2.T_or_W == doctest::Approx(8.0));
-    CHECK(c2 == doctest::Approx(8.0));
+    CHECK(s2.S == approx(14.0));
+    CHECK(s2.T_or_W == approx(8.0));
+    CHECK(c2 == approx(8.0));
 }
 
 TEST_CASE("CumulativeCostResource: extend_along_arc backward") {
@@ -1854,9 +1856,9 @@ TEST_CASE("CumulativeCostResource: extend_along_arc backward") {
 
     // Start: S=0, W=0. Extend arc 0: delta = (W+w)*l = (0+2)*3 = 6
     auto [s1, c1] = res.extend_along_arc(Direction::Backward, {.S = 0.0, .T_or_W = 0.0}, 0);
-    CHECK(s1.S == doctest::Approx(6.0));
-    CHECK(s1.T_or_W == doctest::Approx(2.0));  // W' = 0 + 2
-    CHECK(c1 == doctest::Approx(6.0));
+    CHECK(s1.S == approx(6.0));
+    CHECK(s1.T_or_W == approx(2.0));  // W' = 0 + 2
+    CHECK(c1 == approx(6.0));
 }
 
 TEST_CASE("CumulativeCostResource: extend_to_vertex is no-op") {
@@ -1878,18 +1880,14 @@ TEST_CASE("CumulativeCostResource: domination_cost forward") {
     // Forward: max(0, T1-T2) * W_max. S is in the label costs already, so
     // it is not compared (#252).
     // s1={S=5, T=3}, s2={S=2, T=1}: max(0,3-1)*10 = 20
-    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {2.0, 1.0}) ==
-          doctest::Approx(20.0));
+    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {2.0, 1.0}) == approx(20.0));
 
     // When T1 < T2: max(0, T1-T2)*W_max = 0, whatever S1 - S2
-    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 1.0}, {2.0, 3.0}) ==
-          doctest::Approx(0.0));
-    CHECK(res.domination_cost(Direction::Forward, 0, {0.0, 1.0}, {2.0, 1.0}) ==
-          doctest::Approx(0.0));
+    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 1.0}, {2.0, 3.0}) == approx(0.0));
+    CHECK(res.domination_cost(Direction::Forward, 0, {0.0, 1.0}, {2.0, 1.0}) == approx(0.0));
 
     // Equal states → 0
-    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {5.0, 3.0}) ==
-          doctest::Approx(0.0));
+    CHECK(res.domination_cost(Direction::Forward, 0, {5.0, 3.0}, {5.0, 3.0}) == approx(0.0));
 }
 
 TEST_CASE("CumulativeCostResource: domination_cost backward") {
@@ -1899,10 +1897,8 @@ TEST_CASE("CumulativeCostResource: domination_cost backward") {
 
     // Backward: max(0, W1-W2) * T_max
     // s1={S=5, W=3}, s2={S=2, W=1}: max(0,3-1)*20 = 40
-    CHECK(res.domination_cost(Direction::Backward, 0, {5.0, 3.0}, {2.0, 1.0}) ==
-          doctest::Approx(40.0));
-    CHECK(res.domination_cost(Direction::Backward, 0, {0.0, 1.0}, {2.0, 3.0}) ==
-          doctest::Approx(0.0));
+    CHECK(res.domination_cost(Direction::Backward, 0, {5.0, 3.0}, {2.0, 1.0}) == approx(40.0));
+    CHECK(res.domination_cost(Direction::Backward, 0, {0.0, 1.0}, {2.0, 3.0}) == approx(0.0));
 }
 
 TEST_CASE("CumulativeCostResource: concatenation_cost") {
@@ -1911,10 +1907,8 @@ TEST_CASE("CumulativeCostResource: concatenation_cost") {
     CumulativeCostResource res(travel, wt, 10.0, 20.0, 1);
 
     // T_fw * W_bw
-    CHECK(res.concatenation_cost(Symmetry::Asymmetric, 0, {0.0, 4.0}, {0.0, 3.0}) ==
-          doctest::Approx(12.0));
-    CHECK(res.concatenation_cost(Symmetry::Asymmetric, 0, {0.0, 0.0}, {0.0, 5.0}) ==
-          doctest::Approx(0.0));
+    CHECK(res.concatenation_cost(Symmetry::Asymmetric, 0, {0.0, 4.0}, {0.0, 3.0}) == approx(12.0));
+    CHECK(res.concatenation_cost(Symmetry::Asymmetric, 0, {0.0, 0.0}, {0.0, 5.0}) == approx(0.0));
 }
 
 TEST_CASE("ResourcePack<CumulativeCostResource> extend + domination") {
@@ -1928,13 +1922,13 @@ TEST_CASE("ResourcePack<CumulativeCostResource> extend + domination") {
     CHECK(s0.T_or_W == 0.0);
 
     auto [s1, c1] = pack.extend_along_arc(Direction::Forward, states, 0);
-    CHECK(c1 == doctest::Approx(6.0));
-    CHECK(std::get<0>(s1).S == doctest::Approx(6.0));
+    CHECK(c1 == approx(6.0));
+    CHECK(std::get<0>(s1).S == approx(6.0));
 
     // Domination: init (0,0) vs extended (6,3) → max(0,0-3)*10 = 0
-    CHECK(pack.domination_cost(Direction::Forward, 0, states, s1) == doctest::Approx(0.0));
+    CHECK(pack.domination_cost(Direction::Forward, 0, states, s1) == approx(0.0));
     // Extended vs init → max(0,3-0)*10 = 30
-    CHECK(pack.domination_cost(Direction::Forward, 0, s1, states) == doctest::Approx(30.0));
+    CHECK(pack.domination_cost(Direction::Forward, 0, s1, states) == approx(30.0));
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -1964,8 +1958,8 @@ TEST_CASE("PickupDeliveryResource: extend_to_vertex forward feasible") {
     // P' = 0+3 = 3, D' = min(10-1, 10-3) = min(9, 7) = 7
     auto [s1, c1] = res.extend_to_vertex(Direction::Forward, {.P = 0.0, .D = 10.0}, 1);
     CHECK(c1 == 0.0);
-    CHECK(s1.P == doctest::Approx(3.0));
-    CHECK(s1.D == doctest::Approx(7.0));
+    CHECK(s1.P == approx(3.0));
+    CHECK(s1.D == approx(7.0));
 }
 
 TEST_CASE("PickupDeliveryResource: extend_to_vertex forward infeasible pickup") {
@@ -1997,8 +1991,8 @@ TEST_CASE("PickupDeliveryResource: extend_to_vertex backward feasible") {
     // D_bar' = 0+4 = 4, P_bar' = min(10-3, 10-4) = min(7, 6) = 6
     auto [s1, c1] = res.extend_to_vertex(Direction::Backward, {.P = 10.0, .D = 0.0}, 2);
     CHECK(c1 == 0.0);
-    CHECK(s1.P == doctest::Approx(6.0));
-    CHECK(s1.D == doctest::Approx(4.0));
+    CHECK(s1.P == approx(6.0));
+    CHECK(s1.D == approx(4.0));
 }
 
 TEST_CASE("PickupDeliveryResource: extend_to_vertex backward infeasible") {
@@ -2090,8 +2084,8 @@ TEST_CASE("ResourcePack<PickupDeliveryResource> through solver-like sequence") {
     // extend_to_vertex at v1: p=3, d=1
     auto [vs1, vc1] = pack.extend_to_vertex(Direction::Forward, as1, 1);
     CHECK(vc1 == 0.0);
-    CHECK(std::get<0>(vs1).P == doctest::Approx(3.0));
-    CHECK(std::get<0>(vs1).D == doctest::Approx(7.0));
+    CHECK(std::get<0>(vs1).P == approx(3.0));
+    CHECK(std::get<0>(vs1).D == approx(7.0));
 
     // Domination: fresh state dominates consumed state
     CHECK(pack.domination_cost(Direction::Forward, 1, states, vs1) == 0.0);
@@ -2159,7 +2153,7 @@ TEST_CASE("Solver: CumulativeCostResource changes optimal path") {
     // Path B cumulative: arc1 delta=1*(0+5)=5,  arc3 delta=1*(5+5)=10 → total=15
     //   total cost = -2 + 15 = 13
     // Best path should be B with total cost 13
-    CHECK(paths[0].reduced_cost == doctest::Approx(13.0));
+    CHECK(paths[0].reduced_cost == approx(13.0));
     // Verify it's path B: 0→2→3
     REQUIRE(paths[0].vertices.size() == 3);
     CHECK(paths[0].vertices[0] == 0);
@@ -2220,7 +2214,7 @@ TEST_CASE("Solver: PickupDeliveryResource blocks capacity-violating paths") {
 
     REQUIRE(!paths.empty());
     // Path A (0→1→3, cost=-20) is blocked by PD. Path B (0→2→3, cost=-2) is best.
-    CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+    CHECK(paths[0].reduced_cost == approx(-2.0));
     REQUIRE(paths[0].vertices.size() == 3);
     CHECK(paths[0].vertices[0] == 0);
     CHECK(paths[0].vertices[1] == 2);
@@ -2285,11 +2279,11 @@ TEST_CASE("SideResources enforces the view resources the grid never reads") {
         // The grid alone takes 0->1->3, over the budget.
         auto unenforced = best_paths(pv, EmptyPack{}, bidir);
         REQUIRE(!unenforced.empty());
-        CHECK(unenforced[0].reduced_cost == doctest::Approx(2.0));
+        CHECK(unenforced[0].reduced_cost == approx(2.0));
 
         auto paths = best_paths(pv, make_resource_pack(SideResources(pv, 1, 1)), bidir);
         REQUIRE(!paths.empty());
-        CHECK(paths[0].reduced_cost == doctest::Approx(4.0));
+        CHECK(paths[0].reduced_cost == approx(4.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 2, 3});
     }
 }
@@ -2297,33 +2291,33 @@ TEST_CASE("SideResources enforces the view resources the grid never reads") {
 TEST_CASE("BucketGraph refuses a view without readable main resources") {
     const SideInstance inst;
 
-    SUBCASE("no main resource") {
+    SECTION("no main resource") {
         ProblemView pv = inst.view();
         pv.n_main_resources = 0;
         CHECK_THROWS_AS(Solver<EmptyPack>(pv, EmptyPack{}), std::invalid_argument);
     }
-    SUBCASE("fewer resources than main ones") {
+    SECTION("fewer resources than main ones") {
         ProblemView pv = inst.view();
         pv.n_resources = 1;
         pv.n_main_resources = 2;
         CHECK_THROWS_AS(Solver<EmptyPack>(pv, EmptyPack{}), std::invalid_argument);
     }
-    SUBCASE("no arc consumptions") {
+    SECTION("no arc consumptions") {
         ProblemView pv = inst.view();
         pv.arc_resource = nullptr;
         CHECK_THROWS_AS(Solver<EmptyPack>(pv, EmptyPack{}), std::invalid_argument);
     }
-    SUBCASE("no lower bounds") {
+    SECTION("no lower bounds") {
         ProblemView pv = inst.view();
         pv.vertex_lb = nullptr;
         CHECK_THROWS_AS(Solver<EmptyPack>(pv, EmptyPack{}), std::invalid_argument);
     }
-    SUBCASE("no vertex windows") {
+    SECTION("no vertex windows") {
         ProblemView pv = inst.view();
         pv.vertex_ub = nullptr;
         CHECK_THROWS_AS(Solver<EmptyPack>(pv, EmptyPack{}), std::invalid_argument);
     }
-    SUBCASE("more than two main resources are read as two") {
+    SECTION("more than two main resources are read as two") {
         ProblemView pv = inst.view();
         pv.n_main_resources = 3;
         CHECK_NOTHROW(Solver<EmptyPack>(pv, EmptyPack{}));
@@ -2343,7 +2337,7 @@ TEST_CASE("SideResources refuses resources outside the view, and outlives it") {
     auto pack = make_resource_pack(SideResources(inst.view(), 1, 1));
     auto paths = best_paths(pv, std::move(pack), false);
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(4.0));
+    CHECK(paths[0].reduced_cost == approx(4.0));
 }
 
 // ── Generalized R1C (#86, #142) ──
@@ -2651,7 +2645,7 @@ TEST_CASE("R1C vertex memory keeps the sum on arcs with both ends in memory or t
     auto [t, cost] = r1c.extend_to_vertex(Direction::Forward, with_fields(r1c, {2, 2}, 2), 2);
     CHECK(field_value(r1c, 0, t, 2) == 0);
     CHECK(field_value(r1c, 1, t, 2) == 1);
-    CHECK(cost == doctest::Approx(4.0));
+    CHECK(cost == approx(4.0));
 }
 
 TEST_CASE("R1C per-vertex layout gives a cut one place across its M' where it can") {
@@ -2711,14 +2705,13 @@ TEST_CASE("R1C per-vertex layout gives a cut one place across its M' where it ca
         CHECK(cost == 0.0);
         const auto [u, cost2] = r1c.extend_to_vertex(Direction::Forward, a | b, 2);
         CHECK(u == 0);
-        CHECK(cost2 == doctest::Approx(3.0));  // A and B both reach d
+        CHECK(cost2 == approx(3.0));  // A and B both reach d
     }
     // Dominance and the join read the vertex's own layout: bits 1-2 are B's
     // at vertices 2 and 3 and nobody's at vertex 1.
-    CHECK(r1c.domination_cost(Direction::Forward, 2, b | c, 0) == doctest::Approx(6.0));
-    CHECK(r1c.domination_cost(Direction::Forward, 1, b | c, 0) == doctest::Approx(4.0));
-    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 3, 1ULL << 1, 2ULL << 1) ==
-          doctest::Approx(2.0));
+    CHECK(r1c.domination_cost(Direction::Forward, 2, b | c, 0) == approx(6.0));
+    CHECK(r1c.domination_cost(Direction::Forward, 1, b | c, 0) == approx(4.0));
+    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 3, 1ULL << 1, 2ULL << 1) == approx(2.0));
     CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 1, 1ULL << 1, 2ULL << 1) == 0.0);
 }
 
@@ -2809,16 +2802,16 @@ TEST_CASE("R1C per-vertex layout moves a field kept at different places") {
     CHECK(r1c.extend_along_arc(Direction::Forward, at1 | d1, 5).first == at1);
 
     // Its β is read at its place at each vertex, past 32 fields at 1.
-    CHECK(r1c.domination_cost(Direction::Forward, 1, at1 | d1, at1) == doctest::Approx(5.0));
-    CHECK(r1c.domination_cost(Direction::Forward, 2, at2 | d2, at2) == doctest::Approx(5.0));
+    CHECK(r1c.domination_cost(Direction::Forward, 1, at1 | d1, at1) == approx(5.0));
+    CHECK(r1c.domination_cost(Direction::Forward, 2, at2 | d2, at2) == approx(5.0));
     CHECK(r1c.domination_cost(Direction::Forward, 1, at1 | d1, d1) == 0.0);
-    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 1, 1ULL << 32, d1) == doctest::Approx(5.0));
-    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 2, 1, d2) == doctest::Approx(5.0));
+    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 1, 1ULL << 32, d1) == approx(5.0));
+    CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 2, 1, d2) == approx(5.0));
     CHECK(r1c.concatenation_cost(Symmetry::Asymmetric, 2, 1, 1) == 0.0);
     // Vertex 2 toggles the {2, 3} cuts and lifts D to d.
     const auto [t, cost] = r1c.extend_to_vertex(Direction::Forward, d2, 2);
     CHECK(t == at2);
-    CHECK(cost == doctest::Approx(5.0));
+    CHECK(cost == approx(5.0));
 }
 
 TEST_CASE("R1C per-vertex layout bounds the bits per vertex, not in all") {
@@ -2902,7 +2895,7 @@ bool check_fit_agrees(const std::vector<Cut>& cuts, const ProblemView& pv) {
 TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") {
     const R1CLine line;
 
-    SUBCASE("arc form") {
+    SECTION("arc form") {
         // Vertex 1 takes 60 one-bit cuts, then a 3-bit field at 60..62.
         std::vector<R1Cut> cuts(60, make_r1cut({1}, {1}, 2, -1.0, {}));
         cuts.push_back(make_r1cut({1, 2}, {1, 2}, 5, -1.0, {}));  // 60: d 5, fits
@@ -2929,7 +2922,7 @@ TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") 
         CHECK(data.field(62, 3).shift == 0);
     }
 
-    SUBCASE("vertex form") {
+    SECTION("vertex form") {
         // 64 one-bit cuts fill vertex 2, 64 more fill vertex 3.
         std::vector<R1VertexCut> cuts(64, {.coefficients = {{2, 1}}, .memory = {}});
         cuts.insert(cuts.end(), 64, {.coefficients = {{3, 1}}, .memory = {}});
@@ -2948,7 +2941,7 @@ TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") 
         CHECK(e.vertex == 2);
     }
 
-    SUBCASE("random sets agree with set_cuts, both forms") {
+    SECTION("random sets agree with set_cuts, both forms") {
         std::mt19937 rng(147);
         auto pick = [&](int lo, int hi) { return std::uniform_int_distribution(lo, hi)(rng); };
         int refused = 0;  // sets with a cut unplaced: both outcomes must occur
@@ -2991,7 +2984,7 @@ TEST_CASE("R1C fit reports the cuts with no room and where, as set_cuts packs") 
         CHECK(refused < 2 * kTrials - (kTrials / 10));
     }
 
-    SUBCASE("a malformed cut throws InvalidCut") {
+    SECTION("a malformed cut throws InvalidCut") {
         const std::vector<R1VertexCut> bad = {{.coefficients = {{1, 2}}, .memory = {}}};
         CHECK(refusal([&] { (void)R1CData::fit(bad, line.pv); }).code == R1CErrc::InvalidCut);
     }
@@ -3032,7 +3025,7 @@ TEST_CASE("R1C extension adds numerators and pays beta per multiple of the denom
             want += beta[c] * crossed;
             CHECK(field_value(data, c, next) == static_cast<uint64_t>(sum[c] % den[c]));
         }
-        CHECK(cost == doctest::Approx(want));
+        CHECK(cost == approx(want));
         s = next;
     }
 

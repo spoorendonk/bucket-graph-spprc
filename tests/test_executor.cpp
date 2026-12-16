@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bgspprc/executor_thread.h>
-#include <doctest/doctest.h>
+#include <catch2/catch_test_macros.hpp>
 #include <functional>
 #include <numeric>
 #include <random>
@@ -145,14 +145,25 @@ TEST_CASE("StdThreadExecutor parallel_for_chunked covers full range with unique 
         c.store(0, std::memory_order_relaxed);
     }
 
+    // Counted here and checked below: Catch2's assertions are not thread-safe.
+    std::atomic<int> below_range{0};
+    std::atomic<int> above_range{0};
     exec.parallel_for_chunked(0, n, [&](int c_begin, int c_end, int chunk_idx) {
-        CHECK(chunk_idx >= 0);
-        CHECK(chunk_idx < n_threads);
+        if (chunk_idx < 0) {
+            below_range.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (chunk_idx >= n_threads) {
+            above_range.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         chunk_counts[chunk_idx].fetch_add(1, std::memory_order_relaxed);
         for (int i = c_begin; i < c_end; ++i) {
             seen[i].fetch_add(1, std::memory_order_relaxed);
         }
     });
+    CHECK(below_range.load() == 0);
+    CHECK(above_range.load() == 0);
 
     // Every element covered exactly once
     for (int i = 0; i < n; ++i) {

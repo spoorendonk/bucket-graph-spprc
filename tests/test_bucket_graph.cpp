@@ -1,3 +1,5 @@
+#include "approx.h"
+
 #include <algorithm>
 #include <atomic>
 #include <bgspprc/bucket_graph.h>
@@ -7,10 +9,10 @@
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <doctest/doctest.h>
 #include <memory>
 #include <new>
 #include <numbers>
@@ -138,7 +140,7 @@ TEST_CASE("Solve simple graph") {
 
     auto paths = bg.solve();
     CHECK(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
     CHECK(paths[0].vertices.size() == 3);
 }
 
@@ -152,7 +154,7 @@ TEST_CASE("Solve with reduced costs") {
 
     auto paths = bg.solve();
     CHECK(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+    CHECK(paths[0].reduced_cost == approx(-2.0));
 }
 
 // ── Arc elimination ──
@@ -170,12 +172,12 @@ TEST_CASE("Arc elimination preserves optimality") {
     bg.eliminate_arcs(100.0);
     auto paths_after = bg.solve();
     REQUIRE(!paths_after.empty());
-    CHECK(paths_after[0].reduced_cost == doctest::Approx(best_before));
+    CHECK(paths_after[0].reduced_cost == approx(best_before));
 
     bg.reset_elimination();
     auto paths_reset = bg.solve();
     REQUIRE(!paths_reset.empty());
-    CHECK(paths_reset[0].reduced_cost == doctest::Approx(best_before));
+    CHECK(paths_reset[0].reduced_cost == approx(best_before));
 }
 
 TEST_CASE("Arc elimination with tight theta removes arcs") {
@@ -243,7 +245,7 @@ TEST_CASE("Jump arc resource boost preserves correctness") {
     bg.eliminate_arcs(best_before + 5.0);
     auto paths_after = bg.solve();
     REQUIRE(!paths_after.empty());
-    CHECK(paths_after[0].reduced_cost == doctest::Approx(best_before));
+    CHECK(paths_after[0].reduced_cost == approx(best_before));
 
     bg.reset_elimination();
 }
@@ -263,7 +265,7 @@ TEST_CASE("Label-based elimination preserves optimal paths") {
     bg.eliminate_arcs_label_based(best_before + 5.0);
     auto paths_after = bg.solve();
     REQUIRE(!paths_after.empty());
-    CHECK(paths_after[0].reduced_cost == doctest::Approx(best_before));
+    CHECK(paths_after[0].reduced_cost == approx(best_before));
 
     bg.reset_elimination();
 }
@@ -313,7 +315,7 @@ TEST_CASE("Label-based elimination mono falls back to bound-based") {
     bg.eliminate_arcs_label_based(best + 10.0);
     auto paths_after = bg.solve();
     REQUIRE(!paths_after.empty());
-    CHECK(paths_after[0].reduced_cost == doctest::Approx(best));
+    CHECK(paths_after[0].reduced_cost == approx(best));
 
     bg.reset_elimination();
 }
@@ -328,7 +330,7 @@ TEST_CASE("Bucket fixing") {
     bg.fix_buckets(100.0);
     auto paths = bg.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 
     bg.reset_elimination();
 }
@@ -387,7 +389,7 @@ TEST_CASE("Bidirectional solve matches mono on simple graph") {
 
     REQUIRE(!mono_paths.empty());
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 }
 
 TEST_CASE("Bidirectional solve matches mono on larger graph") {
@@ -404,10 +406,10 @@ TEST_CASE("Bidirectional solve matches mono on larger graph") {
 
     REQUIRE(!mono_paths.empty());
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 
     // Best: 0→2→4→5 = 3+6+1 = 10
-    CHECK(mono_paths[0].reduced_cost == doctest::Approx(10.0));
+    CHECK(mono_paths[0].reduced_cost == approx(10.0));
 }
 
 TEST_CASE("Bidirectional solve with reduced costs") {
@@ -428,7 +430,7 @@ TEST_CASE("Bidirectional solve with reduced costs") {
 
     REQUIRE(!mono_paths.empty());
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 }
 
 TEST_CASE("Bidirectional with tight time windows") {
@@ -447,7 +449,7 @@ TEST_CASE("Bidirectional with tight time windows") {
     // Both should find same feasible paths
     if (!mono_paths.empty()) {
         REQUIRE(!bidir_paths.empty());
-        CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+        CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
     }
 }
 
@@ -477,7 +479,7 @@ TEST_CASE("Bidirectional path validity") {
         for (int a : p.arcs) {
             sum += g.cost[a];
         }
-        CHECK(p.original_cost == doctest::Approx(sum));
+        CHECK(p.original_cost == approx(sum));
     }
 }
 
@@ -565,7 +567,7 @@ TEST_CASE("Bidirectional arc elimination") {
     bg.eliminate_arcs(100.0);
     auto paths_after = bg.solve();
     REQUIRE(!paths_after.empty());
-    CHECK(paths_after[0].reduced_cost == doctest::Approx(best_before));
+    CHECK(paths_after[0].reduced_cost == approx(best_before));
 
     bg.reset_elimination();
 }
@@ -592,7 +594,7 @@ TEST_CASE("Bucket fixing: tight theta fixes buckets") {
     // Re-solve: should still find optimal (or report it correctly)
     auto paths2 = bg.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(best).epsilon(1e-6));
+    CHECK(paths2[0].reduced_cost == approx(best).epsilon(1e-6));
 
     bg.reset_elimination();
     CHECK(bg.n_fixed_buckets() == 0);
@@ -637,7 +639,7 @@ TEST_CASE("Bucket fixing: bidirectional combined bounds") {
     // Re-solve: optimality preserved
     auto paths2 = bg.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(best).epsilon(1e-6));
+    CHECK(paths2[0].reduced_cost == approx(best).epsilon(1e-6));
 
     bg.reset_elimination();
 }
@@ -659,7 +661,7 @@ TEST_CASE("Bucket fixing with arc elimination") {
 
     auto paths2 = bg.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(best).epsilon(1e-6));
+    CHECK(paths2[0].reduced_cost == approx(best).epsilon(1e-6));
 
     bg.reset_elimination();
 }
@@ -714,7 +716,7 @@ TEST_CASE("R1C: mask building and basic extend") {
     // Extend along arc 0 (in AM) then to vertex 1 (in C)
     auto [s_arc, c_arc] = r1c.extend_along_arc(Direction::Forward, state, 0);
     auto [s1, c1] = r1c.extend_to_vertex(Direction::Forward, s_arc, 1);
-    CHECK(c_arc + c1 == doctest::Approx(0.0));
+    CHECK(c_arc + c1 == approx(0.0));
     CHECK(s1 == 1ULL);  // bit 0 set (cut 0 has state 1/2)
 
     // Extend along arc 2 (NOT in AM) then to vertex 2 (in C)
@@ -722,7 +724,7 @@ TEST_CASE("R1C: mask building and basic extend") {
     auto [s2, c2] = r1c.extend_to_vertex(Direction::Forward, s_arc2, 2);
     // State was 1, reset to 0 (arc 2 not in AM), toggle → 1. No overflow.
     CHECK(s2 == 1ULL);
-    CHECK(c_arc2 + c2 == doctest::Approx(0.0));
+    CHECK(c_arc2 + c2 == approx(0.0));
 }
 
 TEST_CASE("R1C: extend overflow applies cost") {
@@ -741,13 +743,13 @@ TEST_CASE("R1C: extend overflow applies cost") {
     auto [s_a0, ca0] = r1c.extend_along_arc(Direction::Forward, 0ULL, 0);
     auto [s1, c1] = r1c.extend_to_vertex(Direction::Forward, s_a0, 1);
     CHECK(s1 == 1ULL);
-    CHECK(ca0 + c1 == doctest::Approx(0.0));
+    CHECK(ca0 + c1 == approx(0.0));
 
     // Extend to v2 (in C) via arc 2 (in AM): 1 → keep(1) → toggle → overflow!
     auto [s_a2, ca2] = r1c.extend_along_arc(Direction::Forward, s1, 2);
     auto [s2, c2] = r1c.extend_to_vertex(Direction::Forward, s_a2, 2);
-    CHECK(s2 == 0ULL);                        // overflow resets to 0
-    CHECK(ca2 + c2 == doctest::Approx(3.0));  // +β penalty applied
+    CHECK(s2 == 0ULL);               // overflow resets to 0
+    CHECK(ca2 + c2 == approx(3.0));  // +β penalty applied
 }
 
 TEST_CASE("R1C: domination cost") {
@@ -765,11 +767,11 @@ TEST_CASE("R1C: domination cost") {
     // pay an extra +β over an odd completion that L2 escapes, so it must be +β
     // cheaper to dominate.
     double dom = r1c.domination_cost(Direction::Forward, 1, 1ULL, 0ULL);
-    CHECK(dom == doctest::Approx(4.0));  // +β penalty
+    CHECK(dom == approx(4.0));  // +β penalty
 
     // L2 holds the pending bit, L1 does not: L1 faces no extra penalty.
     double dom2 = r1c.domination_cost(Direction::Forward, 1, 0ULL, 1ULL);
-    CHECK(dom2 == doctest::Approx(0.0));
+    CHECK(dom2 == approx(0.0));
 }
 
 TEST_CASE("R1C: concatenation cost") {
@@ -785,11 +787,11 @@ TEST_CASE("R1C: concatenation cost") {
 
     // Both fw and bw hold the bit → join completes the coefficient → +β penalty
     double c = r1c.concatenation_cost(Symmetry::Asymmetric, 1, 1ULL, 1ULL);
-    CHECK(c == doctest::Approx(5.0));
+    CHECK(c == approx(5.0));
 
     // Only one side holds the bit → no completed coefficient → no cost
     double c2 = r1c.concatenation_cost(Symmetry::Asymmetric, 1, 1ULL, 0ULL);
-    CHECK(c2 == doctest::Approx(0.0));
+    CHECK(c2 == approx(0.0));
 }
 
 TEST_CASE("R1C: extend_along_arc does memory reset without vertex toggle") {
@@ -807,12 +809,12 @@ TEST_CASE("R1C: extend_along_arc does memory reset without vertex toggle") {
 
     // Arc 0 is in AM → bit should survive (no reset)
     auto [out0, c0] = r1c.extend_along_arc(Direction::Forward, s, 0);
-    CHECK(c0 == doctest::Approx(0.0));
+    CHECK(c0 == approx(0.0));
     CHECK(out0 == 1ULL);
 
     // Arc 1 is NOT in AM → bit should be cleared
     auto [out1, c1] = r1c.extend_along_arc(Direction::Forward, s, 1);
-    CHECK(c1 == doctest::Approx(0.0));
+    CHECK(c1 == approx(0.0));
     CHECK(out1 == 0ULL);
 }
 
@@ -834,7 +836,7 @@ TEST_CASE("R1C: extend_along_arc clears concatenation overlap") {
     // Without extend_along_arc: s_fw & s_bw = 1 → +β = 5.0 (wrong if joining
     // arc not in AM)
     double wrong = r1c.concatenation_cost(Symmetry::Asymmetric, 1, fw, bw);
-    CHECK(wrong == doctest::Approx(5.0));
+    CHECK(wrong == approx(5.0));
 
     // Arc 1 is NOT in AM → memory reset clears fw bit
     auto [ext, ce] = r1c.extend_along_arc(Direction::Forward, fw, 1);
@@ -842,7 +844,7 @@ TEST_CASE("R1C: extend_along_arc clears concatenation overlap") {
 
     // With extended state: s_ext & s_bw = 0 → 0 cost (correct)
     double correct = r1c.concatenation_cost(Symmetry::Asymmetric, 1, ext, bw);
-    CHECK(correct == doctest::Approx(0.0));
+    CHECK(correct == approx(0.0));
 }
 
 TEST_CASE("R1C: extend_along_arc multiple cuts mixed memory") {
@@ -881,11 +883,11 @@ TEST_CASE("R1C: extend_along_arc multiple cuts mixed memory") {
 
     // Concatenation cost with extended state: only cut0 overlap → cost += β₀ = 1.0
     double c = r1c.concatenation_cost(Symmetry::Asymmetric, 1, ext, bw);
-    CHECK(c == doctest::Approx(1.0));  // only cut0's +β₀
+    CHECK(c == approx(1.0));  // only cut0's +β₀
 
     // Without fix (all bits): would be 1 + 2 + 3 = 6.0
     double c_all = r1c.concatenation_cost(Symmetry::Asymmetric, 1, fw, bw);
-    CHECK(c_all == doctest::Approx(6.0));
+    CHECK(c_all == approx(6.0));
 }
 
 TEST_CASE("R1C: bidir concatenation uses extended R1C state") {
@@ -979,7 +981,7 @@ TEST_CASE("SCC: single-vertex buckets form separate SCCs") {
     // (approximately) Just verify we can solve correctly
     auto paths = bg.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 TEST_CASE("SCC: fine buckets create within-vertex SCCs") {
@@ -994,7 +996,7 @@ TEST_CASE("SCC: fine buckets create within-vertex SCCs") {
     // Should still solve correctly
     auto paths = bg.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 // ── Solver stage progression ──
@@ -1065,7 +1067,7 @@ TEST_CASE("Solver: set_stage override") {
 
     auto paths = solver.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 // ── Enumeration ──
@@ -1095,8 +1097,8 @@ TEST_CASE("Solver: enumerate with tight gap") {
     // Enumerate with gap=3.5 → only the optimal path (cost=3) should be within
     // gap
     auto paths = solver.enumerate(3.5);
-    CHECK(paths.size() >= 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(!paths.empty());
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 // Graph with parallel arcs where one label strictly dominates another:
@@ -1145,7 +1147,7 @@ TEST_CASE("Enumerate: finds dominated paths") {
     // Exact solve: dominance prunes the cost-5 path, only cost-3 found
     auto exact = bg.solve();
     CHECK(exact.size() == 1);
-    CHECK(exact[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(exact[0].reduced_cost == approx(3.0));
 
     // Enumerate with large gap: both paths found (cost-3 and cost-5)
     bg.set_stage(Stage::Enumerate);
@@ -1153,8 +1155,8 @@ TEST_CASE("Enumerate: finds dominated paths") {
     auto enumerated = bg.solve();
     CHECK(enumerated.size() == 2);
     // Sorted by cost
-    CHECK(enumerated[0].reduced_cost == doctest::Approx(3.0));
-    CHECK(enumerated[1].reduced_cost == doctest::Approx(5.0));
+    CHECK(enumerated[0].reduced_cost == approx(3.0));
+    CHECK(enumerated[1].reduced_cost == approx(5.0));
 }
 
 TEST_CASE("Enumerate: completion-bound pruning filters correctly") {
@@ -1168,7 +1170,7 @@ TEST_CASE("Enumerate: completion-bound pruning filters correctly") {
     // bound)
     auto paths = bg.solve();
     CHECK(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 TEST_CASE("Enumerate: bidirectional finds more paths than exact") {
@@ -1211,7 +1213,7 @@ TEST_CASE("Completion bounds: sink has zero completion") {
     // Just verify arc elimination didn't break anything
     auto paths = bg.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 
     bg.reset_elimination();
 }
@@ -1285,7 +1287,7 @@ TEST_CASE("NgPathResource: prevents revisiting in BucketGraph") {
     // With ng-paths, the cycle 1→2→1 is blocked.
     // Paths: 0→1→2→3 (cost=1+1+2=4), 0→1→3 (cost=1+10=11)
     // Best should be 0→1→2→3 cost=4
-    CHECK(paths[0].reduced_cost == doctest::Approx(4.0));
+    CHECK(paths[0].reduced_cost == approx(4.0));
 
     // Verify no vertex repeats
     for (const auto& p : paths) {
@@ -1548,7 +1550,7 @@ TEST_CASE("Adapt bucket steps: halves when ratio too large") {
     // Threshold=50 → ratio = 10/0.1 = 100 > 50, should halve
     bool changed = bg.adapt_bucket_steps(50.0);
     CHECK(changed);
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(initial_steps[0] * 0.5));
+    CHECK(bg.bucket_steps()[0] == approx(initial_steps[0] * 0.5));
 }
 
 TEST_CASE("Adapt bucket steps: no change when ratio ok") {
@@ -1559,7 +1561,7 @@ TEST_CASE("Adapt bucket steps: no change when ratio ok") {
     // Ratio = 10/5 = 2, threshold=20 → no change
     bool changed = bg.adapt_bucket_steps(20.0);
     CHECK_FALSE(changed);
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(5.0));
+    CHECK(bg.bucket_steps()[0] == approx(5.0));
 }
 
 TEST_CASE("Solver: adapt_bucket_steps triggers rebuild") {
@@ -1570,13 +1572,13 @@ TEST_CASE("Solver: adapt_bucket_steps triggers rebuild") {
     // Adapt (should halve from 0.1 to 0.05 and rebuild)
     bool changed = solver.adapt_bucket_steps(50.0);
     CHECK(changed);
-    CHECK(solver.bucket_steps()[0] == doctest::Approx(0.05));
+    CHECK(solver.bucket_steps()[0] == approx(0.05));
 
     // Should still solve correctly after rebuild
     solver.set_stage(Stage::Exact);
     auto paths = solver.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 // ── Edge cases ──
@@ -1613,7 +1615,7 @@ TEST_CASE("Single-arc graph") {
     mono.build();
     auto mp = mono.solve();
     REQUIRE(!mp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(5.0));
+    CHECK(mp[0].reduced_cost == approx(5.0));
     CHECK(mp[0].vertices.size() == 2);
 
     // Bidir
@@ -1622,7 +1624,7 @@ TEST_CASE("Single-arc graph") {
     bidir.build();
     auto bp = bidir.solve();
     REQUIRE(!bp.empty());
-    CHECK(bp[0].reduced_cost == doctest::Approx(5.0));
+    CHECK(bp[0].reduced_cost == approx(5.0));
 }
 
 namespace {
@@ -1696,7 +1698,7 @@ TEST_CASE("Cost update drops the elimination proof of the old costs (#160)") {
         CHECK(bg.n_fixed_buckets() == 0);
         auto paths = bg.solve();
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+        CHECK(paths[0].reduced_cost == approx(-2.0));
         CHECK(paths[0].arcs == std::vector<int>{0});
         CHECK(bg.exact_complete());
         CHECK(bg.bounds_cover_gap(0.0));
@@ -1706,7 +1708,7 @@ TEST_CASE("Cost update drops the elimination proof of the old costs (#160)") {
         fresh.update_arc_costs(g.rc);
         auto fresh_paths = fresh.solve();
         REQUIRE(fresh_paths.size() == 1);
-        CHECK(fresh_paths[0].reduced_cost == doctest::Approx(paths[0].reduced_cost));
+        CHECK(fresh_paths[0].reduced_cost == approx(paths[0].reduced_cost));
 
         // The same through Solver, whose cover_gap must not relabel on the
         // old solve's say-so.
@@ -1727,7 +1729,7 @@ TEST_CASE("Cost update drops the elimination proof of the old costs (#160)") {
         CHECK(solver.eliminated_bucket_arcs() == 0);
         auto solver_paths = solver.solve();
         REQUIRE(solver_paths.size() == 1);
-        CHECK(solver_paths[0].reduced_cost == doctest::Approx(-2.0));
+        CHECK(solver_paths[0].reduced_cost == approx(-2.0));
         CHECK(solver.exact_complete());
     }
 }
@@ -1901,7 +1903,7 @@ TEST_CASE("A rebuild keeps pricing at the reduced costs (#175)") {
 
                 rebuild(solver, how);
                 auto paths = solver.solve();
-                CHECK(best_cost(paths) == doctest::Approx(-10.0));
+                CHECK(best_cost(paths) == approx(-10.0));
                 CHECK(solver.exact_complete());
             }
 
@@ -1923,7 +1925,7 @@ TEST_CASE("A rebuild keeps pricing at the reduced costs (#175)") {
                     bg.build();
                 }
                 auto paths = bg.solve();
-                CHECK(best_cost(paths) == doctest::Approx(-10.0));
+                CHECK(best_cost(paths) == approx(-10.0));
                 CHECK(bg.exact_complete());
             }
         }
@@ -1977,7 +1979,7 @@ TEST_CASE("Elimination and fixing after a rebuild use the reduced costs (#175)")
                         // The call that refreshed the costs before #175, so what
                         // is checked is what pruning removed.
                         solver.update_arc_costs(g.rc);
-                        CHECK(best_cost(solver.solve()) == doctest::Approx(-10.0));
+                        CHECK(best_cost(solver.solve()) == approx(-10.0));
                     }
                 }
             }
@@ -2005,7 +2007,7 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
             solver.update_arc_costs(cheap_base.rc);
             const double xi = solver.xi();
             CHECK(solver.solve().empty());
-            REQUIRE(solver.xi() == doctest::Approx(2.0 * xi));  // it did refine
+            REQUIRE(solver.xi() == approx(2.0 * xi));  // it did refine
             CHECK(solver.exact_complete());
 
             // Pruning on that second solve: a path costs 2 at the reduced costs,
@@ -2018,7 +2020,7 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
                 pruned.build();
                 pruned.update_arc_costs(dear_base.rc);
                 CHECK(pruned.solve().empty());
-                REQUIRE(pruned.xi() == doctest::Approx(2.0 * xi));
+                REQUIRE(pruned.xi() == approx(2.0 * xi));
                 if (prune == 0) {
                     pruned.eliminate_arcs(10.0);
                 } else if (prune == 1) {
@@ -2028,7 +2030,7 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
                 }
                 dear_base.rc.assign(dear_base.rc.size(), -1.0);
                 pruned.update_arc_costs(dear_base.rc);
-                CHECK(best_cost(pruned.solve()) == doctest::Approx(-2.0));
+                CHECK(best_cost(pruned.solve()) == approx(-2.0));
             }
         }
     }
@@ -2090,7 +2092,7 @@ TEST_CASE("No A+ refinement while buckets are fixed or arcs eliminated (#267)") 
             solver.update_arc_costs(g.rc);
             const double xi0 = solver.xi();
             CHECK(solver.solve().empty());
-            REQUIRE(solver.xi() == doctest::Approx(2.0 * xi0));  // refined unpruned
+            REQUIRE(solver.xi() == approx(2.0 * xi0));  // refined unpruned
 
             switch (prune) {
                 case Prune::Fix:
@@ -2125,7 +2127,7 @@ TEST_CASE("No A+ refinement while buckets are fixed or arcs eliminated (#267)") 
             solver.reset_elimination();
             solver.update_arc_costs(g.rc);
             CHECK(solver.solve().empty());
-            CHECK(solver.xi() == doctest::Approx(2.0 * xi));
+            CHECK(solver.xi() == approx(2.0 * xi));
             CHECK(solver.exact_complete());
         }
     }
@@ -2170,11 +2172,11 @@ TEST_CASE("Diamond graph: multiple equal-cost paths") {
 
     REQUIRE(!mp.empty());
     REQUIRE(!bp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(3.0));
-    CHECK(bp[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(mp[0].reduced_cost == approx(3.0));
+    CHECK(bp[0].reduced_cost == approx(3.0));
 
     // Bidir should find at least as many paths
-    CHECK(bp.size() >= 1);
+    CHECK(!bp.empty());
 }
 
 TEST_CASE("No feasible path") {
@@ -2347,8 +2349,8 @@ void check_paths_against_arcs(const Paths& paths, const ProblemView& pv, const d
             rc += red[a];
             oc += pv.arc_base_cost[a];
         }
-        CHECK(p.reduced_cost == doctest::Approx(rc));
-        CHECK(p.original_cost == doctest::Approx(oc));
+        CHECK(p.reduced_cost == approx(rc));
+        CHECK(p.original_cost == approx(oc));
     }
 }
 
@@ -2478,7 +2480,7 @@ static void check_symmetric_matches_bidir(const ProblemView& depot, const double
     REQUIRE(!bidir_paths.empty());
     REQUIRE(!sym_paths.empty());
     CHECK(bidir_paths[0].reduced_cost < 0.0);
-    CHECK(sym_paths[0].reduced_cost == doctest::Approx(bidir_paths[0].reduced_cost));
+    CHECK(sym_paths[0].reduced_cost == approx(bidir_paths[0].reduced_cost));
 }
 
 TEST_CASE("Symmetric: matches bidir on small graph") {
@@ -2537,7 +2539,7 @@ TEST_CASE("Symmetric: depot tours come back once, bidir and symmetric") {
             auto paths = bg.solve();
             REQUIRE(!paths.empty());
             CHECK(each_path_once(paths));
-            CHECK(paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+            CHECK(paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
         }
     };
     SymmetricGraph g;
@@ -2582,7 +2584,7 @@ TEST_CASE("Warm starting: labels are injected, and not when enumerating") {
         // extends it. A warm label labelling would make too adds none (#275).
         CHECK(warm.labels_created() > cold.labels_created());
         REQUIRE(!warm_paths.empty());
-        CHECK(warm_paths[0].reduced_cost == doctest::Approx(cold_paths[0].reduced_cost));
+        CHECK(warm_paths[0].reduced_cost == approx(cold_paths[0].reduced_cost));
 
         for (auto* bg : {&cold, &warm}) {
             bg->set_stage(Stage::Enumerate);
@@ -2637,7 +2639,7 @@ TEST_CASE("Symmetric: path validity") {
         for (int a : p.arcs) {
             sum += g.cost[a];
         }
-        CHECK(p.original_cost == doctest::Approx(sum));
+        CHECK(p.original_cost == approx(sum));
     }
 }
 
@@ -2656,7 +2658,7 @@ TEST_CASE("Symmetric: fixing and elimination preserve optimality") {
     sym.eliminate_arcs(best + 5.0);
     auto paths2 = sym.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(best));
+    CHECK(paths2[0].reduced_cost == approx(best));
 
     sym.reset_elimination();
 
@@ -2665,7 +2667,7 @@ TEST_CASE("Symmetric: fixing and elimination preserve optimality") {
     sym.fix_buckets(best + 5.0);
     auto paths3 = sym.solve();
     REQUIRE(!paths3.empty());
-    CHECK(paths3[0].reduced_cost == doctest::Approx(best));
+    CHECK(paths3[0].reduced_cost == approx(best));
 
     sym.reset_elimination();
 }
@@ -2684,7 +2686,7 @@ TEST_CASE("Symmetric: label-based elimination falls back to bound-based") {
     sym.eliminate_arcs_label_based(best + 5.0);
     auto paths2 = sym.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(best));
+    CHECK(paths2[0].reduced_cost == approx(best));
 
     sym.reset_elimination();
 }
@@ -2712,8 +2714,8 @@ TEST_CASE("Symmetric: with reduced costs") {
 
     REQUIRE(!bidir_paths.empty());
     REQUIRE(!sym_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(-20.0));
-    CHECK(sym_paths[0].reduced_cost == doctest::Approx(bidir_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(-20.0));
+    CHECK(sym_paths[0].reduced_cost == approx(bidir_paths[0].reduced_cost));
     for (const auto& p : sym_paths) {
         // The depot only at the two ends.
         REQUIRE(p.vertices.size() >= 2);
@@ -2725,7 +2727,7 @@ TEST_CASE("Symmetric: with reduced costs") {
     REQUIRE(lap.has_value());
     const auto w =
         lap.value_or(BucketGraph<EmptyPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-    CHECK(w.reduced_cost == doctest::Approx(-20.0));
+    CHECK(w.reduced_cost == approx(-20.0));
     CHECK_FALSE(sym.cost_of(std::vector<int>{0, 8, 0, 8}).has_value());
 }
 
@@ -2750,12 +2752,12 @@ TEST_CASE("Symmetric: a saved depot tour does not replace the depot start label"
     sym.update_arc_costs(red1);
     auto paths = sym.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(-20.0));
+    CHECK(paths[0].reduced_cost == approx(-20.0));
     sym.save_warm_labels(1e-9);
     sym.update_arc_costs(red2);
     paths = sym.solve();
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(-20.0));
+    CHECK(paths[0].reduced_cost == approx(-20.0));
     CHECK(paths[0].vertices == std::vector<int>{0, 2, 0});
 }
 
@@ -2790,7 +2792,7 @@ TEST_CASE("Symmetric: a depot tour does not dominate the depot start label") {
     sym.update_arc_costs(red);
     auto sym_paths = sym.solve();
     REQUIRE(!sym_paths.empty());
-    CHECK(sym_paths[0].reduced_cost == doctest::Approx(bidir_paths[0].reduced_cost));
+    CHECK(sym_paths[0].reduced_cost == approx(bidir_paths[0].reduced_cost));
     // Every path bidir finds is found in one of its directions, among them
     // 0-2-4-0 and 0-1-2-4-3-0, which only the join into the depot finds.
     std::set<std::vector<int>> sym_tours;
@@ -2842,7 +2844,7 @@ TEST_CASE("Symmetric: fine bucket steps exercise mirror_bucket") {
     REQUIRE(!bidir_paths.empty());
     REQUIRE(!sym_paths.empty());
     CHECK(bidir_paths[0].reduced_cost < 0.0);
-    CHECK(sym_paths[0].reduced_cost == doctest::Approx(bidir_paths[0].reduced_cost));
+    CHECK(sym_paths[0].reduced_cost == approx(bidir_paths[0].reduced_cost));
 
     // Verify path validity with fine steps
     for (const auto& p : sym_paths) {
@@ -2960,8 +2962,8 @@ TEST_CASE("Enumerate: theta mismatch warning") {
     REQUIRE(n > 0);
 
     std::string output(buf, static_cast<std::size_t>(n));
-    CHECK(output.find("warning") != std::string::npos);
-    CHECK(output.find("theta=2") != std::string::npos);
+    CHECK(output.contains("warning"));
+    CHECK(output.contains("theta=2"));
 
     // After reset_elimination, no warning (fixing_theta_ reset to INF)
     bg.reset_elimination();
@@ -2976,7 +2978,7 @@ TEST_CASE("Midpoint initializes to average of resource bounds") {
                               {.bucket_steps = {5.0, 1.0}, .theta = 1e9, .bidirectional = true});
     bg.build();
     bg.solve();
-    CHECK(bg.midpoint() == doctest::Approx(5.0));
+    CHECK(bg.midpoint() == approx(5.0));
 }
 
 TEST_CASE("Midpoint adjusts on forward-heavy imbalance") {
@@ -3055,7 +3057,7 @@ TEST_CASE("Midpoint resets on build") {
     bg.solve();
     double mid2 = bg.midpoint();
     // After rebuild, midpoint reinitializes to default (same graph → same value)
-    CHECK(mid2 == doctest::Approx(mid1).epsilon(0.1));
+    CHECK(mid2 == approx(mid1).epsilon(0.1));
 }
 
 TEST_CASE("No midpoint adjustment in heuristic/enumerate stages") {
@@ -3072,7 +3074,7 @@ TEST_CASE("No midpoint adjustment in heuristic/enumerate stages") {
     // Solve again — heuristic should not adjust
     bg.solve();
     double mid_h2 = bg.midpoint();
-    CHECK(mid_h1 == doctest::Approx(mid_h2));
+    CHECK(mid_h1 == approx(mid_h2));
 }
 
 TEST_CASE("Bidirectional correctness preserved with adaptive midpoint") {
@@ -3096,7 +3098,7 @@ TEST_CASE("Bidirectional correctness preserved with adaptive midpoint") {
 
     REQUIRE(!mono_paths.empty());
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 }
 
 TEST_CASE("Exact completion bounds prune fw labels past midpoint") {
@@ -3154,7 +3156,7 @@ TEST_CASE("Exact completion bounds prune fw labels past midpoint") {
     mono.build();
     auto mono_paths = mono.solve();
     REQUIRE(!mono_paths.empty());
-    CHECK(mono_paths[0].reduced_cost == doctest::Approx(4.0));
+    CHECK(mono_paths[0].reduced_cost == approx(4.0));
 
     // Bidir solve — vertex 4's fw label is pruned, vertex 2's is kept.
     BucketGraph<EmptyPack> bidir(
@@ -3163,7 +3165,7 @@ TEST_CASE("Exact completion bounds prune fw labels past midpoint") {
     bidir.build();
     auto bidir_paths = bidir.solve();
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 }
 
 TEST_CASE("Backward exact completion bounds prune bw labels past midpoint") {
@@ -3222,7 +3224,7 @@ TEST_CASE("Backward exact completion bounds prune bw labels past midpoint") {
     mono.build();
     auto mono_paths = mono.solve();
     REQUIRE(!mono_paths.empty());
-    CHECK(mono_paths[0].reduced_cost == doctest::Approx(2.0));
+    CHECK(mono_paths[0].reduced_cost == approx(2.0));
 
     // Bidir solve
     BucketGraph<EmptyPack> bidir(
@@ -3231,7 +3233,7 @@ TEST_CASE("Backward exact completion bounds prune bw labels past midpoint") {
     bidir.build();
     auto bidir_paths = bidir.solve();
     REQUIRE(!bidir_paths.empty());
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 
     // Bucket-level bound check is a cost-only relaxation — it may not prune
     // labels that are only resource-infeasible (like the bw label at vertex 2
@@ -3303,7 +3305,7 @@ TEST_CASE("max_paths selects cheapest paths (mono, Exact)") {
     bg_lim.build();
     auto limited = bg_lim.solve();
     CHECK(limited.size() == 1);
-    CHECK(limited[0].reduced_cost == doctest::Approx(all[0].reduced_cost));
+    CHECK(limited[0].reduced_cost == approx(all[0].reduced_cost));
 }
 
 TEST_CASE("max_paths selects cheapest paths (bidir, Exact)") {
@@ -3333,7 +3335,7 @@ TEST_CASE("max_paths selects cheapest paths (bidir, Exact)") {
     bg_lim.build();
     auto limited = bg_lim.solve();
     CHECK(limited.size() == 1);
-    CHECK(limited[0].reduced_cost == doctest::Approx(all[0].reduced_cost));
+    CHECK(limited[0].reduced_cost == approx(all[0].reduced_cost));
     // Realized path must have valid structure
     CHECK(limited[0].vertices.front() == 0);
     CHECK(limited[0].vertices.back() == 4);
@@ -3365,8 +3367,8 @@ TEST_CASE("max_paths preserves path contents") {
     for (std::size_t i = 0; i < limited.size(); ++i) {
         CHECK(limited[i].vertices == all[i].vertices);
         CHECK(limited[i].arcs == all[i].arcs);
-        CHECK(limited[i].reduced_cost == doctest::Approx(all[i].reduced_cost));
-        CHECK(limited[i].original_cost == doctest::Approx(all[i].original_cost));
+        CHECK(limited[i].reduced_cost == approx(all[i].reduced_cost));
+        CHECK(limited[i].original_cost == approx(all[i].original_cost));
     }
 }
 
@@ -3481,7 +3483,7 @@ TEST_CASE("Bidir max_paths realizes concatenation paths correctly") {
     bg_lim.build();
     auto limited = bg_lim.solve();
     REQUIRE(limited.size() == 1);
-    CHECK(limited[0].reduced_cost == doctest::Approx(all[0].reduced_cost));
+    CHECK(limited[0].reduced_cost == approx(all[0].reduced_cost));
 
     // Verify arc connectivity of realized path
     for (std::size_t k = 0; k < limited[0].arcs.size(); ++k) {
@@ -3549,20 +3551,20 @@ TEST_CASE("Non-fixed arc count") {
 TEST_CASE("Default 1D bucket step is the horizon over xi") {
     LargerGraph g;  // horizon [0, 20]
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.theta = 1e9});
-    CHECK(bg.xi() == doctest::Approx(100.0));  // the default since #224
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.2));
+    CHECK(bg.xi() == approx(100.0));  // the default since #224
+    CHECK(bg.bucket_steps()[0] == approx(0.2));
     bg.build();
     CHECK(bg.n_buckets() == 6 * 100);
 
     bg.double_xi();
-    CHECK(bg.xi() == doctest::Approx(200.0));
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.1));
+    CHECK(bg.xi() == approx(200.0));
+    CHECK(bg.bucket_steps()[0] == approx(0.1));
 }
 
 TEST_CASE("Default bucket step below 0.05 is kept unrounded") {
     SimpleGraph g;  // horizon [0, 10]
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.xi = 1000.0, .theta = 1e9});
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.01));
+    CHECK(bg.bucket_steps()[0] == approx(0.01));
 }
 
 TEST_CASE("Doubling xi shrinks a derived step that rounding would keep") {
@@ -3572,9 +3574,9 @@ TEST_CASE("Doubling xi shrinks a derived step that rounding would keep") {
     const double* v_ub[1] = {tw_ub};
     g.pv.vertex_ub = v_ub;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.xi = 25.0, .theta = 1e9});
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.1));
+    CHECK(bg.bucket_steps()[0] == approx(0.1));
     bg.double_xi();
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(0.05));
+    CHECK(bg.bucket_steps()[0] == approx(0.05));
 }
 
 // 187 / 1.1 rounds up to 170, but 170 · 1.1 = 187.00000000000003 > 187: the
@@ -3608,7 +3610,7 @@ TEST_CASE("Label bucket keeps lb <= q when q / step rounds up") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(-4.0));
+    CHECK(paths[0].reduced_cost == approx(-4.0));
 }
 
 namespace {
@@ -3649,12 +3651,12 @@ struct TwoResourceGraph {
 TEST_CASE("Default 2D bucket steps are W and the horizon over sqrt(xi)") {
     TwoResourceGraph g;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.theta = 1e9});
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(20.0));   // 200 / √100
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(110.9));  // 1109 / √100
+    CHECK(bg.bucket_steps()[0] == approx(20.0));   // 200 / √100
+    CHECK(bg.bucket_steps()[1] == approx(110.9));  // 1109 / √100
 
-    bg.double_xi();                                        // ξ = 200
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(14.1));  // 200 / √200
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(78.4));  // 1109 / √200
+    bg.double_xi();                               // ξ = 200
+    CHECK(bg.bucket_steps()[0] == approx(14.1));  // 200 / √200
+    CHECK(bg.bucket_steps()[1] == approx(78.4));  // 1109 / √200
 
     bg.build();
     auto paths = bg.solve();
@@ -3663,18 +3665,18 @@ TEST_CASE("Default 2D bucket steps are W and the horizon over sqrt(xi)") {
     for (const auto& p : paths) {
         best = std::min(best, p.reduced_cost);
     }
-    CHECK(best == doctest::Approx(3.0));  // 0 → 2 → 3
+    CHECK(best == approx(3.0));  // 0 → 2 → 3
 }
 
 TEST_CASE("Doubling xi divides explicit 2D steps by sqrt(2)") {
     TwoResourceGraph g;
     BucketGraph<EmptyPack> bg(g.pv, EmptyPack{}, {.bucket_steps = {10.0, 0.0}, .theta = 1e9});
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(10.0));   // explicit, kept
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(110.9));  // derived
+    CHECK(bg.bucket_steps()[0] == approx(10.0));   // explicit, kept
+    CHECK(bg.bucket_steps()[1] == approx(110.9));  // derived
 
     bg.double_xi();
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(10.0 / std::numbers::sqrt2));
-    CHECK(bg.bucket_steps()[1] == doctest::Approx(78.4));
+    CHECK(bg.bucket_steps()[0] == approx(10.0 / std::numbers::sqrt2));
+    CHECK(bg.bucket_steps()[1] == approx(78.4));
 }
 
 TEST_CASE("Doubling xi halves an explicit 1D step") {
@@ -3683,11 +3685,11 @@ TEST_CASE("Doubling xi halves an explicit 1D step") {
                               {.bucket_steps = {10.0, 1.0}, .theta = 1e9, .stage = Stage::Exact});
     bg.build();
     auto steps_before = bg.bucket_steps();
-    CHECK(steps_before[0] == doctest::Approx(10.0));
+    CHECK(steps_before[0] == approx(10.0));
 
     bg.double_xi();
     auto steps_after = bg.bucket_steps();
-    CHECK(steps_after[0] == doctest::Approx(5.0));
+    CHECK(steps_after[0] == approx(5.0));
 
     bg.build();
     bg.solve();
@@ -3897,8 +3899,8 @@ TEST_CASE("BucketLabelPool growing blocks: 8, 16, 32, then 64 labels a block (#2
         }
         CHECK(starts == std::vector<int>{8, 24, 56, 120});
     }
-    CHECK(pool.count() == 2 * kPerBucket);
-    CHECK(pool.slots() == 2 * kPerBucket);
+    CHECK(pool.count() == 2 * std::size_t{kPerBucket});
+    CHECK(pool.slots() == 2 * std::size_t{kPerBucket});
     // 23 KB of blocks: the first slab (16 KB) takes the blocks up to both
     // buckets' first full one, the second the rest. bytes() counts the
     // blocks and the first slab's 1 KB rest, not the second slab's.
@@ -4037,10 +4039,10 @@ TEST_CASE("Batch-extend: coarse steps produce same result as fine steps") {
     REQUIRE(!fine_paths.empty());
 
     // Both must find the same optimal cost.
-    CHECK(coarse_paths[0].reduced_cost == doctest::Approx(fine_paths[0].reduced_cost));
+    CHECK(coarse_paths[0].reduced_cost == approx(fine_paths[0].reduced_cost));
 
     // Optimal: 0→1→5→7 = 1+2+1 = 4
-    CHECK(coarse_paths[0].reduced_cost == doctest::Approx(4.0));
+    CHECK(coarse_paths[0].reduced_cost == approx(4.0));
 
     // Path validity: starts at source, ends at sink
     CHECK(coarse_paths[0].vertices.front() == 0);
@@ -4092,8 +4094,8 @@ TEST_CASE("Batch-extend: bidir with coarse steps matches mono") {
     REQUIRE(!mono_paths.empty());
     REQUIRE(!bidir_paths.empty());
 
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(4.0));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(4.0));
 }
 
 // ── Dynamic midpoint tests ──
@@ -4163,7 +4165,7 @@ TEST_CASE("Dynamic midpoint: parallel bidir finds correct result") {
     REQUIRE(!par_paths.empty());
 
     // Both must find the same optimal cost
-    CHECK(par_paths[0].reduced_cost == doctest::Approx(seq_paths[0].reduced_cost).epsilon(1e-6));
+    CHECK(par_paths[0].reduced_cost == approx(seq_paths[0].reduced_cost).epsilon(1e-6));
 
     // Verify path validity
     CHECK(par_paths[0].vertices.front() == 0);
@@ -4177,8 +4179,7 @@ TEST_CASE("Dynamic midpoint: parallel bidir finds correct result") {
         CHECK(bg->buckets.count() > 0.0);
         CHECK(bg->bucket_arcs.count() > 0.0);
         CHECK(bg->sccs.count() > 0.0);
-        CHECK(bg->total().count() ==
-              doctest::Approx((bg->buckets + bg->bucket_arcs + bg->sccs).count()));
+        CHECK(bg->total().count() == approx((bg->buckets + bg->bucket_arcs + bg->sccs).count()));
     }
     CHECK(seq.solve_timings().setup.count() > 0.0);
     CHECK(par.solve_timings().setup.count() > 0.0);

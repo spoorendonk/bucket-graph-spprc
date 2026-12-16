@@ -42,7 +42,7 @@
 #                                      explain such a function rather than
 #                                      split it mechanically, so the check
 #                                      can only ever be ignored here. It
-#                                      also fires on every doctest TEST_CASE
+#                                      also fires on every Catch2 TEST_CASE
 #                                      body, which is a table of assertions,
 #                                      not a function to refactor.
 #   readability-convert-member-functions-to-static
@@ -84,8 +84,8 @@ Checks: >
   -bugprone-random-generator-seed
 
 CheckOptions:
-  # doctest's CHECK_THROWS_AS and TEST_CASE_TEMPLATE expand to
-  # std::is_same<...>::value style traits; ours are all _v/_t already.
+  # Test framework macros may expand to std::is_same<...>::value style
+  # traits (doctest's did); ours are all _v/_t already.
   - key: modernize-type-traits.IgnoreMacros
     value: true
   - key: readability-identifier-naming.ClassCase

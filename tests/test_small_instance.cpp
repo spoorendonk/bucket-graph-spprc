@@ -1,8 +1,10 @@
+#include "approx.h"
+
 #include <algorithm>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/solver.h>
-#include <doctest/doctest.h>
+#include <catch2/catch_test_macros.hpp>
 #include <utility>
 #include <vector>
 
@@ -59,8 +61,8 @@ TEST_CASE("End-to-end: 5-vertex graph optimal path") {
     REQUIRE(!paths.empty());
 
     // Best path cost = 9 (0→2→3→4)
-    CHECK(paths[0].reduced_cost == doctest::Approx(9.0));
-    CHECK(paths[0].original_cost == doctest::Approx(9.0));
+    CHECK(paths[0].reduced_cost == approx(9.0));
+    CHECK(paths[0].original_cost == approx(9.0));
 
     CHECK(paths[0].vertices.size() == 4);
     CHECK(paths[0].vertices[0] == 0);
@@ -107,7 +109,7 @@ TEST_CASE("End-to-end: with reduced costs (pricing)") {
     REQUIRE(!paths.empty());
 
     // 0→1→3→4: -15+5+2 = -8 (negative reduced cost)
-    CHECK(paths[0].reduced_cost == doctest::Approx(-8.0));
+    CHECK(paths[0].reduced_cost == approx(-8.0));
 }
 
 TEST_CASE("End-to-end: tight time windows") {
@@ -150,7 +152,7 @@ TEST_CASE("End-to-end: tight time windows") {
     //   0→1→4:   time=7 > 6.5 → INFEASIBLE
     //   0→2→4:   time=7 > 6.5 → INFEASIBLE
     // Only feasible path: 0→1→3→4, cost=17
-    CHECK(paths[0].reduced_cost == doctest::Approx(17.0));
+    CHECK(paths[0].reduced_cost == approx(17.0));
     CHECK(paths[0].vertices[1] == 1);
     CHECK(paths[0].vertices[2] == 3);
 }
@@ -199,10 +201,10 @@ TEST_CASE("Bidirectional: same optimal as mono-directional") {
     REQUIRE(!bidir_paths.empty());
 
     // Same best cost
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
 
     // Best path should be 0→2→3→4, cost=9
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(9.0));
+    CHECK(bidir_paths[0].reduced_cost == approx(9.0));
     CHECK(bidir_paths[0].vertices.front() == 0);
     CHECK(bidir_paths[0].vertices.back() == 4);
 }
@@ -245,7 +247,7 @@ TEST_CASE("Bidirectional: with reduced costs") {
     REQUIRE(!paths.empty());
 
     // 0→1→3→4: -15+5+2 = -8
-    CHECK(paths[0].reduced_cost == doctest::Approx(-8.0));
+    CHECK(paths[0].reduced_cost == approx(-8.0));
     CHECK(paths[0].vertices.front() == 0);
     CHECK(paths[0].vertices.back() == 4);
 }
@@ -294,8 +296,8 @@ TEST_CASE("Bidirectional: tight time windows") {
     REQUIRE(!bidir_paths.empty());
 
     // Same best: 0→1→3→4, cost=17 (only feasible path with sink tw [0, 6.5])
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(mono_paths[0].reduced_cost));
-    CHECK(bidir_paths[0].reduced_cost == doctest::Approx(17.0));
+    CHECK(bidir_paths[0].reduced_cost == approx(mono_paths[0].reduced_cost));
+    CHECK(bidir_paths[0].reduced_cost == approx(17.0));
 }
 
 // Chain 0 → 1 → … → n, windows [0, 10] (midpoint 5), first arc cost -5 and
@@ -354,8 +356,8 @@ template <typename Exec>
 static void check_chain(std::vector<double> time_d, double source_lb = 0.0) {
     const double rc = -5.0 + static_cast<double>(time_d.size() - 1);
     auto [mono, bidir] = chain_best<Exec>(std::move(time_d), source_lb);
-    CHECK(mono == doctest::Approx(rc));
-    CHECK(bidir == doctest::Approx(rc));
+    CHECK(mono == approx(rc));
+    CHECK(bidir == approx(rc));
 }
 
 TEST_CASE("Bidirectional: finds a path whose arc out of the source crosses the midpoint") {
@@ -379,7 +381,7 @@ TEST_CASE("Bidirectional: finds a path whose arc out of the source crosses the m
 TEST_CASE("Bidirectional: finds a path once when the source starts past the midpoint") {
     // The source label is never extended, so the path is joined across the
     // arc out of the source whatever its length.
-    for (std::vector<double> time_d :
+    for (const std::vector<double>& time_d :
          {std::vector<double>{1.0, 1.0}, {1.0, 1.0, 1.0}, {0.0, 1.0, 1.0, 1.0}}) {
         CAPTURE(time_d.size());
         check_chain<SequentialExecutor>(time_d, 6.0);
@@ -455,7 +457,7 @@ TEST_CASE("source == sink is the empty path in mono and bidirectional (#110)") {
         s.build();
         auto paths = s.solve();
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(0.0));
+        CHECK(paths[0].reduced_cost == approx(0.0));
         CHECK(paths[0].arcs.empty());
         CHECK(paths[0].vertices == std::vector<int>{0});
 
@@ -464,7 +466,7 @@ TEST_CASE("source == sink is the empty path in mono and bidirectional (#110)") {
         REQUIRE(empty.has_value());
         const auto w =
             empty.value_or(Solver<EmptyPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-        CHECK(w.reduced_cost == doctest::Approx(0.0));
+        CHECK(w.reduced_cost == approx(0.0));
         CHECK_FALSE(s.cost_of(std::vector<int>{0, 1}).has_value());
     }
 }
@@ -503,7 +505,7 @@ TEST_CASE("a path ends at the sink in mono and bidirectional (#124)") {
 
         auto check = [](const auto& paths) {
             REQUIRE(paths.size() == 1);
-            CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+            CHECK(paths[0].reduced_cost == approx(-1.0));
             CHECK(paths[0].arcs == std::vector<int>{0});
             CHECK(paths[0].vertices == std::vector<int>{0, 2});
         };
@@ -521,7 +523,7 @@ TEST_CASE("a path ends at the sink in mono and bidirectional (#124)") {
         REQUIRE(path.has_value());
         const auto w =
             path.value_or(Solver<EmptyPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-        CHECK(w.reduced_cost == doctest::Approx(-1.0));
+        CHECK(w.reduced_cost == approx(-1.0));
         CHECK_FALSE(s.cost_of(std::vector<int>{0, 1, 2}).has_value());
     }
 }
@@ -557,7 +559,7 @@ static void check_best_path(int n_vertices, int source, int sink, std::vector<in
         REQUIRE_FALSE(paths.empty());
         const auto best =
             std::ranges::min_element(paths, {}, [](const auto& p) { return p.reduced_cost; });
-        CHECK(best->reduced_cost == doctest::Approx(best_cost));
+        CHECK(best->reduced_cost == approx(best_cost));
         CHECK(best->arcs == best_arcs);
         for (const auto& p : paths) {
             CHECK(std::ranges::count(p.vertices, source) == 1);
@@ -622,7 +624,7 @@ TEST_CASE("a path leaves the source once in mono and bidirectional (#125)") {
     REQUIRE(path.has_value());
     const auto w =
         path.value_or(Solver<EmptyPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-    CHECK(w.reduced_cost == doctest::Approx(-1.0));
+    CHECK(w.reduced_cost == approx(-1.0));
     CHECK_FALSE(s.cost_of(std::vector<int>{0, 1, 2, 3}).has_value());
 }
 
@@ -655,7 +657,7 @@ TEST_CASE("Bidirectional: finds a split-depot tour whose first arc crosses the m
 
     auto check = [](const auto& paths) {
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-4.0));
+        CHECK(paths[0].reduced_cost == approx(-4.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 1, 2});
     };
     auto [mono, bidir] = solve_mono_bidir<SequentialExecutor>(pv);
@@ -696,9 +698,9 @@ TEST_CASE("Bidirectional: source-arc join keeps a one-arc and a longer suffix ap
 
     auto check = [](const auto& paths) {
         REQUIRE(paths.size() == 2);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-4.0));
+        CHECK(paths[0].reduced_cost == approx(-4.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 1, 2, 3});
-        CHECK(paths[1].reduced_cost == doctest::Approx(-3.0));
+        CHECK(paths[1].reduced_cost == approx(-3.0));
         CHECK(paths[1].vertices == std::vector<int>{0, 1, 3});
     };
     auto [mono, bidir] = solve_mono_bidir<SequentialExecutor>(pv);
@@ -747,7 +749,7 @@ TEST_CASE("Dominance: a forward label one rounding error later does not prune a 
 
     auto check = [](const auto& paths) {
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+        CHECK(paths[0].reduced_cost == approx(-1.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 2, 3, 4});
     };
     auto [mono, bidir] = solve_mono_bidir<SequentialExecutor>(pv);
@@ -775,13 +777,12 @@ TEST_CASE("Dominance: a backward label one rounding error earlier does not prune
 
     auto check = [](const auto& paths) {
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+        CHECK(paths[0].reduced_cost == approx(-1.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 3, 2, 4});
     };
     auto [mono, bidir] = solve_mono_bidir<SequentialExecutor>(pv);
     check(mono);
     CHECK(std::ranges::any_of(bidir, [](const auto& p) {
-        return p.vertices == std::vector<int>{0, 3, 2, 4} &&
-               p.reduced_cost == doctest::Approx(-1.0);
+        return p.vertices == std::vector<int>{0, 3, 2, 4} && p.reduced_cost == approx(-1.0);
     }));
 }

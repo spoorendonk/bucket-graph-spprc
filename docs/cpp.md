@@ -60,7 +60,7 @@ Its CMake options, by default:
 | Option | Top level | Embedded | Effect |
 |---|---|---|---|
 | `BGSPPRC_BUILD_CLI` | ON | OFF | build `bgspprc-solve` and `bgspprc-solve-nosimd` |
-| `BGSPPRC_BUILD_TESTS` | ON | OFF | build the tests; configure downloads doctest |
+| `BGSPPRC_BUILD_TESTS` | ON | OFF | build the tests; configure downloads Catch2 |
 | `BGSPPRC_BUILD_EXAMPLES` | ON | OFF | build `examples/` |
 | `BGSPPRC_DISABLE_SIMD` | OFF | OFF | scalar paths only, also in targets that link `bgspprc` |
 | `BGSPPRC_NG_WORDS` | 0 | 0 | the CLI's ng memory: 0 the local remap, `W` (1 to 99) the global set of `W` words ([ng memory](#ng-memory-local-remap-or-global-set)) |

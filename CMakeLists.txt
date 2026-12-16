@@ -148,7 +148,6 @@ if(BGSPPRC_BENCHMARK_BUILD)
                             "this toolchain does not support:\n${_bgspprc_ipo_error}")
     endif()
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-    set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)  # for doctest, of an older CMake
     set(BGSPPRC_OPT_FLAGS -O3 -DNDEBUG)
     # The link generates the code, so it gets the flags as well.
     add_link_options(-O3 ${BGSPPRC_PROJECT_FLAGS})
@@ -271,20 +270,35 @@ if(BGSPPRC_BUILD_CLI)
 endif()
 
 if(BGSPPRC_BUILD_TESTS)
+    # Catch2 v3 (#300), at the spoorendonk repos' pin. Its assertions are not
+    # thread-safe: a test checks on its own thread only, never in a worker
+    # task. SYSTEM keeps its headers out of our warnings and clang-tidy.
     include(FetchContent)
     FetchContent_Declare(
-        doctest
-        GIT_REPOSITORY https://github.com/doctest/doctest.git
-        GIT_TAG v2.4.12)
-    FetchContent_MakeAvailable(doctest)
+        Catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG v3.7.1
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(Catch2)
+    list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+    include(Catch)
 
     enable_testing()
+
+    # Registers each Catch2 test case of a test executable as a ctest test
+    # named `<name>: <test case>` and labelled <name>, so `ctest -R <name>` or
+    # `ctest -L <name>` still selects what the one <name> test ran before.
+    function(bgspprc_discover_tests target name)
+        catch_discover_tests(${target}
+            TEST_PREFIX "${name}: "
+            PROPERTIES LABELS ${name} ${ARGN})
+    endfunction()
 
     # Compiler flags for project targets only (not propagated to consumers)
     add_compile_options(-Wall -Wextra -Wpedantic ${BGSPPRC_OPT_FLAGS} ${BGSPPRC_PROJECT_FLAGS})
 
     set(BGSPPRC_TEST_SOURCES
-        tests/test_main.cpp
         tests/test_executor.cpp
         tests/test_problem_view.cpp
         tests/test_resource.cpp
@@ -298,28 +312,28 @@ if(BGSPPRC_BUILD_TESTS)
     # joins the heavy pool: a pool is set per target, not per source.
     foreach(_variant runner runner_nosimd)
         add_library(test_stress_${_variant} OBJECT tests/test_stress.cpp)
-        target_link_libraries(test_stress_${_variant} PRIVATE bgspprc doctest::doctest)
+        target_link_libraries(test_stress_${_variant} PRIVATE bgspprc Catch2::Catch2)
         set_property(TARGET test_stress_${_variant} PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
         add_executable(test_${_variant} ${BGSPPRC_TEST_SOURCES}
             $<TARGET_OBJECTS:test_stress_${_variant}>)
-        target_link_libraries(test_${_variant} PRIVATE bgspprc doctest::doctest)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc Catch2::Catch2WithMain)
     endforeach()
-    add_test(NAME unit_tests COMMAND test_runner)
+    bgspprc_discover_tests(test_runner unit_tests)
 
     # Parity build: same sources, SIMD code paths disabled. Catches a class
     # of bugs where the SIMD lowering diverges from its scalar fallback.
     target_compile_definitions(test_stress_runner_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
     target_compile_definitions(test_runner_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
-    add_test(NAME unit_tests_nosimd COMMAND test_runner_nosimd)
+    bgspprc_discover_tests(test_runner_nosimd unit_tests_nosimd)
 
     # StdThreadExecutor when a thread cannot start or memory runs out (#181).
     # Its own executables, since they replace pthread_create and operator new.
     # A failure is often a hang, hence the timeout.
     foreach(_variant thread_start thread_start_nosimd)
-        add_executable(test_${_variant} tests/test_main.cpp tests/test_thread_start.cpp)
-        target_link_libraries(test_${_variant} PRIVATE bgspprc doctest::doctest ${CMAKE_DL_LIBS})
-        add_test(NAME ${_variant} COMMAND test_${_variant})
-        set_tests_properties(${_variant} PROPERTIES TIMEOUT 30)
+        add_executable(test_${_variant} tests/test_thread_start.cpp)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc Catch2::Catch2WithMain
+            ${CMAKE_DL_LIBS})
+        bgspprc_discover_tests(test_${_variant} ${_variant} TIMEOUT 30)
     endforeach()
     target_compile_definitions(test_thread_start_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
 
@@ -350,11 +364,11 @@ if(BGSPPRC_BUILD_TESTS)
     unset(CMAKE_REQUIRED_LINK_OPTIONS)
     if(BGSPPRC_HAS_UBSAN)
         foreach(_variant ubsan ubsan_nosimd)
-            add_executable(test_grid_${_variant} tests/test_main.cpp tests/test_grid_size.cpp)
-            target_link_libraries(test_grid_${_variant} PRIVATE bgspprc doctest::doctest)
+            add_executable(test_grid_${_variant} tests/test_grid_size.cpp)
+            target_link_libraries(test_grid_${_variant} PRIVATE bgspprc Catch2::Catch2WithMain)
             target_compile_options(test_grid_${_variant} PRIVATE ${BGSPPRC_UBSAN_FLAGS})
             target_link_options(test_grid_${_variant} PRIVATE ${BGSPPRC_UBSAN_FLAGS})
-            add_test(NAME grid_${_variant} COMMAND test_grid_${_variant})
+            bgspprc_discover_tests(test_grid_${_variant} grid_${_variant})
         endforeach()
         target_compile_definitions(test_grid_ubsan_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
     else()
@@ -363,13 +377,12 @@ if(BGSPPRC_BUILD_TESTS)
     endif()
 
     if(BGSPPRC_BUILD_CLI)
-        add_executable(test_cli tests/test_main.cpp tests/test_instance_io.cpp
-            tests/test_pricing_io.cpp)
-        target_link_libraries(test_cli PRIVATE bgspprc doctest::doctest)
+        add_executable(test_cli tests/test_instance_io.cpp tests/test_pricing_io.cpp)
+        target_link_libraries(test_cli PRIVATE bgspprc Catch2::Catch2WithMain)
         target_include_directories(test_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cli)
         target_compile_definitions(test_cli PRIVATE
             FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-        add_test(NAME cli_unit_tests COMMAND test_cli)
+        bgspprc_discover_tests(test_cli cli_unit_tests)
 
         add_test(NAME cli_integration
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
@@ -426,8 +439,8 @@ if(BGSPPRC_BUILD_TESTS)
         set_tests_properties(benchmark_smoke PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endif()
 
-    add_executable(bench_runner tests/test_main.cpp tests/test_benchmarks.cpp)
-    target_link_libraries(bench_runner PRIVATE bgspprc doctest::doctest)
+    add_executable(bench_runner tests/test_benchmarks.cpp)
+    target_link_libraries(bench_runner PRIVATE bgspprc Catch2::Catch2WithMain)
     target_include_directories(bench_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cli)
     target_compile_definitions(bench_runner PRIVATE
         DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/instances")

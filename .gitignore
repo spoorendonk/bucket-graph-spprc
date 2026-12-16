@@ -12,7 +12,6 @@ benchmarks/ablation/results/
 # in-memory from the source CSVs (use compute_means.py --rows for spot-checks).
 benchmarks/comparison_*.csv
 data/
-tests/doctest.h
 *.o
 *.d
 __pycache__/

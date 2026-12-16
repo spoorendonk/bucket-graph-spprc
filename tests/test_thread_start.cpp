@@ -10,13 +10,13 @@
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <dlfcn.h>
-#include <doctest/doctest.h>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -167,7 +167,7 @@ struct CycleGraph {
 };
 
 /// Runs f, and returns whether it threw std::bad_alloc with only `n` left.
-/// Not CHECK_THROWS_AS: doctest may allocate.
+/// Not CHECK_THROWS_AS: Catch2 may allocate.
 bool runs_out(int& left, int n, const auto& f) {
     const Limit limit(left, n);
     try {
@@ -303,7 +303,7 @@ TEST_CASE("ThreadPool submit takes back only its own tasks when the queue cannot
         detail::ThreadPool::Batch batch;
         bool threw = false;
         {
-            // Not CHECK_THROWS_AS: doctest may allocate.
+            // Not CHECK_THROWS_AS: Catch2 may allocate.
             const Limit limit(allocations_left, 3);
             try {
                 pool->submit(batch, tasks.data(), 1000);
@@ -401,7 +401,7 @@ TEST_CASE("A solve whose refinement runs out of memory leaves no claim (#183)") 
         const double xi = solver.xi();
         bool threw = false;
         std::vector<Solver<ResourcePack<>>::Path> none;
-        try {  // no checks in here: doctest allocates too
+        try {  // no checks in here: Catch2 allocates too
             const Limit limit(allocations_left, n);
             none = solver.solve();
         } catch (const std::bad_alloc&) {

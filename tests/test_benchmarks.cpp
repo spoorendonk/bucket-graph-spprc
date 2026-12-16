@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <bgspprc/resource.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <doctest/doctest.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -48,13 +48,13 @@ static constexpr const char* SPPRCLIB_OPTIMAL = DATA_DIR "/spprclib/optimal.csv"
 
 TEST_CASE("spprclib instances") {
     if (!fs::exists(SPPRCLIB_DIR)) {
-        MESSAGE("Skipping spprclib tests: directory not found");
+        WARN("Skipping spprclib tests: directory not found");
         return;
     }
 
     auto optima = load_optimal_csv(SPPRCLIB_OPTIMAL);
     if (optima.empty()) {
-        MESSAGE("Skipping: no optimal.csv found");
+        WARN("Skipping: no optimal.csv found");
         return;
     }
 
@@ -116,7 +116,7 @@ static constexpr const char* RCSPP_DIR = DATA_DIR "/rcspp/ng8";
 
 TEST_CASE("rcspp_dataset R1 instances") {
     if (!fs::exists(RCSPP_DIR)) {
-        MESSAGE("Skipping rcspp tests: directory not found");
+        WARN("Skipping rcspp tests: directory not found");
         return;
     }
 
@@ -159,7 +159,7 @@ TEST_CASE("rcspp_dataset R1 instances") {
 
 TEST_CASE("rcspp_dataset RC1 instances") {
     if (!fs::exists(RCSPP_DIR)) {
-        MESSAGE("Skipping rcspp tests: directory not found");
+        WARN("Skipping rcspp tests: directory not found");
         return;
     }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tooling
+
+- **The tests use Catch2 v3** (#300), in place of doctest, as the other spoorendonk repos do. ctest runs each test case as a test of its own, `<executable's test>: <test case>`, labelled with the executable's test (`unit_tests`, `cli_unit_tests`, ...). A build that takes bucket-graph-spprc as a dependency builds no tests and fetches no Catch2, as before.
+
 ## 0.3.0 (2026-12-14)
 
 bucket-graph-spprc 0.3.0 fixes every known case, beyond rounding (#245, #247), where a solve could miss a path, return one twice or misprice one while `exact_complete()` was true; most were in 0.2.0 too, so upgrade from it. It also changes the defaults (ξ = 100, a fixed midpoint, eager dominance with two main resources), takes less memory, and adds rank-1 cuts with denominators up to 8 and an opt-in filter of a caller's bucket arcs.

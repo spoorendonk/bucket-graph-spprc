@@ -1,3 +1,4 @@
+#include "approx.h"
 #include "instance_io.h"
 #include "sppg_io.h"
 
@@ -7,12 +8,13 @@
 #include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
 #include <bit>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <doctest/doctest.h>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -56,8 +58,8 @@ TEST_CASE("load_sppcc: parse tiny.sppcc") {
     bool found_0_1 = false;
     for (size_t a = 0; a < inst.arc_from.size(); ++a) {
         if (inst.arc_from[a] == 0 && inst.arc_to[a] == 1) {
-            CHECK(inst.arc_cost[a] == doctest::Approx(10.0));
-            CHECK(inst.arc_demand[a] == doctest::Approx(10.0));
+            CHECK(inst.arc_cost[a] == approx(10.0));
+            CHECK(inst.arc_demand[a] == approx(10.0));
             found_0_1 = true;
             break;
         }
@@ -83,8 +85,8 @@ TEST_CASE("load_roberti_vrp: parse tiny.vrp") {
     bool found_0_1 = false;
     for (size_t a = 0; a < inst.arc_from.size(); ++a) {
         if (inst.arc_from[a] == 0 && inst.arc_to[a] == 1) {
-            CHECK(inst.arc_cost[a] == doctest::Approx(3.0));
-            CHECK(inst.arc_demand[a] == doctest::Approx(10.0));
+            CHECK(inst.arc_cost[a] == approx(3.0));
+            CHECK(inst.arc_demand[a] == approx(10.0));
             found_0_1 = true;
             break;
         }
@@ -95,7 +97,7 @@ TEST_CASE("load_roberti_vrp: parse tiny.vrp") {
     bool found_0_2 = false;
     for (size_t a = 0; a < inst.arc_from.size(); ++a) {
         if (inst.arc_from[a] == 0 && inst.arc_to[a] == 2) {
-            CHECK(inst.arc_cost[a] == doctest::Approx(4.0));
+            CHECK(inst.arc_cost[a] == approx(4.0));
             found_0_2 = true;
             break;
         }
@@ -121,8 +123,8 @@ TEST_CASE("load_rcspp_graph: parse tiny.graph") {
     bool found = false;
     for (size_t a = 0; a < inst.arc_from.size(); ++a) {
         if (inst.arc_from[a] == 0 && inst.arc_to[a] == 1) {
-            CHECK(inst.arc_cost[a] == doctest::Approx(10.0));
-            CHECK(inst.arc_time[a] == doctest::Approx(2.0));
+            CHECK(inst.arc_cost[a] == approx(10.0));
+            CHECK(inst.arc_time[a] == approx(2.0));
             found = true;
             break;
         }
@@ -226,7 +228,7 @@ static void check_bad_edits(const char* name, const std::vector<BadEdit>& edits,
             error = e.what();
         }
         CAPTURE(error);
-        CHECK(error.find(edit.error) != std::string::npos);
+        CHECK(error.contains(edit.error));
     }
 }
 
@@ -379,7 +381,7 @@ TEST_CASE("load_roberti_vrp: a section that is not read ends the one before it")
     for (size_t a = 0; a < inst.arc_from.size(); ++a) {
         if (inst.arc_from[a] == 0 && inst.arc_to[a] == 1) {
             found = true;
-            CHECK(inst.arc_cost[a] == doctest::Approx(3.0));  // profit 0, not 7
+            CHECK(inst.arc_cost[a] == approx(3.0));  // profit 0, not 7
         }
     }
     CHECK(found);
@@ -415,8 +417,8 @@ TEST_CASE("load_rcspp_graph: malformed records throw") {
             {.from = "p tiny 5 7 2", .to = "", .error = "malformed line: v 0"},
         },
         [](const std::string& path) { io::load_rcspp_graph(path); });
-    CHECK_THROWS_WITH_AS(io::load_rcspp_graph(write_temp("bgspprc_empty.graph", "c nothing\n")),
-                         "graph: no p line", std::runtime_error);
+    CHECK_THROWS_MATCHES(io::load_rcspp_graph(write_temp("bgspprc_empty.graph", "c nothing\n")),
+                         std::runtime_error, Catch::Matchers::Message("graph: no p line"));
 }
 
 TEST_CASE("load_rcspp_graph: demands do not depend on the record order") {
@@ -517,7 +519,7 @@ TEST_CASE("Solve through parser: tiny.sppcc") {
 
     REQUIRE(!paths.empty());
     // 0→2→4(sink): dist[0][2] + dist[2][0] = 5 + 5 = 10
-    CHECK(paths[0].reduced_cost == doctest::Approx(10.0));
+    CHECK(paths[0].reduced_cost == approx(10.0));
 }
 
 TEST_CASE("Solve through parser: tiny.vrp") {
@@ -531,7 +533,7 @@ TEST_CASE("Solve through parser: tiny.vrp") {
 
     REQUIRE(!paths.empty());
     // 0→1→4(sink): dist((0,0),(3,0)) + dist((3,0),(0,0)) = 3 + 3 = 6
-    CHECK(paths[0].reduced_cost == doctest::Approx(6.0));
+    CHECK(paths[0].reduced_cost == approx(6.0));
 }
 
 TEST_CASE("Solve through parser: tiny.graph (optimal cost=9)") {
@@ -544,7 +546,7 @@ TEST_CASE("Solve through parser: tiny.graph (optimal cost=9)") {
     auto paths = solver.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(9.0));
+    CHECK(paths[0].reduced_cost == approx(9.0));
     CHECK(paths[0].vertices.size() == 4);
     CHECK(paths[0].vertices[0] == 0);
     CHECK(paths[0].vertices[1] == 2);
@@ -566,7 +568,7 @@ TEST_CASE("Solve through parser: tiny.graph with ng-path") {
     auto paths = solver.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(9.0));
+    CHECK(paths[0].reduced_cost == approx(9.0));
 }
 
 TEST_CASE("Solve through parser: tiny.sppcc with computed ng-path (k=2)") {
@@ -588,7 +590,7 @@ TEST_CASE("Solve through parser: tiny.sppcc with computed ng-path (k=2)") {
 
     REQUIRE(!paths.empty());
     // 0→2→4(sink): dist[0][2] + dist[2][0] = 5 + 5 = 10 (same as no-ng case)
-    CHECK(paths[0].reduced_cost == doctest::Approx(10.0));
+    CHECK(paths[0].reduced_cost == approx(10.0));
 }
 
 // ── sppg ──
@@ -710,9 +712,12 @@ TEST_CASE("read_sppg: a read error is not the end of the file") {
 TEST_CASE("the loaders report a read error") {
     // Opens, and cannot be read.
     const std::string dir = std::filesystem::temp_directory_path().string();
-    CHECK_THROWS_WITH_AS(io::load_sppcc(dir), "sppcc: read error", std::runtime_error);
-    CHECK_THROWS_WITH_AS(io::load_roberti_vrp(dir), "vrp: read error", std::runtime_error);
-    CHECK_THROWS_WITH_AS(io::load_rcspp_graph(dir), "graph: read error", std::runtime_error);
+    CHECK_THROWS_MATCHES(io::load_sppcc(dir), std::runtime_error,
+                         Catch::Matchers::Message("sppcc: read error"));
+    CHECK_THROWS_MATCHES(io::load_roberti_vrp(dir), std::runtime_error,
+                         Catch::Matchers::Message("vrp: read error"));
+    CHECK_THROWS_MATCHES(io::load_rcspp_graph(dir), std::runtime_error,
+                         Catch::Matchers::Message("graph: read error"));
     auto inst = io::load_sppg(dir);
     REQUIRE_FALSE(inst.has_value());
     CHECK(inst.error() == "read error after line 0");
@@ -772,7 +777,7 @@ static void check_cuts(const std::string& text, std::size_t end, const char* kin
         FakeFile fake{.text = text, .fail_at = cut};
         io::detail::InputFile file(fake.open(), kind);
         const std::string error = std::string(kind) + ": read error";
-        CHECK_THROWS_WITH_AS(read(file), error.c_str(), std::runtime_error);
+        CHECK_THROWS_MATCHES(read(file), std::runtime_error, Catch::Matchers::Message(error));
     }
 }
 
@@ -824,7 +829,8 @@ TEST_CASE("InputFile: the whole text, or its read error") {
             io::detail::InputFile file(fake.open(), "x");
             std::string line;
             if (fails) {
-                CHECK_THROWS_WITH_AS(std::getline(file, line), "x: read error", std::runtime_error);
+                CHECK_THROWS_MATCHES(std::getline(file, line), std::runtime_error,
+                                     Catch::Matchers::Message("x: read error"));
             } else {
                 CHECK(static_cast<bool>(std::getline(file, line)));
                 CHECK(file.eof());
@@ -951,7 +957,7 @@ TEST_CASE("write_sppg then read_sppg gives back the same bits") {
 
     std::ostringstream out;
     io::write_sppg(out, inst.problem_view());
-    CHECK(out.str().find("w 1 ") == std::string::npos);  // unbounded vertex: no w line
+    CHECK(!out.str().contains("w 1 "));  // unbounded vertex: no w line
     auto back = read_sppg_text(out.str());
     REQUIRE(back.has_value());
 
@@ -988,7 +994,7 @@ TEST_CASE("Solve through parser: tiny.sppg (optimal cost=9)") {
     auto paths = solver.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(9.0));
+    CHECK(paths[0].reduced_cost == approx(9.0));
     CHECK(paths[0].vertices == std::vector<int>{0, 2, 3, 4});
 }
 
@@ -1007,7 +1013,7 @@ TEST_CASE("Solve through parser: tiny.graph written as sppg solves the same") {
     auto paths = solver.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(9.0));
+    CHECK(paths[0].reduced_cost == approx(9.0));
 }
 
 TEST_CASE("Solve through parser: tiny_side.sppg enforces its non-main resource") {
@@ -1026,7 +1032,7 @@ TEST_CASE("Solve through parser: tiny_side.sppg enforces its non-main resource")
 
         // 0->2->3->4 (cost 9) spends 6 of a budget of 4; 0->2->4 is next.
         REQUIRE(!paths.empty());
-        CHECK(paths[0].reduced_cost == doctest::Approx(10.0));
+        CHECK(paths[0].reduced_cost == approx(10.0));
         CHECK(paths[0].vertices == std::vector<int>{0, 2, 4});
     }
 }

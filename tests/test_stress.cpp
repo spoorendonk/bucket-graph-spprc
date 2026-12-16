@@ -1,3 +1,5 @@
+#include "approx.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -11,8 +13,8 @@
 #include <bgspprc/resources/pickup_delivery.h>
 #include <bgspprc/resources/side.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
-#include <doctest/doctest.h>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -46,7 +48,7 @@ static void check_parallel_bidir_agree(const ProblemView& pv, double tol = 1e9, 
     auto pp = par.solve();
 
     if (!sp.empty() && !pp.empty()) {
-        CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+        CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
     } else {
         CHECK(sp.empty() == pp.empty());
     }
@@ -87,7 +89,7 @@ static void check_mono_bidir_agree(const ProblemView& pv, double tol = 1e9, doub
     auto bp = bidir.solve();
 
     if (!mp.empty() && !bp.empty()) {
-        CHECK(mp[0].reduced_cost == doctest::Approx(bp[0].reduced_cost).epsilon(1e-9));
+        CHECK(mp[0].reduced_cost == approx(bp[0].reduced_cost).epsilon(1e-9));
     } else {
         CHECK(mp.empty() == bp.empty());
     }
@@ -151,7 +153,7 @@ TEST_CASE("Stress: single-arc source→sink") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(7.0));
+    CHECK(paths[0].reduced_cost == approx(7.0));
     CHECK(paths[0].vertices == std::vector<int>{0, 1});
     CHECK(paths[0].arcs == std::vector<int>{0});
 }
@@ -268,9 +270,9 @@ TEST_CASE("Stress: parallel arcs") {
     BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.bucket_steps = {5.0, 1.0}, .theta = 1e9});
     bg.build();
     auto paths = bg.solve();
-    REQUIRE(paths.size() >= 1);
+    REQUIRE(!paths.empty());
     // Cheap path uses slow arc: cost = 1+1 = 2
-    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));
+    CHECK(paths[0].reduced_cost == approx(2.0));
 }
 
 TEST_CASE("Stress: parallel arcs, tight window forces expensive arc") {
@@ -305,7 +307,7 @@ TEST_CASE("Stress: parallel arcs, tight window forces expensive arc") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(11.0));  // fast arc: 10+1
+    CHECK(paths[0].reduced_cost == approx(11.0));  // fast arc: 10+1
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -344,7 +346,7 @@ TEST_CASE("Stress: zero-width time window at intermediate vertex") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0));
+    CHECK(paths[0].reduced_cost == approx(3.0));
 }
 
 TEST_CASE("Stress: zero-width window makes path infeasible") {
@@ -419,8 +421,8 @@ TEST_CASE("Stress: diamond, neither path dominates the other") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 2);
-    CHECK(paths[0].reduced_cost == doctest::Approx(5.0));  // cheaper path
-    CHECK(paths[1].reduced_cost == doctest::Approx(6.0));
+    CHECK(paths[0].reduced_cost == approx(5.0));  // cheaper path
+    CHECK(paths[1].reduced_cost == approx(6.0));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -459,7 +461,7 @@ TEST_CASE("Stress: identical labels — only one survives") {
     auto paths = bg.solve();
     // Both arcs lead to identical labels; dominance kills one → single path
     CHECK(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(6.0));
+    CHECK(paths[0].reduced_cost == approx(6.0));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -500,7 +502,7 @@ TEST_CASE("Stress: large negative reduced costs") {
     mono.update_arc_costs(red_cost);
     auto mp = mono.solve();
     REQUIRE(!mp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(-3000.0));  // -1000 + -2000
+    CHECK(mp[0].reduced_cost == approx(-3000.0));  // -1000 + -2000
 
     BucketGraph<EmptyPack> bidir(
         pv, EmptyPack{},
@@ -509,7 +511,7 @@ TEST_CASE("Stress: large negative reduced costs") {
     bidir.update_arc_costs(red_cost);
     auto bp = bidir.solve();
     REQUIRE(!bp.empty());
-    CHECK(bp[0].reduced_cost == doctest::Approx(mp[0].reduced_cost));
+    CHECK(bp[0].reduced_cost == approx(mp[0].reduced_cost));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -593,7 +595,7 @@ TEST_CASE("Stress: ng-path blocks self-loop") {
     auto paths = bg.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));  // 0→1→2, self-loop blocked
+    CHECK(paths[0].reduced_cost == approx(2.0));  // 0→1→2, self-loop blocked
     CHECK(paths[0].vertices == std::vector<int>{0, 1, 2});
 }
 
@@ -637,7 +639,7 @@ TEST_CASE("Stress: ng-path blocks cycle on triangle") {
     mono.update_arc_costs(red_cost);
     auto mp = mono.solve();
     REQUIRE(!mp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(1.0));  // 0→3
+    CHECK(mp[0].reduced_cost == approx(1.0));  // 0→3
 
     // Bidir
     BucketGraph<Pack> bidir(
@@ -647,7 +649,7 @@ TEST_CASE("Stress: ng-path blocks cycle on triangle") {
     bidir.update_arc_costs(red_cost);
     auto bp = bidir.solve();
     REQUIRE(!bp.empty());
-    CHECK(bp[0].reduced_cost == doctest::Approx(mp[0].reduced_cost));
+    CHECK(bp[0].reduced_cost == approx(mp[0].reduced_cost));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -842,14 +844,14 @@ TEST_CASE("Sequential: fixing and elimination after a first solve with an infeas
     double pickup[] = {0.0, 0.0};
     double delivery[] = {0.0, 0.0};
     bool bidir = false;
-    SUBCASE("mono, infeasible source") {
+    SECTION("mono, infeasible source") {
         pickup[0] = 999.0;
     }
-    SUBCASE("bidir, infeasible source") {
+    SECTION("bidir, infeasible source") {
         pickup[0] = 999.0;
         bidir = true;
     }
-    SUBCASE("bidir, infeasible sink") {
+    SECTION("bidir, infeasible sink") {
         pickup[1] = 999.0;
         bidir = true;
     }
@@ -983,7 +985,7 @@ TEST_CASE("Stress: forced waiting at vertex") {
     bg.build();
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));
+    CHECK(paths[0].reduced_cost == approx(2.0));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -1076,7 +1078,7 @@ TEST_CASE("Stress: ng-path prevents revisit on triangle") {
     mono.build();
     auto mp = mono.solve();
     REQUIRE(!mp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(6.0));
+    CHECK(mp[0].reduced_cost == approx(6.0));
     CHECK(mp[0].vertices == std::vector<int>{0, 1, 3});
 
     // Bidir
@@ -1086,7 +1088,7 @@ TEST_CASE("Stress: ng-path prevents revisit on triangle") {
     bidir.build();
     auto bp = bidir.solve();
     REQUIRE(!bp.empty());
-    CHECK(bp[0].reduced_cost == doctest::Approx(6.0));
+    CHECK(bp[0].reduced_cost == approx(6.0));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -1174,7 +1176,7 @@ TEST_CASE("Stress: non-disposable resource with equal values allows dominance") 
     bg.build();
     auto paths = bg.solve();
     CHECK(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));
+    CHECK(paths[0].reduced_cost == approx(2.0));
 }
 
 TEST_CASE("Stress: non-disposable resource prevents dominance") {
@@ -1353,7 +1355,7 @@ TEST_CASE("Stress: CumulativeCostResource end-to-end solve") {
     auto paths = bg.solve();
 
     REQUIRE(!paths.empty());
-    CHECK(paths[0].reduced_cost == doctest::Approx(14.0).epsilon(1e-6));
+    CHECK(paths[0].reduced_cost == approx(14.0).epsilon(1e-6));
     CHECK(paths[0].vertices.front() == 0);
     CHECK(paths[0].vertices.back() == 3);
 }
@@ -1402,7 +1404,7 @@ TEST_CASE("Stress: CumulativeCostResource bidir agrees with mono") {
 
     REQUIRE(!mp.empty());
     REQUIRE(!bp.empty());
-    CHECK(mp[0].reduced_cost == doctest::Approx(bp[0].reduced_cost).epsilon(1e-6));
+    CHECK(mp[0].reduced_cost == approx(bp[0].reduced_cost).epsilon(1e-6));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -1457,7 +1459,7 @@ TEST_CASE("Stress: PickupDeliveryResource feasible solve") {
 
     REQUIRE(!paths.empty());
     // Best feasible path: 0→2→3 cost=3 or 0→1→3 cost=4
-    CHECK(paths[0].reduced_cost == doctest::Approx(3.0).epsilon(1e-6));
+    CHECK(paths[0].reduced_cost == approx(3.0).epsilon(1e-6));
 
     // All returned paths must be feasible (no path with cumulative pickup > Q)
     for (const auto& p : paths) {
@@ -1532,7 +1534,7 @@ TEST_CASE("Stress: warm labels across Heuristic1 to Exact transition") {
     // Solve in Exact with warm labels injected
     auto paths2 = solver.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(exact_best).epsilon(1e-6));
+    CHECK(paths2[0].reduced_cost == approx(exact_best).epsilon(1e-6));
 }
 
 TEST_CASE("Stress: warm labels with ng-path resource across stages") {
@@ -1587,7 +1589,7 @@ TEST_CASE("Stress: warm labels with ng-path resource across stages") {
 
     auto paths2 = solver.solve();
     REQUIRE(!paths2.empty());
-    CHECK(paths2[0].reduced_cost == doctest::Approx(exact_best).epsilon(1e-6));
+    CHECK(paths2[0].reduced_cost == approx(exact_best).epsilon(1e-6));
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -1764,7 +1766,7 @@ TEST_CASE("Parallel bidir: with NgPathResource") {
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
 }
 
 TEST_CASE("Parallel bidir: via Solver API") {
@@ -1806,7 +1808,7 @@ TEST_CASE("Parallel bidir: via Solver API") {
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
 
     // Check timing field is populated
     CHECK(par_solver.solve_timings().parallel_labeling.count() > 0.0);
@@ -1888,7 +1890,7 @@ TEST_CASE("Parallel bidir: with reduced costs") {
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
 }
 
 TEST_CASE("Parallel bidir: with R1CResource") {
@@ -1943,7 +1945,7 @@ TEST_CASE("Parallel bidir: with R1CResource") {
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
 }
 
 TEST_CASE("Parallel bidir: symmetric + StdThreadExecutor falls back to sequential") {
@@ -1993,7 +1995,7 @@ TEST_CASE("Parallel bidir: symmetric + StdThreadExecutor falls back to sequentia
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
     CHECK(par.solve_timings().parallel_labeling.count() == 0.0);
 }
 
@@ -2040,7 +2042,7 @@ TEST_CASE("Parallel bidir: Enumerate stage") {
 
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
     CHECK(sp.size() == pp.size());
 }
 
@@ -2084,7 +2086,7 @@ TEST_CASE("Bidir: a label cap leaves fw labels to join, each path once") {
         auto paths = bg.solve();
         REQUIRE(paths.size() == 1);
         CHECK(paths[0].vertices == std::vector<int>{0, 1, 2, 3, 4});
-        CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+        CHECK(paths[0].reduced_cost == approx(-2.0));
     }
 }
 
@@ -2192,8 +2194,8 @@ static void check_cost_of_paths(const BG& bg, const std::vector<typename BG::Pat
             CHECK(w.reduced_cost == p.reduced_cost);
             CHECK(w.original_cost == p.original_cost);
         } else {
-            CHECK(w.reduced_cost == doctest::Approx(p.reduced_cost).epsilon(1e-9));
-            CHECK(w.original_cost == doctest::Approx(p.original_cost).epsilon(1e-9));
+            CHECK(w.reduced_cost == approx(p.reduced_cost).epsilon(1e-9));
+            CHECK(w.original_cost == approx(p.original_cost).epsilon(1e-9));
         }
     }
 }
@@ -2357,12 +2359,12 @@ TEST_CASE("Parallel arcs: every returned path is priced by its own arcs (#253)")
         };
         const double mono = run(SequentialExecutor{}, split, false, false);
         REQUIRE(mono < INF);
-        CHECK(run(SequentialExecutor{}, split, true, false) == doctest::Approx(mono));
-        CHECK(run(StdThreadExecutor{}, split, true, false) == doctest::Approx(mono));
+        CHECK(run(SequentialExecutor{}, split, true, false) == approx(mono));
+        CHECK(run(StdThreadExecutor{}, split, true, false) == approx(mono));
         // A symmetric depot has the same tours, and no empty one (#263).
-        CHECK(run(SequentialExecutor{}, depot, false, true) == doctest::Approx(mono));
-        CHECK(run(SequentialExecutor{}, depot, true, true) == doctest::Approx(mono));
-        CHECK(run(StdThreadExecutor{}, depot, true, true) == doctest::Approx(mono));
+        CHECK(run(SequentialExecutor{}, depot, false, true) == approx(mono));
+        CHECK(run(SequentialExecutor{}, depot, true, true) == approx(mono));
+        CHECK(run(StdThreadExecutor{}, depot, true, true) == approx(mono));
     }
     CHECK(checked > 1000);
 }
@@ -2485,7 +2487,7 @@ void check_cumulative_cost_modes(const CumulativeCostInstance& inst, double want
         bg.build();
         const auto paths = bg.solve();
         CHECK(bg.exact_complete());
-        CHECK(best_reduced_cost(paths) == doctest::Approx(want));
+        CHECK(best_reduced_cost(paths) == approx(want));
         check_cost_of_paths(bg, paths, exact);
     };
     {
@@ -2900,7 +2902,7 @@ static void check_kept_path_found(const ProblemView& pv, const std::vector<doubl
 }
 
 TEST_CASE("fixing and elimination keep the paths within the gap once the costs change") {
-    SUBCASE("a lap") {
+    SECTION("a lap") {
         // 0 → 3 (→ 2 → 3)* → 1 with 0 to 2 laps, from the #273 repro. The
         // sink is reached at 6, 6 and 10, and only 2 laps are kept; then the
         // label of no lap dominates the others at vertex 3.
@@ -2928,7 +2930,7 @@ TEST_CASE("fixing and elimination keep the paths within the gap once the costs c
         pv.n_main_resources = 1;
         check_kept_path_found(pv, before, -9.0, {0, 0, 0, 1}, 2.0);
     }
-    SUBCASE("two incomparable later buckets") {
+    SECTION("two incomparable later buckets") {
         // Three arcs 0 → 1, reaching (0, 0), (4, 0) and (0, 4), then 1 → 2
         // for nothing or for (8, 8). Kept: the last two by the free arc, and
         // the first by the other, so its bucket at 1 stays and that of the
@@ -2958,7 +2960,7 @@ TEST_CASE("fixing and elimination keep the paths within the gap once the costs c
         pv.n_main_resources = 2;
         check_kept_path_found(pv, before, -5.0, {-3, 0, 0, 0, 20}, 0.0);
     }
-    SUBCASE("a kept path dominated when the buckets were fixed") {
+    SECTION("a kept path dominated when the buckets were fixed") {
         // Both arcs 0 → 1 are within the gap, and the first dominates the
         // second's label, whose bucket then holds none; the costs turn. The
         // detour 0 → 3 → 2 is there to be cut.
@@ -3040,8 +3042,8 @@ TEST_CASE("cost_of matches labelling with an R1C dual, through Solver") {
             REQUIRE(c.has_value());
             const auto w =
                 c.value_or(Solver<R1CPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-            CHECK(w.reduced_cost == doctest::Approx(p.reduced_cost).epsilon(1e-9));
-            CHECK(w.original_cost == doctest::Approx(p.original_cost).epsilon(1e-9));
+            CHECK(w.reduced_cost == approx(p.reduced_cost).epsilon(1e-9));
+            CHECK(w.original_cost == approx(p.original_cost).epsilon(1e-9));
             saw_cut = saw_cut || w.reduced_cost > w.original_cost + 1.0;
         }
         CHECK(saw_cut);
@@ -3050,8 +3052,8 @@ TEST_CASE("cost_of matches labelling with an R1C dual, through Solver") {
         REQUIRE(c.has_value());
         const auto w =
             c.value_or(Solver<R1CPack>::WalkCost{.reduced_cost = INF, .original_cost = INF});
-        CHECK(w.reduced_cost == doctest::Approx(16.0));
-        CHECK(w.original_cost == doctest::Approx(11.0));
+        CHECK(w.reduced_cost == approx(16.0));
+        CHECK(w.original_cost == approx(11.0));
     }
 }
 
@@ -3157,7 +3159,7 @@ TEST_CASE("a borrowed adjacency gives the same paths as an owned one (#133)") {
                 // break ties apart but finds the same optimum.
                 check_same_paths(paths[0], paths[1]);
                 CHECK(best_reduced_cost(paths[2]) ==
-                      doctest::Approx(best_reduced_cost(paths[0])).epsilon(1e-9));
+                      approx(best_reduced_cost(paths[0])).epsilon(1e-9));
                 CHECK(paths[2].empty() == paths[0].empty());
                 checked += static_cast<int>(paths[0].size());
             }
@@ -3303,8 +3305,7 @@ TEST_CASE("Solver::set_theta takes a subproblem dual off the source arcs (#228)"
             const auto got = moving.solve();
             REQUIRE(got.empty() == expected.empty());
             if (!got.empty()) {
-                CHECK(best_reduced_cost(got) - dual ==
-                      doctest::Approx(best_reduced_cost(expected)));
+                CHECK(best_reduced_cost(got) - dual == approx(best_reduced_cost(expected)));
             }
 
             // A cutoff moved after the solve must not stand in for the one it
@@ -3432,7 +3433,7 @@ TEST_CASE("Bidir finds the mono best at the default theta on random instances") 
             if (mono >= INF) {
                 CHECK(bidir >= INF);
             } else {
-                CHECK(bidir == doctest::Approx(mono));
+                CHECK(bidir == approx(mono));
             }
         }
     }
@@ -3471,7 +3472,7 @@ TEST_CASE("A fixed mid_frac keeps the mono best and its midpoint over solves (#2
                     if (mono >= INF) {
                         CHECK(best >= INF);
                     } else {
-                        CHECK(best == doctest::Approx(mono));
+                        CHECK(best == approx(mono));
                     }
                     if (frac > 0.0) {
                         CHECK(bg.midpoint() == want);
@@ -3556,12 +3557,12 @@ TEST_CASE("Options default to xi 100 and a fixed middle midpoint (#224)") {
             CAPTURE(k);
             const double before = moving.midpoint();
             CHECK(best_reduced_cost(fixed.solve()) ==
-                  doctest::Approx(best_reduced_cost(moving.solve())).epsilon(1e-9));
-            CHECK(fixed.midpoint() == doctest::Approx(middle));
+                  approx(best_reduced_cost(moving.solve())).epsilon(1e-9));
+            CHECK(fixed.midpoint() == approx(middle));
             if (k == 0) {
                 CHECK(before == 0.0);  // not yet set
             }
-            old_moved = old_moved || moving.midpoint() != doctest::Approx(middle);
+            old_moved = old_moved || moving.midpoint() != approx(middle);
         }
     }
     CHECK(old_moved);
@@ -3618,7 +3619,7 @@ TEST_CASE("The bw midpoint offset keeps every path and the mono best (#220, #224
                     if (best >= INF) {
                         CHECK(got >= INF);
                     } else {
-                        CHECK(got == doctest::Approx(best));
+                        CHECK(got == approx(best));
                     }
                     bg.eliminate_arcs_label_based(-1e-6);
                     bg.fix_buckets(-1e-6);
@@ -3664,7 +3665,7 @@ TEST_CASE("Bidir keeps the path where a consumption is negative (#220, #271)") {
     pv.n_main_resources = 1;
     BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.bucket_steps = {1.0, 0.0}, .bidirectional = true});
     bg.build();
-    CHECK(best_reduced_cost(bg.solve()) == doctest::Approx(-2.0));
+    CHECK(best_reduced_cost(bg.solve()) == approx(-2.0));
     CHECK_FALSE(bg.bidirectional());
 }
 
@@ -3750,7 +3751,7 @@ TEST_CASE("The bw midpoint offset stops bw labels earlier (#220, #224)") {
             if (on.first >= INF) {
                 CHECK(cost >= INF);
             } else {
-                CHECK(cost == doctest::Approx(on.first));
+                CHECK(cost == approx(on.first));
             }
         }
         CHECK(source_arc == on);
@@ -3803,7 +3804,7 @@ TEST_CASE("Bidir arc elimination keeps the arcs of an improving path (#111)") {
                 auto paths = bg.solve();
                 REQUIRE(paths.size() == 1);
                 CHECK(paths[0].vertices == std::vector<int>{0, 1, 2, 3, 4});
-                CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+                CHECK(paths[0].reduced_cost == approx(-2.0));
                 if (label_based) {
                     bg.eliminate_arcs_label_based(-1e-6);
                     bg.fix_buckets(-1e-6);
@@ -3847,7 +3848,7 @@ TEST_CASE("Bidir elimination and fixing keep the mono best on random instances (
                     bg.build();
                     for (int k = 0; k < 6; ++k) {
                         CAPTURE(k);
-                        REQUIRE(best_reduced_cost(bg.solve()) == doctest::Approx(best));
+                        REQUIRE(best_reduced_cost(bg.solve()) == approx(best));
                         if (label_based) {
                             bg.eliminate_arcs_label_based(opts.theta);
                             bg.fix_buckets(opts.theta);
@@ -3910,7 +3911,7 @@ TEST_CASE("Parallel bidir: parallel_bidir=false gives sequential bidir with StdT
 
     REQUIRE(!pp.empty());
     REQUIRE(!sp.empty());
-    CHECK(pp[0].reduced_cost == doctest::Approx(sp[0].reduced_cost).epsilon(1e-6));
+    CHECK(pp[0].reduced_cost == approx(sp[0].reduced_cost).epsilon(1e-6));
     // parallel_bidir=false should not use parallel labeling
     CHECK(seq_bidir.solve_timings().parallel_labeling.count() == 0.0);
     // parallel_bidir=true should use parallel labeling
@@ -4012,8 +4013,8 @@ TEST_CASE("ThreadPoolExecutor: borrowed ng and R1C views match owned sequential"
                                        view_opts);
         BucketGraph<ViewPack, ThreadPoolExecutor> view_pool(
             pv, ViewPack(NgPathView(ng_data), R1CView(r1c_data)), pool_opts, exec);
-        CHECK(best(view_seq) == doctest::Approx(owned_cost).epsilon(1e-9));
-        CHECK(best(view_pool) == doctest::Approx(owned_cost).epsilon(1e-9));
+        CHECK(best(view_seq) == approx(owned_cost).epsilon(1e-9));
+        CHECK(best(view_pool) == approx(owned_cost).epsilon(1e-9));
 
         // Both resources bite: without the cut the path is cheaper, and
         // without ng-sets the negative cycle makes it cheaper still.
@@ -4134,7 +4135,7 @@ TEST_CASE("ThreadPoolExecutor: bidir with nested pool dispatch matches sequentia
     CHECK(nested.load() > 0);  // the case under test was actually reached
     REQUIRE(!sp.empty());
     REQUIRE(!pp.empty());
-    CHECK(sp[0].reduced_cost == doctest::Approx(pp[0].reduced_cost).epsilon(1e-6));
+    CHECK(sp[0].reduced_cost == approx(pp[0].reduced_cost).epsilon(1e-6));
 }
 
 TEST_CASE("Bidir Enumerate returns the mono paths on random instances (#117)") {
@@ -4354,7 +4355,7 @@ TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
                 const auto best = exact.solve();
                 REQUIRE(std::cmp_equal(best.size(), kx));
                 for (int i = 0; i < kx; ++i) {
-                    CHECK(best[i].reduced_cost == doctest::Approx(every[i].reduced_cost));
+                    CHECK(best[i].reduced_cost == approx(every[i].reduced_cost));
                 }
             }
         }
@@ -4400,7 +4401,7 @@ TEST_CASE("Completion bounds stay lower bounds in a negative bucket cycle (#115)
             CAPTURE(k);
             auto paths = bg.solve();
             CHECK(bg.exact_complete());
-            CHECK(best_reduced_cost(paths) == doctest::Approx(-79.0));
+            CHECK(best_reduced_cost(paths) == approx(-79.0));
             bg.eliminate_arcs(-1e-6);
             bg.fix_buckets(-1e-6);
         }
@@ -4440,10 +4441,10 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
                 const auto best = capped.solve();
                 REQUIRE(std::cmp_equal(best.size(), k));
                 for (int i = 0; i < k; ++i) {
-                    CHECK(best[i].reduced_cost == doctest::Approx(all[i].reduced_cost));
+                    CHECK(best[i].reduced_cost == approx(all[i].reduced_cost));
                     const auto walk = capped.cost_of(best[i].arcs);
                     REQUIRE(walk.has_value());
-                    CHECK(walk->reduced_cost == doctest::Approx(best[i].reduced_cost));
+                    CHECK(walk->reduced_cost == approx(best[i].reduced_cost));
                 }
             }
         }
@@ -4516,7 +4517,7 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
             const auto top = capped.solve();
             REQUIRE(std::cmp_equal(top.size(), k));
             for (int i = 0; i < k; ++i) {
-                CHECK(top[i].reduced_cost == doctest::Approx(every[i].reduced_cost));
+                CHECK(top[i].reduced_cost == approx(every[i].reduced_cost));
             }
             CHECK(capped.enumeration_complete() == std::cmp_equal(k, every.size()));
         }
@@ -4627,7 +4628,7 @@ TEST_CASE("A negative bucket cycle gets a finite lap bound that still eliminates
                 CAPTURE(k);
                 auto paths = bg.solve();
                 CHECK(bg.exact_complete());
-                CHECK(best_reduced_cost(paths) == doctest::Approx(c.best));
+                CHECK(best_reduced_cost(paths) == approx(c.best));
                 bg.eliminate_arcs(theta);
                 bg.fix_buckets(theta);
             }
@@ -4663,7 +4664,7 @@ TEST_CASE("A negative bucket cycle no resource bounds keeps NEG_INF (#121)") {
             CAPTURE(k);
             auto paths = bg.solve();
             CHECK(bg.exact_complete());
-            CHECK(best_reduced_cost(paths) == doctest::Approx(-171.0));
+            CHECK(best_reduced_cost(paths) == approx(-171.0));
             bg.eliminate_arcs(-1e-6);
             bg.fix_buckets(-1e-6);
         }
@@ -4741,7 +4742,7 @@ TEST_CASE("A lone bucket with a negative self-loop is relaxed as a cycle (#244)"
             CAPTURE(k);
             auto paths = bg.solve();
             CHECK(bg.exact_complete());
-            CHECK(best_reduced_cost(paths) == doctest::Approx(-80.0));
+            CHECK(best_reduced_cost(paths) == approx(-80.0));
             bg.eliminate_arcs(theta);
             bg.fix_buckets(theta);
         }
@@ -4968,7 +4969,7 @@ TEST_CASE("A self-loop the ng pack refuses leaves the completion bounds alone (#
             CAPTURE(k);
             auto paths = bg.solve();
             CHECK(bg.exact_complete());
-            CHECK(best_reduced_cost(paths) == doctest::Approx(refused ? -10.0 : -100.0));
+            CHECK(best_reduced_cost(paths) == approx(refused ? -10.0 : -100.0));
             bg.eliminate_arcs(kTheta);
             bg.fix_buckets(kTheta);
         }
@@ -5062,7 +5063,7 @@ TEST_CASE("A long negative ring stops Bellman-Ford early and keeps the lap bound
             CAPTURE(k);
             auto paths = bg.solve();
             CHECK(bg.exact_complete());
-            CHECK(best_reduced_cost(paths) == doctest::Approx(10.0 - (kRing * 11.0)));
+            CHECK(best_reduced_cost(paths) == approx(10.0 - (kRing * 11.0)));
             bg.eliminate_arcs(theta);
             bg.fix_buckets(theta);
         }
@@ -5116,7 +5117,7 @@ TEST_CASE("A negative bucket cycle gaining under EPS a lap still gets the lap bo
             }
             CHECK(bg.enumeration_complete());
             // 2250 laps, or 2249 if rounding takes the last one past 10.
-            CHECK(best == doctest::Approx(1e-6 - (4500 * kGain)).epsilon(2e-3).scale(0.0));
+            CHECK(best == approx(1e-6 - (4500 * kGain)).epsilon(2e-3).scale(0.0));
             std::ranges::sort(v);
             return v;
         };
@@ -5488,7 +5489,7 @@ TEST_CASE("A label cap reached only by inserts downstream leaves the solve exact
     BucketGraph<EmptyPack> bg(pv, EmptyPack{}, {.max_paths = 0, .max_scc_labels = 3});
     bg.build();
     auto paths = bg.solve();
-    CHECK(best_reduced_cost(paths) == doctest::Approx(-2.0));
+    CHECK(best_reduced_cost(paths) == approx(-2.0));
     CHECK(bg.exact_complete());
     CHECK_FALSE(bg.label_cap_hit());  // #96: set only when the cap cut labelling
 }
@@ -5869,11 +5870,11 @@ bool check_mixed_r1c(const MixedR1CInstance& inst, bool bidir, int& long_paths,
     REQUIRE(!paths.empty());
     double best = INF;
     for (const auto& p : paths) {
-        CHECK(p.reduced_cost == doctest::Approx(inst.reduced_cost(p.arcs)));
+        CHECK(p.reduced_cost == approx(inst.reduced_cost(p.arcs)));
         best = std::min(best, p.reduced_cost);
         long_paths += p.arcs.size() >= 7 ? 1 : 0;
     }
-    CHECK(best == doctest::Approx(want));
+    CHECK(best == approx(want));
     if (best_out != nullptr) {
         *best_out = best;
     }
@@ -5944,8 +5945,8 @@ TEST_CASE("R1C vertex memory: both cut forms price as the brute-force best path"
             check_mixed_r1c<2, true>(inst, bidir, long_vertex2, &by_vertex2);
             if (any) {
                 ++checked;
-                CHECK(by_vertex == doctest::Approx(by_arc));
-                CHECK(by_vertex2 == doctest::Approx(by_arc));
+                CHECK(by_vertex == approx(by_arc));
+                CHECK(by_vertex2 == approx(by_arc));
             }
         }
         // Count instances where the cuts change the best path's cost.
@@ -6078,12 +6079,12 @@ double check_local_r1c(const LocalR1CInstance& inst, bool bidir) {
     const auto paths = solver.solve();
     double best = INF;
     for (const auto& p : paths) {
-        CHECK(p.reduced_cost == doctest::Approx(inst.reduced_cost(p.arcs)));
+        CHECK(p.reduced_cost == approx(inst.reduced_cost(p.arcs)));
         best = std::min(best, p.reduced_cost);
     }
     const double want = inst.brute_force_min();
     if (want < 0.0) {
-        CHECK(best == doctest::Approx(want));
+        CHECK(best == approx(want));
     }
     return best;
 }
@@ -6237,7 +6238,7 @@ TEST_CASE("acyclic_steps: no cyclic SCC, one pass each, same optimum (#221)") {
                     if (acyclic) {
                         const double d = min_customer_time(inst);
                         CHECK(bg.bucket_steps()[0] < d);
-                        CHECK(bg.bucket_steps()[0] == doctest::Approx(d).epsilon(1e-8));
+                        CHECK(bg.bucket_steps()[0] == approx(d).epsilon(1e-8));
                         // Every SCC is one bucket and takes one pass.
                         CHECK(bg.scc_passes(Direction::Forward) == bg.n_buckets());
                         CHECK(bg.scc_passes(Direction::Backward) == (bidir ? bg.n_buckets() : 0));
@@ -6246,7 +6247,7 @@ TEST_CASE("acyclic_steps: no cyclic SCC, one pass each, same optimum (#221)") {
                 };
                 const double ref = solve(false);
                 const double got = solve(true);
-                CHECK(got == doctest::Approx(ref).epsilon(1e-9));
+                CHECK(got == approx(ref).epsilon(1e-9));
                 ++compared;
             }
         }
@@ -6276,7 +6277,7 @@ TEST_CASE("acyclic_steps: the Solver passes it on, and A+ keeps the grid acyclic
     CHECK(step < min_customer_time(inst));
     bg.double_xi();  // halves an explicit step: still under d
     bg.build();
-    CHECK(bg.bucket_steps()[0] == doctest::Approx(step / 2));
+    CHECK(bg.bucket_steps()[0] == approx(step / 2));
     bg.solve();
     CHECK(bg.n_cyclic_sccs(Direction::Forward) == 0);
     CHECK(bg.dominated_after_extension(Direction::Forward) == 0);
@@ -6328,7 +6329,7 @@ TEST_CASE("acyclic_steps: refusals and the arc-free case (#221)") {
     line.build();
     auto paths = line.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(2.0));
+    CHECK(paths[0].reduced_cost == approx(2.0));
 
     // Symmetric mode returns to the depot: refused.
     pv.sink = 0;
@@ -6393,7 +6394,7 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
                 int64_t ignored = 0;
                 const double ref = solve(false, Stage::Exact, kept_off, ignored);
                 const double got = solve(true, Stage::Exact, kept_eager, ignored);
-                CHECK(got == doctest::Approx(ref).epsilon(1e-9));
+                CHECK(got == approx(ref).epsilon(1e-9));
                 // Heuristic1 keeps its lazy check and ignores the option: a
                 // label that check finds dominated is not extended, so
                 // skipping it there would create more labels.
@@ -6643,7 +6644,7 @@ TEST_CASE("release_parents frees an extended label once its last child is freed 
         REQUIRE(bg.n_buckets() == 5);
         const auto paths = bg.solve();
         REQUIRE(!paths.empty());
-        CHECK(paths[0].reduced_cost == doctest::Approx(-10.0));
+        CHECK(paths[0].reduced_cost == approx(-10.0));
         CHECK(paths[0].arcs == std::vector<int>{1, 3, 4, 5});
         released[a] = bg.labels_released();
     }
@@ -7127,11 +7128,11 @@ TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222
             solver.set_stage(Stage::Exact);
             double best = INF;
             for (const auto& p : solver.solve()) {
-                CHECK(p.reduced_cost == doctest::Approx(inst.reduced_cost(p.arcs)));
+                CHECK(p.reduced_cost == approx(inst.reduced_cost(p.arcs)));
                 best = std::min(best, p.reduced_cost);
             }
             if (want < 0.0) {
-                CHECK(best == doctest::Approx(want));
+                CHECK(best == approx(want));
                 ++checked;
             }
         }
@@ -7611,13 +7612,13 @@ TEST_CASE("Symmetric 2D solve after save_warm_labels returns each tour once (#26
     bg.build();
     const auto first = bg.solve();
     REQUIRE(first.size() == 1);
-    CHECK(first[0].reduced_cost == doctest::Approx(12.0));
+    CHECK(first[0].reduced_cost == approx(12.0));
     bg.save_warm_labels(0.7);
     const auto second = bg.solve();
     CHECK(bg.memory_cap_hit());
     REQUIRE(second.size() == 1);
     CHECK(second[0].arcs == std::vector<int>{1, 0});
-    CHECK(second[0].reduced_cost == doctest::Approx(12.0));
+    CHECK(second[0].reduced_cost == approx(12.0));
 }
 
 TEST_CASE("Capped solve after save_warm_labels returns each path once (#275)") {
@@ -7764,7 +7765,7 @@ TEST_CASE("Bidir keeps a path that fills a window whose step rounds (#269)") {
             const auto paths = bg.solve();
             REQUIRE(paths.size() == 1);
             CHECK(paths[0].arcs == std::vector<int>{1, 2, 0});
-            CHECK(paths[0].reduced_cost == doctest::Approx(1.0));
+            CHECK(paths[0].reduced_cost == approx(1.0));
         }
     }
 }
@@ -7827,7 +7828,7 @@ TEST_CASE("Symmetric mode returns each tour once, in canonical orientation (#268
             for (int a : p.arcs) {
                 arc_sum += cost[a];
             }
-            CHECK(p.reduced_cost == doctest::Approx(arc_sum));
+            CHECK(p.reduced_cost == approx(arc_sum));
         }
         // The cheapest `expected` tours, each once.
         for (std::size_t k = 0; !cut && k < expected; ++k) {
@@ -8038,13 +8039,13 @@ TEST_CASE("Symmetric 2D join reads a bucket by its own bound (#270)") {
         tour.front() = 1;
         tour.back() = 0;
         CHECK(all[loops].arcs == tour);
-        CHECK(all[loops].reduced_cost == doctest::Approx(2.0 + (3.0 * static_cast<double>(loops))));
+        CHECK(all[loops].reduced_cost == approx(2.0 + (3.0 * static_cast<double>(loops))));
     }
 
     // Exact: with the loop gaining, the best tour takes all three.
     const auto best = solve(-3.0, 0.0, Stage::Exact);
     REQUIRE(!best.empty());
-    CHECK(best[0].reduced_cost == doctest::Approx(-7.0));
+    CHECK(best[0].reduced_cost == approx(-7.0));
 }
 
 namespace {
@@ -8103,7 +8104,7 @@ void check_only_path(const ProblemView& pv, const Pack& pack, const Exec& exec,
     const auto check = [&](const std::vector<typename BucketGraph<Pack, Exec>::Path>& paths) {
         REQUIRE(paths.size() == 1);
         CHECK(paths[0].arcs == arcs);
-        CHECK(paths[0].reduced_cost == doctest::Approx(best));
+        CHECK(paths[0].reduced_cost == approx(best));
     };
     // 0 nothing between the solves, 1 eliminate_arcs, 2 label-based, 3 fixing.
     for (int between = 0; between < 4; ++between) {
@@ -8251,7 +8252,7 @@ void check_rebuilt(Solver<EmptyPack, Exec>& solver, const ChainInstance& inst,
             REQUIRE(paths.size() == n_paths);
             if (n_paths > 0) {
                 CHECK(paths[0].arcs == std::vector<int>{0, 1, 2, 3, 4, 5});
-                CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+                CHECK(paths[0].reduced_cost == approx(-6.0));
             }
             s->eliminate_arcs(-5.5);
             s->fix_buckets(-5.5);
@@ -8317,7 +8318,7 @@ TEST_CASE("A rebuild turns bidir off and on with the consumptions (#277)") {
         bg.build();
         const auto paths = bg.solve();
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+        CHECK(paths[0].reduced_cost == approx(-6.0));
         CHECK(bg.exact_complete());
     };
     const BucketGraph<EmptyPack>::Options opts{
@@ -8436,7 +8437,7 @@ TEST_CASE("A refused rebuild keeps the mode, the offsets and the proof (#277)") 
         solver.fix_buckets(-5.5);
         const auto paths = solver.solve();
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
+        CHECK(paths[0].reduced_cost == approx(-6.0));
         CHECK(solver.exact_complete());
     }
 }
@@ -8493,8 +8494,8 @@ TEST_CASE("A rebuild follows the view to other arrays (#277)") {
         const auto paths = solver.solve();
         CHECK(solver.exact_complete());
         REQUIRE(paths.size() == 1);
-        CHECK(paths[0].reduced_cost == doctest::Approx(-6.0));
-        CHECK(paths[0].original_cost == doctest::Approx(12.0));
+        CHECK(paths[0].reduced_cost == approx(-6.0));
+        CHECK(paths[0].original_cost == approx(12.0));
 
         // The pack's resource reads the new arrays too.
         cons[1][0] = 10.0;

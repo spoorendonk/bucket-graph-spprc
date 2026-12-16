@@ -1,11 +1,13 @@
 // Bucket grid sizing (#161): counts are checked in their wider types before
 // any conversion to int or allocation. Also built with the float-cast and
 // signed-overflow sanitizers (test_grid_ubsan), where the compiler has them.
+#include "approx.h"
+
 #include <array>
 #include <bgspprc/bucket_graph.h>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
-#include <doctest/doctest.h>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -130,7 +132,7 @@ TEST_CASE("A step too fine for its window is refused, the grid kept (#161)") {
     // the sink.
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(-2.0));
+    CHECK(paths[0].reduced_cost == approx(-2.0));
 
     // The refusal put the request back to the kept grid's (uniform 0.25, no
     // per-vertex steps), so the next rebuild is that grid again.
@@ -204,8 +206,8 @@ TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
         for (int k = 0; k < 4; ++k) {
             const Bucket& b = bg.bucket((v * 4) + k);
             CHECK(b.vertex == v);
-            CHECK(b.lb[0] == doctest::Approx(0.25 * k));
-            CHECK(b.ub[0] == doctest::Approx(0.25 * (k + 1)));
+            CHECK(b.lb[0] == approx(0.25 * k));
+            CHECK(b.ub[0] == approx(0.25 * (k + 1)));
         }
     }
     // The arc 0 → 1 consumes 0.5, so source bucket k arrives at q = 0.25k + 0.5:
@@ -222,7 +224,7 @@ TEST_CASE("Boundary q values keep their buckets after the #161 checks") {
     }
     auto paths = bg.solve();
     REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == doctest::Approx(-1.0));
+    CHECK(paths[0].reduced_cost == approx(-1.0));
 }
 
 TEST_CASE("Buckets tile their window with no rounding gap, and labels land in theirs (#269)") {

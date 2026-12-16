@@ -39,9 +39,20 @@ uv venv && uv pip install -r requirements-dev.txt
 
 ctest --test-dir build --output-on-failure -j"$(nproc)"   # everything
 ctest --test-dir build -LE lint                           # without the lint tests
-./build/test_runner --test-case="Bucket construction"     # one doctest case
-./build/test_runner -tc="*NgPath*"                        # cases matching a pattern
+ctest --test-dir build -L unit_tests                      # one executable's cases
+./build/test_runner "Bucket construction"                 # one Catch2 test case
+./build/test_runner "*NgPath*"                            # cases matching a pattern
+./build/test_runner --list-tests                          # every test case
 ```
+
+The C++ tests use [Catch2](https://github.com/catchorg/Catch2) v3, fetched at
+configure. ctest runs each test case as a test of its own, named
+`<executable's test>: <test case>` and labelled with the executable's test
+(`unit_tests`, `unit_tests_nosimd`, `thread_start`, `grid_ubsan`,
+`cli_unit_tests`, and so on), so `-R` or `-L` on that name selects them all.
+Compare doubles with `approx(x)` from `tests/approx.h`, which keeps the
+tolerance of doctest's `Approx` the tests were written against (#300):
+`Catch::Approx` alone is exact at 0.
 
 Every test target is built twice, once with `BGSPPRC_DISABLE_SIMD`, so a SIMD
 path that diverges from its scalar fallback fails the suite. Besides the C++

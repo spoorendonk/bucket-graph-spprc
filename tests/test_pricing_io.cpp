@@ -1,6 +1,7 @@
 /// VRPSolver pricing problems (#281): the JSON reader, the checks of a file,
 /// and the problems solved with their cuts against a brute force.
 
+#include "approx.h"
 #include "instance_io.h"
 #include "json_reader.h"
 #include "pricing_io.h"
@@ -11,9 +12,10 @@
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/solver.h>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <cmath>
 #include <cstddef>
-#include <doctest/doctest.h>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -100,12 +102,15 @@ TEST_CASE("JsonReader: numbers keep to their type") {
     };
     const auto number = [](std::string_view text) { return io::JsonReader(text, "json").number(); };
     CHECK(integer("2147483647") == std::numeric_limits<int>::max());
-    CHECK_THROWS_WITH_AS(integer("2147483648"), "json: number out of range (byte 10)",
-                         std::runtime_error);
-    CHECK_THROWS_WITH_AS(integer("1.0"), "json: expected an integer (byte 3)", std::runtime_error);
-    CHECK_THROWS_WITH_AS(integer("1e2"), "json: expected an integer (byte 3)", std::runtime_error);
+    CHECK_THROWS_MATCHES(integer("2147483648"), std::runtime_error,
+                         Catch::Matchers::Message("json: number out of range (byte 10)"));
+    CHECK_THROWS_MATCHES(integer("1.0"), std::runtime_error,
+                         Catch::Matchers::Message("json: expected an integer (byte 3)"));
+    CHECK_THROWS_MATCHES(integer("1e2"), std::runtime_error,
+                         Catch::Matchers::Message("json: expected an integer (byte 3)"));
     CHECK(number("0.1") == 0.1);
-    CHECK_THROWS_WITH_AS(number("1e999"), "json: number out of range (byte 5)", std::runtime_error);
+    CHECK_THROWS_MATCHES(number("1e999"), std::runtime_error,
+                         Catch::Matchers::Message("json: number out of range (byte 5)"));
 }
 
 // ── The file ──
@@ -385,7 +390,7 @@ TEST_CASE("Solve through parser: pricing problems against a brute force") {
         auto pricing = io::pricing_detail::to_pricing(file);
         for (const bool bidir : {false, true}) {
             CAPTURE(bidir);
-            CHECK(solve_pricing(pricing, bidir) == doctest::Approx(optimum));
+            CHECK(solve_pricing(pricing, bidir) == approx(optimum));
         }
         for (unsigned seed = 0; seed < 40; ++seed) {
             CAPTURE(seed);
@@ -397,8 +402,8 @@ TEST_CASE("Solve through parser: pricing problems against a brute force") {
             }
             const double best = BruteForce(raw).best;
             auto other = io::pricing_detail::to_pricing(raw);
-            CHECK(solve_pricing(other, false) == doctest::Approx(best));
-            CHECK(solve_pricing(other, true) == doctest::Approx(best));
+            CHECK(solve_pricing(other, false) == approx(best));
+            CHECK(solve_pricing(other, true) == approx(best));
         }
     }
 }
@@ -627,13 +632,13 @@ TEST_CASE("Solve through parser: bucket arcs between whole arcs and the file's l
                 CHECK(bidir >= whole.best - 1e-9);
                 CHECK(bidir <= strict_both + 1e-9);
                 if (strict_both == whole.best) {
-                    CHECK(mono == doctest::Approx(whole.best));
-                    CHECK(bidir == doctest::Approx(whole.best));
+                    CHECK(mono == approx(whole.best));
+                    CHECK(bidir == approx(whole.best));
                 }
                 ++checked;
             }
             // Without the option the lists change nothing.
-            CHECK(solve_pricing(pricing, true) == doctest::Approx(whole.best));
+            CHECK(solve_pricing(pricing, true) == approx(whole.best));
         }
     }
     CHECK(checked > 100);

@@ -1,6 +1,8 @@
+#include "approx.h"
+
 #include <algorithm>
 #include <bgspprc/problem_view.h>
-#include <doctest/doctest.h>
+#include <catch2/catch_test_macros.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -45,9 +47,9 @@ TEST_CASE("ProblemView: is non owning so core can rewrite costs") {
     // must see the new values without a rebuild.
     Diamond d;
     auto pv = d.view();
-    CHECK(pv.arc_base_cost[0] == doctest::Approx(1.0));
+    CHECK(pv.arc_base_cost[0] == approx(1.0));
     d.cost[0] = -7.5;
-    CHECK(pv.arc_base_cost[0] == doctest::Approx(-7.5));
+    CHECK(pv.arc_base_cost[0] == approx(-7.5));
 }
 
 TEST_CASE("CsrAdjacency: outgoing and incoming are complete") {
@@ -109,8 +111,8 @@ TEST_CASE("CsrAdjacency: arc ids follow insertion order") {
     REQUIRE(out0.size() == 2u);
     CHECK(out0[0] == 0);
     CHECK(out0[1] == 1);
-    CHECK(pv.arc_base_cost[out0[0]] == doctest::Approx(1.0));
-    CHECK(pv.arc_base_cost[out0[1]] == doctest::Approx(2.0));
+    CHECK(pv.arc_base_cost[out0[0]] == approx(1.0));
+    CHECK(pv.arc_base_cost[out0[1]] == approx(2.0));
 }
 
 TEST_CASE("CsrAdjacency: isolated vertices and rebuild") {
