@@ -11,6 +11,7 @@ from convert_to_pathwyse import (
     WIDE_COST_SCALES,
     _scale_int,
     convert_file,
+    euc_2d,
     graph_ng_sets,
     main,
     parse_graph,
@@ -19,6 +20,8 @@ from convert_to_pathwyse import (
     write_ng_sets,
     write_pathwyse,
 )
+
+FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
 
 @pytest.fixture
@@ -153,6 +156,43 @@ class TestParseVrp:
         inst = parse_vrp(str(vrp_instance))
         assert inst["source"] == 0
         assert inst["sink"] == 3
+
+    def test_euc_2d_rounds_half_away_from_zero(self) -> None:
+        """C++'s std::round, not Python's round(), which takes 2.5 to 2."""
+        assert [euc_2d(d) for d in (0.0, 0.2, 0.5, 1.414, 1.5, 1.562, 2.5, 3.5)] == [
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            2.0,
+            2.0,
+            3.0,
+            4.0,
+        ]
+        assert euc_2d(0.49999999999999994) == 0.0  # floor(d + 0.5) would give 1
+
+    def test_distances_rounded_as_bgspprc_and_cptp(self, tmp_path: Path) -> None:
+        """tests/fixtures/euc2d.vrp, whose distances are not integers: the
+        same arc costs as test_instance_io.cpp checks for bgspprc's reader,
+        rounded as cptp's euc2d, and exact at the default scale of 1000 (#303)."""
+        inst = parse_vrp(FIXTURES / "euc2d.vrp")
+        D = [[0, 1, 2, 3], [1, 0, 0, 2], [2, 0, 0, 2], [3, 2, 2, 0]]
+        profit = [0, 1.25, 2.5, 3.75]
+        sink = inst["sink"]
+        want = {
+            (i, j): D[i][0 if j == sink else j] - profit[0 if j == sink else j]
+            for i, j, _, _ in inst["arcs"]
+        }
+        assert len(inst["arcs"]) == 12
+        assert {(i, j): c for i, j, c, _ in inst["arcs"]} == pytest.approx(want)
+
+        write_pathwyse(inst, tmp_path / "euc2d.txt", cost_scale=1000)
+        lines = (tmp_path / "euc2d.txt").read_text().split("EDGE_COST\n", 1)[1]
+        written: dict[tuple[int, int], int] = {}
+        for line in lines.split("END\n", 1)[0].splitlines():
+            i, j, c = map(int, line.split())
+            written[(i, j)] = c
+        assert written == {k: round(v * 1000) for k, v in want.items()}
 
 
 class TestWritePathwyse:

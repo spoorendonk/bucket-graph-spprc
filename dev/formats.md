@@ -18,11 +18,14 @@ depot w(0) besides.
 ## `.vrp`
 
 Capacity-only CVRP pricing with Roberti's data: `NAME`, `DIMENSION`,
-`CAPACITY`, `NODE_COORD_SECTION` (`id x y`, Euclidean distance, not rounded),
-`DEMAND_SECTION` (`id d`), `DEPOT_SECTION` (`id`) and `PROFIT_SECTION`
-(`id p`), ids from 1. Arc (i, j) costs d(i, j) - p(j), and into the sink, a
-copy of the depot, d(i, depot) - p(depot). Edge weights and time windows are
-not read.
+`CAPACITY`, `NODE_COORD_SECTION` (`id x y`), `DEMAND_SECTION` (`id d`),
+`DEPOT_SECTION` (`id`) and `PROFIT_SECTION` (`id p`), ids from 1. Arc (i, j)
+costs d(i, j) - p(j), and into the sink, a copy of the depot,
+d(i, depot) - p(depot). d is TSPLIB's `EUC_2D`, the Euclidean distance rounded
+to the nearest integer (a half up), as cptp and the 2014 study of these files
+(Jepsen, Petersen, Spoorendonk and Pisinger) read it (#303); the ng sets rank
+by it too. That study also bounded the load from below; bgspprc does not, so
+capacity is the only resource. Edge weights and time windows are not read.
 
 For `.sppcc` and `.vrp` an arc consumes the demand of its head, and an arc
 into the sink none; file id i is solver vertex i-1, and the depot's copy, the

@@ -82,7 +82,9 @@ counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
 default settings) and PathWyse 1.1.0's two algorithms, both on **two threads** and on the same
 pure ng-relaxation with the same ng sets; ratio above 1: bgspprc faster, q1–q3 the spread of
 the per-instance ratios ([metrics](docs/results.md); the
-[full table](docs/results.md#pathwyse) adds bgspprc on all 32 threads).
+[full table](docs/results.md#pathwyse) adds bgspprc on all 32 threads). The Roberti rows
+predate [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303): both solvers read
+the distances unrounded, where the files' `EUC_2D` and bgspprc now round them.
 
 At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 7 of 8 cells and tied in 1 (ratios 1.00×–5.55×), and solves at least as many instances in each<!-- compute_means: end -->.
 On 32 threads, v0.2.0 is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->

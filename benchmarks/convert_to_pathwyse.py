@@ -90,12 +90,13 @@ class Instance(_InstanceBase, total=False):
 # and accumulates path costs in int32, so the scale must leave headroom for
 # summing along long paths — not just for fitting one arc. Per-format:
 #   .sppcc   → 1     (spprclib costs are integers natively)
-#   .vrp     → 1000  (Roberti uses Euclidean distances, 3 decimals are plenty)
+#   .vrp     → 1000  (Roberti's distances are integers, its profits 3 decimals: exact)
 #   .graph   → 1000  (rcspp reduced costs, 3 decimals are plenty)
 DEFAULT_COST_SCALES = {".sppcc": 1, ".vrp": 1000, ".graph": 1000}
 # PathWyse >= 1.1.0 keeps costs in int64 and refuses a cost of more than
 # MAX_COST_DIGITS = 12 integer digits (`--wide-costs`): three more decimals on
-# the float formats, so the int32 round-trip gap (0.002 on .vrp) goes away.
+# the float formats. On .vrp they are zeros since its distances are rounded
+# (#303); the int32 round-trip gap of 0.002 there came from unrounded ones.
 WIDE_COST_SCALES = {".sppcc": 1, ".vrp": 1_000_000, ".graph": 1_000_000}
 DEFAULT_TIME_SCALE = 1_000
 DEFAULT_CAP_SCALE = 1
@@ -213,6 +214,14 @@ def parse_sppcc(filepath: str | Path) -> Instance:
     }
 
 
+def euc_2d(d: float) -> float:
+    """A distance rounded to the nearest integer, half away from zero, as C++'s
+    std::round in instance_io.h and cptp: Python's round() would take a half to
+    the even integer. Exact, since d - floor(d) is for d >= 0."""
+    r = math.floor(d)
+    return float(r + 1 if d - r >= 0.5 else r)
+
+
 def parse_vrp(filepath: str | Path) -> Instance:
     """Parse Roberti VRP file — matches instance_io.h load_roberti_vrp."""
     with open(filepath) as f:
@@ -278,7 +287,7 @@ def parse_vrp(filepath: str | Path) -> Instance:
     def dist(i: int, j: int) -> float:
         dx = x[i] - x[j]
         dy = y[i] - y[j]
-        return math.sqrt(dx * dx + dy * dy)
+        return euc_2d(math.sqrt(dx * dx + dy * dy))
 
     dep0 = depot - 1  # 0-indexed depot
     N = dimension

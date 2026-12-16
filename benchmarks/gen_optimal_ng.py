@@ -11,9 +11,17 @@ d2c2beb). Instances no mode solved are omitted (check_optimal.sh then SKIPs them
 rcspp `.graph` instances are not handled here — their optimum is always 0
 (check_optimal.sh treats `set` matching `ng[0-9]+` specially).
 
+roberti's files are not from bgspprc.csv: its roberti rows are on unrounded
+distances, and the reader rounds them since #303. They are the consensus of an
+untimed reference run on rounded distances (two modes, para_bidir_vec and
+bidir_vec, 120 s), recorded on #303: `--bg THAT_CSV --sets roberti`. Until
+bgspprc.csv's roberti rows are rerun, `--check` on the default CSV reports
+roberti STALE.
+
 Usage:
     python3 benchmarks/gen_optimal_ng.py            # regenerate the files
     python3 benchmarks/gen_optimal_ng.py --check    # verify files are up to date (exit 1 if not)
+    python3 benchmarks/gen_optimal_ng.py --bg RUN.csv --sets roberti   # one set from a run
 """
 
 from __future__ import annotations
@@ -70,11 +78,18 @@ def main() -> int:
         action="store_true",
         help="verify on-disk files match the consensus; exit 1 if not",
     )
+    ap.add_argument(
+        "--sets",
+        nargs="+",
+        choices=SETS,
+        default=SETS,
+        help="the sets to write or check (default: all)",
+    )
     args = ap.parse_args()
 
     cons = consensus(Path(args.bg))
     stale = False
-    for s in SETS:
+    for s in args.sets:
         for ng in NGS:
             f = ROOT / "instances" / s / f"optimal-ng{ng}.csv"
             content = render(cons.get((s, ng), {}))

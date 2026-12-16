@@ -105,6 +105,45 @@ TEST_CASE("load_roberti_vrp: parse tiny.vrp") {
     CHECK(found_0_2);
 }
 
+TEST_CASE("load_roberti_vrp: EUC_2D rounds each distance to the nearest integer") {
+    // euc2d.vrp's distances are √2, √2.44, 2.5, 0.2, √3.25 and √2.69: rounded as
+    // cptp's euc2d, std::round(std::sqrt(...)), they are 1, 2, 3 (a half goes
+    // up), 0, 2 and 2 (#303).
+    auto inst = io::load_roberti_vrp(fixture("euc2d.vrp"));
+    const double D[4][4] = {{0, 1, 2, 3}, {1, 0, 0, 2}, {2, 0, 0, 2}, {3, 2, 2, 0}};
+    const double profit[4] = {0, 1.25, 2.5, 3.75};
+
+    REQUIRE(inst.arc_from.size() == 12);
+    for (size_t a = 0; a < inst.arc_from.size(); ++a) {
+        const int i = inst.arc_from[a];
+        const int j = inst.arc_to[a] == inst.sink ? inst.source : inst.arc_to[a];
+        CAPTURE(i, inst.arc_to[a]);
+        CHECK(inst.arc_cost[a] == approx(D[i][j] - profit[j]));
+    }
+    REQUIRE(inst.n_orig == 4);
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            CAPTURE(i, j);
+            CHECK(inst.ng_dist[i * 4 + j] == D[i][j]);
+            CHECK(inst.ng_cost[i * 4 + j] == approx(D[i][j] - profit[j]));
+        }
+    }
+
+    // The elementary optimum is cptp's: 0→1→2→3→0 (or its reverse) at
+    // 1 + 0 + 2 + 3 − 7.5 = −1.5. Unrounded it would be −1.746 (0→3→2→1→0).
+    io::compute_ng_neighbors(inst, /*k=*/4);
+    auto pv = inst.problem_view();
+    NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, inst.ng_neighbors);
+    Solver<ResourcePack<NgPathResource>> solver(pv, make_resource_pack(std::move(ng)),
+                                                {.bucket_steps = {1.0, 1.0}, .theta = 1e9});
+    solver.build();
+    solver.set_stage(Stage::Exact);
+    auto paths = solver.solve();
+    REQUIRE(!paths.empty());
+    CHECK(paths[0].reduced_cost == approx(-1.5));
+    CHECK(paths[0].vertices.size() == 5);
+}
+
 TEST_CASE("load_rcspp_graph: parse tiny.graph") {
     auto inst = io::load_rcspp_graph(fixture("tiny.graph"));
 

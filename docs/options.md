@@ -145,6 +145,6 @@ Options:
 ## Instance formats
 
 - `.sppcc`: spprclib's TSPLIB-like capacity SPPRC ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#sppcc)).
-- `.vrp`: CVRP pricing with Roberti's profits ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#vrp)).
+- `.vrp`: CVRP pricing with Roberti's profits, at `EUC_2D` distances rounded to the nearest integer ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#vrp)).
 - `.graph`: DIMACS-like Solomon RCSPP, time and capacity, with ng sets ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#graph)).
 - `.sppg`: spp-graph's general format ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/cli/sppg_io.h)).

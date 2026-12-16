@@ -4,7 +4,10 @@
   [cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
   from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset); 120 s
   per instance. The PathWyse table runs spprclib and Roberti at ng = 8 and
-  24, the pull labelling table rcspp at ng = 8, 16 and 24.
+  24, the pull labelling table rcspp at ng = 8, 16 and 24. Every Roberti row
+  here predates [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303):
+  it is on unrounded distances, where the files' `EUC_2D` and bgspprc now
+  round them to the nearest integer.
 - **Machine**: a 16-core desktop (AMD Ryzen 9 3950X, 32 threads, 128 GB).
 - **Code**: the PathWyse table is bgspprc at
   [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d),

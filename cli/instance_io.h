@@ -561,7 +561,9 @@ inline Instance load_sppcc(const std::string& path) {
 /// Parse Roberti VRP file (ESPPRC pricing instances).
 ///
 /// Format: CVRP with EUC_2D coordinates, demands, profits (duals).
-/// Arc cost = euclidean_distance(i,j) - profit[j]
+/// Arc cost = round(euclidean_distance(i,j)) - profit[j], the distance rounded
+/// to the nearest integer (half away from zero) as EUC_2D is. No lower bound on
+/// the load is imposed.
 /// Depot = DEPOT_SECTION's vertex d (1-indexed), becomes source=d-1, sink=N.
 ///
 /// Throws std::runtime_error for malformed data or a read error, as read_sppcc does.
@@ -664,11 +666,12 @@ inline Instance read_roberti_vrp(detail::InputFile& file) {
     demand_ids.require_all("vrp", "DEMAND_SECTION", dimension);
     profit_ids.require_all("vrp", "PROFIT_SECTION", dimension);
 
-    // Compute Euclidean distance matrix
+    // EUC_2D: the Euclidean distance rounded to the nearest integer, as TSPLIB
+    // defines it and cptp reads it (#303). Every cost below comes from it.
     auto dist = [&](int i, int j) -> double {
         double dx = x[i] - x[j];
         double dy = y[i] - y[j];
-        return std::sqrt(dx * dx + dy * dy);
+        return std::round(std::sqrt(dx * dx + dy * dy));
     };
 
     // Build instance: source = depot (0-indexed), sink = N (copy of depot)
