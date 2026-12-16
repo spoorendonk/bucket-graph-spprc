@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **`.vrp` distances are rounded** (#303): the CLI reads a Roberti file's distances as its `EDGE_WEIGHT_TYPE : EUC_2D` says, the Euclidean distance rounded to the nearest integer, as cptp and the 2014 study of these files do, where it took them unrounded before; so do `--write-sppg`, the ng sets and `benchmarks/convert_to_pathwyse.py`. A `.vrp` optimum changes with it, and the committed Roberti results predate it; the reference ng optima (`benchmarks/instances/roberti/optimal-ng*.csv`) are rerun on rounded distances, and `benchmarks/gen_optimal_ng.py` now writes spprclib's alone unless asked for roberti's. The library is unchanged.
+
 ### Tooling
 
 - **The tests use Catch2 v3** (#300), in place of doctest, as the other spoorendonk repos do. ctest runs each test case as a test of its own, `<executable's test>: <test case>`, labelled with the executable's test (`unit_tests`, `cli_unit_tests`, ...). A build that takes bucket-graph-spprc as a dependency builds no tests and fetches no Catch2, as before.

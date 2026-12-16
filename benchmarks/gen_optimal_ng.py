@@ -15,12 +15,13 @@ roberti's files are not from bgspprc.csv: its roberti rows are on unrounded
 distances, and the reader rounds them since #303. They are the consensus of an
 untimed reference run on rounded distances (two modes, para_bidir_vec and
 bidir_vec, 120 s), recorded on #303: `--bg THAT_CSV --sets roberti`. Until
-bgspprc.csv's roberti rows are rerun, `--check` on the default CSV reports
-roberti STALE.
+bgspprc.csv's roberti rows are rerun, the default is spprclib alone, so a plain
+run does not write roberti's files back from those unrounded rows (and
+`--sets roberti` on the default CSV reports them STALE).
 
 Usage:
-    python3 benchmarks/gen_optimal_ng.py            # regenerate the files
-    python3 benchmarks/gen_optimal_ng.py --check    # verify files are up to date (exit 1 if not)
+    python3 benchmarks/gen_optimal_ng.py            # regenerate spprclib's files
+    python3 benchmarks/gen_optimal_ng.py --check    # verify them (exit 1 if stale)
     python3 benchmarks/gen_optimal_ng.py --bg RUN.csv --sets roberti   # one set from a run
 """
 
@@ -34,6 +35,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SETS = ["spprclib", "roberti"]
+# roberti only on request until bgspprc.csv's roberti rows are on rounded
+# distances (#303).
+DEFAULT_SETS = ["spprclib"]
 NGS = ["8", "16", "24"]
 # cost is written to 3 decimals in bgspprc.csv; agree on that quantum.
 QUANT = 3
@@ -82,8 +86,8 @@ def main() -> int:
         "--sets",
         nargs="+",
         choices=SETS,
-        default=SETS,
-        help="the sets to write or check (default: all)",
+        default=DEFAULT_SETS,
+        help="the sets to write or check (default: spprclib)",
     )
     args = ap.parse_args()
 
