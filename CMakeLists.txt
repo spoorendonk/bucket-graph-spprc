@@ -287,8 +287,9 @@ if(BGSPPRC_BUILD_TESTS)
     enable_testing()
 
     # Registers each Catch2 test case of a test executable as a ctest test
-    # named `<name>: <test case>` and labelled <name>, so `ctest -R <name>` or
-    # `ctest -L <name>` still selects what the one <name> test ran before.
+    # named `<name>: <test case>` and labelled <name>, so `ctest -L '^<name>$'`
+    # selects what the one <name> test ran before. -L and -R take a regex: an
+    # unanchored `unit_tests` also selects unit_tests_nosimd and cli_unit_tests.
     function(bgspprc_discover_tests target name)
         catch_discover_tests(${target}
             TEST_PREFIX "${name}: "
