@@ -544,7 +544,9 @@ def check_rows(run: Run) -> str:
             with open(INSTANCES / r["set"] / f"optimal-ng{r['ng']}.csv") as f:
                 # rcspp-dataset's tables open with `#` comment lines.
                 rows = csv.DictReader(line for line in f if not line.startswith("#"))
-                optimal = {o["instance"]: o["optimal"] for o in rows}[r["instance"]]
+                optimal = {o["instance"]: o["optimal"] for o in rows}.get(r["instance"])
+            if optimal is None:
+                raise JobError(f"{where}: no reference cost in {f.name}")
             if abs(float(r["cost"]) - float(optimal)) > COST_TOLERANCE:
                 raise JobError(f"{where}: cost {r['cost']}, the reference is {optimal}")
             n += 1

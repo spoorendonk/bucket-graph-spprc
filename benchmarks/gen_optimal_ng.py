@@ -6,7 +6,8 @@ finished within the timeout agrees on (to 3 decimals; a disagreement between
 modes is an error, which check_consistency.py covers too). This compares it
 with the tables under `benchmarks/instances/` and reports every difference: a
 value that differs, an instance only the consensus has, and one only the table
-has. It writes nothing. The tables are rcspp-dataset's, which
+has (counted apart, as unsolved here; they leave the exit status at 0). It
+writes nothing. The tables are rcspp-dataset's, which
 fetch_instances.sh downloads, and new values go to the dataset through the hub,
 not into a copy here:
 
@@ -63,15 +64,16 @@ def table_path(s: str, ng: str) -> Path:
     return ROOT / "instances" / s / f"optimal-ng{ng}.csv"
 
 
-def consensus(bg_path: Path) -> dict[tuple[str, str], dict[str, float]]:
-    """(set, ng) -> {instance: optimal} from the agreed cost across solved modes.
+def consensus(bg_path: Path, sets: list[str]) -> dict[tuple[str, str], dict[str, float]]:
+    """(set, ng) -> {instance: optimal} from the agreed cost across solved modes,
+    for the sets given.
 
     Raises on a genuine cross-mode disagreement (a correctness red flag —
     check_consistency.py covers this, but we re-assert it here)."""
     seen: dict[tuple[str, str, str], set[float]] = defaultdict(set)
     with open(bg_path) as f:
         for r in csv.DictReader(f):
-            if (s := set_of(r)) is not None and r["cost"]:
+            if (s := set_of(r)) in sets and r["cost"]:
                 seen[(s, r["ng"], r["instance"])].add(round(float(r["cost"]), QUANT))
 
     out: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)
@@ -95,17 +97,19 @@ def read_table(path: Path) -> dict[str, float]:
         return {r["instance"]: float(r["optimal"]) for r in rows}
 
 
-def differences(ours: dict[str, float], table: dict[str, float]) -> list[str]:
-    """One line per instance where the consensus and the table differ."""
-    out = []
+def differences(ours: dict[str, float], table: dict[str, float]) -> tuple[list[str], list[str]]:
+    """Where the consensus and the table differ: one line per instance of a
+    value the table lacks or has otherwise, and the instances only the table
+    has (none of the CSV's modes solved them, so there is nothing to send)."""
+    differ, unsolved = [], []
     for inst in sorted(ours.keys() | table.keys()):
         if inst not in table:
-            out.append(f"{inst}: {ours[inst]:.{QUANT}f}, not in the table")
+            differ.append(f"{inst}: {ours[inst]:.{QUANT}f}, not in the table")
         elif inst not in ours:
-            out.append(f"{inst}: no consensus, the table has {table[inst]:.{QUANT}f}")
+            unsolved.append(inst)
         elif round(ours[inst] - table[inst], QUANT) != 0:
-            out.append(f"{inst}: {ours[inst]:.{QUANT}f}, the table has {table[inst]:.{QUANT}f}")
-    return out
+            differ.append(f"{inst}: {ours[inst]:.{QUANT}f}, the table has {table[inst]:.{QUANT}f}")
+    return differ, unsolved
 
 
 def main() -> int:
@@ -120,7 +124,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    cons = consensus(Path(args.bg))
+    cons = consensus(Path(args.bg), args.sets)
     differ = False
     for s in args.sets:
         for ng in NGS:
@@ -128,13 +132,17 @@ def main() -> int:
             if not path.exists():
                 print(f"{path}: not found, run fetch_instances.sh", file=sys.stderr)
                 return 2
-            diff = differences(cons.get((s, ng), {}), read_table(path))
+            diff, unsolved = differences(cons.get((s, ng), {}), read_table(path))
             differ = differ or bool(diff)
-            print(f"  {s:9} ng{ng:<2} {len(diff):2} differences")
+            print(f"  {s:9} ng{ng:<2} {len(diff):2} differences, {len(unsolved):2} unsolved here")
             for line in diff:
                 print(f"    {line}")
     if differ:
-        print("the consensus differs from the tables: send the values to the hub", file=sys.stderr)
+        print(
+            "the consensus differs from the tables: check the values (a value one mode alone"
+            " gives is weaker evidence than the dataset's two searches) and send them to the hub",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
