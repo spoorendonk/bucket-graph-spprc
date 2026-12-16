@@ -73,7 +73,7 @@ def consensus(bg_path: Path, sets: list[str]) -> dict[tuple[str, str], dict[str,
     seen: dict[tuple[str, str, str], set[float]] = defaultdict(set)
     with open(bg_path) as f:
         for r in csv.DictReader(f):
-            if (s := set_of(r)) in sets and r["cost"]:
+            if (s := set_of(r)) in sets and r["status"] == "OK" and r["cost"]:
                 seen[(s, r["ng"], r["instance"])].add(round(float(r["cost"]), QUANT))
 
     out: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)

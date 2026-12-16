@@ -32,7 +32,10 @@ present() {
         has_files "$DATA_DIR/rcspp/ng$k/*.graph" || return 1
         [[ -f "$DATA_DIR/rcspp/ng$k/optimal-ng$k.csv" ]] || return 1
     done
-    has_files "$DATA_DIR/spprclib/*.sppcc" && [[ -f "$DATA_DIR/spprclib/optimal.csv" ]] &&
+    for k in "" -ng8 -ng16 -ng24; do
+        [[ -f "$DATA_DIR/spprclib/optimal$k.csv" ]] || return 1
+    done
+    has_files "$DATA_DIR/spprclib/*.sppcc" &&
         has_files "$DATA_DIR/roberti/*.vrp" && [[ -f "$DATA_DIR/roberti/optimal.csv" ]]
 }
 
@@ -45,11 +48,15 @@ else
     curl -sfL "$URL" -o "$TMP/dataset.tar.gz"
     tar xzf "$TMP/dataset.tar.gz" -C "$TMP"
     SRC="$TMP/rcspp-dataset-$REF"
-    mkdir -p "$DATA_DIR/rcspp" "$DATA_DIR/spprclib" "$DATA_DIR/roberti"
+    # A copy of another ref goes first, so nothing it had and this one has not
+    # stays behind; roberti's ng tables are tracked here and stay as they are.
     rm -f "$STAMP"
+    rm -rf "$DATA_DIR/rcspp/ng8" "$DATA_DIR/rcspp/ng16" "$DATA_DIR/rcspp/ng24" "$DATA_DIR/spprclib"
+    rm -f "$DATA_DIR"/roberti/*.vrp "$DATA_DIR/roberti/optimal.csv"
+    mkdir -p "$DATA_DIR/rcspp" "$DATA_DIR/spprclib" "$DATA_DIR/roberti"
     cp -r "$SRC"/rcspp/ng8 "$SRC"/rcspp/ng16 "$SRC"/rcspp/ng24 "$DATA_DIR/rcspp/"
     cp "$SRC"/spprclib/* "$DATA_DIR/spprclib/"
-    cp "$SRC"/roberti/* "$DATA_DIR/roberti/"
+    cp "$SRC"/roberti/*.vrp "$SRC"/roberti/optimal.csv "$DATA_DIR/roberti/"
     echo "$REF" >"$STAMP"
     rm -rf "$TMP"
     trap - EXIT

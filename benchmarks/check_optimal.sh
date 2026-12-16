@@ -98,17 +98,19 @@ load_optimal() {
   if [[ "$set" =~ ^ng[0-9]+$ ]]; then
     # rcspp: the set is the ng size its files were built with.
     optfile="$SCRIPTDIR/instances/rcspp/$set/optimal-$set.csv"
-  elif [[ -n "$ng" && -f "$setdir/optimal-ng${ng}.csv" ]]; then
-    optfile="$setdir/optimal-ng${ng}.csv"
-  elif [[ ( -z "$ng" || "$set" != roberti ) && -f "$setdir/optimal.csv" ]]; then
-    # roberti's elementary optimum is not checked against an ng run.
+  elif [[ -z "$ng" ]]; then
     optfile="$setdir/optimal.csv"
+  else
+    optfile="$setdir/optimal-ng${ng}.csv"
+    # roberti's elementary optimum is not checked against an ng run.
+    if [[ ! -f "$optfile" && "$set" != roberti && -f "$setdir/optimal.csv" ]]; then
+      optfile="$setdir/optimal.csv"
+    fi
   fi
-  if [[ -n "$optfile" && ! -f "$optfile" ]]; then
-    echo "$optfile: not found, run fetch_instances.sh; its rows SKIP" >&2
+  if [[ ! -f "$optfile" ]]; then
+    echo "$optfile: not found (fetch_instances.sh?); its rows SKIP" >&2
     return
   fi
-  [[ -z "$optfile" ]] && return
   while IFS=, read -r _oinst _oopt; do
     [[ "$_oinst" == "instance" || "$_oinst" == \#* ]] && continue
     OPTIMAL["${set}:${ng}:${_oinst}"]="$_oopt"
