@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
-"""Regenerate the reference ng-optima from the bgspprc.csv 6-mode consensus.
+"""Compare the bgspprc.csv consensus with the reference ng-optima tables.
 
-For each spprclib/roberti instance and ng size, the optimal reduced cost is the
-value agreed by every solver mode that finished within the timeout (all 6 modes
-must agree — verify first with check_consistency.py). This writes one
-`optimal-ng<ng>.csv` (`instance,optimal`) per set under
-`benchmarks/instances/<set>/`, replacing the previous ad-hoc process (see commit
-d2c2beb). Instances no mode solved are omitted (check_optimal.sh then SKIPs them).
+For each instance and ng size, the consensus is the cost every solver mode that
+finished within the timeout agrees on (to 3 decimals; a disagreement between
+modes is an error, which check_consistency.py covers too). This compares it
+with the tables under `benchmarks/instances/` and reports every difference: a
+value that differs, an instance only the consensus has, and one only the table
+has. It writes nothing. The tables are rcspp-dataset's, which
+fetch_instances.sh downloads, and new values go to the dataset through the hub,
+not into a copy here:
 
-rcspp `.graph` instances are not handled here — their optimum is always 0
-(check_optimal.sh treats `set` matching `ng[0-9]+` specially).
+  spprclib  spprclib/optimal-ng<k>.csv
+  rcspp     rcspp/ng<k>/optimal-ng<k>.csv (bgspprc.csv's sets ng8, ng16, ng24)
+  roberti   roberti/optimal-ng<k>.csv, tracked here until the dataset has them
+            (#304)
 
-roberti's files are not from bgspprc.csv: its roberti rows are on unrounded
+The dataset lists a value only when two different searches agree on it, so an
+instance one mode solved alone is reported as only in the consensus.
+
+roberti's tables are not from bgspprc.csv: its roberti rows are on unrounded
 distances, and the reader rounds them since #303. They are the consensus of an
 untimed reference run on rounded distances (two modes, para_bidir_vec and
 bidir_vec, 120 s), recorded on #303: `--bg THAT_CSV --sets roberti`. Until
-bgspprc.csv's roberti rows are rerun, the default is spprclib alone, so a plain
-run does not write roberti's files back from those unrounded rows (and
-`--sets roberti` on the default CSV reports them STALE).
+bgspprc.csv's roberti rows are rerun, the default leaves roberti out.
 
 Usage:
-    python3 benchmarks/gen_optimal_ng.py            # regenerate spprclib's files
-    python3 benchmarks/gen_optimal_ng.py --check    # verify them (exit 1 if stale)
+    python3 benchmarks/gen_optimal_ng.py            # spprclib and rcspp (exit 1 on a difference)
     python3 benchmarks/gen_optimal_ng.py --bg RUN.csv --sets roberti   # one set from a run
 """
 
@@ -29,21 +33,37 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SETS = ["spprclib", "roberti"]
+SETS = ["spprclib", "rcspp", "roberti"]
 # roberti only on request until bgspprc.csv's roberti rows are on rounded
 # distances (#303).
-DEFAULT_SETS = ["spprclib"]
+DEFAULT_SETS = ["spprclib", "rcspp"]
 NGS = ["8", "16", "24"]
 # cost is written to 3 decimals in bgspprc.csv; agree on that quantum.
 QUANT = 3
+# bgspprc.csv names an rcspp row's set by its directory, rcspp/ng<k>.
+RCSPP_SET = re.compile(r"ng[0-9]+")
 
 
-def consensus(bg_path: Path) -> dict[tuple[str, str], dict[str, str]]:
+def set_of(row: dict[str, str]) -> str | None:
+    """The set of a bgspprc.csv row, or None for one of no set here."""
+    if RCSPP_SET.fullmatch(row["set"]):
+        return "rcspp"
+    return row["set"] if row["set"] in SETS else None
+
+
+def table_path(s: str, ng: str) -> Path:
+    if s == "rcspp":
+        return ROOT / "instances" / "rcspp" / f"ng{ng}" / f"optimal-ng{ng}.csv"
+    return ROOT / "instances" / s / f"optimal-ng{ng}.csv"
+
+
+def consensus(bg_path: Path) -> dict[tuple[str, str], dict[str, float]]:
     """(set, ng) -> {instance: optimal} from the agreed cost across solved modes.
 
     Raises on a genuine cross-mode disagreement (a correctness red flag —
@@ -51,16 +71,16 @@ def consensus(bg_path: Path) -> dict[tuple[str, str], dict[str, str]]:
     seen: dict[tuple[str, str, str], set[float]] = defaultdict(set)
     with open(bg_path) as f:
         for r in csv.DictReader(f):
-            if r["set"] in SETS and r["cost"]:
-                seen[(r["set"], r["ng"], r["instance"])].add(round(float(r["cost"]), QUANT))
+            if (s := set_of(r)) is not None and r["cost"]:
+                seen[(s, r["ng"], r["instance"])].add(round(float(r["cost"]), QUANT))
 
-    out: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    out: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)
     conflicts: list[tuple[str, str, str, list[float]]] = []
     for (s, ng, inst), vals in seen.items():
         if len(vals) > 1:
             conflicts.append((s, ng, inst, sorted(vals)))
             continue
-        out[(s, ng)][inst] = f"{vals.pop():.{QUANT}f}"
+        out[(s, ng)][inst] = vals.pop()
     if conflicts:
         for s, ng, inst, costs in conflicts:
             print(f"CONFLICT {s} ng{ng} {inst}: modes disagree {costs}", file=sys.stderr)
@@ -68,46 +88,53 @@ def consensus(bg_path: Path) -> dict[tuple[str, str], dict[str, str]]:
     return out
 
 
-def render(rows: dict[str, str]) -> str:
-    out = ["instance,optimal"]
-    out += [f"{inst},{rows[inst]}" for inst in sorted(rows)]
-    return "\n".join(out) + "\n"
+def read_table(path: Path) -> dict[str, float]:
+    """{instance: optimal} of a table, past its `#` comment lines."""
+    with open(path) as f:
+        rows = csv.DictReader(line for line in f if not line.startswith("#"))
+        return {r["instance"]: float(r["optimal"]) for r in rows}
+
+
+def differences(ours: dict[str, float], table: dict[str, float]) -> list[str]:
+    """One line per instance where the consensus and the table differ."""
+    out = []
+    for inst in sorted(ours.keys() | table.keys()):
+        if inst not in table:
+            out.append(f"{inst}: {ours[inst]:.{QUANT}f}, not in the table")
+        elif inst not in ours:
+            out.append(f"{inst}: no consensus, the table has {table[inst]:.{QUANT}f}")
+        elif round(ours[inst] - table[inst], QUANT) != 0:
+            out.append(f"{inst}: {ours[inst]:.{QUANT}f}, the table has {table[inst]:.{QUANT}f}")
+    return out
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--bg", default=str(ROOT / "bgspprc.csv"))
     ap.add_argument(
-        "--check",
-        action="store_true",
-        help="verify on-disk files match the consensus; exit 1 if not",
-    )
-    ap.add_argument(
         "--sets",
         nargs="+",
         choices=SETS,
         default=DEFAULT_SETS,
-        help="the sets to write or check (default: spprclib)",
+        help="the sets to compare (default: spprclib rcspp)",
     )
     args = ap.parse_args()
 
     cons = consensus(Path(args.bg))
-    stale = False
+    differ = False
     for s in args.sets:
         for ng in NGS:
-            f = ROOT / "instances" / s / f"optimal-ng{ng}.csv"
-            content = render(cons.get((s, ng), {}))
-            if args.check:
-                cur = f.read_text() if f.exists() else ""
-                status = "ok" if cur == content else "STALE"
-                if cur != content:
-                    stale = True
-                print(f"  {s:9} ng{ng:<2} {len(cons.get((s, ng), {})):2} rows  {status}")
-            else:
-                f.write_text(content)
-                print(f"  wrote {f.relative_to(ROOT.parent)}  ({len(cons.get((s, ng), {}))} rows)")
-    if args.check and stale:
-        print("optimal-ng files are stale — run gen_optimal_ng.py", file=sys.stderr)
+            path = table_path(s, ng)
+            if not path.exists():
+                print(f"{path}: not found, run fetch_instances.sh", file=sys.stderr)
+                return 2
+            diff = differences(cons.get((s, ng), {}), read_table(path))
+            differ = differ or bool(diff)
+            print(f"  {s:9} ng{ng:<2} {len(diff):2} differences")
+            for line in diff:
+                print(f"    {line}")
+    if differ:
+        print("the consensus differs from the tables: send the values to the hub", file=sys.stderr)
         return 1
     return 0
 

@@ -1,8 +1,8 @@
 # Results
 
-- **Instances**: 45 spprclib (`.sppcc`) and 31 Roberti (`.vrp`) from
-  [cptp](https://github.com/spoorendonk/cptp), 56 Solomon RCSPP (`.graph`)
-  from [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset); 120 s
+- **Instances**: 45 spprclib (`.sppcc`), 31 Roberti (`.vrp`) and 56
+  Solomon RCSPP (`.graph`), from
+  [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset); 120 s
   per instance. The PathWyse table runs spprclib and Roberti at ng = 8 and
   24, the pull labelling table rcspp at ng = 8, 16 and 24. Every Roberti row
   here predates [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303):

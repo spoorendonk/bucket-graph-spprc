@@ -1,62 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Download benchmark instances into benchmarks/instances/ at project root, or
-# into $INSTANCES_DIR (a fresh copy to compare with, run_comparison.py).
-# Requires: curl, unzip
+# Download the three instance sets and their reference optima from
+# rcspp-dataset, at the pinned ref below, into benchmarks/instances/ at project
+# root, or into $INSTANCES_DIR (a fresh copy to compare with, run_comparison.py):
+#
+#   rcspp/ng8|ng16|ng24/   .graph files, optimal-ng<k>.csv
+#   spprclib/              .sppcc files, optimal.csv, optimal-ng{8,16,24}.csv
+#   roberti/               .vrp files, optimal.csv
+#
+# roberti's ng tables are not in the dataset yet (#304): they are tracked here,
+# in benchmarks/instances/roberti/. A copy whose recorded ref is the pinned one
+# is kept; any other is downloaded again.
+# Requires: curl, tar
+
+# A commit until the dataset's first tag (spoorendonk/rcspp-dataset#1).
+REF=7919ccf19e53d5227c5f0086582af03db7199561
+URL="https://github.com/spoorendonk/rcspp-dataset/archive/$REF.tar.gz"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DATA_DIR="${INSTANCES_DIR:-$ROOT_DIR/benchmarks/instances}"
-
-mkdir -p "$DATA_DIR"
+STAMP="$DATA_DIR/.rcspp-dataset-ref"
 
 has_files() { compgen -G "$1" >/dev/null; }
 
-# ── RCSPP (ng8/ng16/ng24 .graph files) ──
-# The rcspp_dataset repo contains a rcspp.zip with rcspp/{ng8,ng16,ng24}/
+present() {
+    [[ -f "$STAMP" && "$(cat "$STAMP")" == "$REF" ]] || return 1
+    local k
+    for k in 8 16 24; do
+        has_files "$DATA_DIR/rcspp/ng$k/*.graph" || return 1
+        [[ -f "$DATA_DIR/rcspp/ng$k/optimal-ng$k.csv" ]] || return 1
+    done
+    has_files "$DATA_DIR/spprclib/*.sppcc" && [[ -f "$DATA_DIR/spprclib/optimal.csv" ]] &&
+        has_files "$DATA_DIR/roberti/*.vrp" && [[ -f "$DATA_DIR/roberti/optimal.csv" ]]
+}
 
-if has_files "$DATA_DIR/rcspp/ng8/*.graph" && has_files "$DATA_DIR/rcspp/ng16/*.graph" &&
-    has_files "$DATA_DIR/rcspp/ng24/*.graph"; then
-    echo "rcspp: already present, skipping"
+if present; then
+    echo "rcspp-dataset ${REF:0:7}: already present, skipping"
 else
-    echo "rcspp: downloading..."
+    echo "rcspp-dataset ${REF:0:7}: downloading..."
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
-    curl -sfL "https://raw.githubusercontent.com/spoorendonk/rcspp_dataset/main/rcspp.zip" \
-        -o "$TMP/rcspp.zip"
-    unzip -q "$TMP/rcspp.zip" -d "$TMP"
-    mkdir -p "$DATA_DIR/rcspp"
-    cp -r "$TMP"/rcspp/ng8 "$DATA_DIR/rcspp/"
-    cp -r "$TMP"/rcspp/ng16 "$DATA_DIR/rcspp/"
-    cp -r "$TMP"/rcspp/ng24 "$DATA_DIR/rcspp/"
+    curl -sfL "$URL" -o "$TMP/dataset.tar.gz"
+    tar xzf "$TMP/dataset.tar.gz" -C "$TMP"
+    SRC="$TMP/rcspp-dataset-$REF"
+    mkdir -p "$DATA_DIR/rcspp" "$DATA_DIR/spprclib" "$DATA_DIR/roberti"
+    rm -f "$STAMP"
+    cp -r "$SRC"/rcspp/ng8 "$SRC"/rcspp/ng16 "$SRC"/rcspp/ng24 "$DATA_DIR/rcspp/"
+    cp "$SRC"/spprclib/* "$DATA_DIR/spprclib/"
+    cp "$SRC"/roberti/* "$DATA_DIR/roberti/"
+    echo "$REF" >"$STAMP"
     rm -rf "$TMP"
     trap - EXIT
-    echo "rcspp: done"
-fi
-
-# ── SPPRCLIB + Roberti (from cptp repo) ──
-# These dirs are tracked in git for their optimal*.csv files, so they exist on a
-# clean clone: test for the instance files themselves, not the directories. Copy
-# only the instance files, so the committed CSVs are never overwritten by
-# cptp's copies (its roberti/optimal.csv differs from ours).
-
-if has_files "$DATA_DIR/spprclib/*.sppcc" && has_files "$DATA_DIR/roberti/*.vrp"; then
-    echo "spprclib + roberti: already present, skipping"
-else
-    echo "spprclib + roberti: downloading..."
-    TMP="$(mktemp -d)"
-    trap 'rm -rf "$TMP"' EXIT
-    curl -sfL "https://github.com/spoorendonk/cptp/archive/refs/heads/main.tar.gz" \
-        -o "$TMP/cptp.tar.gz"
-    tar xzf "$TMP/cptp.tar.gz" -C "$TMP"
-    SRC="$TMP/cptp-main/benchmarks/instances"
-    mkdir -p "$DATA_DIR/spprclib" "$DATA_DIR/roberti"
-    cp "$SRC"/spprclib/*.sppcc "$DATA_DIR/spprclib/"
-    cp "$SRC"/roberti/*.vrp "$DATA_DIR/roberti/"
-    rm -rf "$TMP"
-    trap - EXIT
-    echo "spprclib + roberti: done"
+    echo "rcspp-dataset ${REF:0:7}: done"
 fi
 
 echo "All instances in $DATA_DIR"

@@ -110,11 +110,11 @@ TEST_CASE("spprclib instances") {
     CHECK(failed == 0);
 }
 
-// ── RCSPP (rcspp_dataset) — only R1xx and RC1xx (tight time windows) ──
+// ── RCSPP (rcspp-dataset) — only R1xx and RC1xx (tight time windows) ──
 
 static constexpr const char* RCSPP_DIR = DATA_DIR "/rcspp/ng8";
 
-TEST_CASE("rcspp_dataset R1 instances") {
+TEST_CASE("rcspp-dataset R1 instances") {
     if (!fs::exists(RCSPP_DIR)) {
         WARN("Skipping rcspp tests: directory not found");
         return;
@@ -157,7 +157,7 @@ TEST_CASE("rcspp_dataset R1 instances") {
     CHECK(tested > 0);
 }
 
-TEST_CASE("rcspp_dataset RC1 instances") {
+TEST_CASE("rcspp-dataset RC1 instances") {
     if (!fs::exists(RCSPP_DIR)) {
         WARN("Skipping rcspp tests: directory not found");
         return;

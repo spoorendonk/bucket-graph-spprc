@@ -323,7 +323,7 @@ def parse_vrp(filepath: str | Path) -> Instance:
 
 
 def parse_graph(filepath: str | Path) -> Instance:
-    """Parse .graph file (rcspp_dataset format) — matches instance_io.h load_rcspp_graph."""
+    """Parse .graph file (rcspp-dataset format) — matches instance_io.h load_rcspp_graph."""
     with open(filepath) as f:
         lines = f.readlines()
 

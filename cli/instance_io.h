@@ -859,7 +859,7 @@ inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
     }
 }
 
-/// Parse .graph file (rcspp_dataset format).
+/// Parse .graph file (rcspp-dataset format).
 ///
 /// Sparse graph with explicit arcs, time windows, capacity, neighborhoods.
 /// Vertex 0 = source, last vertex = sink.

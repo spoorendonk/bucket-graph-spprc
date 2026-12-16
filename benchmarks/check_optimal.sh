@@ -4,11 +4,13 @@
 # Reads results from benchmarks/bgspprc.csv (produced by run_benchmarks.sh),
 # looks up reference optima, and reports PASS/FAIL/SKIP per instance.
 #
-# Optimal lookup (in benchmarks/instances/<set>/):
-#   Each row's ng value determines the optimal file:
-#     ng non-empty: prefer optimal-ng<ng>.csv, fall back to optimal.csv
-#     ng empty: use optimal.csv
-#   rcspp instances (set matches ng[0-9]+) always have optimal=0.
+# Optimal lookup (fetch_instances.sh downloads the tables with the instances;
+# roberti's ng tables are tracked here):
+#   spprclib, roberti: benchmarks/instances/<set>/, by the row's ng value:
+#     ng non-empty: optimal-ng<ng>.csv; spprclib falls back to optimal.csv
+#       when that file is missing, roberti does not
+#     ng empty: optimal.csv
+#   rcspp (set ng<k>): benchmarks/instances/rcspp/ng<k>/optimal-ng<k>.csv
 #
 # Usage:
 #   ./benchmarks/check_optimal.sh [--ng K] [--mode M] [--csv FILE] [PATH...]
@@ -81,8 +83,7 @@ if [[ ${#PATHS[@]} -gt 0 ]]; then
 fi
 
 # ── On-demand optimal lookup ──
-# For each row, use the row's ng value to pick the right optimal file.
-# rcspp instances (set matches ng[0-9]+) always have optimal=0.
+# For each row, use the row's set and ng value to pick the right optimal file.
 # Cache loaded files to avoid re-parsing.
 declare -A OPTIMAL   # keyed as "set:ng:instance"
 declare -A LOADED    # keyed as "set:ng", value=1 when loaded
@@ -92,17 +93,18 @@ load_optimal() {
   [[ -n "${LOADED[$key]:-}" ]] && return
   LOADED["$key"]=1
 
-  # rcspp ng* sets: optimal is always 0 — handled per-lookup, not here
-  [[ "$set" =~ ^ng[0-9]+$ ]] && return
-
   local optfile=""
   local setdir="$SCRIPTDIR/instances/$set"
-  if [[ -n "$ng" && -f "$setdir/optimal-ng${ng}.csv" ]]; then
+  if [[ "$set" =~ ^ng[0-9]+$ ]]; then
+    # rcspp: the set is the ng size its files were built with.
+    optfile="$SCRIPTDIR/instances/rcspp/$set/optimal-$set.csv"
+  elif [[ -n "$ng" && -f "$setdir/optimal-ng${ng}.csv" ]]; then
     optfile="$setdir/optimal-ng${ng}.csv"
-  elif [[ -f "$setdir/optimal.csv" ]]; then
+  elif [[ ( -z "$ng" || "$set" != roberti ) && -f "$setdir/optimal.csv" ]]; then
+    # roberti's elementary optimum is not checked against an ng run.
     optfile="$setdir/optimal.csv"
   fi
-  [[ -z "$optfile" ]] && return
+  [[ -z "$optfile" || ! -f "$optfile" ]] && return
   while IFS=, read -r _oinst _oopt; do
     [[ "$_oinst" == "instance" || "$_oinst" == \#* ]] && continue
     OPTIMAL["${set}:${ng}:${_oinst}"]="$_oopt"
@@ -111,10 +113,6 @@ load_optimal() {
 
 lookup_optimal() {
   local _inst="$1" _set="$2" _ng="$3"
-  # rcspp instances: optimal is always 0
-  if [[ "$_set" =~ ^ng[0-9]+$ ]]; then
-    _lookup_result=0; return
-  fi
   load_optimal "$_set" "$_ng"
   _lookup_result="${OPTIMAL["${_set}:${_ng}:${_inst}"]:-}"
 }

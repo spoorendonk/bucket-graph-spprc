@@ -7,19 +7,19 @@ verifies optimal costs, and compares runtimes against published results.
 
 ```
 benchmarks/
-├── instances/
-│   ├── spprclib/          45 SPPRC instances (.sppcc), from cptp repo
-│   │   ├── optimal.csv            reference costs (no ng)
+├── instances/             from rcspp-dataset (fetch_instances.sh), but roberti's ng tables
+│   ├── spprclib/          45 SPPRC instances (.sppcc)
+│   │   ├── optimal.csv            reference costs (elementary)
 │   │   ├── optimal-ng{8,16,24}.csv  reference costs with ng neighborhoods
 │   │   └── *.sppcc               instance files
-│   ├── roberti/           31 CVRP pricing instances (.vrp), from cptp repo
-│   │   ├── optimal.csv
-│   │   ├── optimal-ng{8,16,24}.csv
+│   ├── roberti/           31 CVRP pricing instances (.vrp)
+│   │   ├── optimal.csv            reference costs (elementary)
+│   │   ├── optimal-ng{8,16,24}.csv  tracked here until the dataset has them (#304)
 │   │   └── *.vrp
-│   └── rcspp/             56 Solomon RCSPP instances (.graph), from rcspp_dataset
-│       ├── ng8/           *.graph (optimal = 0 for all)
-│       ├── ng16/
-│       └── ng24/
+│   └── rcspp/             56 Solomon RCSPP instances (.graph)
+│       ├── ng8/           *.graph, optimal-ng8.csv
+│       ├── ng16/          *.graph, optimal-ng16.csv
+│       └── ng24/          *.graph, optimal-ng24.csv
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
@@ -44,11 +44,20 @@ benchmarks/
 
 ## Instance sources
 
-| Set | Format | Source |
-|-----|--------|--------|
-| spprclib | `.sppcc` | [cptp](https://github.com/spoorendonk/cptp) — SPPRC instances |
-| roberti | `.vrp` | [cptp](https://github.com/spoorendonk/cptp) — Roberti CVRP pricing instances (capacity only) |
-| rcspp | `.graph` | [rcspp_dataset](https://github.com/spoorendonk/rcspp_dataset) — Solomon RCSPP instances |
+All three sets and their reference optima come from
+[rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset), at the commit
+`fetch_instances.sh` pins (`REF`; a tag once the dataset has one). The script
+records it in `instances/.rcspp-dataset-ref` and downloads again when it
+differs. New reference values go to the dataset, not into a copy here:
+`gen_optimal_ng.py` reports where the consensus of `bgspprc.csv` differs from
+its tables. roberti's ng tables are the exception, tracked here until the
+dataset has them (#304).
+
+| Set | Format | Content |
+|-----|--------|---------|
+| spprclib | `.sppcc` | SPPRC instances; elementary and ng optima |
+| roberti | `.vrp` | Roberti CVRP pricing instances (capacity only); elementary optima, on rounded distances |
+| rcspp | `.graph` | Solomon RCSPP instances, one directory per ng size; ng optima |
 
 ## Quick start
 
@@ -109,7 +118,7 @@ and says on stderr when it is not the benchmark build.
 
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
-| `fetch_instances.sh` | Download all instance sets | — | `instances/`, or `$INSTANCES_DIR` |
+| `fetch_instances.sh` | Download all instance sets and their optima, from rcspp-dataset at a pinned ref | — | `instances/`, or `$INSTANCES_DIR` |
 | `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--first-resource R` ([below](#the-first-resource-of-graph-files)), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |

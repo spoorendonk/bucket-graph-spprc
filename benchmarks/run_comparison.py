@@ -491,10 +491,15 @@ def check_commit(run: Run) -> None:
 
 
 def digests(root: Path) -> dict[str, str]:
-    """The SHA-256 of every instance file under root."""
+    """The SHA-256 of every instance file under root, and of rcspp-dataset's
+    optima tables that come with them (not roberti's ng tables, tracked here)."""
+    patterns = (
+        *("spprclib/*.sppcc", "roberti/*.vrp", "rcspp/ng*/*.graph"),
+        *("spprclib/optimal*.csv", "roberti/optimal.csv", "rcspp/ng*/optimal-ng*.csv"),
+    )
     return {
         str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest()
-        for pattern in ("spprclib/*.sppcc", "roberti/*.vrp", "rcspp/ng*/*.graph")
+        for pattern in patterns
         for f in root.glob(pattern)
     }
 
@@ -537,7 +542,9 @@ def check_rows(run: Run) -> str:
             if empty:
                 raise JobError(f"{where}: nothing in {', '.join(empty)} ({r['status']})")
             with open(INSTANCES / r["set"] / f"optimal-ng{r['ng']}.csv") as f:
-                optimal = {o["instance"]: o["optimal"] for o in csv.DictReader(f)}[r["instance"]]
+                # rcspp-dataset's tables open with `#` comment lines.
+                rows = csv.DictReader(line for line in f if not line.startswith("#"))
+                optimal = {o["instance"]: o["optimal"] for o in rows}[r["instance"]]
             if abs(float(r["cost"]) - float(optimal)) > COST_TOLERANCE:
                 raise JobError(f"{where}: cost {r['cost']}, the reference is {optimal}")
             n += 1
