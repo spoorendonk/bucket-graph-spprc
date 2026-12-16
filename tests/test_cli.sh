@@ -162,6 +162,49 @@ run_test "--mono tiny.sppg → optimal cost=9.000" \
 run_test "--ng 2 tiny.sppg → optimal cost=9.000" \
   expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 --ng 2 "$FIXTURES/tiny.sppg"
 
+run_test "--ng 1 cycle.sppg → the ng optimum laps the cycle, cost=-80.000 (#310)" \
+  expect_exit_and_output 0 "cost=-80.000" "$SOLVER" --ng 1 "$FIXTURES/cycle.sppg"
+
+check_dynamic_ng() {
+  local out
+  out=$("$SOLVER" --ng 1 --dynamic-ng "$FIXTURES/cycle.sppg" 2>&1) || return 1
+  echo "$out" | grep -q "cost=-20.000" &&
+    echo "$out" | grep -q "dynamic_ng: rounds=2  entries_added=3  status=elementary" &&
+    ! echo "$out" | grep -q "warning"
+}
+run_test "--dynamic-ng cycle.sppg → the elementary optimum, cost=-20.000 in 2 rounds (#310)" \
+  check_dynamic_ng
+
+check_dynamic_ng_round_limit() {
+  local out err
+  out=$("$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-rounds 1 --csv "$FIXTURES/cycle.sppg" \
+    2>"$TMP/dyn.err") || return 1
+  err=$(cat "$TMP/dyn.err")
+  echo "$out" | grep -q ",ng_rounds,ng_entries_added,ng_status$" &&
+    echo "$out" | grep -q "^cycle,.*,-80.000,.*,1,0,round-limit$" &&
+    echo "$err" | grep -q "warning: --dynamic-ng stopped (round-limit).*lower bound"
+}
+run_test "--dynamic-ng-rounds 1 → round-limit, a lower bound warned (#310)" \
+  check_dynamic_ng_round_limit
+
+run_test "--dynamic-ng --dynamic-ng-seconds 60 → elementary (#310)" \
+  expect_exit_and_output 0 "status=elementary" \
+  "$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-seconds 60 "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng --ng 0 → exit 1" \
+  expect_exit_and_output 1 "drop --ng 0" "$SOLVER" --ng 0 --dynamic-ng "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng-rounds without --dynamic-ng → exit 1" \
+  expect_exit_and_output 1 "limit --dynamic-ng" \
+  "$SOLVER" --ng 1 --dynamic-ng-rounds 2 "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng-seconds 0 → exit 1" \
+  expect_exit_and_output 1 "Invalid dynamic-ng-seconds" \
+  "$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-seconds 0 "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng without ng sets → exit 1, says --ng K" \
+  expect_exit_and_output 1 "give --ng K" "$SOLVER" --dynamic-ng "$FIXTURES/cycle.sppg"
+
 run_test "--arc-costs-at-build tiny.sppg → optimal cost=9.000 (#258)" \
   expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 --arc-costs-at-build "$FIXTURES/tiny.sppg"
 
@@ -581,7 +624,8 @@ check_grow() {
 run_test "--grow-label-blocks → optimal, same labels, fewer pool bytes; on by default" \
   check_grow
 
-# A solve's sets hold 31 entries at most, and so do the ones written for it.
+# A solve's sets hold 31 entries at most, and so do the ones written for it;
+# on the global ng set (the banner says "ng set") they hold K (#310).
 awk 'BEGIN {
   n = 40
   print "NAME : big\nDIMENSION : " n "\nCAPACITY : 100\nNODE_COORD_SECTION"
@@ -592,10 +636,17 @@ awk 'BEGIN {
 check_write_ng_cap() {
   "$SOLVER" --write-ng "$TMP" --ng 31 "$TMP/big.vrp" >/dev/null 2>&1 || return 1
   "$SOLVER" --write-ng "$TMP" --ng 36 "$TMP/big.vrp" >/dev/null 2>&1 || return 1
-  cmp -s "$TMP/big.ng31.csv" "$TMP/big.ng36.csv" || return 1
-  awk -F, 'NR < 41 { n = 0; for (j = 1; j <= NF; j++) n += $j; if (n != 31) exit 1 }' "$TMP/big.ng36.csv"
+  local want=31
+  if "$SOLVER" --version | grep -q "ng set"; then
+    want=36
+    ! cmp -s "$TMP/big.ng31.csv" "$TMP/big.ng36.csv" || return 1
+  else
+    cmp -s "$TMP/big.ng31.csv" "$TMP/big.ng36.csv" || return 1
+  fi
+  awk -F, -v want="$want" \
+    'NR < 41 { n = 0; for (j = 1; j <= NF; j++) n += $j; if (n != want) exit 1 }' "$TMP/big.ng36.csv"
 }
-run_test "--write-ng with K > 31 writes the 31 a solve keeps" check_write_ng_cap
+run_test "--write-ng with K > 31 writes the entries a solve keeps" check_write_ng_cap
 
 # ── Negative consumption of the first main resource (#271) ──
 

@@ -316,6 +316,8 @@ struct Instance {
     // other way round: the file ranks neither (#290).
     bool capacity_first = false;
     int ng_size = 0;  // ng-neighborhood size (from file or default)
+    // The ng sets are the file's own n lines, not compute_ng_neighbors' (graph).
+    bool ng_sets_from_file = false;
 
     // Ng-neighborhood: ng_neighbors[v] = list of neighbor vertex IDs
     std::vector<std::vector<int>> ng_neighbors;
@@ -751,11 +753,12 @@ inline constexpr int kDefaultNgSize = 8;
 /// both the dense (sppcc/vrp pairwise-metric) and sparse (graph outgoing-arc)
 /// branches. The sink's own ng-set is left as {sink}.
 ///
-/// The sets are the ones a solve uses: k is cut to kMaxNgNeighbors, which is
-/// what an ng-path state holds. Throws std::invalid_argument for a distance
+/// The sets are the ones a solve uses: k is cut to max_entries, by default
+/// kMaxNgNeighbors, which is what an ng-path state holds; the global ng set
+/// keeps any number (#310). Throws std::invalid_argument for a distance
 /// metric on an instance without distances.
-inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
-                                 bool use_distance = false) {
+inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize, bool use_distance = false,
+                                 int max_entries = kMaxNgNeighbors) {
     if (use_distance && inst.ng_dist.empty()) {
         throw std::invalid_argument(
             "--ng-metric distance needs distances, which only sppcc and vrp carry");
@@ -763,7 +766,7 @@ inline void compute_ng_neighbors(Instance& inst, int k = kDefaultNgSize,
 
     int nv = inst.n_vertices;
     inst.ng_neighbors.resize(nv);
-    k = std::min(k, kMaxNgNeighbors);
+    k = std::min(k, max_entries);
 
     // Pick the metric: distance if requested, else cost.
     const auto& metric = use_distance ? inst.ng_dist : inst.ng_cost;
@@ -1018,6 +1021,8 @@ inline Instance read_rcspp_graph(detail::InputFile& file) {
     // the file's size, or of the default size where it gives none.
     if (std::ranges::all_of(inst.ng_neighbors, [](const auto& ng) { return ng.empty(); })) {
         compute_ng_neighbors(inst, ng_size > 0 ? ng_size : kDefaultNgSize);
+    } else {
+        inst.ng_sets_from_file = true;
     }
 
     return inst;

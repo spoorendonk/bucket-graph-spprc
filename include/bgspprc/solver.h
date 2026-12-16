@@ -390,12 +390,24 @@ public:
     [[nodiscard]] double midpoint() const { return bg_.midpoint(); }
 
     /// Access a resource in the pack (for runtime reconfiguration). Call
-    /// update_arc_costs() after reconfiguring it, so the last solve no
-    /// longer counts as proof; see BucketGraph::resource().
+    /// update_arc_costs() or resources_changed() after reconfiguring it, so
+    /// the last solve no longer counts as proof; see BucketGraph::resource().
     template <typename R>
     R& resource() {
         return bg_.template resource<R>();
     }
+
+    /// The pack's resources were reconfigured at the same arc costs (#310):
+    /// as update_arc_costs() does, this drops the last solve as proof, so
+    /// elimination and fixing do nothing until the next solve(), but it keeps
+    /// the costs in force. The grid stays; no build() is needed.
+    void resources_changed() {
+        bg_.resources_changed();
+        invalidate_proof();
+    }
+
+    /// The borrowed view the solver was made over.
+    [[nodiscard]] const ProblemView& view() const noexcept { return pv_; }
 
     /// Reduced and original cost of a source-to-sink walk of arc ids, or
     /// nullopt when infeasible; see BucketGraph::cost_of().

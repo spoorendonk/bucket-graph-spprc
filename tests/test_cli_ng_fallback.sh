@@ -10,10 +10,9 @@ NG2=$2
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-# 130 customers and a depot: the readers add a sink copy, 132 vertices.
-N=131
-INST="$TMP/fallback.sppcc"
-awk -v n="$N" 'BEGIN {
+# make_instance N FILE: N-1 customers and a depot; the readers add a sink copy.
+make_instance() {
+awk -v n="$1" 'BEGIN {
   print "NAME : fallback"
   print "TYPE : SPPCC"
   print "DIMENSION : " n
@@ -39,7 +38,12 @@ awk -v n="$N" 'BEGIN {
     print " " i + 1, (i == 0 ? 0 : 10)
   }
   print "EOF"
-}' >"$INST"
+}' >"$2"
+}
+
+# 132 vertices: past the 2-word set's 128.
+INST="$TMP/fallback.sppcc"
+make_instance 131 "$INST"
 
 ref=$("$DEFAULT" --ng 8 "$INST" 2>/dev/null | grep -o 'cost=[^ ]*')
 out=$("$NG2" --ng 8 "$INST" 2>"$TMP/err" | grep -o 'cost=[^ ]*')
@@ -58,3 +62,24 @@ if [[ "$ref" != "$out" ]]; then
   exit 1
 fi
 echo "PASS: fallback noted, $out in both builds"
+
+# --ng K past 31 keeps K entries where the global ng set takes the view, and
+# 31 where the local remap does (#310). Row 2 of --write-ng is customer 1's set.
+entries() {  # entries <solver> <instance> <out dir>
+  mkdir -p "$3"
+  "$1" --ng 40 --write-ng "$3" "$2" >/dev/null 2>&1
+  sed -n 2p "$3"/*.ng40.csv | tr -cd 1 | wc -c
+}
+SMALL="$TMP/small.sppcc"
+make_instance 50 "$SMALL"
+n=0
+for check in "$NG2 $SMALL 40" "$DEFAULT $SMALL 31" "$NG2 $INST 31"; do
+  read -r solver inst want <<<"$check"
+  n=$((n + 1))
+  got=$(entries "$solver" "$inst" "$TMP/ng$n")
+  if [[ "$got" -ne "$want" ]]; then
+    echo "FAIL: --ng 40 with $(basename "$solver") on $(basename "$inst"): $got entries, not $want" >&2
+    exit 1
+  fi
+done
+echo "PASS: --ng 40 keeps 40 entries on the global ng set, 31 on the local remap"

@@ -19,6 +19,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -514,6 +515,12 @@ TEST_CASE("compute_ng_neighbors: at most the entries a state holds") {
     const auto sets = inst.ng_neighbors;
     io::compute_ng_neighbors(inst, 44);
     CHECK(inst.ng_neighbors == sets);
+    // A global ng set keeps every entry, so the CLI asks for more (#310).
+    io::compute_ng_neighbors(inst, 40, false, inst.n_vertices);
+    for (int v = 1; v < inst.n_vertices - 1; ++v) {
+        CHECK(inst.ng_neighbors[v].size() == 40);
+        CHECK(std::ranges::equal(sets[v], inst.ng_neighbors[v] | std::views::take(31)));
+    }
 }
 
 TEST_CASE("compute_ng_neighbors: distance without distances throws") {

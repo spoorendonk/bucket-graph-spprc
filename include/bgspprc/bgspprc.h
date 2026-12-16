@@ -5,6 +5,7 @@
 #include "arc.h"
 #include "bucket.h"
 #include "bucket_graph.h"
+#include "dynamic_ng.h"
 #include "executor.h"
 #include "label.h"
 #include "parallel_sort.h"

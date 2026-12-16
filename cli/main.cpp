@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bgspprc/dynamic_ng.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/r1c.h>
 #include <bgspprc/resource.h>
@@ -134,6 +135,10 @@ struct Options {
     std::optional<double> eliminate;
     bool eliminate_label_based = false;  // --eliminate-label-based: from the labels
     bool enumerate = false;              // --enumerate: then enumerate the paths below the gap
+    // Grow the ng sets on the best path's cycles until it is elementary (#310).
+    bool dynamic_ng = false;
+    int dynamic_ng_rounds = 0;        // > 0: at most this many solves
+    double dynamic_ng_seconds = 0.0;  // > 0: no new round after this long
 
     /// The gap of --fix or --eliminate (run_main refuses two); none: neither.
     [[nodiscard]] std::optional<double> gap() const { return fix ? fix : eliminate; }
@@ -168,6 +173,31 @@ struct GapResult {
     double enum_ms = 0;
     bool enum_complete = false;
 };
+
+/// What --dynamic-ng did (#310).
+struct DynamicNgReport {
+    bool on = false;
+    int rounds = 0;
+    int entries_added = 0;
+    DynamicNgStatus status = DynamicNgStatus::NoPath;
+};
+
+/// A DynamicNgStatus as the output says it.
+static std::string_view status_name(DynamicNgStatus s) {
+    switch (s) {
+        case DynamicNgStatus::Elementary:
+            return "elementary";
+        case DynamicNgStatus::NoPath:
+            return "no-path";
+        case DynamicNgStatus::CannotForbid:
+            return "cannot-forbid";
+        case DynamicNgStatus::RoundLimit:
+            return "round-limit";
+        case DynamicNgStatus::TimeLimit:
+            return "time-limit";
+    }
+    return "unknown";
+}
 
 struct Result {
     std::string name;
@@ -219,6 +249,7 @@ struct Result {
     BuildTimings build_timings;
 
     GapResult gap;
+    DynamicNgReport dynamic_ng;
 
     std::vector<std::vector<int>> routes;  // every path's vertices, for --write-routes
 };
@@ -408,9 +439,15 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
 template <typename Pack, Executor Exec>
 static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, double s2,
                        bool auto_steps, const Options& opts, Exec executor,
-                       std::optional<BucketArcFilter> filter = std::nullopt) {
+                       std::optional<BucketArcFilter> filter = std::nullopt,
+                       const std::vector<std::vector<int>>* ng_sets = nullptr) {
     r.n_verts = pv.n_vertices;
     r.n_arcs = pv.n_arcs;
+    constexpr bool kGrowable = !std::is_void_v<growable_ng_t<Pack>>;
+    if (opts.dynamic_ng && (!kGrowable || ng_sets == nullptr)) {
+        r.error = "--dynamic-ng grows ng sets: give --ng K";
+        return;
+    }
 
     using Clock = std::chrono::high_resolution_clock;
     const auto ms_between = [](Clock::time_point a, Clock::time_point b) {
@@ -433,7 +470,23 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     r.build_timings = solver.build_timings();  // before solve(), which may rebuild
     solver.set_stage(opts.stage);
     const auto t_solve = Clock::now();
-    auto paths = solver.solve();
+    std::vector<typename Solver<Pack, Exec>::Path> paths;
+    if constexpr (kGrowable) {
+        if (opts.dynamic_ng) {
+            std::vector<std::vector<int>> sets = *ng_sets;
+            auto grown = solve_dynamic_ng(solver, sets,
+                                          {.max_rounds = opts.dynamic_ng_rounds,
+                                           .time_limit_seconds = opts.dynamic_ng_seconds});
+            paths = std::move(grown.paths);
+            r.dynamic_ng = {.on = true,
+                            .rounds = grown.rounds,
+                            .entries_added = grown.entries_added,
+                            .status = grown.status};
+        }
+    }
+    if (!r.dynamic_ng.on) {
+        paths = solver.solve();
+    }
     auto t1 = Clock::now();
 
     r.construct_ms = ms_between(t0, t_constructed);
@@ -486,6 +539,23 @@ static void with_ng(const ProblemView& pv, const std::vector<std::vector<int>>& 
     f(NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets));
 }
 
+/// The most entries --ng K gives a set of a view of n_vertices vertices
+/// (#310): every vertex where with_ng takes the global ng set, which keeps
+/// them all, else the kMaxNgNeighbors the local remap keeps.
+static int ng_set_entries(int n_vertices) {
+    if constexpr (kNgWords > 0) {
+        if (n_vertices <= NgSetData<kNgSetWords>::kMaxVertices) {
+            return n_vertices;
+        }
+    }
+    return kMaxNgNeighbors;
+}
+
+/// compute_ng_neighbors for --ng K, at the entries the solve's ng resource keeps.
+static void compute_ng(io::Instance& inst, const Options& opts, bool use_distance) {
+    io::compute_ng_neighbors(inst, opts.ng, use_distance, ng_set_entries(inst.n_vertices));
+}
+
 template <Executor Exec>
 static Result run_sppcc(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_sppcc(path);
@@ -498,11 +568,11 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
 
     if (opts.ng > 0) {
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
-        io::compute_ng_neighbors(inst, opts.ng, use_dist);
+        compute_ng(inst, opts, use_dist);
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
             solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
-                       executor);
+                       executor, std::nullopt, &inst.ng_neighbors);
         });
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
@@ -522,11 +592,11 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
 
     if (opts.ng > 0) {
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
-        io::compute_ng_neighbors(inst, opts.ng, use_dist);
+        compute_ng(inst, opts, use_dist);
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
             solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
-                       executor);
+                       executor, std::nullopt, &inst.ng_neighbors);
         });
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
@@ -552,15 +622,19 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         // --ng 0: disable ng-path, use EmptyPack
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     } else {
-        // Use ng-path resource: the loader's sets, unless --ng asks for another size
-        if (opts.ng > 0 && opts.ng != inst.ng_size) {
+        // Use ng-path resource: the loader's sets, unless --ng asks for another
+        // size, or for the file's size past the kMaxNgNeighbors the loader cut
+        // its computed sets to, where the solve keeps more (#310)
+        const bool loader_cut = !inst.ng_sets_from_file && opts.ng > kMaxNgNeighbors &&
+                                ng_set_entries(inst.n_vertices) > kMaxNgNeighbors;
+        if (opts.ng > 0 && (opts.ng != inst.ng_size || loader_cut)) {
             bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost for graph
-            io::compute_ng_neighbors(inst, opts.ng, use_dist);
+            compute_ng(inst, opts, use_dist);
         }
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
             solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
-                       executor);
+                       executor, std::nullopt, &inst.ng_neighbors);
         });
     }
     return r;
@@ -632,7 +706,7 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
             r.error = "--ng-metric distance needs coordinates, which sppg does not carry";
             return r;
         }
-        io::compute_ng_neighbors(*inst, opts.ng, false);
+        compute_ng(*inst, opts, false);
     }
     const double s1 = opts.step1;
     const double s2 = opts.step2;
@@ -640,12 +714,12 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
         with_ng(pv, inst->ng_neighbors, [&](auto ng_res) {
             solve_into(r, pv,
                        make_resource_pack(std::move(ng_res), SideResources(pv, side_first, n_side)),
-                       s1, s2, opts.auto_steps, opts, executor);
+                       s1, s2, opts.auto_steps, opts, executor, std::nullopt, &inst->ng_neighbors);
         });
     } else if (ng) {
         with_ng(pv, inst->ng_neighbors, [&](auto ng_res) {
             solve_into(r, pv, make_resource_pack(std::move(ng_res)), s1, s2, opts.auto_steps, opts,
-                       executor);
+                       executor, std::nullopt, &inst->ng_neighbors);
         });
     } else if (n_side > 0) {
         solve_into(r, pv, make_resource_pack(SideResources(pv, side_first, n_side)), s1, s2,
@@ -716,7 +790,7 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
     with_ng(pv, pricing.inst.ng_neighbors, [&](auto ng) {
         const auto solve = [&](auto pack) {
             solve_into(r, pv, std::move(pack), step1, opts.step2, opts.auto_steps, opts, executor,
-                       filter);
+                       filter, &pricing.inst.ng_neighbors);
         };
         if (pricing.n_cuts() == 0) {
             solve(make_resource_pack(std::move(ng)));
@@ -850,7 +924,7 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
     } else {
         return "--write-ng takes .sppcc and .vrp only";
     }
-    io::compute_ng_neighbors(inst, opts.ng, opts.ng_metric == 1);
+    compute_ng(inst, opts, opts.ng_metric == 1);  // the sets a solve takes
 
     const auto out_path = fs::path(opts.write_ng_dir) /
                           std::format("{}.ng{}.csv", fs::path(path).stem().string(), opts.ng);
@@ -925,6 +999,10 @@ static constexpr std::string_view kGapCsvColumns =
     "resolve_cost,resolve_paths,resolve_labels_created,resolve_non_dominated,"
     "resolve_dominance_checks,resolve_rebuilt,cost_check,enum_paths,enum_ms,enum_complete";
 
+/// The columns --dynamic-ng adds to a CSV row, after those of --fix and
+/// --eliminate (#310). The row's own columns describe the last round.
+static constexpr std::string_view kDynamicNgCsvColumns = ",ng_rounds,ng_entries_added,ng_status";
+
 static void print_csv_header(const Options& opts) {
     std::println(
         "name,type,n_verts,n_arcs,theta,cost,n_paths,ms,"
@@ -932,8 +1010,8 @@ static void print_csv_header(const Options& opts) {
         "n_non_dominated,n_fixed_buckets,n_eliminated_arcs,"
         "label_state_bytes,"
         "n_dominance_checks_fw,n_dominance_checks_bw,"
-        "n_non_dominated_fw,n_non_dominated_bw,n_label_slots,solve_ms{}",
-        opts.gap() ? kGapCsvColumns : "");
+        "n_non_dominated_fw,n_non_dominated_bw,n_label_slots,solve_ms{}{}",
+        opts.gap() ? kGapCsvColumns : "", opts.dynamic_ng ? kDynamicNgCsvColumns : "");
 }
 
 /// A share of a total, 0 of none.
@@ -1005,11 +1083,15 @@ static void print_result(const Result& r, const Options& opts) {
 
     if (opts.csv) {
         std::println(
-            "{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{},{},{:.3f}{}",
+            "{},{},{},{},{:.3g},{:.3f},{},{:.1f},{},{},{},{},{},{},{},{},{},{},{},{},{:.3f}{}{}",
             r.name, r.type, r.n_verts, r.n_arcs, r.theta, r.cost, r.n_paths, r.ms, r.n_buckets,
             r.n_labels_created, r.n_dominance_checks, r.n_non_dominated, r.n_fixed_buckets,
             r.n_eliminated_arcs, r.label_state_bytes, r.n_dom_fw, r.n_dom_bw, r.n_nondom_fw,
-            r.n_nondom_bw, r.n_label_slots, r.solve_ms, r.gap.on ? gap_csv(r) : "");
+            r.n_nondom_bw, r.n_label_slots, r.solve_ms, r.gap.on ? gap_csv(r) : "",
+            r.dynamic_ng.on
+                ? std::format(",{},{},{}", r.dynamic_ng.rounds, r.dynamic_ng.entries_added,
+                              status_name(r.dynamic_ng.status))
+                : "");
         return;
     }
 
@@ -1022,6 +1104,10 @@ static void print_result(const Result& r, const Options& opts) {
             std::print(" {}", v);
         }
         std::println("");
+    }
+    if (r.dynamic_ng.on) {
+        std::println("  dynamic_ng: rounds={}  entries_added={}  status={}", r.dynamic_ng.rounds,
+                     r.dynamic_ng.entries_added, status_name(r.dynamic_ng.status));
     }
     if (opts.stats) {
         std::println(
@@ -1172,6 +1258,14 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                      "resource: solved forward only, as with --mono",
                      path);
     }
+    if (r.dynamic_ng.on && r.dynamic_ng.status != DynamicNgStatus::Elementary &&
+        r.dynamic_ng.status != DynamicNgStatus::NoPath) {
+        flush_stdout();  // after the result, as above
+        std::println(stderr,
+                     "{}: warning: --dynamic-ng stopped ({}) with a cycle on the best path: its "
+                     "cost is a lower bound on the elementary optimum",
+                     path, status_name(r.dynamic_ng.status));
+    }
     warn_gap(path, r.gap);
     return true;
 }
@@ -1244,9 +1338,22 @@ Options:
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,
-                  and K = 1 builds the sets of K = 2 (default: 0/off for
+                  but not in a build on the global ng set (its banner says
+                  "ng set"), where K may be up to the vertex count; K = 1
+                  builds the sets of K = 2 (default: 0/off for
                   sppcc/vrp/sppg; from file for graph, or 8 without one;
                   0 disables)
+  --dynamic-ng    Grow the ng sets until the best path is elementary: after a
+                  solve whose best path has a cycle v ... v, add v to the ng
+                  set of every vertex inside it, and solve again (default:
+                  off). An elementary best path is the elementary optimum;
+                  a stop with a cycle (a set past 31 entries outside a
+                  global ng set build, or a limit below) warns that the
+                  cost is a lower bound. Prints the rounds, the entries
+                  added and why it stopped
+  --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
+  --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
+                  (default: no limit)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
@@ -1434,6 +1541,21 @@ static int run_main(int argc, char** argv) {
                 std::println(stderr, "Invalid ng: {} (expected an integer)", argv[i]);
                 return 1;
             }
+        } else if (std::strcmp(argv[i], "--dynamic-ng") == 0) {
+            opts.dynamic_ng = true;
+        } else if (std::strcmp(argv[i], "--dynamic-ng-rounds") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.dynamic_ng_rounds) || opts.dynamic_ng_rounds <= 0) {
+                std::println(stderr, "Invalid dynamic-ng-rounds: {} (expected a positive integer)",
+                             argv[i]);
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--dynamic-ng-seconds") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.dynamic_ng_seconds) ||
+                !(opts.dynamic_ng_seconds > 0) || !std::isfinite(opts.dynamic_ng_seconds)) {
+                std::println(stderr, "Invalid dynamic-ng-seconds: {} (expected a positive number)",
+                             argv[i]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--ng-metric") == 0 && i + 1 < argc) {
             ++i;
             if (std::strcmp(argv[i], "distance") == 0) {
@@ -1610,6 +1732,15 @@ static int run_main(int argc, char** argv) {
     }
     if (opts.gap() && opts.stage != Stage::Exact) {
         std::println(stderr, "--fix and --eliminate act after an exact solve: drop --stage");
+        return 1;
+    }
+    if ((opts.dynamic_ng_rounds > 0 || opts.dynamic_ng_seconds > 0) && !opts.dynamic_ng) {
+        std::println(stderr,
+                     "--dynamic-ng-rounds and --dynamic-ng-seconds limit --dynamic-ng: give it");
+        return 1;
+    }
+    if (opts.dynamic_ng && opts.ng == 0) {
+        std::println(stderr, "--dynamic-ng grows the ng sets: drop --ng 0");
         return 1;
     }
     if (opts.enumerate && opts.max_paths != 0) {

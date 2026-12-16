@@ -1,0 +1,384 @@
+// Growing ng sets (#310): the cycle helpers, and solve_dynamic_ng against a
+// brute-force elementary optimum on small digraphs whose ng optimum laps a
+// cycle.
+#include "approx.h"
+
+#include <algorithm>
+#include <bgspprc/dynamic_ng.h>
+#include <bgspprc/resource.h>
+#include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/ng_set.h>
+#include <bgspprc/solver.h>
+#include <bgspprc/types.h>
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <random>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+using namespace bgspprc;
+
+namespace {
+
+using Sets = std::vector<std::vector<int>>;
+
+/// The cycles for_each_ng_cycle reports, as (v, inner) pairs.
+std::vector<std::pair<int, std::vector<int>>> cycles_of(const std::vector<int>& walk) {
+    std::vector<std::pair<int, std::vector<int>>> out;
+    for_each_ng_cycle(walk, [&](int v, std::span<const int> inner) {
+        out.emplace_back(v, std::vector<int>(inner.begin(), inner.end()));
+    });
+    return out;
+}
+
+/// A digraph with one main resource (time, every window [0, horizon]) and
+/// the arrays a ProblemView borrows, all on the heap, so the view survives a
+/// move of the graph (not a copy).
+struct Graph {
+    int n = 0;
+    std::vector<int> from, to;
+    std::vector<double> cost, time;
+    std::vector<double> lb, ub;
+    std::vector<const double*> arc_res, v_lb, v_ub;
+    ProblemView pv;
+
+    void add(int i, int j, double c, double t) {
+        from.push_back(i);
+        to.push_back(j);
+        cost.push_back(c);
+        time.push_back(t);
+    }
+
+    /// Fills the view; call once every arc is added.
+    void finish(double horizon) {
+        lb.assign(static_cast<std::size_t>(n), 0.0);
+        ub.assign(static_cast<std::size_t>(n), horizon);
+        arc_res = {time.data()};
+        v_lb = {lb.data()};
+        v_ub = {ub.data()};
+        pv = ProblemView{};
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = n - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = 1;
+    }
+};
+
+/// The cheapest elementary source-to-sink path within the windows, by DFS;
+/// INF when there is none.
+double brute_force_elementary(const Graph& g) {
+    std::vector<std::vector<int>> out(static_cast<std::size_t>(g.n));
+    for (int a = 0; a < static_cast<int>(g.from.size()); ++a) {
+        out[static_cast<std::size_t>(g.from[a])].push_back(a);
+    }
+    std::vector<char> on_path(static_cast<std::size_t>(g.n), 0);
+    double best = INF;
+    const auto dfs = [&](auto& self, int v, double t, double c) -> void {
+        if (v == g.n - 1) {
+            best = std::min(best, c);
+            return;
+        }
+        on_path[static_cast<std::size_t>(v)] = 1;
+        for (const int a : out[static_cast<std::size_t>(v)]) {
+            const int w = g.to[a];
+            const double tw = std::max(t + g.time[a], g.lb[static_cast<std::size_t>(w)]);
+            if (on_path[static_cast<std::size_t>(w)] != 0 || w == 0 ||
+                tw > g.ub[static_cast<std::size_t>(w)]) {
+                continue;
+            }
+            self(self, w, tw, c + g.cost[a]);
+        }
+        on_path[static_cast<std::size_t>(v)] = 0;
+    };
+    dfs(dfs, 0, 0.0, 0.0);
+    return best;
+}
+
+/// A random digraph of 7 to 9 vertices: arcs between inner vertices mostly
+/// pay, so cycles pay too, a few inner self-loops, and arcs off the source
+/// and into the sink. Every arc takes 1 to 3 time units of a horizon of 12.
+Graph random_graph(std::mt19937& rng) {
+    Graph g;
+    g.n = std::uniform_int_distribution<int>(7, 9)(rng);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::uniform_int_distribution<int> inner_cost(-10, 2);
+    std::uniform_int_distribution<int> end_cost(-2, 5);
+    std::uniform_int_distribution<int> dur(1, 3);
+    const int sink = g.n - 1;
+    for (int i = 1; i < sink; ++i) {
+        if (unit(rng) < 0.6) {
+            g.add(0, i, end_cost(rng), dur(rng));
+        }
+        if (unit(rng) < 0.6) {
+            g.add(i, sink, end_cost(rng), dur(rng));
+        }
+        if (unit(rng) < 0.1) {
+            g.add(i, i, inner_cost(rng), dur(rng));
+        }
+        for (int j = 1; j < sink; ++j) {
+            if (j != i && unit(rng) < 0.35) {
+                g.add(i, j, inner_cost(rng), dur(rng));
+            }
+        }
+    }
+    g.finish(12.0);
+    return g;
+}
+
+/// Starting sets: empty, or each vertex with one random other vertex.
+Sets random_sets(std::mt19937& rng, int n) {
+    Sets sets(static_cast<std::size_t>(n));
+    if (std::uniform_int_distribution<int>(0, 1)(rng) == 0) {
+        return sets;
+    }
+    std::uniform_int_distribution<int> pick(0, n - 1);
+    for (int v = 0; v < n; ++v) {
+        sets[static_cast<std::size_t>(v)] = {v, pick(rng)};
+    }
+    return sets;
+}
+
+template <typename R>
+using DynPack = ResourcePack<R>;
+
+/// solve_dynamic_ng from `sets` on the exact stage, no limits.
+template <typename R>
+DynamicNgResult<typename Solver<DynPack<R>>::Path> solve_dynamic(const Graph& g, Sets sets,
+                                                                 bool bidir, double theta = 1e9) {
+    const ProblemView& pv = g.pv;
+    Solver<DynPack<R>> s(
+        pv, make_resource_pack(R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+        {.bidirectional = bidir, .theta = theta});
+    s.set_stage(Stage::Exact);
+    auto res = solve_dynamic_ng(s, sets);
+    CHECK(s.current_stage() == Stage::Exact);
+    return res;
+}
+
+/// The fixture of tests/fixtures/cycle.sppg: 0 -> 1, the cycle 1 -> 2 -> 3
+/// -> 1 at -10 an arc, and 1, 2, 3 -> 4, every arc 1 time unit of 10. The
+/// elementary optimum 0 1 2 3 4 costs -20; with no ng sets the best path
+/// laps the cycle twice more, -80.
+Graph cycle_graph(int extra_vertices = 0) {
+    Graph g;
+    g.n = 5 + extra_vertices;
+    const int sink = g.n - 1;
+    g.add(0, 1, 0, 1);
+    g.add(1, 2, -10, 1);
+    g.add(2, 3, -10, 1);
+    g.add(3, 1, -10, 1);
+    g.add(1, sink, 0, 1);
+    g.add(2, sink, 0, 1);
+    g.add(3, sink, 0, 1);
+    g.finish(10.0);
+    return g;
+}
+
+}  // namespace
+
+TEST_CASE("for_each_ng_cycle: each two visits of a vertex, none between") {
+    using C = std::vector<std::pair<int, std::vector<int>>>;
+    CHECK(cycles_of({0, 1, 2, 4}).empty());
+    CHECK(cycles_of({0, 1, 2, 3, 1, 2, 4}) == C{{1, {2, 3}}, {2, {3, 1}}});
+    // A loop's inner is empty.
+    CHECK(cycles_of({0, 3, 3, 4}) == C{{3, {}}});
+    // A vertex thrice gives two cycles, the second from the second visit.
+    CHECK(cycles_of({0, 1, 2, 1, 3, 1, 4}) == C{{1, {2}}, {1, {3}}});
+    // A tour's return to its first vertex closes no cycle.
+    CHECK(cycles_of({0, 1, 2, 0}).empty());
+    CHECK(cycles_of({0, 1, 2, 1, 0}) == C{{1, {2}}});
+    CHECK(cycles_of({}).empty());
+    CHECK(cycles_of({5}).empty());
+}
+
+TEST_CASE("is_elementary: no vertex twice but a tour's ends") {
+    CHECK(is_elementary(std::vector<int>{0, 1, 2}));
+    CHECK(is_elementary(std::vector<int>{0, 1, 0}));
+    CHECK_FALSE(is_elementary(std::vector<int>{0, 1, 1, 2}));
+    CHECK_FALSE(is_elementary(std::vector<int>{0, 1, 2, 1, 3}));
+}
+
+TEST_CASE("grow_ng_sets: the cycle's vertex into every inner vertex's set") {
+    Sets sets(5);
+    sets[3] = {1};
+    const std::vector<int> walk{0, 1, 2, 3, 1, 4};
+    NgGrowth g = grow_ng_sets(sets, walk, kMaxNgNeighbors);
+    CHECK(g.added == 1);  // N(3) already held 1
+    CHECK(g.unforbiddable == 0);
+    CHECK(sets[2] == std::vector<int>{1});
+    CHECK(sets[3] == std::vector<int>{1});
+    CHECK(sets[1].empty());
+    // Once in, the same walk adds nothing.
+    g = grow_ng_sets(sets, walk, kMaxNgNeighbors);
+    CHECK(g.added == 0);
+    CHECK(g.unforbiddable == 0);
+}
+
+TEST_CASE("grow_ng_sets: a loop into its own set, the sets grown to the walk") {
+    Sets sets;
+    const NgGrowth g = grow_ng_sets(sets, std::vector<int>{0, 3, 3, 4}, kMaxNgNeighbors);
+    CHECK(g.added == 1);
+    REQUIRE(sets.size() == 4);
+    CHECK(sets[3] == std::vector<int>{3});
+}
+
+TEST_CASE("grow_ng_sets: a full set leaves its cycle whole, counted") {
+    Sets sets(6);
+    sets[2] = {4, 5};
+    // The cycle 1 2 3 1 needs 1 in N(2), full at 2 entries: N(3) gets
+    // nothing either. The cycle 2 3 1 2 needs 2 in N(3) and N(1): room.
+    const NgGrowth g = grow_ng_sets(sets, std::vector<int>{0, 1, 2, 3, 1, 2, 5}, 2);
+    CHECK(g.unforbiddable == 1);
+    CHECK(g.added == 2);
+    CHECK(sets[2] == std::vector<int>{4, 5});
+    CHECK(sets[3] == std::vector<int>{2});
+    CHECK(sets[1] == std::vector<int>{2});
+}
+
+TEST_CASE("grow_ng_sets: an entry past the capacity is not held") {
+    Sets sets(4);
+    sets[2] = {5, 6, 1};  // NgPathResource at capacity 2 never sees the 1
+    const NgGrowth g = grow_ng_sets(sets, std::vector<int>{0, 1, 2, 1, 3}, 2);
+    CHECK(g.unforbiddable == 1);
+    CHECK(g.added == 0);
+    CHECK(sets[2] == std::vector<int>{5, 6, 1});
+}
+
+TEST_CASE("kNgSetCapacity and growable_ng_t name the ng resources the loop grows") {
+    STATIC_CHECK(kNgSetCapacity<NgPathResource> == kMaxNgNeighbors);
+    STATIC_CHECK(kNgSetCapacity<NgSetResource<2>> == 128);
+    STATIC_CHECK(kNgSetCapacity<NgPathView> == 0);
+    STATIC_CHECK(std::is_same_v<growable_ng_t<EmptyPack>, void>);
+    STATIC_CHECK(std::is_same_v<growable_ng_t<ResourcePack<NgPathResource>>, NgPathResource>);
+    STATIC_CHECK(std::is_same_v<growable_ng_t<ResourcePack<NgPathView, NgSetResource<1>>>,
+                                NgSetResource<1>>);
+}
+
+TEST_CASE("solve_dynamic_ng: the cycle fixture's elementary optimum in 2 rounds") {
+    const Graph g = cycle_graph();
+    for (const bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        const auto res = solve_dynamic<NgPathResource>(g, Sets(5), bidir);
+        CHECK(res.status == DynamicNgStatus::Elementary);
+        CHECK(res.rounds == 2);
+        REQUIRE(!res.paths.empty());
+        CHECK(res.paths[0].reduced_cost == approx(-20.0));
+        CHECK(res.paths[0].vertices == std::vector<int>{0, 1, 2, 3, 4});
+
+        // One round: the ng optimum, cyclic, and the sets left as it used them.
+        Sets sets(5);
+        const ProblemView& pv = g.pv;
+        Solver<DynPack<NgPathResource>> s(
+            pv,
+            make_resource_pack(
+                NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+            {.bidirectional = bidir, .theta = 1e9});
+        s.set_stage(Stage::Exact);
+        const auto one = solve_dynamic_ng(s, sets, {.max_rounds = 1});
+        CHECK(one.status == DynamicNgStatus::RoundLimit);
+        CHECK(one.rounds == 1);
+        CHECK(one.entries_added == 0);
+        REQUIRE(!one.paths.empty());
+        CHECK(one.paths[0].reduced_cost == approx(-80.0));
+        CHECK(sets == Sets(5));
+        CHECK(s.exact_complete());
+
+        // A time limit past before the first round ends stops after it.
+        const auto timed = solve_dynamic_ng(s, sets, {.time_limit_seconds = 1e-12});
+        CHECK(timed.status == DynamicNgStatus::TimeLimit);
+        CHECK(timed.rounds == 1);
+    }
+}
+
+TEST_CASE("solve_dynamic_ng: an NgPathResource set at its 31 entries cannot forbid") {
+    // N(2) holds 31 isolated vertices, so 1 cannot join it and the cycles
+    // 1 2 3 1 and 3 1 2 3 stay open. The first round's 0 1 2 3 1 2 3 1 2 3 4
+    // also laps 2 3 1 2, which round 2 refuses, so it finds 0 1 2 3 1 4,
+    // whose only cycle needs N(2). The global ng set has room.
+    const Graph g = cycle_graph(kMaxNgNeighbors);
+    Sets sets(static_cast<std::size_t>(g.n));
+    for (int w = 0; w < kMaxNgNeighbors; ++w) {
+        sets[2].push_back(4 + w);
+    }
+    for (const bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        const auto capped = solve_dynamic<NgPathResource>(g, sets, bidir);
+        CHECK(capped.status == DynamicNgStatus::CannotForbid);
+        CHECK(capped.rounds == 2);
+        REQUIRE(!capped.paths.empty());
+        CHECK(capped.paths[0].reduced_cost == approx(-30.0));
+        CHECK(capped.paths[0].vertices == std::vector<int>{0, 1, 2, 3, 1, g.n - 1});
+
+        const auto whole = solve_dynamic<NgSetResource<1>>(g, sets, bidir);
+        CHECK(whole.status == DynamicNgStatus::Elementary);
+        REQUIRE(!whole.paths.empty());
+        CHECK(whole.paths[0].reduced_cost == approx(-20.0));
+    }
+}
+
+TEST_CASE("solve_dynamic_ng: no path below theta is NoPath") {
+    Graph g = cycle_graph();
+    for (double& c : g.cost) {
+        c = 5.0;  // every path costs at least 10
+    }
+    const auto res = solve_dynamic<NgPathResource>(g, Sets(5), false, -1e-6);
+    CHECK(res.status == DynamicNgStatus::NoPath);
+    CHECK(res.paths.empty());
+    CHECK(res.rounds == 1);
+}
+
+template <typename R>
+static void check_random_elementary(bool bidir) {
+    int cyclic_first = 0;
+    int solved = 0;
+    for (unsigned seed = 1; seed <= 80; ++seed) {
+        CAPTURE(seed, bidir);
+        std::mt19937 rng(seed);
+        const Graph g = random_graph(rng);
+        const Sets sets = random_sets(rng, g.n);
+        const double want = brute_force_elementary(g);
+        const auto res = solve_dynamic<R>(g, sets, bidir);
+        if (want == INF) {
+            CHECK(res.status == DynamicNgStatus::NoPath);
+            continue;
+        }
+        ++solved;
+        CHECK(res.status == DynamicNgStatus::Elementary);
+        REQUIRE(!res.paths.empty());
+        CHECK(res.paths[0].reduced_cost == approx(want));
+        CHECK(is_elementary(res.paths[0].vertices));
+        if (res.rounds > 1) {
+            ++cyclic_first;
+            CHECK(res.entries_added > 0);
+        }
+    }
+    // The instances are meant to have cyclic ng optima: most of them do.
+    CHECK(solved >= 60);
+    CHECK(cyclic_first >= 20);
+}
+
+TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgPathResource mono") {
+    check_random_elementary<NgPathResource>(false);
+}
+
+TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgPathResource bidir") {
+    check_random_elementary<NgPathResource>(true);
+}
+
+TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgSetResource mono") {
+    check_random_elementary<NgSetResource<1>>(false);
+}
+
+TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgSetResource bidir") {
+    check_random_elementary<NgSetResource<1>>(true);
+}

@@ -294,7 +294,41 @@ costs:
 
 Which is faster depends on the instance; the CLI keeps the local remap unless
 it is built with `-DBGSPPRC_NG_WORDS=W`, and then falls back on it, with a note
-on stderr, for an instance of more than `64·W` vertices.
+on stderr, for an instance of more than `64·W` vertices. Such a build's
+`--ng K` keeps up to `K` entries a set, as many as the instance has vertices;
+on the local remap `K` is cut to 31.
+
+## Growing ng sets
+
+An ng-path optimum may visit a vertex twice, and is then only a lower bound
+on the elementary optimum. `solve_dynamic_ng` (`dynamic_ng.h`, opt-in) grows
+the sets until it is not, the dynamic ng-path relaxation of Roberti and
+Mingozzi (2014): after a solve whose best path has a cycle `v … v`, it adds
+`v` to the ng set of every vertex strictly inside it, and solves again. The
+grid is kept between rounds; the new sets go into the pack's ng resource, and
+`resources_changed()` drops the last solve as proof.
+
+```cpp
+#include <bgspprc/dynamic_ng.h>
+
+std::vector<std::vector<int>> sets = /* N(v) for each vertex, may start empty */;
+using Pack = ResourcePack<NgSetResource<2>>;
+Solver<Pack> solver(pv, Pack(NgSetResource<2>(pv.n_vertices, pv.n_arcs, pv.arc_from,
+                                              pv.arc_to, sets)));
+solver.set_stage(Stage::Exact);  // every round runs at the stage it finds
+auto res = solve_dynamic_ng(solver, sets, {.max_rounds = 50, .time_limit_seconds = 30});
+// res.status: Elementary, NoPath, CannotForbid, RoundLimit or TimeLimit
+```
+
+It grows the pack's first `NgPathResource` or `NgSetResource<W>`
+(`growable_ng_t`), on the cycles of every path the solve returns, and leaves
+`sets` as the last solve used them. `Elementary` and `NoPath` answer the
+elementary problem, when that solve was exact (`exact_complete()`). The other
+statuses leave a cycle on the best path, whose cost is then a lower bound:
+`CannotForbid` when every cycle of the best path needs a full set
+(`NgPathResource` keeps 31 entries a set, `kNgSetCapacity`), `RoundLimit` and `TimeLimit` at a limit of
+`DynamicNgOptions`. The CLI's `--dynamic-ng` runs it, with
+`--dynamic-ng-rounds` and `--dynamic-ng-seconds` for the limits.
 
 ## Rank-1 cuts
 

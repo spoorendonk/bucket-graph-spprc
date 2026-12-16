@@ -1,0 +1,18 @@
+c A 3-cycle 1->2->3->1 that pays, for --dynamic-ng (#310): time is the main resource
+c Elementary optimum: 0->1->2->3->4, cost=-20; --ng 1 lets the cycle through
+p sppg 1 5 7 1 1
+t 0 4
+k d
+domain general
+w 0 0 10
+w 1 0 10
+w 2 0 10
+w 3 0 10
+w 4 0 10
+a 0 1 0 1
+a 1 2 -10 1
+a 2 3 -10 1
+a 3 1 -10 1
+a 1 4 0 1
+a 2 4 0 1
+a 3 4 0 1

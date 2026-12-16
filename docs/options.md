@@ -23,9 +23,22 @@ Options:
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,
-                  and K = 1 builds the sets of K = 2 (default: 0/off for
+                  but not in a build on the global ng set (its banner says
+                  "ng set"), where K may be up to the vertex count; K = 1
+                  builds the sets of K = 2 (default: 0/off for
                   sppcc/vrp/sppg; from file for graph, or 8 without one;
                   0 disables)
+  --dynamic-ng    Grow the ng sets until the best path is elementary: after a
+                  solve whose best path has a cycle v ... v, add v to the ng
+                  set of every vertex inside it, and solve again (default:
+                  off). An elementary best path is the elementary optimum;
+                  a stop with a cycle (a set past 31 entries outside a
+                  global ng set build, or a limit below) warns that the
+                  cost is a lower bound. Prints the rounds, the entries
+                  added and why it stopped
+  --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
+  --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
+                  (default: no limit)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a

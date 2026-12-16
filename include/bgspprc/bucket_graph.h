@@ -1034,11 +1034,20 @@ public:
     /// Access a resource in the pack (for runtime reconfiguration). A
     /// reconfigured resource (new cuts or duals, or a view's borrowed data
     /// changed) prices paths anew, but nothing here sees it: call
-    /// update_arc_costs() after it, which drops the last solve as proof (#160).
+    /// update_arc_costs() after it, which drops the last solve as proof (#160),
+    /// or resources_changed(), which does only that.
     template <typename R>
     R& resource() {
         return std::get<R>(pack_.resources);
     }
+
+    /// A resource was reconfigured through resource() at the same arc costs
+    /// (#310): the last solve's bounds and labels no longer price paths as
+    /// the next solve will, so this drops them as proof, as update_arc_costs()
+    /// does, and keeps the costs. What the engine reads from the pack outside
+    /// a label (the self-loop refusals, #246) is read afresh each time the
+    /// completion bounds are computed.
+    void resources_changed() { invalidate_proof(); }
 
     struct Path {
         std::vector<int> vertices;
