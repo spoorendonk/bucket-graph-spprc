@@ -322,7 +322,7 @@ an `OK` row is an elementary optimum, a reference value rather than a
 comparison (#307). Its rows go to `pathwyse-1.1.0/pathwyse-elementary.csv`,
 with the columns of `pathwyse.csv`; `ng` there is the relaxation DSSR starts
 from, and `compute_means.py` reads none of them. The committed file is the
-run of 2026-12-16 behind rcspp-dataset's elementary tables of the 168 rcspp
+run of 2026-12-16 and 17 behind rcspp-dataset's elementary tables of the 168 rcspp
 files (#307): `PWBucket`, `--parallel 1`, each file under a 4 GB memory cap,
 at 60 s, then at 600 s on the files that ran out of time; a `TIMEOUT` row is
 one that 600 s did not prove either.
