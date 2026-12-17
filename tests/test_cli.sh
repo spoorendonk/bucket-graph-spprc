@@ -194,6 +194,10 @@ run_test "--dynamic-ng --dynamic-ng-seconds 60 → elementary (#310)" \
 run_test "--dynamic-ng --ng 0 → exit 1" \
   expect_exit_and_output 1 "drop --ng 0" "$SOLVER" --ng 0 --dynamic-ng "$FIXTURES/cycle.sppg"
 
+run_test "--dynamic-ng --stage heuristic1 → exit 1" \
+  expect_exit_and_output 1 "drop --stage" \
+  "$SOLVER" --ng 1 --dynamic-ng --stage heuristic1 "$FIXTURES/cycle.sppg"
+
 run_test "--dynamic-ng-rounds without --dynamic-ng → exit 1" \
   expect_exit_and_output 1 "limit --dynamic-ng" \
   "$SOLVER" --ng 1 --dynamic-ng-rounds 2 "$FIXTURES/cycle.sppg"

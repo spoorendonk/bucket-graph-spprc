@@ -623,13 +623,15 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     } else {
         // Use ng-path resource: the loader's sets, unless --ng asks for another
-        // size, or for the file's size past the kMaxNgNeighbors the loader cut
-        // its computed sets to, where the solve keeps more (#310)
-        const bool loader_cut = !inst.ng_sets_from_file && opts.ng > kMaxNgNeighbors &&
+        // size, or the size asked (--ng, else the file's) is past the
+        // kMaxNgNeighbors the loader cut its computed sets to, where the solve
+        // keeps more (#310)
+        const int k = opts.ng > 0 ? opts.ng : inst.ng_size;
+        const bool loader_cut = !inst.ng_sets_from_file && k > kMaxNgNeighbors &&
                                 ng_set_entries(inst.n_vertices) > kMaxNgNeighbors;
-        if (opts.ng > 0 && (opts.ng != inst.ng_size || loader_cut)) {
+        if ((opts.ng > 0 && opts.ng != inst.ng_size) || loader_cut) {
             bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost for graph
-            compute_ng(inst, opts, use_dist);
+            io::compute_ng_neighbors(inst, k, use_dist, ng_set_entries(inst.n_vertices));
         }
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
@@ -1000,7 +1002,8 @@ static constexpr std::string_view kGapCsvColumns =
     "resolve_dominance_checks,resolve_rebuilt,cost_check,enum_paths,enum_ms,enum_complete";
 
 /// The columns --dynamic-ng adds to a CSV row, after those of --fix and
-/// --eliminate (#310). The row's own columns describe the last round.
+/// --eliminate (#310). The row's counters and per-phase timings describe the
+/// last round; ms and solve_ms span every round.
 static constexpr std::string_view kDynamicNgCsvColumns = ",ng_rounds,ng_entries_added,ng_status";
 
 static void print_csv_header(const Options& opts) {
@@ -1258,7 +1261,8 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                      "resource: solved forward only, as with --mono",
                      path);
     }
-    if (r.dynamic_ng.on && r.dynamic_ng.status != DynamicNgStatus::Elementary &&
+    // A capped last round bounds nothing: the cap's warning above says so.
+    if (r.dynamic_ng.on && !r.label_cap_hit && r.dynamic_ng.status != DynamicNgStatus::Elementary &&
         r.dynamic_ng.status != DynamicNgStatus::NoPath) {
         flush_stdout();  // after the result, as above
         std::println(stderr,
@@ -1737,6 +1741,10 @@ static int run_main(int argc, char** argv) {
     if ((opts.dynamic_ng_rounds > 0 || opts.dynamic_ng_seconds > 0) && !opts.dynamic_ng) {
         std::println(stderr,
                      "--dynamic-ng-rounds and --dynamic-ng-seconds limit --dynamic-ng: give it");
+        return 1;
+    }
+    if (opts.dynamic_ng && opts.stage != Stage::Exact) {
+        std::println(stderr, "--dynamic-ng proves its bound by exact solves: drop --stage");
         return 1;
     }
     if (opts.dynamic_ng && opts.ng == 0) {
