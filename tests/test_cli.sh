@@ -280,9 +280,11 @@ check_write_path() {
     diff <(tail -n +2 "$TMP/wp/$stem.path") <(printf '%s\n' "$@") >/dev/null
 }
 sed 's/^ 1$/ 2/' "$FIXTURES/tiny.vrp" >"$TMP/depot2.vrp"  # DEPOT_SECTION's 1
-# Customers worth 100 each, at a demand of 1: the best walk laps them.
-sed -e 's/^  0 0 0 0$/  0 -100 -100 0/' -e 's/^ 2 10$/ 2 1/' -e 's/^ 3 20$/ 3 1/' \
-  "$FIXTURES/tiny.sppcc" >"$TMP/laps.sppcc"
+# Customers worth 100 each, at a demand of 1: the best walk laps them. An odd
+# capacity makes the walk start and end at one customer, so the nearer one (3)
+# makes it the only optimum.
+sed -e 's/^CAPACITY : 100$/CAPACITY : 99/' -e 's/^  0 0 0 0$/  0 -100 -100 0/' \
+  -e 's/^ 2 10$/ 2 1/' -e 's/^ 3 20$/ 3 1/' "$FIXTURES/tiny.sppcc" >"$TMP/laps.sppcc"
 run_test "--write-path: a .sppcc's ids from 1, the sink its depot" \
   check_write_path "$FIXTURES/tiny.sppcc" "" "# elementary: yes  exact: yes" "cost 10" "path 1 3 1"
 run_test "--write-path: a .vrp's ids from 1, the sink its depot" \
@@ -296,10 +298,11 @@ run_test "--write-path: a .sppg's own ids" \
 run_test "--write-path: a heuristic solve is not exact" \
   check_write_path "$FIXTURES/tiny.graph" "--stage heuristic1" "# elementary: yes  exact: no" \
   "cost 9" "path 0 2 3 4"
-# 50 laps of 2 3 fill the capacity of 100: -90 out, 99 arcs of -97, 5 back.
+# 99 visits fill the capacity: 3 (2 3)x49 costs 5 out, 98 arcs of 3, 5 back,
+# less 9900; starting at 2 instead costs 10 more.
 run_test "--write-path: a walk that repeats a vertex says so" \
-  check_write_path "$TMP/laps.sppcc" "" "# elementary: no  exact: yes" "cost -9688" \
-  "path 1$(printf ' 2 3%.0s' {1..50}) 1"
+  check_write_path "$TMP/laps.sppcc" "" "# elementary: no  exact: yes" "cost -9596" \
+  "path 1$(printf ' 3 2%.0s' {1..49}) 3 1"
 check_write_path_kept() {
   local out rc=0
   out=$("$SOLVER" --theta 1e9 --write-path "$TMP/wp" "$TMP/laps.sppcc" 2>&1) || rc=$?
