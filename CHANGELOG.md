@@ -5,6 +5,7 @@
 ### Added
 
 - **Growing ng sets, opt-in** (#310): `solve_dynamic_ng` (`dynamic_ng.h`) solves, and while the best path has a cycle v … v adds v to the ng set of every vertex inside it and solves again, keeping the grid, until the best path is elementary (then the elementary optimum) or there is none, or until no cycle of the best path has room in its sets (`NgPathResource` keeps 31 entries) or a round or time limit, where the cost is a lower bound; the dynamic ng-path relaxation of Roberti and Mingozzi. It grows the pack's `NgPathResource` or `NgSetResource<W>`, through the new `Solver::resources_changed()`. The CLI runs it with `--dynamic-ng`, `--dynamic-ng-rounds N` and `--dynamic-ng-seconds S`, and refuses it with `--stage` or `--ng 0`. In a `BGSPPRC_NG_WORDS` build `--ng K` is no longer cut to 31 on an instance of at most 64·W vertices, where K may be up to the vertex count; a larger instance falls back on the local remap and its cut to 31.
+- **The best path to a file, opt-in** (#315): `bgspprc-solve --write-path DIR` also writes each `.sppcc`, `.vrp`, `.graph` and `.sppg` solve's best path to `DIR/<stem>.path`: its cost and its vertices as the instance file numbers them (a `.sppcc`'s or `.vrp`'s sink as its depot), after a comment on whether a vertex repeats and whether the solve was exact. It writes nothing when no path is found, never overwrites a file, and refuses a pricing `.json` (whose routes `--write-routes` writes) and `--write-sppg` or `--write-ng`. Without it nothing changes.
 
 ### Changed
 

@@ -110,6 +110,7 @@ struct Options {
     std::string write_sppg_dir;      // non-empty: convert to .sppg instead of solving
     std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
     std::string write_routes_dir;    // non-empty: also write the routes found (kPricing)
+    std::string write_path_dir;      // non-empty: also write the best path (#315)
     bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;          // the first step is the file's bucket width (kPricing)
     // The join's chunks prune by one shared bound (#210).
@@ -211,6 +212,7 @@ struct Result {
     double ms = 0;        // construction, steps, build and solve
     double solve_ms = 0;  // solver.solve() alone (#280)
     std::vector<int> best_path;
+    std::vector<int> file_path;   // best_path as the instance file numbers it (--write-path)
     bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
     bool memory_cap_hit = false;  // --max-label-mib did it
     bool forced_mono = false;     // a negative consumption turned bidir off (#271)
@@ -556,6 +558,18 @@ static void compute_ng(io::Instance& inst, const Options& opts, bool use_distanc
     io::compute_ng_neighbors(inst, opts.ng, use_distance, ng_set_entries(inst.n_vertices));
 }
 
+/// path as a .sppcc or .vrp file numbers its vertices (#315): their loaders
+/// read the file's vertex v + 1 as v and add the sink, a copy of the depot,
+/// whose id in the file is depot_id.
+static std::vector<int> depot_file_ids(const std::vector<int>& path, int sink, int depot_id) {
+    std::vector<int> ids;
+    ids.reserve(path.size());
+    for (const int v : path) {
+        ids.push_back(v == sink ? depot_id : v + 1);
+    }
+    return ids;
+}
+
 template <Executor Exec>
 static Result run_sppcc(const std::string& path, const Options& opts, Exec executor = {}) {
     auto inst = io::load_sppcc(path);
@@ -577,6 +591,7 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
+    r.file_path = depot_file_ids(r.best_path, inst.sink, inst.source + 1);  // the depot is 1
     return r;
 }
 
@@ -601,6 +616,7 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
+    r.file_path = depot_file_ids(r.best_path, inst.sink, inst.source + 1);  // the DEPOT_SECTION's
     return r;
 }
 
@@ -641,6 +657,7 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
                        executor, std::nullopt, &inst.ng_neighbors);
         });
     }
+    r.file_path = r.best_path;  // the file's own ids
     return r;
 }
 
@@ -731,6 +748,7 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
     } else {
         solve_into(r, pv, EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
+    r.file_path = r.best_path;  // the file's own ids
     return r;
 }
 
@@ -994,6 +1012,46 @@ static std::string write_routes(const std::string& path, const Options& opts,
     return {};
 }
 
+/// The file --write-path writes for the instance at path (#315).
+static fs::path best_path_file(const std::string& path, const Options& opts) {
+    return fs::path(opts.write_path_dir) / (fs::path(path).stem().string() + ".path");
+}
+
+/// Whether no vertex repeats on path.
+static bool is_elementary(std::vector<int> path) {
+    std::ranges::sort(path);
+    return std::ranges::adjacent_find(path) == path.end();
+}
+
+/// Write the best path of r, the solve of the instance at path, in the file's
+/// numbering (#315), after two comment lines: the version and file, then
+/// whether no vertex repeats and whether the solve was exact (the exact stage,
+/// no label cap). Writes nothing when the solve found no path. Returns an
+/// error message, or empty.
+static std::string write_best_path(const std::string& path, const Options& opts, const Result& r) {
+    if (r.best_path.empty()) {
+        return {};
+    }
+    const auto out_path = best_path_file(path, opts);
+    std::ofstream out(out_path);
+    const auto yes_no = [](bool b) { return b ? "yes" : "no"; };
+    out << std::format("# {}: {}\n", version_line(), fs::path(path).filename().string())
+        << std::format("# elementary: {}  exact: {}\n", yes_no(is_elementary(r.best_path)),
+                       yes_no(opts.stage == Stage::Exact && !r.label_cap_hit))
+        << std::format("cost {}\npath", r.cost);
+    for (const int v : r.file_path) {
+        out << ' ' << v;
+    }
+    out << '\n';
+    out.close();
+    if (!out) {
+        std::error_code ec;
+        fs::remove(out_path, ec);
+        return "cannot write " + out_path.string();
+    }
+    return {};
+}
+
 /// The columns --fix and --eliminate add (#264), after the others: the
 /// solve's own columns describe the first solve.
 static constexpr std::string_view kGapCsvColumns =
@@ -1192,6 +1250,27 @@ static void warn_gap(const std::string& path, const GapResult& g) {
     }
 }
 
+/// Why the files --write-routes and --write-path would write for the instance
+/// at path cannot be written, or empty. Checked before the solve, which may be
+/// long: an output is never overwritten.
+static std::string refuse_outputs(const std::string& path, const Options& opts) {
+    if (kPricing && !opts.write_routes_dir.empty()) {
+        if (const auto out = routes_path(path, opts); fs::exists(out)) {
+            return out.string() + " exists, not overwriting it";
+        }
+    }
+    if (!opts.write_path_dir.empty()) {
+        if (kPricing && fs::path(path).extension() == ".json") {
+            return "--write-path takes .sppcc, .vrp, .graph and .sppg: write a pricing file's "
+                   "routes with --write-routes";
+        }
+        if (const auto out = best_path_file(path, opts); fs::exists(out)) {
+            return out.string() + " exists, not overwriting it";
+        }
+    }
+    return {};
+}
+
 /// Solve (or convert) one file. Returns false when it failed.
 template <Executor Exec>
 static bool run_file(const std::string& path, const Options& opts, Exec executor) {
@@ -1211,18 +1290,16 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
             r.error = convert_to_sppg(path, opts);
         } else if (!opts.write_ng_dir.empty()) {
             r.error = write_ng_sets(path, opts);
-        } else if (kPricing && !opts.write_routes_dir.empty()) {
-            // Before the solve, which may be long: never overwrite a file.
-            if (const auto out = routes_path(path, opts); fs::exists(out)) {
-                r.error = out.string() + " exists, not overwriting it";
-            } else {
-                r = run_instance(path, opts, executor);
-                if (r.error.empty()) {
-                    r.error = write_routes(path, opts, r.routes);
-                }
-            }
+        } else if (const std::string refused = refuse_outputs(path, opts); !refused.empty()) {
+            r.error = refused;
         } else {
             r = run_instance(path, opts, executor);
+            if (r.error.empty() && kPricing && !opts.write_routes_dir.empty()) {
+                r.error = write_routes(path, opts, r.routes);
+            }
+            if (r.error.empty() && !opts.write_path_dir.empty()) {
+                r.error = write_best_path(path, opts, r);
+            }
         }
     } catch (const fs::filesystem_error& e) {
         r.error = e.what();
@@ -1271,6 +1348,10 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                      "{}: warning: --dynamic-ng stopped ({}) with a cycle on the best path: its "
                      "cost is a lower bound on the elementary optimum",
                      path, status_name(r.dynamic_ng.status));
+    }
+    if (!opts.write_path_dir.empty() && r.best_path.empty()) {
+        flush_stdout();  // after the result, as above
+        std::println(stderr, "{}: no path below theta: --write-path wrote nothing", path);
     }
     warn_gap(path, r.gap);
     return true;
@@ -1472,7 +1553,12 @@ Options:
                   labels on at most 2
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
-                    DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving)";
+                    DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving
+  --write-path DIR  Also write each solve's best path to DIR/<stem>.path: a
+                    comment on whether a vertex repeats and whether the solve
+                    was exact, its cost, and its vertices as the instance file
+                    numbers them (the sink of a .sppcc or .vrp is its depot).
+                    No path found writes nothing; a file is never overwritten)";
 
 /// What --help adds in a build that reads pricing files.
 static constexpr std::string_view kPricingUsage = R"(
@@ -1685,6 +1771,8 @@ static int run_main(int argc, char** argv) {
             opts.write_sppg_dir = argv[++i];
         } else if (std::strcmp(argv[i], "--write-ng") == 0 && i + 1 < argc) {
             opts.write_ng_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--write-path") == 0 && i + 1 < argc) {
+            opts.write_path_dir = argv[++i];
         } else if (kPricing && std::strcmp(argv[i], "--write-routes") == 0 && i + 1 < argc) {
             opts.write_routes_dir = argv[++i];
         } else if (kPricing && std::strcmp(argv[i], "--bucket-arcs") == 0) {
@@ -1831,6 +1919,19 @@ static int run_main(int argc, char** argv) {
     if (!opts.write_routes_dir.empty() && !fs::is_directory(opts.write_routes_dir)) {
         std::println(stderr, "--write-routes: {} is not a directory", opts.write_routes_dir);
         return 1;
+    }
+
+    if (!opts.write_path_dir.empty()) {
+        if (!opts.write_sppg_dir.empty() || !opts.write_ng_dir.empty()) {
+            std::println(stderr,
+                         "--write-path writes a solve's path, and --write-sppg and --write-ng do "
+                         "not solve: drop one");
+            return 1;
+        }
+        if (!fs::is_directory(opts.write_path_dir)) {
+            std::println(stderr, "--write-path: {} is not a directory", opts.write_path_dir);
+            return 1;
+        }
     }
 
     if (opts.csv && opts.write_sppg_dir.empty() && opts.write_ng_dir.empty()) {

@@ -152,6 +152,11 @@ Options:
   --write-sppg DIR  Write each instance to DIR/<stem>.sppg instead of solving
   --write-ng DIR    With --ng K: write each .sppcc/.vrp's ng sets to
                     DIR/<stem>.ng<K>.csv (PathWyse's form) instead of solving
+  --write-path DIR  Also write each solve's best path to DIR/<stem>.path: a
+                    comment on whether a vertex repeats and whether the solve
+                    was exact, its cost, and its vertices as the instance file
+                    numbers them (the sink of a .sppcc or .vrp is its depot).
+                    No path found writes nothing; a file is never overwritten
 ```
 <!-- help:end -->
 

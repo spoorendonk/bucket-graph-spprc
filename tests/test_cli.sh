@@ -266,6 +266,60 @@ run_test "--write-ng without --ng → exit 1" \
 run_test "--write-ng on a .graph → exit 1" \
   expect_exit_and_output 1 "sppcc and .vrp only" "$SOLVER" --write-ng "$TMP" --ng 2 "$FIXTURES/tiny.graph"
 
+# --write-path (#315): FILE's best path at theta 1e9 into a fresh directory,
+# solved with OPTIONS (a list of words); its file is the version line, then
+# the LINEs.
+check_write_path() {
+  local f="$1" opts="$2" stem
+  shift 2
+  stem=$(basename "${f%.*}")
+  rm -rf "$TMP/wp" && mkdir "$TMP/wp" || return 1
+  # shellcheck disable=SC2086 # opts is a list of words
+  "$SOLVER" --theta 1e9 --write-path "$TMP/wp" $opts "$f" >/dev/null 2>&1 || return 1
+  head -1 "$TMP/wp/$stem.path" | grep -q "^# bgspprc .*: $stem\.[a-z]*$" &&
+    diff <(tail -n +2 "$TMP/wp/$stem.path") <(printf '%s\n' "$@") >/dev/null
+}
+sed 's/^ 1$/ 2/' "$FIXTURES/tiny.vrp" >"$TMP/depot2.vrp"  # DEPOT_SECTION's 1
+# Customers worth 100 each, at a demand of 1: the best walk laps them.
+sed -e 's/^  0 0 0 0$/  0 -100 -100 0/' -e 's/^ 2 10$/ 2 1/' -e 's/^ 3 20$/ 3 1/' \
+  "$FIXTURES/tiny.sppcc" >"$TMP/laps.sppcc"
+run_test "--write-path: a .sppcc's ids from 1, the sink its depot" \
+  check_write_path "$FIXTURES/tiny.sppcc" "" "# elementary: yes  exact: yes" "cost 10" "path 1 3 1"
+run_test "--write-path: a .vrp's ids from 1, the sink its depot" \
+  check_write_path "$FIXTURES/tiny.vrp" "" "# elementary: yes  exact: yes" "cost 6" "path 1 2 1"
+run_test "--write-path: a .vrp's sink is the DEPOT_SECTION's vertex" \
+  check_write_path "$TMP/depot2.vrp" "" "# elementary: yes  exact: yes" "cost 6" "path 2 1 2"
+run_test "--write-path: a .graph's own ids" \
+  check_write_path "$FIXTURES/tiny.graph" "" "# elementary: yes  exact: yes" "cost 9" "path 0 2 3 4"
+run_test "--write-path: a .sppg's own ids" \
+  check_write_path "$TMP/tiny.sppg" "" "# elementary: yes  exact: yes" "cost 9" "path 0 2 3 4"
+run_test "--write-path: a heuristic solve is not exact" \
+  check_write_path "$FIXTURES/tiny.graph" "--stage heuristic1" "# elementary: yes  exact: no" \
+  "cost 9" "path 0 2 3 4"
+# 50 laps of 2 3 fill the capacity of 100: -90 out, 99 arcs of -97, 5 back.
+run_test "--write-path: a walk that repeats a vertex says so" \
+  check_write_path "$TMP/laps.sppcc" "" "# elementary: no  exact: yes" "cost -9688" \
+  "path 1$(printf ' 2 3%.0s' {1..50}) 1"
+check_write_path_kept() {
+  local out rc=0
+  out=$("$SOLVER" --theta 1e9 --write-path "$TMP/wp" "$TMP/laps.sppcc" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] && grep -q "laps.path exists, not overwriting it" <<<"$out" &&
+    ! grep -q "cost=" <<<"$out"
+}
+run_test "--write-path never overwrites → exit 1, before solving" check_write_path_kept
+check_write_path_none() {
+  rm -rf "$TMP/wp" && mkdir "$TMP/wp" || return 1
+  expect_exit_and_output 0 "no path below theta: --write-path wrote nothing" \
+    "$SOLVER" --write-path "$TMP/wp" "$FIXTURES/tiny.sppcc" && [ ! -e "$TMP/wp/tiny.path" ]
+}
+run_test "--write-path, no path → exit 0, no file" check_write_path_none
+run_test "--write-path into a missing directory → exit 1" \
+  expect_exit_and_output 1 "is not a directory" "$SOLVER" --write-path "$TMP/missing" \
+  "$FIXTURES/tiny.sppcc"
+run_test "--write-path with --write-ng → exit 1" \
+  expect_exit_and_output 1 "do not solve" "$SOLVER" --write-path "$TMP/wp" --write-ng "$TMP" --ng 2 \
+  "$FIXTURES/tiny.vrp"
+
 run_test "missing input → exit 1, cannot open" \
   expect_exit_and_output 1 "cannot open" "$SOLVER" "$FIXTURES/missing.graph"
 

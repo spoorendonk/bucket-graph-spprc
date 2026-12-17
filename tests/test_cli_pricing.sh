@@ -113,6 +113,11 @@ for other in "--steps 1,1" "--xi 50" "--auto-steps" "--acyclic-steps"; do
 done
 mkdir "$TMP/sppg"
 expect_error "does not take .json" "$SOLVE" --write-sppg "$TMP/sppg" "$DIR/tiny_arc.json"
+# --write-path (#315) leaves a pricing file's routes to --write-routes, and
+# refuses it before the solve.
+mkdir "$TMP/paths"
+expect_error "routes with --write-routes" "$SOLVE" --write-path "$TMP/paths" "$DIR/tiny_arc.json"
+! grep -q "cost=" "$TMP/out" || fail "--write-path solved a .json: $(cat "$TMP/out")"
 
 # A build without widths, the default, knows neither the files nor the option.
 if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then
