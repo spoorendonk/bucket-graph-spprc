@@ -324,8 +324,8 @@ with the columns of `pathwyse.csv`; `ng` there is the relaxation DSSR starts
 from, and `compute_means.py` reads none of them. The committed file is the
 run of 2026-12-16 and 17 behind rcspp-dataset's elementary tables of the 168 rcspp
 files (#307): `PWBucket`, `--parallel 1`, each file under a 4 GB memory cap,
-at 60 s, then at 600 s on the files that ran out of time; a `TIMEOUT` row is
-one that 600 s did not prove either.
+at 60 s, then at 600 s on the files that ran out of time, and at 5400 s on the
+two 600 s did not prove, R204 and R208 at ng 24 (#311), so every row is `OK`.
 
 On a shared machine, `RUN_PREFIX="xk lock --"` on either script takes the
 machine lock per instance; each `run_pathwyse.sh` writes its settings and ng
