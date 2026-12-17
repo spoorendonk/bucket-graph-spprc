@@ -400,7 +400,10 @@ public:
     /// The pack's resources were reconfigured at the same arc costs (#310):
     /// as update_arc_costs() does, this drops the last solve as proof, so
     /// elimination and fixing do nothing until the next solve(), but it keeps
-    /// the costs in force. The grid stays; no build() is needed.
+    /// the costs in force. The grid stays; no build() is needed. Buckets
+    /// already fixed and arcs already eliminated stay too, which is sound only
+    /// when the change removes paths and admits none (ng sets that grow);
+    /// otherwise call reset_elimination() as well.
     void resources_changed() {
         bg_.resources_changed();
         invalidate_proof();

@@ -630,7 +630,9 @@ static Result run_graph(const std::string& path, const Options& opts, Exec execu
         const bool loader_cut = !inst.ng_sets_from_file && k > kMaxNgNeighbors &&
                                 ng_set_entries(inst.n_vertices) > kMaxNgNeighbors;
         if ((opts.ng > 0 && opts.ng != inst.ng_size) || loader_cut) {
-            bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost for graph
+            // auto (-1) defaults to cost for graph; the file's own size keeps
+            // the cost metric the loader used
+            bool use_dist = opts.ng > 0 && opts.ng_metric == 1;
             io::compute_ng_neighbors(inst, k, use_dist, ng_set_entries(inst.n_vertices));
         }
         auto pv = inst.problem_view();

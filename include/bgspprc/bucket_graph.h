@@ -1046,7 +1046,9 @@ public:
     /// the next solve will, so this drops them as proof, as update_arc_costs()
     /// does, and keeps the costs. What the engine reads from the pack outside
     /// a label (the self-loop refusals, #246) is read afresh each time the
-    /// completion bounds are computed.
+    /// completion bounds are computed. Fixed buckets and eliminated arcs stay,
+    /// which is sound only when the change removes paths and admits none;
+    /// otherwise call reset_elimination() as well.
     void resources_changed() { invalidate_proof(); }
 
     struct Path {

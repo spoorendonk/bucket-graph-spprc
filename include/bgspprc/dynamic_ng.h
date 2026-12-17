@@ -178,6 +178,9 @@ struct DynamicNgResult {
 
 /// Replaces the pack's ng resource (growable_ng_t) with one over `sets` on
 /// the solver's view, keeping the grid, and drops the last solve as proof.
+/// Fixed buckets and eliminated arcs stay (Solver::resources_changed()), so
+/// each new set must hold the one it replaces; otherwise call
+/// reset_elimination() as well.
 template <typename Pack, Executor Exec>
 void set_ng_sets(Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>& sets) {
     using R = growable_ng_t<Pack>;
