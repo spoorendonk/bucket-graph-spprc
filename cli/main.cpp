@@ -980,6 +980,19 @@ static std::string write_ng_sets(const std::string& path, const Options& opts) {
     return {};
 }
 
+/// Open out at out_path only when nothing is there: an output is checked
+/// before the solve, which may be long, and another run may write it
+/// meanwhile (#315). Returns an error message, or empty with out open; so a
+/// later write error removes only a file this run made.
+static std::string open_new(const fs::path& out_path, std::ofstream& out) {
+    out.open(out_path, std::ios::out | std::ios::noreplace);
+    if (out.is_open()) {
+        return {};
+    }
+    return fs::exists(out_path) ? out_path.string() + " exists, not overwriting it"
+                                : "cannot write " + out_path.string();
+}
+
 /// The file --write-routes writes for the instance at path.
 static fs::path routes_path(const std::string& path, const Options& opts) {
     return fs::path(opts.write_routes_dir) /
@@ -991,7 +1004,10 @@ static fs::path routes_path(const std::string& path, const Options& opts) {
 static std::string write_routes(const std::string& path, const Options& opts,
                                 const std::vector<std::vector<int>>& routes) {
     const auto out_path = routes_path(path, opts);
-    std::ofstream out(out_path);
+    std::ofstream out;
+    if (std::string refused = open_new(out_path, out); !refused.empty()) {
+        return refused;
+    }
     out << '[';
     for (std::size_t k = 0; k < routes.size(); ++k) {
         out << (k == 0 ? "\n" : ",\n");
@@ -1033,7 +1049,10 @@ static std::string write_best_path(const std::string& path, const Options& opts,
         return {};
     }
     const auto out_path = best_path_file(path, opts);
-    std::ofstream out(out_path);
+    std::ofstream out;
+    if (std::string refused = open_new(out_path, out); !refused.empty()) {
+        return refused;
+    }
     const auto yes_no = [](bool b) { return b ? "yes" : "no"; };
     out << std::format("# {}: {}\n", version_line(), fs::path(path).filename().string())
         << std::format("# elementary: {}  exact: {}\n", yes_no(is_elementary(r.best_path)),
