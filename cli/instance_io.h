@@ -560,6 +560,21 @@ inline Instance load_sppcc(const std::string& path) {
     return read_sppcc(file);
 }
 
+namespace detail {
+
+/// TSPLIB's EUC_2D: the Euclidean distance rounded to the nearest integer, half
+/// away from zero, in plain double arithmetic on every build. The products are
+/// volatile so that the compiler cannot fuse one into the sum (GCC's default on
+/// an FMA target, whatever the statement; Clang's within an expression), which
+/// takes exact halves down: 14.5 became 14.499999999999998 (#316).
+inline double euc_2d(double dx, double dy) {
+    const volatile double dx2 = dx * dx;
+    const volatile double dy2 = dy * dy;
+    return std::round(std::sqrt(dx2 + dy2));
+}
+
+}  // namespace detail
+
 /// Parse Roberti VRP file (ESPPRC pricing instances).
 ///
 /// Format: CVRP with EUC_2D coordinates, demands, profits (duals).
@@ -670,11 +685,7 @@ inline Instance read_roberti_vrp(detail::InputFile& file) {
 
     // EUC_2D: the Euclidean distance rounded to the nearest integer, as TSPLIB
     // defines it and cptp reads it (#303). Every cost below comes from it.
-    auto dist = [&](int i, int j) -> double {
-        double dx = x[i] - x[j];
-        double dy = y[i] - y[j];
-        return std::round(std::sqrt(dx * dx + dy * dy));
-    };
+    auto dist = [&](int i, int j) -> double { return detail::euc_2d(x[i] - x[j], y[i] - y[j]); };
 
     // Build instance: source = depot (0-indexed), sink = N (copy of depot)
     int dep0 = depot - 1;  // 0-indexed depot

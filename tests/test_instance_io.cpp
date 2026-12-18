@@ -145,6 +145,26 @@ TEST_CASE("load_roberti_vrp: EUC_2D rounds each distance to the nearest integer"
     CHECK(paths[0].vertices.size() == 5);
 }
 
+TEST_CASE("load_roberti_vrp: an exact half rounds up on every build") {
+    // 14.5 in plain doubles, 14.499999999999998 when dx² (0→1) or dy² (2→3) is
+    // fused into the sum, as -march=native lets a compiler do (#316).
+    auto inst = io::load_roberti_vrp(fixture("euc2d_half.vrp"));
+    REQUIRE(inst.n_orig == 4);
+    for (const auto& [i, j] : {std::pair{0, 1}, {1, 0}, {2, 3}, {3, 2}}) {
+        CAPTURE(i, j);
+        CHECK(inst.ng_dist[i * 4 + j] == 15.0);
+        bool found = false;
+        for (size_t a = 0; a < inst.arc_from.size(); ++a) {
+            const int to = inst.arc_to[a] == inst.sink ? inst.source : inst.arc_to[a];
+            if (inst.arc_from[a] == i && to == j) {
+                CHECK(inst.arc_cost[a] == 15.0);
+                found = true;
+            }
+        }
+        CHECK(found);
+    }
+}
+
 TEST_CASE("load_rcspp_graph: parse tiny.graph") {
     auto inst = io::load_rcspp_graph(fixture("tiny.graph"));
 

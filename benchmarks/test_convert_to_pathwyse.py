@@ -194,6 +194,14 @@ class TestParseVrp:
             written[(i, j)] = c
         assert written == {k: round(v * 1000) for k, v in want.items()}
 
+    def test_exact_half_rounds_up_as_bgspprc(self) -> None:
+        """F-n135-k7_a's arc 14-29 and its mirror image are 14.5 long in plain
+        doubles: 15, as test_instance_io.cpp checks for bgspprc's reader (#316)."""
+        inst = parse_vrp(FIXTURES / "euc2d_half.vrp")
+        cost = {(i, j): c for i, j, c, _ in inst["arcs"]}
+        sink = inst["sink"]
+        assert [cost[a] for a in ((0, 1), (1, sink), (2, 3), (3, 2))] == [15.0] * 4
+
 
 class TestWritePathwyse:
     def test_graph_output(self, graph_instance: Path, tmp_path: Path) -> None:
