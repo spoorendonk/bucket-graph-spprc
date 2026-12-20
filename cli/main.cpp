@@ -113,6 +113,7 @@ struct Options {
     std::string write_path_dir;      // non-empty: also write the best path (#315)
     bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;          // the first step is the file's bucket width (kPricing)
+    bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
@@ -263,6 +264,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     typename Solver<Pack, Exec>::Options so{
         .bucket_steps = {s1, s2},
         .bidirectional = opts.bidir,
+        .symmetric = opts.symmetric,
         .no_jump_arcs = opts.no_jump_arcs,
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
@@ -793,7 +795,7 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
         return r;
     }
 
-    auto pricing = io::load_pricing(path);
+    auto pricing = io::load_pricing(path, opts.symmetric);
     if ((opts.bucket_arcs || opts.file_step) && !pricing.has_bucket_arcs) {
         r.error = "the file has no bucket_arcs: drop --bucket-arcs and --file-step";
         return r;
@@ -828,6 +830,19 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
             r.error = refused;
         }
     });
+    if (opts.symmetric) {
+        // Back to the file's numbering: its sink is the vertex the one-depot
+        // form dropped, and a route ends there.
+        const int sink = pricing.inst.n_vertices;
+        r.n_verts = sink + 1;
+        const auto end_at_sink = [sink](std::vector<int>& route) {
+            if (!route.empty()) {
+                route.back() = sink;
+            }
+        };
+        end_at_sink(r.best_path);
+        std::ranges::for_each(r.routes, end_at_sink);
+    }
     return r;
 }
 
@@ -841,6 +856,14 @@ static Result run_instance(const std::string& path, const Options& opts, Exec ex
         Result r;
         r.name = fs::path(path).filename().string();
         r.error = "--bucket-arcs and --file-step read only .json pricing files";
+        return r;
+    }
+    if (opts.symmetric && ext != ".json") {
+        // Only the pricing reader joins the depot's two ends and checks that
+        // each arc has an arc back alike (#317).
+        Result r;
+        r.name = fs::path(path).filename().string();
+        r.error = "--symmetric takes only .json pricing files";
         return r;
     }
     if (ext == ".sppcc") {
@@ -1589,7 +1612,14 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   its fixing): a bucket keeps an arc when it meets one of the
                   arc's load ranges, backward through the mirrored arc's.
                   Without it the list is read and checked only
-  --file-step     Take the file's bucket width as the first step)";
+  --file-step     Take the file's bucket width as the first step
+  --symmetric     Label forward only and join the labels with their own
+                  reverses (default: off, forward and backward). Refuses a
+                  file that is not symmetric: an arc without an arc back at
+                  exactly its reduced cost, or a cut's arc memory without the
+                  arc back of one in it. A route may come back as its reverse.
+                  Not with --mono, --acyclic-steps, --eliminate-label-based
+                  or a --mid-frac other than 0 and 0.5)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -1798,6 +1828,8 @@ static int run_main(int argc, char** argv) {
             opts.bucket_arcs = true;
         } else if (kPricing && std::strcmp(argv[i], "--file-step") == 0) {
             opts.file_step = true;
+        } else if (kPricing && std::strcmp(argv[i], "--symmetric") == 0) {
+            opts.symmetric = true;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
@@ -1829,6 +1861,18 @@ static int run_main(int argc, char** argv) {
     if (opts.mid_frac.value_or(0) > 0 && !opts.bidir) {
         std::println(stderr, "--mid-frac sets the bidir midpoint: drop --mono");
         return 1;
+    }
+
+    if (opts.symmetric) {
+        const double mid = opts.mid_frac.value_or(0.5);
+        if (!opts.bidir || opts.acyclic_steps || opts.eliminate_label_based ||
+            (mid != 0.0 && mid != 0.5)) {
+            std::println(stderr,
+                         "--symmetric joins forward labels at the middle: drop --mono, "
+                         "--acyclic-steps, --eliminate-label-based and a --mid-frac other than 0 "
+                         "and 0.5");
+            return 1;
+        }
     }
 
     if (opts.eliminate_label_based && !opts.eliminate) {
@@ -1908,7 +1952,9 @@ static int run_main(int argc, char** argv) {
             n_threads = StdThreadExecutor{}.n_threads();
         }
         const char* bidir_mode = "off";
-        if (opts.bidir) {
+        if (opts.symmetric) {
+            bidir_mode = "symmetric";
+        } else if (opts.bidir) {
             bidir_mode = opts.parallel && opts.parallel_bidir ? "parallel" : "sequential";
         }
         std::println(stderr, "bgspprc: executor={}  threads={}  bidir={}", exec_name, n_threads,

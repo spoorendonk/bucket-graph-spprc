@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The CLI on VRPSolver pricing problems with rank-1 cuts (#281), in a build
-# with cut states of 1 and 2 words. The optima of the two synthetic fixtures
+# with cut states of 1 and 2 words. The optima of the two tiny synthetic files
 # come from a brute force over their routes. Without the cuts they are -81.75
 # and -33, at full memory -51.25 and -8.25, over elementary routes -38.25 and
 # -17, so each part of the file counts.
@@ -119,9 +119,63 @@ mkdir "$TMP/paths"
 expect_error "routes with --write-routes" "$SOLVE" --write-path "$TMP/paths" "$DIR/tiny_arc.json"
 ! grep -q "cost=" "$TMP/out" || fail "--write-path solved a .json: $(cat "$TMP/out")"
 
+# Symmetric mode (#317) finds the default mode's optima on the symmetric
+# fixtures, with cuts of either memory, without cuts, and with the file's
+# bucket arcs, which leave out the routes at the whole arcs' optimum.
+for name in vertex arc; do
+  awk '/"cuts": \[/ { print "  \"cuts\": [],"; skip = 1 }
+       !skip { print }
+       skip && /^  \],/ { skip = 0 }' "$DIR/sym_$name.json" >"$TMP/no_cuts_$name.json"
+done
+for mode in "" "--no-parallel" "--no-jump-arcs" "--mid-frac 0" "--steps 1,1" "--file-step"; do
+  for symmetric in "" "--symmetric"; do
+    # shellcheck disable=SC2086 # a mode is a list of options, maybe empty
+    {
+      expect_cost -64.250 "$DIR/sym_vertex.json" $mode $symmetric
+      expect_cost -24.750 "$DIR/sym_arc.json" $mode $symmetric
+      expect_cost -82.250 "$TMP/no_cuts_vertex.json" $mode $symmetric
+      expect_cost -30.750 "$TMP/no_cuts_arc.json" $mode $symmetric
+      expect_cost -58.000 "$DIR/sym_vertex.json" $mode $symmetric --bucket-arcs
+      expect_cost -15.750 "$DIR/sym_arc.json" $mode $symmetric --bucket-arcs
+    }
+  done
+done
+"$SOLVE" --symmetric --stats "$DIR/sym_arc.json" >"$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+grep -q "bidir=symmetric" "$TMP/out" || fail "no bidir=symmetric in: $(cat "$TMP/out")"
+# Fixing and eliminating at a gap above the optimum keeps it.
+"$SOLVE" --symmetric --bucket-arcs --fix 20 --eliminate 20 "$DIR/sym_arc.json" >"$TMP/out" 2>&1 ||
+  fail "$(cat "$TMP/out")"
+grep -q "check=ok" "$TMP/out" || fail "no check=ok in: $(cat "$TMP/out")"
+# Its routes are in the file's numbering, from 0 to n + 1.
+mkdir "$TMP/symmetric"
+"$SOLVE" --symmetric --max-paths 1 --write-routes "$TMP/symmetric" "$DIR"/sym_*.json \
+  >"$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+[[ "$(cat "$TMP/symmetric/sym_vertex.routes.json")" == $'[\n[0,1,4,5,2,5,4,7]\n]' ]] ||
+  fail "routes of sym_vertex: $(cat "$TMP/symmetric/sym_vertex.routes.json")"
+grep -q "^sym_vertex  *json  *n=8 " "$TMP/out" || fail "no n=8 in: $(cat "$TMP/out")"
+grep -qx "  0 1 4 5 2 5 4 7" "$TMP/out" || fail "no printed route in: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/symmetric/sym_arc.routes.json")" == $'[\n[0,4,3,1,5,4,7]\n]' ]] ||
+  fail "routes of sym_arc: $(cat "$TMP/symmetric/sym_arc.routes.json")"
+# A file that is not symmetric is refused, as are the options the mode has no
+# use for and the other formats.
+expect_error "and its arc back, 11, differ in reduced_cost" \
+  "$SOLVE" --symmetric "$DIR/tiny_arc.json"
+sed '/"denominator": 5/s/"memory": \[6, /"memory": [/' "$DIR/sym_arc.json" >"$TMP/memory.json"
+! cmp -s "$DIR/sym_arc.json" "$TMP/memory.json" || fail "no arc taken from the memory"
+expect_cost -24.750 "$TMP/memory.json"
+expect_error "has arc 12 in its memory and not its arc back" \
+  "$SOLVE" --symmetric "$TMP/memory.json"
+for other in "--mono" "--acyclic-steps" "--mid-frac 0.4" "--eliminate 1 --eliminate-label-based"; do
+  # shellcheck disable=SC2086
+  expect_error "--symmetric joins forward labels" \
+    "$SOLVE" --symmetric $other "$DIR/sym_arc.json"
+done
+expect_error "--symmetric takes only .json" "$SOLVE" --symmetric "$3/tiny.sppcc"
+
 # A build without widths, the default, knows neither the files nor the option.
 if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then
   expect_error "unknown extension" "$DEFAULT" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --write-routes" "$DEFAULT" --write-routes "$TMP" "$DIR/tiny_arc.json"
+  expect_error "Unknown option: --symmetric" "$DEFAULT" --symmetric "$DIR/sym_arc.json"
 fi
 echo "PASS"

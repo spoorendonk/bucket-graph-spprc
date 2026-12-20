@@ -38,7 +38,9 @@ struct ArcIntervals {
 /// a label takes arc a only from a bucket whose range of the first main
 /// resource meets one of a's intervals. Forward, they hold q[0] of a label at
 /// the arc's tail; backward, q[0] of a label at its head. A bucket met in part
-/// keeps the arc. See BucketGraph::set_bucket_arc_filter.
+/// keeps the arc. In symmetric mode each direction also takes the other's,
+/// mirrored, over an arc's arcs back (#317). See
+/// BucketGraph::set_bucket_arc_filter.
 struct BucketArcFilter {
     ArcIntervals forward;
     ArcIntervals backward;

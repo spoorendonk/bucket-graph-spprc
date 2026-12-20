@@ -424,15 +424,84 @@ inline R1Cut to_arc_cut(const RawCut& cut, const Raw& raw) {
     return out;
 }
 
+/// Per arc (i, j), the arc back over it once the source and the sink are one
+/// depot: (j, i), with the source and the sink swapped. Refuses a file that
+/// symmetric mode (#317) would misprice: an arc without one, or the two at
+/// costs not exactly equal. They consume alike, (d_i + d_j) / 2.
+inline std::vector<int> arcs_back(const Raw& raw) {
+    std::map<std::pair<int, int>, int> arc_of;
+    for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+        arc_of.emplace(std::pair{raw.tail[a], raw.head[a]}, static_cast<int>(a));
+    }
+    const auto mirror = [&raw](int v) {
+        if (v == raw.source) {
+            return raw.sink;
+        }
+        return v == raw.sink ? raw.source : v;
+    };
+    std::vector<int> back;
+    back.reserve(raw.tail.size());
+    for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+        const auto it = arc_of.find({mirror(raw.head[a]), mirror(raw.tail[a])});
+        require(it != arc_of.end(), "not symmetric: arc " + std::to_string(a) + " has no arc back");
+        require(raw.reduced_cost[a] == raw.reduced_cost[static_cast<std::size_t>(it->second)],
+                "not symmetric: arc " + std::to_string(a) + " and its arc back, " +
+                    std::to_string(it->second) + ", differ in reduced_cost");
+        back.push_back(it->second);
+    }
+    return back;
+}
+
+/// The cut's memory for one depot: without the depot (its vertices, or the
+/// arcs at it), since a cut's sum is 0 at the source and not read at the
+/// sink. Refuses an arc memory with an arc whose arc back is not in it.
+inline void to_one_depot_memory(const Raw& raw, const std::vector<int>& back, RawCut& cut,
+                                const std::string& name) {
+    const auto depot = [&raw](int v) { return v == raw.source || v == raw.sink; };
+    if (cut.memory_type == "vertex") {
+        std::erase_if(cut.memory, depot);
+        return;
+    }
+    std::erase_if(cut.memory, [&](int a) {
+        const auto i = static_cast<std::size_t>(a);
+        return depot(raw.tail[i]) || depot(raw.head[i]);
+    });
+    std::vector<int> sorted = cut.memory;
+    std::ranges::sort(sorted);
+    for (const int a : cut.memory) {
+        require(std::ranges::binary_search(sorted, back[static_cast<std::size_t>(a)]),
+                "not symmetric: " + name + " has arc " + std::to_string(a) +
+                    " in its memory and not its arc back");
+    }
+}
+
+/// Makes the sink of a problem the source: the arcs, their ids and so their
+/// load intervals stay.
+inline void join_depots(Instance& inst) {
+    std::ranges::replace(inst.arc_to, inst.sink, inst.source);
+    inst.n_vertices = inst.sink;  // the last vertex goes
+    inst.sink = inst.source;
+    const auto n = static_cast<std::size_t>(inst.n_vertices);
+    inst.cap_lb.resize(n);
+    inst.cap_ub.resize(n);
+    inst.ng_neighbors.resize(n);
+}
+
 /// The problem of a file's fields, checked. Every route leaves the source
 /// once, so the arcs out of it carry the route's constant cost; arc (i, j)
 /// consumes half the demand of both ends, and the load lies in [0, Q] at every
-/// vertex.
-inline PricingInstance to_pricing(Raw raw) {
+/// vertex. With one_depot (#317), for symmetric mode: the sink is the source,
+/// and a route's first and last arc carry half the constant each, so an arc
+/// and its arc back stay alike.
+inline PricingInstance to_pricing(Raw raw, bool one_depot = false) {
     check_vertices(raw);
     check_arcs(raw);
 
     PricingInstance out;
+    std::vector<int> back;
+    if (one_depot) {
+        back = arcs_back(raw);
+    }
     if (raw.bucket_arcs.has_value()) {
         const RawBucketArcs& b = *raw.bucket_arcs;
         check_bucket_arcs(raw, b);
@@ -452,15 +521,21 @@ inline PricingInstance to_pricing(Raw raw) {
         const double ends = static_cast<double>(raw.demand[static_cast<std::size_t>(raw.tail[a])]) +
                             raw.demand[static_cast<std::size_t>(raw.head[a])];
         inst.arc_demand.push_back(ends / 2);
-        if (raw.tail[a] == inst.source) {
+        if (one_depot && (raw.tail[a] == inst.source || raw.head[a] == inst.sink)) {
+            raw.reduced_cost[a] += raw.route_fixed_cost / 2;
+        } else if (raw.tail[a] == inst.source) {
             raw.reduced_cost[a] += raw.route_fixed_cost;
         }
     }
     detail::require_finite_costs(kKind, raw.reduced_cost);
 
     for (std::size_t c = 0; c < raw.cuts.size(); ++c) {
-        const RawCut& cut = raw.cuts[c];
-        check_cut(raw, cut, "cut " + std::to_string(c));
+        RawCut& cut = raw.cuts[c];
+        const std::string name = "cut " + std::to_string(c);
+        check_cut(raw, cut, name);
+        if (one_depot) {
+            to_one_depot_memory(raw, back, cut, name);
+        }
         if (cut.memory_type == "vertex") {
             out.vertex_cuts.push_back(to_vertex_cut(cut));
         } else {
@@ -475,6 +550,9 @@ inline PricingInstance to_pricing(Raw raw) {
     for (const auto& ng : inst.ng_neighbors) {
         inst.ng_size = std::max(inst.ng_size, static_cast<int>(ng.size()));
     }
+    if (one_depot) {
+        join_depots(inst);
+    }
     return out;
 }
 
@@ -482,15 +560,18 @@ inline PricingInstance to_pricing(Raw raw) {
 
 /// Read a pricing problem. Throws std::runtime_error for text that is not
 /// JSON, a missing field, and data outside the format or past what the ng and
-/// cut states can hold.
-inline PricingInstance read_pricing(std::istream& in) {
+/// cut states can hold. With one_depot the sink is the source, for symmetric
+/// mode (#317), and a file that is not symmetric is refused too: an arc
+/// without an arc back (j, i) at exactly its reduced cost, the source and the
+/// sink swapped, or an arc memory without an arc's arc back.
+inline PricingInstance read_pricing(std::istream& in, bool one_depot = false) {
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    return pricing_detail::to_pricing(pricing_detail::read_raw(text));
+    return pricing_detail::to_pricing(pricing_detail::read_raw(text), one_depot);
 }
 
-inline PricingInstance load_pricing(const std::string& path) {
+inline PricingInstance load_pricing(const std::string& path, bool one_depot = false) {
     auto file = detail::open_input(path, pricing_detail::kKind);
-    return read_pricing(file);
+    return read_pricing(file, one_depot);
 }
 
 }  // namespace bgspprc::io

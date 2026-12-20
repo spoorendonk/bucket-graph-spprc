@@ -160,6 +160,16 @@ Options:
 ```
 <!-- help:end -->
 
+A build with `-DBGSPPRC_R1C_WORDS="1;2"` also reads VRPSolver's pricing
+problems (`.json`, with rank-1 cuts), and its `--help` goes on with their
+options: `--write-routes DIR`, `--bucket-arcs`, `--file-step` and `--symmetric`.
+The last solves a symmetric file, one whose every arc has an arc back at the
+same reduced cost, by labelling forward only and joining the labels with their
+own reverses; it is off by default, finds the same optimum (with
+`--bucket-arcs`, a different relaxation, maybe another one), and refuses a file
+that is not symmetric
+([grammar and options](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#json)).
+
 ## Instance formats
 
 - `.sppcc`: spprclib's TSPLIB-like capacity SPPRC ([grammar](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#sppcc)).

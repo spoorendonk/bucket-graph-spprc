@@ -222,6 +222,22 @@ BucketGraph<EmptyPack>::Options options(double step, bool bidir, bool no_jump) {
         .bucket_steps = {step, 1.0}, .theta = 1e9, .bidirectional = bidir, .no_jump_arcs = no_jump};
 }
 
+/// One round of elimination, by bounds or by labels, and fixing at the gap,
+/// in either order.
+void cut(BucketGraph<EmptyPack>& bg, double gap, bool fix_first, bool by_labels = false) {
+    if (fix_first) {
+        bg.fix_buckets(gap);
+    }
+    if (by_labels) {
+        bg.eliminate_arcs_label_based(gap);
+    } else {
+        bg.eliminate_arcs(gap);
+    }
+    if (!fix_first) {
+        bg.fix_buckets(gap);
+    }
+}
+
 /// Widens fw and bw so that the route keeps every arc at its own loads.
 void admit(const Instance& inst, const std::vector<int>& route, Intervals& fw, Intervals& bw) {
     double total = 0;
@@ -450,6 +466,7 @@ TEST_CASE("bucket arc filter: a bucket keeps an arc when an interval meets its r
 TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing") {
     std::mt19937 rng(2881);
     int checked = 0;
+    int eliminated = 0;
     for (int trial = 0; trial < 60; ++trial) {
         Instance inst(5 + (trial % 3), 8 + (trial % 5), rng);
         if (inst.n_arcs() == 0) {
@@ -478,11 +495,31 @@ TEST_CASE("bucket arc filter: a filter admitting an optimal route loses nothing"
                     bg.build();
                     CHECK(solve(bg, inst).best == approx(whole.whole));
                     ++checked;
+                    // Nor does any round of elimination and fixing within the
+                    // gap: the next one reads bounds over what the last left.
+                    for (const int way : {0, 1, 2, 3}) {
+                        const bool fix_first = way % 2 == 0;
+                        const bool by_labels = way >= 2;
+                        if (by_labels && !bidir) {
+                            continue;  // the same as by bounds
+                        }
+                        bg.reset_elimination();
+                        CHECK(solve(bg, inst).best == approx(whole.whole));
+                        for (int round = 0; round < 3; ++round) {
+                            CAPTURE(fix_first);
+                            CAPTURE(by_labels);
+                            CAPTURE(round);
+                            cut(bg, whole.whole + 0.5, fix_first, by_labels);
+                            eliminated += static_cast<int>(bg.eliminated_bucket_arcs() > 0);
+                            CHECK(solve(bg, inst).best == approx(whole.whole));
+                        }
+                    }
                 }
             }
         }
     }
     CHECK(checked > 100);
+    CHECK(eliminated > 100);
 }
 
 TEST_CASE("bucket arc filter: a filter allowing everything changes nothing") {
@@ -569,35 +606,363 @@ TEST_CASE("bucket arc filter: setting, clearing and refusing") {
             CHECK(kept->backward.lo.data() == all.lo.data());
         }
     }
+}
 
-    SECTION("symmetric mode refuses a filter") {
-        int from[] = {0, 1, 2};
-        int to[] = {1, 2, 0};
-        double cost[] = {-1, -1, -1};
-        double load[] = {1, 1, 1};
-        double lb[] = {0, 0, 0};
-        double ub[] = {5, 5, 5};
-        const double* res[] = {load};
-        const double* vlb[] = {lb};
-        const double* vub[] = {ub};
-        ProblemView pv;
-        pv.n_vertices = 3;
+namespace {
+
+/// A random symmetric instance: the depot 0 is source and sink, and each
+/// joined pair has arcs both ways at one cost and load, two pairs of them
+/// (parallel arcs) now and then.
+struct SymmetricInstance {
+    int n = 0;
+    double Q = 0;
+    std::vector<int> from, to;
+    std::vector<double> cost, load, lb, ub;
+    const double* res[1] = {};
+    const double* vlb[1] = {};
+    const double* vub[1] = {};
+    ProblemView pv;
+
+    SymmetricInstance(int n_vertices, double capacity, std::mt19937& rng)
+        : n(n_vertices), Q(capacity) {
+        std::uniform_int_distribution<int> load_d(1, 4);
+        std::uniform_int_distribution<int> cost_d(-6, 4);
+        std::uniform_int_distribution<int> pairs_d(0, 9);
+        for (int i = 0; i < n; ++i) {
+            for (int j = i + 1; j < n; ++j) {
+                const int d = pairs_d(rng);
+                const int pairs = d == 0 ? 2 : static_cast<int>(d < 7);
+                for (int k = 0; k < pairs; ++k) {
+                    const double c = cost_d(rng);
+                    const double q = load_d(rng);
+                    from.insert(from.end(), {i, j});
+                    to.insert(to.end(), {j, i});
+                    cost.insert(cost.end(), 2, c);
+                    load.insert(load.end(), 2, q);
+                }
+            }
+        }
+        lb.assign(n, 0.0);
+        ub.assign(n, Q);
+        res[0] = load.data();
+        vlb[0] = lb.data();
+        vub[0] = ub.data();
+        pv.n_vertices = n;
         pv.source = 0;
         pv.sink = 0;
-        pv.n_arcs = 3;
-        pv.arc_from = from;
-        pv.arc_to = to;
-        pv.arc_base_cost = cost;
+        pv.n_arcs = n_arcs();
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
         pv.n_resources = 1;
         pv.arc_resource = res;
         pv.vertex_lb = vlb;
         pv.vertex_ub = vub;
         pv.n_main_resources = 1;
-        BucketGraph<EmptyPack> sym(pv, EmptyPack{},
-                                   {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .symmetric = true});
-        const OwnedIntervals three(Intervals(3));
-        CHECK_THROWS_AS(sym.set_bucket_arc_filter(
-                            BucketArcFilter{.forward = three.view(), .backward = three.view()}),
-                        std::invalid_argument);
+    }
+
+    [[nodiscard]] int n_arcs() const { return static_cast<int>(from.size()); }
+};
+
+/// The least cost of a depot tour (the depot first and last only), over all of
+/// them and over those that take each arc at a load fw allows at its tail and
+/// bw allows at its head (Q less the load after it).
+Optima tour_optima(const SymmetricInstance& inst, const OwnedIntervals& fw,
+                   const OwnedIntervals& bw) {
+    Optima o;
+    std::vector<int> arcs;
+    const auto visit = [&](auto&& self, int v, double q, double c) -> void {
+        if (v == 0 && !arcs.empty()) {
+            bool allowed = true;
+            double at = 0;
+            for (const int a : arcs) {
+                allowed = allowed && fw.allows(a, at);
+                at += inst.load[a];
+                allowed = allowed && bw.allows(a, inst.Q - (q - at));
+            }
+            if (c < o.whole) {
+                o.whole = c;
+                o.whole_route = arcs;
+            }
+            if (allowed) {
+                o.strict = std::min(o.strict, c);
+            }
+            return;
+        }
+        for (int a = 0; a < inst.n_arcs(); ++a) {
+            if (inst.from[a] == v && q + inst.load[a] <= inst.Q) {
+                arcs.push_back(a);
+                self(self, inst.to[a], q + inst.load[a], c + inst.cost[a]);
+                arcs.pop_back();
+            }
+        }
+    };
+    visit(visit, 0, 0.0, 0.0);
+    return o;
+}
+
+/// The paths' least cost, each a tour at its cost.
+double solve_tours(BucketGraph<EmptyPack>& bg, const SymmetricInstance& inst) {
+    double best = kInf;
+    for (const auto& p : bg.solve()) {
+        double c = 0;
+        double q = 0;
+        int v = 0;
+        for (const int a : p.arcs) {
+            REQUIRE(inst.from[a] == v);
+            v = inst.to[a];
+            c += inst.cost[a];
+            q += inst.load[a];
+        }
+        REQUIRE(v == 0);
+        REQUIRE(q <= inst.Q);
+        CHECK(p.reduced_cost == approx(c));
+        best = std::min(best, c);
+    }
+    return best;
+}
+
+}  // namespace
+
+TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (#317)") {
+    // Forward and backward lists unrelated to each other, so that a route's
+    // reverse is kept by the mirrored intervals alone.
+    std::mt19937 rng(317);
+    int checked = 0;
+    int above_whole = 0;
+    int after_elimination = 0;
+    for (int trial = 0; trial < 80; ++trial) {
+        const SymmetricInstance inst(4 + (trial % 2), 7 + (trial % 4), rng);
+        if (inst.n_arcs() == 0) {
+            continue;
+        }
+        Intervals fw_iv(inst.n_arcs());
+        Intervals bw_iv(inst.n_arcs());
+        std::uniform_int_distribution<int> half_d(0, static_cast<int>(2 * inst.Q));
+        for (auto* list : {&fw_iv, &bw_iv}) {
+            for (auto& intervals : *list) {
+                const double a = 0.5 * half_d(rng);
+                const double b = 0.5 * half_d(rng);
+                intervals.emplace_back(std::min(a, b), std::max(a, b));
+            }
+        }
+        if (trial % 2 == 0) {
+            // The optimal tour at its own loads.
+            const OwnedIntervals none(Intervals(inst.n_arcs()));
+            const auto best = tour_optima(inst, none, none).whole_route;
+            double total = 0;
+            for (const int a : best) {
+                total += inst.load[a];
+            }
+            double at = 0;
+            for (const int a : best) {
+                fw_iv[a].emplace_back(at, at);
+                at += inst.load[a];
+                bw_iv[a].emplace_back(inst.Q - (total - at), inst.Q - (total - at));
+            }
+        }
+        const OwnedIntervals fw(fw_iv);
+        const OwnedIntervals bw(bw_iv);
+        const Optima o = tour_optima(inst, fw, bw);
+        for (const double step : {1.0, 2.5, 3.0}) {
+            for (const bool bidir : {false, true}) {
+                for (const bool no_jump : {false, true}) {
+                    CAPTURE(trial);
+                    CAPTURE(step);
+                    CAPTURE(bidir);
+                    CAPTURE(no_jump);
+                    auto opts = options(step, bidir, no_jump);
+                    opts.symmetric = true;
+                    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
+                    bg.set_bucket_arc_filter(
+                        BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
+                    bg.build();
+                    const double best = solve_tours(bg, inst);
+                    if (o.whole == kInf) {
+                        CHECK(best == kInf);
+                        continue;
+                    }
+                    CHECK(best >= o.whole - 1e-9);
+                    CHECK(best <= o.strict + 1e-9);
+                    ++checked;
+                    above_whole += static_cast<int>(best > o.whole);
+                    if (o.strict == kInf) {
+                        continue;
+                    }
+                    // Elimination and fixing read both directions' tables: at a
+                    // gap above the best allowed tour it stays.
+                    for (const bool fix_first : {true, false}) {
+                        bg.reset_elimination();
+                        CHECK(solve_tours(bg, inst) == approx(best));
+                        // More than one round: each reads bounds over the arcs
+                        // the one before left.
+                        for (int round = 0; round < 3; ++round) {
+                            CAPTURE(fix_first);
+                            CAPTURE(round);
+                            cut(bg, o.strict + 0.5, fix_first);
+                            after_elimination += static_cast<int>(bg.eliminated_bucket_arcs() > 0);
+                            const double again = solve_tours(bg, inst);
+                            CHECK(again >= o.whole - 1e-9);
+                            CHECK(again <= o.strict + 1e-9);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(checked > 100);
+    CHECK(above_whole > 0);
+    CHECK(after_elimination > 0);
+}
+
+TEST_CASE("bucket arc filter: symmetric mode mirrors the other direction's intervals") {
+    // Depot 0 and vertex 1, window [0, 6] at step 2: vertex 1's buckets start
+    // at 0, 2 and 4. Arc 0 is (0, 1) and arc 1, (1, 0), its arc back. At
+    // vertex 1 arc 1 reads forward and arc 0 backward.
+    int from[] = {0, 1};
+    int to[] = {1, 0};
+    double cost[] = {-1, -1};
+    double load[] = {1, 1};
+    double lb[] = {0, 0};
+    double ub[] = {6, 6};
+    const double* res[] = {load};
+    const double* vlb[] = {lb};
+    const double* vub[] = {ub};
+    ProblemView pv;
+    pv.n_vertices = 2;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 2;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = res;
+    pv.vertex_lb = vlb;
+    pv.vertex_ub = vub;
+    pv.n_main_resources = 1;
+
+    const Intervals none(2);
+    struct Case {
+        Intervals fw, bw;
+        std::vector<double> kept;  // lb of vertex 1's buckets with arc 1 forward
+    };
+    const Case cases[] = {
+        {.fw = {{}, {{0.5, 1.0}}}, .bw = none, .kept = {0.0}},
+        // [0.5, 1] at arc 0's head, mirrored: [5, 5.5]
+        {.fw = none, .bw = {{{0.5, 1.0}}, {}}, .kept = {4.0}},
+        {.fw = {{}, {{0.5, 1.0}}}, .bw = {{{0.5, 1.0}}, {}}, .kept = {0.0, 4.0}},
+        // Lists read at the depot say nothing here.
+        {.fw = {{{0.0, 6.0}}, {}}, .bw = {{}, {{0.0, 6.0}}}, .kept = {}},
+    };
+    for (const Case& c : cases) {
+        const OwnedIntervals fw(c.fw);
+        const OwnedIntervals bw(c.bw);
+        BucketGraph<EmptyPack> bg(
+            pv, EmptyPack{},
+            {.bucket_steps = {2.0, 1.0}, .theta = 1e9, .bidirectional = true, .symmetric = true});
+        bg.set_bucket_arc_filter(BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
+        bg.build();
+        CHECK(keeping(bg, 1, Direction::Forward) == c.kept);
+        // Backward, arc 0 keeps the mirrored buckets.
+        std::vector<double> mirrored;
+        mirrored.reserve(c.kept.size());
+        for (const double l : c.kept) {
+            mirrored.push_back(4.0 - l);
+        }
+        std::ranges::sort(mirrored);
+        CHECK(keeping(bg, 0, Direction::Backward) == mirrored);
+    }
+}
+
+TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimination (#317)") {
+    // One route, 0 A B C D 0, of load 9 under Q = 10, each arc listed at
+    // exactly the route's own loads. So a backward label reads every arc a
+    // load of 1 above the forward one, two buckets on: past the midpoint the
+    // bound on the route's cost up to a forward bucket must look there.
+    const int ends[][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}};
+    const double loads[] = {1, 1.5, 3, 3, 0.5};
+    const double costs[] = {10, 0, -30, 0, 10};
+    constexpr double kQ = 10;
+    constexpr double kTotal = 9;
+    for (const bool symmetric : {true, false}) {
+        // Symmetric: the depot is both ends and each arc has its arc back.
+        // Else vertex 5 is the sink.
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> cost;
+        std::vector<double> load;
+        Intervals fw_iv;
+        Intervals bw_iv;
+        double at = 0;
+        for (int k = 0; k < 5; ++k) {
+            const int i = ends[k][0];
+            const int j = !symmetric && k == 4 ? 5 : ends[k][1];
+            const double after = kTotal - at - loads[k];
+            from.push_back(i);
+            to.push_back(j);
+            fw_iv.push_back({{at, at}});
+            bw_iv.push_back({{kQ - after, kQ - after}});
+            if (symmetric) {
+                from.push_back(j);
+                to.push_back(i);
+                fw_iv.push_back({{after, after}});
+                bw_iv.push_back({{kQ - at, kQ - at}});
+            }
+            cost.resize(from.size(), costs[k]);
+            load.resize(from.size(), loads[k]);
+            at += loads[k];
+        }
+        const int n = symmetric ? 5 : 6;
+        const std::vector<double> lb(n, 0.0);
+        const std::vector<double> ub(n, kQ);
+        const double* res[] = {load.data()};
+        const double* vlb[] = {lb.data()};
+        const double* vub[] = {ub.data()};
+        ProblemView pv;
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = symmetric ? 0 : 5;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = res;
+        pv.vertex_lb = vlb;
+        pv.vertex_ub = vub;
+        pv.n_main_resources = 1;
+        const OwnedIntervals fw(fw_iv);
+        const OwnedIntervals bw(bw_iv);
+        for (const bool no_jump : {false, true}) {
+            for (const int way : {0, 1, 2, 3}) {
+                const bool fix = way % 2 == 1;
+                const bool by_labels = way >= 2;
+                CAPTURE(symmetric);
+                CAPTURE(no_jump);
+                CAPTURE(fix);
+                CAPTURE(by_labels);
+                auto opts = options(0.5, true, no_jump);
+                opts.symmetric = symmetric;
+                BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
+                bg.set_bucket_arc_filter(
+                    BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
+                bg.build();
+                for (int round = 0; round < 4; ++round) {
+                    CAPTURE(round);
+                    const auto paths = bg.solve();
+                    REQUIRE(!paths.empty());
+                    CHECK(paths.front().reduced_cost == approx(-10));
+                    if (fix) {
+                        bg.fix_buckets(0);
+                    }
+                    if (by_labels) {
+                        bg.eliminate_arcs_label_based(0);
+                    } else {
+                        bg.eliminate_arcs(0);
+                    }
+                }
+            }
+        }
     }
 }

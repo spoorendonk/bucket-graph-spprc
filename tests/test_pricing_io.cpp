@@ -314,8 +314,12 @@ private:
     const io::pricing_detail::Raw& raw_;
 };
 
-static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs = false,
-                            double step = 0) {
+using PricingSolver = Solver<ResourcePack<NgPathResource, R1CResource>>;
+
+// The best path over the problem's arcs, or nothing.
+static std::optional<PricingSolver::Path> solve_pricing_path(io::PricingInstance& p, bool bidir,
+                                                             bool bucket_arcs, double step,
+                                                             bool no_jump_arcs = false) {
     const auto pv = p.inst.problem_view();
     NgPathResource ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, p.inst.ng_neighbors);
     R1CResource r1c;
@@ -324,9 +328,13 @@ static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs
     } else {
         r1c.set_cuts(p.arc_cuts, pv);
     }
-    Solver<ResourcePack<NgPathResource, R1CResource>> solver(
-        pv, make_resource_pack(std::move(ng), std::move(r1c)),
-        {.bucket_steps = {step, 0.0}, .bidirectional = bidir, .theta = 1e9});
+    // A problem read for one depot (#317) is symmetric mode's.
+    PricingSolver solver(pv, make_resource_pack(std::move(ng), std::move(r1c)),
+                         {.bucket_steps = {step, 0.0},
+                          .bidirectional = bidir,
+                          .symmetric = p.inst.source == p.inst.sink,
+                          .no_jump_arcs = no_jump_arcs,
+                          .theta = 1e9});
     if (bucket_arcs) {
         const auto view = [](const io::ArcLoadIntervals& iv) {
             return ArcIntervals{.begin = iv.begin, .lo = iv.lo, .hi = iv.hi};
@@ -336,8 +344,17 @@ static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs
     }
     solver.build();
     solver.set_stage(Stage::Exact);
-    const auto paths = solver.solve();
-    return paths.empty() ? std::numeric_limits<double>::infinity() : paths[0].reduced_cost;
+    auto paths = solver.solve();
+    if (paths.empty()) {
+        return std::nullopt;
+    }
+    return std::move(paths[0]);
+}
+
+static double solve_pricing(io::PricingInstance& p, bool bidir, bool bucket_arcs = false,
+                            double step = 0) {
+    const auto path = solve_pricing_path(p, bidir, bucket_arcs, step);
+    return path ? path->reduced_cost : std::numeric_limits<double>::infinity();
 }
 
 // Other numbers on the fixture's arcs, so that the two fixtures stand for
@@ -642,4 +659,228 @@ TEST_CASE("Solve through parser: bucket arcs between whole arcs and the file's l
         }
     }
     CHECK(checked > 100);
+}
+
+// ── One depot, for symmetric mode (#317) ──
+
+// The arc over a's vertices the other way on the mirrored route, or -1.
+static int arc_back(const io::pricing_detail::Raw& raw, std::size_t a) {
+    for (std::size_t e = 0; e < raw.tail.size(); ++e) {
+        if (raw.tail[e] == mirror(raw, raw.head[a]) && raw.head[e] == mirror(raw, raw.tail[a])) {
+            return static_cast<int>(e);
+        }
+    }
+    return -1;
+}
+
+// Gives each arc the cost of its arc back when that has the lower id, and puts
+// an arc in a cut's arc memory exactly when the lower id of the two is in it.
+// The depot's arcs stay in a memory as they are: they do not count.
+static void symmetrize(io::pricing_detail::Raw& raw) {
+    for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+        const int b = arc_back(raw, a);
+        REQUIRE(b >= 0);
+        raw.reduced_cost[a] = raw.reduced_cost[std::min(a, static_cast<std::size_t>(b))];
+    }
+    for (auto& cut : raw.cuts) {
+        if (cut.memory_type == "vertex") {
+            continue;
+        }
+        std::vector<int> memory;
+        for (std::size_t a = 0; a < raw.tail.size(); ++a) {
+            const bool depot = raw.tail[a] == raw.source || raw.head[a] == raw.sink;
+            const int low =
+                depot ? static_cast<int>(a) : std::min(static_cast<int>(a), arc_back(raw, a));
+            if (std::ranges::contains(cut.memory, low)) {
+                memory.push_back(static_cast<int>(a));
+            }
+        }
+        cut.memory = memory;
+    }
+}
+
+// The path is one of the routes by its arcs, which keep their ids in the
+// one-depot form, and at that route's cost.
+static void check_route(const BruteForce& whole, const PricingSolver::Path& path) {
+    const auto route = std::ranges::find(whole.routes, path.arcs,
+                                         [](const auto& costed) { return costed.second; });
+    REQUIRE(route != whole.routes.end());
+    CHECK(path.reduced_cost == approx(route->first));
+}
+
+TEST_CASE("read_pricing: one depot joins the sink to the source") {
+    auto raw = io::pricing_detail::read_raw(pricing_text("tiny_arc.json"));
+    symmetrize(raw);
+    raw.cuts[0].memory.push_back(0);  // a depot arc, without its arc back
+    const auto two = io::pricing_detail::to_pricing(raw);
+    const auto one = io::pricing_detail::to_pricing(raw, true);
+    CHECK(one.inst.n_vertices == 7);
+    CHECK(one.inst.source == 0);
+    CHECK(one.inst.sink == 0);
+    CHECK(one.inst.cap_ub.size() == 7);
+    CHECK(one.inst.ng_neighbors.size() == 7);
+    CHECK(one.inst.arc_from == two.inst.arc_from);
+    CHECK(one.inst.arc_demand == two.inst.arc_demand);
+    CHECK(one.forward_loads.lo == two.forward_loads.lo);
+    // Arc 0 is (0, 1) and arc 11 is (1, 7), now (1, 0): half the fixed cost
+    // each, and arc 7, (1, 3), has none of it.
+    CHECK(one.inst.arc_to[11] == 0);
+    CHECK(one.inst.arc_cost[0] == -2.75 + (23.5 / 2));
+    CHECK(one.inst.arc_cost[11] == one.inst.arc_cost[0]);
+    CHECK(one.inst.arc_cost[7] == two.inst.arc_cost[7]);
+    CHECK(two.arc_cuts[0].memory_arcs.back().first == 0);
+    for (const auto& [a, head] : one.arc_cuts[0].memory_arcs) {
+        CHECK(one.inst.arc_from[static_cast<std::size_t>(a)] != 0);
+        CHECK(head != 0);
+    }
+
+    auto by_vertex = io::pricing_detail::read_raw(pricing_text("tiny_vertex.json"));
+    symmetrize(by_vertex);
+    by_vertex.cuts[0].memory = {0, 2, 3, 4, 7};
+    CHECK(io::pricing_detail::to_pricing(by_vertex, true).vertex_cuts[0].memory ==
+          std::vector<int>{2, 3, 4});
+}
+
+TEST_CASE("read_pricing: one depot refuses a file that is not symmetric") {
+    const auto error = [](io::pricing_detail::Raw raw) -> std::string {
+        CHECK_NOTHROW(io::pricing_detail::to_pricing(raw));  // whole otherwise
+        try {
+            io::pricing_detail::to_pricing(std::move(raw), true);
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return {};
+    };
+    auto raw = io::pricing_detail::read_raw(pricing_text("tiny_arc.json"));
+    CHECK(error(raw).contains("differ in reduced_cost"));
+    symmetrize(raw);
+    raw.bucket_arcs.reset();
+    REQUIRE(error(raw).empty());
+
+    SECTION("a cost off by rounding") {
+        raw.reduced_cost[7] = std::nextafter(raw.reduced_cost[7], 0.0);
+        CHECK(error(raw).contains("arc 7 and its arc back, 18, differ in reduced_cost"));
+    }
+    SECTION("a depot arc's cost") {
+        raw.reduced_cost[11] += 1;
+        CHECK(error(raw).contains("arc 0 and its arc back, 11, differ in reduced_cost"));
+    }
+    SECTION("an arc memory") {
+        raw.cuts[0].memory = {7, 18, 8};
+        CHECK(error(raw).contains("cut 0 has arc 8 in its memory and not its arc back"));
+    }
+    SECTION("an arc without an arc back") {
+        for (auto& cut : raw.cuts) {
+            cut.memory.clear();
+        }
+        raw.tail.pop_back();  // (6, 7), the arc back over (0, 6)
+        raw.head.pop_back();
+        raw.reduced_cost.pop_back();
+        CHECK(error(raw).contains("arc 5 has no arc back"));
+    }
+}
+
+// The fixtures test_cli_pricing.sh solves. Their lists leave out enough that an
+// arc taken below its last listed bucket (a jump arc) or one unchecked arc (the
+// join) finds nothing better than the best route kept whole, so every mode and
+// step has one optimum with them.
+TEST_CASE("Solve through parser: the symmetric pricing fixtures") {
+    struct Fixture {
+        const char* name;
+        double whole;
+        double kept;
+    };
+    for (const auto& [name, optimum, kept] :
+         {Fixture{.name = "sym_vertex.json", .whole = -64.25, .kept = -58.0},
+          Fixture{.name = "sym_arc.json", .whole = -24.75, .kept = -15.75}}) {
+        CAPTURE(name);
+        const auto raw = io::pricing_detail::read_raw(pricing_text(name));
+        const BruteForce whole(raw);
+        CHECK(whole.best == optimum);
+        if (!raw.bucket_arcs) {
+            FAIL_CHECK("no bucket_arcs");
+            continue;
+        }
+        const auto& lists = *raw.bucket_arcs;
+        double strict = std::numeric_limits<double>::infinity();
+        for (const auto& [cost, route] : whole.routes) {
+            if (keeps_bucket_arcs(raw, lists, route, false) &&
+                keeps_bucket_arcs(raw, lists, route, true)) {
+                strict = std::min(strict, cost);
+            }
+        }
+        CHECK(strict == kept);
+        for (const bool one_depot : {false, true}) {
+            CAPTURE(one_depot);
+            auto pricing = io::pricing_detail::to_pricing(raw, one_depot);
+            for (const double step : {lists.step, 0.0}) {
+                CAPTURE(step);
+                CHECK(solve_pricing(pricing, true, false, step) == approx(optimum));
+                CHECK(solve_pricing(pricing, true, true, step) == approx(kept));
+            }
+        }
+    }
+}
+
+TEST_CASE("Solve through parser: symmetric mode against a brute force") {
+    int checked = 0;
+    int filtered = 0;
+    for (const char* name : {"tiny_vertex.json", "tiny_arc.json"}) {
+        const auto file = io::pricing_detail::read_raw(pricing_text(name));
+        for (unsigned seed = 0; seed < 60; ++seed) {
+            CAPTURE(name);
+            CAPTURE(seed);
+            std::mt19937 rng(seed + 317);
+            auto raw = file;
+            perturb(raw, rng);
+            symmetrize(raw);
+            if (seed % 4 == 1) {
+                raw.cuts.clear();
+            }
+            const double step = std::array{1.0, 1.5, 2.5, 3.0}[seed % 4];
+            auto& b = random_bucket_arcs(raw, step, rng);
+            const BruteForce whole(raw);
+            if (whole.routes.empty()) {
+                continue;
+            }
+            if (seed % 2 == 0) {
+                const auto best = std::ranges::min_element(
+                    whole.routes, {}, [](const auto& route) { return route.first; });
+                admit_route(raw, b, best->second);
+            }
+            double strict = std::numeric_limits<double>::infinity();
+            for (const auto& [cost, route] : whole.routes) {
+                if (keeps_bucket_arcs(raw, b, route, false) &&
+                    keeps_bucket_arcs(raw, b, route, true)) {
+                    strict = std::min(strict, cost);
+                }
+            }
+            auto pricing = io::pricing_detail::to_pricing(raw, true);
+            for (const double our_step : {step, 0.0}) {
+                CAPTURE(our_step);
+                const auto path = solve_pricing_path(pricing, true, false, our_step);
+                if (!path) {
+                    FAIL_CHECK("no path");
+                    continue;
+                }
+                CHECK(path->reduced_cost == approx(whole.best));
+                check_route(whole, *path);
+                for (const bool no_jump : {false, true}) {
+                    CAPTURE(no_jump);
+                    const auto kept = solve_pricing_path(pricing, true, true, our_step, no_jump);
+                    const double cost =
+                        kept ? kept->reduced_cost : std::numeric_limits<double>::infinity();
+                    CHECK(cost >= whole.best - 1e-9);
+                    CHECK(cost <= strict + 1e-9);
+                    if (kept) {
+                        check_route(whole, *kept);
+                    }
+                    filtered += static_cast<int>(cost > whole.best + 1e-9);
+                    ++checked;
+                }
+            }
+        }
+    }
+    CHECK(checked > 200);
+    CHECK(filtered > 0);  // some lists cut the optimum
 }

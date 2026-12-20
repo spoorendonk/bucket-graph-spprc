@@ -984,22 +984,26 @@ public:
     /// own elimination (jump arcs, or with no_jump_arcs the arcs a later
     /// bucket keeps, #274), so dominance loses no route of that relaxation.
     /// The join and warm labels are not filtered. The backward intervals are
-    /// read only in a bidirectional build.
+    /// read only in a bidirectional or symmetric build. There elimination away
+    /// from the labelled half, and fixing everywhere, then use weaker bounds
+    /// (#317).
+    ///
+    /// In symmetric mode (#317) a label's path stands for its reverse too,
+    /// which takes each arc's arcs back (head to tail) at the mirrored load,
+    /// lb + ub - q at the vertex. So there an arc keeps the buckets that meet
+    /// one of its own intervals or a mirrored one of the other direction's
+    /// over an arc back: each table holds every allowed route and its
+    /// reverse. The mirrored ends are not widened for rounding.
     ///
     /// The spans are borrowed: keep them alive and unchanged while the filter
     /// is set, through every build() and reset_elimination(). Takes effect at
     /// the next build(), which the next solve() makes first; until then the
-    /// last solve proves nothing. Throws std::invalid_argument in symmetric
-    /// mode, or for intervals that do not fit the view's arcs (begin not of
-    /// n_arcs + 1 entries from 0 and never decreasing, lo or hi not of
-    /// begin[n_arcs] entries, an interval with lo > hi or a NaN), keeping
-    /// the filter it had.
+    /// last solve proves nothing. Throws std::invalid_argument for intervals
+    /// that do not fit the view's arcs (begin not of n_arcs + 1 entries from 0
+    /// and never decreasing, lo or hi not of begin[n_arcs] entries, an
+    /// interval with lo > hi or a NaN), keeping the filter it had.
     void set_bucket_arc_filter(std::optional<BucketArcFilter> filter) {
         if (filter) {
-            if (opts_.symmetric) {
-                throw std::invalid_argument(
-                    "BucketGraph: a bucket arc filter is not supported in symmetric mode");
-            }
             check_arc_intervals(filter->forward, "forward");
             check_arc_intervals(filter->backward, "backward");
         }
@@ -1782,7 +1786,6 @@ private:
     /// Returns how many it fixed; a throw leaves those counted.
     int mark_fixed_buckets(double theta) {
         int nb = static_cast<int>(buckets_.size());
-        bool bidir = opts_.bidirectional;
 
         // Use parallel path for large bucket counts to amortize overhead.
         if (nb > 1024) {
@@ -1792,16 +1795,7 @@ private:
                     return;
                 }
 
-                bool fw_bad = bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
-                bool should_fix = fw_bad;
-
-                if (bidir) {
-                    bool bw_bad = bound_exceeds(bw_c_best_bound_[bi], bw_completion_[bi], theta);
-                    bool concat_bad = bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
-                    should_fix = fw_bad && bw_bad && concat_bad;
-                }
-
-                if (should_fix) {
+                if (bucket_bound_exceeds(bi, theta)) {
                     if (fixed_.atomic_set(bi)) {
                         newly_fixed.fetch_add(1, std::memory_order_relaxed);
                     }
@@ -1828,28 +1822,24 @@ private:
                 continue;
             }
 
-            // Forward path bound: cost-to-b + cost-from-b-to-sink > theta
-            bool fw_bad = bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
-
-            bool should_fix = fw_bad;
-
-            if (bidir) {
-                // Backward path bound
-                bool bw_bad = bound_exceeds(bw_c_best_bound_[bi], bw_completion_[bi], theta);
-                // Concatenation bound: fw_cost_at_b + bw_cost_at_b > theta
-                bool concat_bad = bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
-
-                // Fix only if ALL path types through b are bad
-                should_fix = fw_bad && bw_bad && concat_bad;
-            }
-
-            if (should_fix) {
+            if (bucket_bound_exceeds(bi, theta)) {
                 fixed_.set(bi);
                 ++newly_fixed;
             }
         }
 
         return newly_fixed;
+    }
+
+    /// True when no path of cost within theta passes bucket bi: in bidir only
+    /// if every kind of path through it (fw, bw, joined) is ruled out.
+    bool bucket_bound_exceeds(int bi, double theta) const {
+        if (!opts_.bidirectional) {
+            return bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
+        }
+        return bound_exceeds(c_best_[bi], suffix_completion(bi), theta) &&
+               bound_exceeds(bw_c_best_bound_[bi], prefix_completion(bi), theta) &&
+               bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
     }
 
     /// The buckets labelling in direction dir keeps out of.
@@ -2971,8 +2961,15 @@ private:
         if (!bucket_arc_filter_) {
             return;
         }
-        const ArcIntervals& intervals =
-            dir == Direction::Forward ? bucket_arc_filter_->forward : bucket_arc_filter_->backward;
+        const bool fw = dir == Direction::Forward;
+        const ArcIntervals& own = fw ? bucket_arc_filter_->forward : bucket_arc_filter_->backward;
+        const ArcIntervals& other = fw ? bucket_arc_filter_->backward : bucket_arc_filter_->forward;
+        ArcIntervals intervals = own;
+        MirroredIntervals both;
+        if (opts_.symmetric) {
+            both = with_mirrored_intervals(dir, own, other);
+            intervals = {.begin = both.begin, .lo = both.lo, .hi = both.hi};
+        }
         auto& table = bucket_arc_table(dir);
         const int nb = static_cast<int>(buckets_.size());
         eliminate_and_repair(dir, [&] {
@@ -2995,6 +2992,53 @@ private:
                 });
             });
         });
+    }
+
+    /// ArcIntervals with its own arrays.
+    struct MirroredIntervals {
+        std::vector<int> begin;
+        std::vector<double> lo;
+        std::vector<double> hi;
+    };
+
+    /// The filter's intervals of direction dir for symmetric mode (#317): an
+    /// arc's own, then the other direction's (`other`) over every arc back,
+    /// mirrored at the vertex dir reads the load at. That vertex is the arc's
+    /// tail forward and its head backward, so the other list reads an arc
+    /// back there too. Every arc back, not paired_arc, whose choice follows
+    /// the reduced costs and so can change without a build; with parallel
+    /// arcs this only keeps more.
+    MirroredIntervals with_mirrored_intervals(Direction dir, const ArcIntervals& own,
+                                              const ArcIntervals& other) const {
+        const bool fw = dir == Direction::Forward;
+        const auto ends = [this](int a) { return std::pair{pv_.arc_from[a], pv_.arc_to[a]}; };
+        std::vector<int> by_ends(static_cast<std::size_t>(pv_.n_arcs));
+        std::ranges::iota(by_ends, 0);
+        std::ranges::sort(by_ends, {}, ends);
+
+        MirroredIntervals out;
+        const std::size_t most = own.lo.size() + other.lo.size();
+        out.begin.reserve(own.begin.size());
+        out.lo.reserve(most);
+        out.hi.reserve(most);
+        out.begin.push_back(0);
+        for (int a = 0; a < pv_.n_arcs; ++a) {
+            for (int k = own.begin[a]; k < own.begin[a + 1]; ++k) {
+                out.lo.push_back(own.lo[k]);
+                out.hi.push_back(own.hi[k]);
+            }
+            const int v = fw ? pv_.arc_from[a] : pv_.arc_to[a];
+            const double sum = pv_.vertex_lb[0][v] + pv_.vertex_ub[0][v];
+            const std::pair back{pv_.arc_to[a], pv_.arc_from[a]};
+            for (const int b : std::ranges::equal_range(by_ends, back, {}, ends)) {
+                for (int k = other.begin[b]; k < other.begin[b + 1]; ++k) {
+                    out.lo.push_back(sum - other.hi[k]);
+                    out.hi.push_back(sum - other.lo[k]);
+                }
+            }
+            out.begin.push_back(static_cast<int>(out.lo.size()));
+        }
+        return out;
     }
 
     /// Refuses intervals that do not fit the view's arcs
@@ -4788,13 +4832,37 @@ private:
     // b lies at or below the midpoint. bw_c_best is the mirror image. Past
     // that, fall back on the completion bound of the opposite direction,
     // which covers every path.
+    //
+    // With a caller's filter it covers a path only from the path's own bucket
+    // in that direction (#317). A path of load T under the capacity Q has a
+    // backward load Q - T above its forward one at every vertex, and the
+    // filtered backward table may keep its arcs there alone: not at its
+    // forward bucket, nor at one between. So from a forward bucket the bound
+    // on the prefix is the least over the vertex's later buckets, and from a
+    // backward one that on the suffix the least over the earlier ones. Both
+    // are the vertex's least, at its last or first bucket, as the completion
+    // bounds cover the jumps between its buckets.
+
+    /// bw_completion_ for a path through bucket bi in either direction. In
+    /// bidir only.
+    double prefix_completion(int bi) const {
+        return bw_completion_[bucket_arc_filter_
+                                  ? vertex_bucket_range(buckets_[bi].vertex).second - 1
+                                  : bi];
+    }
+
+    /// fw_completion_ for a path through bucket bi in either direction.
+    double suffix_completion(int bi) const {
+        return fw_completion_[bucket_arc_filter_ ? vertex_bucket_range(buckets_[bi].vertex).first
+                                                 : bi];
+    }
 
     /// Lower bound on the cost source → b of any path through bucket b.
     double fw_prefix_bound(int bi) const {
         if (!opts_.bidirectional || buckets_[bi].ub[0] <= labelled_mid_) {
             return c_best_[bi];
         }
-        return std::min(c_best_[bi], bw_completion_[bi]);
+        return std::min(c_best_[bi], prefix_completion(bi));
     }
 
     /// Lower bound on the cost b → sink of any path through bucket b. Reads
@@ -4805,7 +4873,7 @@ private:
         if (!opts_.symmetric && b.lb[0] >= labelled_mid_) {
             return bw_c_best_bound_[bi];
         }
-        return std::min(bw_c_best_bound_[bi], fw_completion_[bi]);
+        return std::min(bw_c_best_bound_[bi], suffix_completion(bi));
     }
 
     /// True when bounds a + b on the two parts of a path exceed theta. An

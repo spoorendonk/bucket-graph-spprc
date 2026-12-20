@@ -108,6 +108,27 @@ these files, and such a build also has `--write-routes DIR`, which writes the
 routes returned to `DIR/<stem>.routes.json`; a directory's files so named are
 not taken for instances.
 
+`--symmetric` (#317, off by default) solves a file in the library's symmetric
+mode: one depot, the sink joined to the source, and forward labels joined with
+their own reverses. Each depot arc then carries half of `route_fixed_cost`, and
+the cuts' memories leave the depot out, where a sum is 0 or no longer read; no
+route's cost changes. It refuses a file that is not symmetric, with no
+tolerance: each arc (i, j) needs its arc back, the mirrored (m(j), m(i)), at
+exactly its `reduced_cost`, and in each arc memory that holds it, the depot's
+arcs aside. On whole arcs the optimum is the default mode's. The routes are in
+the file's numbering, from 0 to n+1; a route and its reverse are one, returned
+in one orientation. With `--bucket-arcs` a forward label's half may be read
+backwards, so an arc keeps the buckets that meet its forward intervals or the
+mirrored backward ones of its arc back; from a file the two are the same. Both
+modes then keep every route the bucket arcs allow, but a bucket met in part
+keeps the whole arc, and when the step does not divide the capacity the
+mirrored buckets are not the backward ones: the two are different relaxations
+and their optima may differ.
+Refused with it: `--mono`, `--acyclic-steps`, `--eliminate-label-based`, a
+`--mid-frac` other than 0 and 0.5, and the other formats: the `.sppcc`, `.vrp`
+and `.graph` readers charge an arc its head's demand, so it has no arc back
+alike, and a `.sppg`, whose arcs may be symmetric, is not read for this mode.
+
 ## Malformed files
 
 A file is refused, with its path and the reason on stderr and exit status 1,
