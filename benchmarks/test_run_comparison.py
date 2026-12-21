@@ -412,6 +412,7 @@ def test_capacity_report_names_other_costs_and_orders() -> None:
         ("0.000", "0", 0.0, True),
         ("0.000", "0", 0.005, True),
         ("0.000", "0", -1.0, False),
+        ("0.000", "0", float("-0.000"), True),
         # PathWyse's rows have no paths column, and report the cheapest path.
         ("0.005", None, 0.005, True),
         ("0.000", None, 0.005, False),

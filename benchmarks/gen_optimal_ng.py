@@ -83,7 +83,7 @@ def consensus(
             if (s := set_of(r)) in sets and r["status"] == "OK" and r["cost"]:
                 key = (s, r["ng"], r["instance"])
                 seen[key].add(round(float(r["cost"]), QUANT))
-                if r["paths"] != "0":
+                if r.get("paths") != "0":
                     found.add(key)
 
     out: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)
@@ -114,9 +114,12 @@ def differences(
     value the table lacks or has otherwise, and the instances only the table
     has (none of the CSV's modes solved them, so there is nothing to send).
     An instance in no_path, where no mode found a path below 0, agrees with a
-    table value of 0 or more."""
+    table value of 0 or more, and is no value to send where the table has none:
+    it shows only that the value is 0 or more."""
     differ, unsolved = [], []
     for inst in sorted(ours.keys() | table.keys()):
+        if inst in no_path and inst not in table:
+            continue
         if inst not in table:
             differ.append(f"{inst}: {ours[inst]:.{QUANT}f}, not in the table")
         elif inst not in ours:

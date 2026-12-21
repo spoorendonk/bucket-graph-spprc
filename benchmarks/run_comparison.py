@@ -559,7 +559,7 @@ def matches_reference(row: Row, optimal: float) -> bool:
     path's cost whatever its sign (rcspp-dataset#6), and bgspprc at its default
     theta returns only paths below 0: its row of no path (`paths` 0, cost 0)
     matches a reference of 0 or more."""
-    if row.get("paths") == "0" and optimal >= -COST_TOLERANCE:
+    if row.get("paths") == "0" and optimal >= 0:
         return True
     return abs(float(row["cost"]) - optimal) <= COST_TOLERANCE
 

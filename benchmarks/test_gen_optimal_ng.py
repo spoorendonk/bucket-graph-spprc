@@ -38,6 +38,12 @@ def test_no_path_agrees_with_a_value_of_0_or_more() -> None:
     assert not unsolved
 
 
+def test_no_path_is_no_value_to_send() -> None:
+    differ, unsolved = gen.differences({"a": 0.0, "b": 0.0}, {}, frozenset({"a"}))
+    assert differ == ["b: 0.000, not in the table"]
+    assert not unsolved
+
+
 def test_a_cost_of_0_with_a_path_is_a_value() -> None:
     differ, _ = gen.differences({"a": 0.0}, {"a": 0.005})
     assert differ == ["a: 0.000, the table has 0.005"]
