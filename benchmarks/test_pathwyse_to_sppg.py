@@ -212,6 +212,11 @@ def test_undirected_edge_consumption_may_name_the_edge_either_way() -> None:
     assert to_sppg(parse_pathwyse(small({"3 2 1 3": "3 1 2 3"}))) == s
 
 
+def test_an_undirected_self_loop_is_read_and_dropped() -> None:
+    s = to_sppg(parse_pathwyse(SMALL))
+    assert to_sppg(parse_pathwyse(small({"2 1 -5": "2 1 -5\n1 1 -1"}))) == s
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
@@ -230,6 +235,8 @@ def test_undirected_edge_consumption_may_name_the_edge_either_way() -> None:
         ({"3 2 1 3": "3 2 1 3\n3 1 2 3"}, "EDGE_CONSUMPTION: edge 1 2 listed both ways"),
         ({"3 2 1 3\nEND\nEOF\n": "3 2 1 3\n"}, "has no END"),
         ({"TYPE : CVRP": "BOGUS"}, "unknown section"),
+        ({"TYPE : CVRP": "BOGUS : 1"}, "BOGUS is not converted"),
+        ({"CYCLIC : 1": "CYCLIC : 0"}, "CYCLIC other than 1"),
         ({"SIZE : 3\n": ""}, "missing SIZE"),
     ],
 )

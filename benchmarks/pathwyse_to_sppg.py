@@ -40,7 +40,8 @@ resources come first, the rest after them in RES_ID order (`SideResources`);
 `--main cap` (the default) takes the first CAP resource, `nodelim` the node
 limit, `both` the two as two main resources. Anything else the format allows
 (`NODE_COST`, `TIME`, a lower bound on a CAP or NODELIM resource, bounds per
-node on one) is refused rather than guessed.
+node on one, `CYCLIC` other than 1 without a `DESTINATION`, a `KEY : value`
+line this module does not know) is refused rather than guessed.
 """
 
 from __future__ import annotations
@@ -64,6 +65,20 @@ _LISTS = (
     "NODE_CONSUMPTION",
 )
 _TYPES = ("CAP", "NODELIM", "TW")
+_ATOMS = frozenset(
+    (
+        "NAME",
+        "COMMENT",
+        "TYPE",
+        "SIZE",
+        "DIRECTED",
+        "CYCLIC",
+        "RESOURCES",
+        "RES_NAMES",
+        "ORIGIN",
+        "DESTINATION",
+    )
+)
 K = TypeVar("K")
 
 
@@ -140,6 +155,8 @@ def parse_pathwyse(text: str, name: str = "") -> PwInstance:
             break
         if ":" in line:
             key, _, value = line.partition(":")
+            if key.strip() not in _ATOMS:
+                raise FormatError(f"line {lineno}: {key.strip()} is not converted")
             atoms[key.strip()] = value.strip()
         elif line in _LISTS:
             if line in rows:
@@ -175,6 +192,9 @@ def parse_pathwyse(text: str, name: str = "") -> PwInstance:
         raise FormatError("RES_NAMES must list 0 .. RESOURCES-1")
     origin = atom_int("ORIGIN", 0)
     destination = atom_int("DESTINATION") if "DESTINATION" in atoms else None
+    # The origin's copy as the sink closes the path into a tour.
+    if atom_int("CYCLIC", 1) != 1 and destination in (None, origin):
+        raise FormatError("CYCLIC other than 1 without a DESTINATION is not converted")
 
     def node(v: int, lineno: int) -> int:
         if not 0 <= v < size:
@@ -238,7 +258,7 @@ def parse_pathwyse(text: str, name: str = "") -> PwInstance:
 
     if not directed:
         for i, j in edge_cost:
-            if (j, i) in edge_cost:
+            if i != j and (j, i) in edge_cost:
                 raise FormatError(f"undirected edge {i} {j} listed both ways")
 
     return PwInstance(
