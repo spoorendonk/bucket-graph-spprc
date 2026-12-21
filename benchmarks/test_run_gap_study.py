@@ -11,6 +11,13 @@ import run_comparison as rc
 import run_gap_study as gs
 from merge_repetitions import read_runs, write_rows
 
+# The study pins arms with taskset and measures through GNU time and /proc,
+# as the Linux machine its timed runs go to has them; elsewhere (macOS) its
+# fake runs fail on what the host lacks, not on the study.
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the gap study runs on Linux only"
+)
+
 # Stands in for bgspprc-solve --csv with --fix or --eliminate: a header and a
 # row, cost 0 on both solves, unless `plan.json` has for the instance `exit`
 # (an exit code), `cost_check` (the CLI's verdict), `capped` (the cap's
