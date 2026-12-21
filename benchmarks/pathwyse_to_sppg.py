@@ -42,11 +42,12 @@ limit, `both` the two as two main resources, CAP first. `binding` takes the
 two as well, and puts first the one that allows fewer nodes on a path (#334),
 since a bidirectional solve splits main resource 0 at its midpoint: the node
 limit when its bound is below `cap_nodes`, CAP's bound less the origin's
-consumption over the other nodes' mean consumption, plus the origin and its
-copy; CAP first otherwise, as `both`. Anything else the format allows
-(`NODE_COST`, `TIME`, a lower bound on a CAP or NODELIM resource, bounds per
-node on one, `CYCLIC` other than 1 without a `DESTINATION`, a `KEY : value`
-line this module does not know) is refused rather than guessed.
+consumption over the other nodes' mean consumption, plus the origin and,
+where it is copied as the sink, its copy; CAP first otherwise, as `both`.
+Anything else the format allows (`NODE_COST`, `TIME`, a lower bound on a CAP
+or NODELIM resource, bounds per node on one, `CYCLIC` other than 1 without a
+`DESTINATION`, a `KEY : value` line this module does not know) is refused
+rather than guessed.
 """
 
 from __future__ import annotations
