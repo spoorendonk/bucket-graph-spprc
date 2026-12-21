@@ -16,16 +16,23 @@ benchmarks/
 │   │   ├── optimal.csv            reference costs (elementary)
 │   │   ├── optimal-ng{8,16,24}.csv  tracked here until the dataset has them (#304)
 │   │   └── *.vrp
-│   └── rcspp/             56 Solomon RCSPP instances (.graph)
-│       ├── ng8/           *.graph, optimal-ng8.csv
-│       ├── ng16/          *.graph, optimal-ng16.csv
-│       └── ng24/          *.graph, optimal-ng24.csv
+│   ├── rcspp/             56 Solomon RCSPP instances (.graph)
+│   │   ├── ng8/           *.graph, optimal-ng8.csv
+│   │   ├── ng16/          *.graph, optimal-ng16.csv
+│   │   └── ng24/          *.graph, optimal-ng24.csv
+│   └── prize_collecting/  96 prize-collecting RCESPP instances (fetch_prize_collecting.sh)
+│       ├── PC_results.csv         the record's optima and tours
+│       ├── pathwyse/              instance files, PathWyse's text format
+│       └── sppg/                  each converted to .sppg
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
 │                          rerun below; the run of 2026-12-08 is committed)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
+├── fetch_prize_collecting.sh  download the prize-collecting record by its DOI, convert it
+├── pathwyse_to_sppg.py    convert PathWyse text instances to .sppg; walk tours through them
+├── prize_collecting_optima.csv  prize-collecting optima bgspprc proved beyond PC_results.csv
 ├── run_benchmarks.sh      run solver, produce bgspprc.csv
 ├── run_pathwyse.sh        run Pathwyse 1.1.0 (or 0.2.0), produce its pathwyse.csv
 ├── compute_means.py       results tables — joins the source CSVs in-memory (--rows, --check, --write)
@@ -44,7 +51,7 @@ benchmarks/
 
 ## Instance sources
 
-All three sets and their reference optima come from
+The first three sets and their reference optima come from
 [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset), at the commit
 `fetch_instances.sh` pins (`REF`; a tag once the dataset has one). The script
 records it in `instances/.rcspp-dataset-ref` and downloads again when it
@@ -58,6 +65,68 @@ dataset has them (#304).
 | spprclib | `.sppcc` | SPPRC instances; elementary and ng optima |
 | roberti | `.vrp` | Roberti CVRP pricing instances (capacity only); elementary optima, on rounded distances |
 | rcspp | `.graph` | Solomon RCSPP instances, one directory per ng size; ng optima |
+| prize_collecting | PathWyse text → `.sppg` | Prize-collecting RCESPP instances of Basso, Minoli and Salani, from their own record ([below](#prize-collecting-instances)); elementary optima |
+
+### Prize-collecting instances
+
+The fourth set is not in rcspp-dataset. It comes from its own record, which
+has its own DOI and licence, so nothing of it is committed here; cite it:
+
+> Basso, Minoli and Salani, *Prize Collecting instances for the Resource
+> Constrained Elementary Shortest Path Problem*, Zenodo, version 1.0,
+> [doi:10.5281/zenodo.22097942](https://doi.org/10.5281/zenodo.22097942),
+> CC BY 4.0.
+
+It holds 96 instances on Loggi graphs, 50 or 100 nodes each, with every arc
+cost negative, two capacities and a node limit, and time windows besides in
+the `tw1` half. `PC_results.csv` gives the optimum and a tour of the 83 that
+PathWyse solved within 10 minutes. `fetch_prize_collecting.sh` resolves the
+DOI, checks each file's md5 against the record, unpacks it under
+`instances/prize_collecting/` and converts it to `.sppg`:
+
+```bash
+benchmarks/fetch_prize_collecting.sh                    # PC_MAIN=both by default
+PC_MAIN=cap benchmarks/fetch_prize_collecting.sh        # converts again for another main resource
+python3 benchmarks/pathwyse_to_sppg.py check \
+  --results benchmarks/instances/prize_collecting/PC_results.csv \
+  benchmarks/instances/prize_collecting/pathwyse        # every published tour reprices
+```
+
+`pathwyse_to_sppg.py` reads PathWyse's text format from its
+[documentation](https://idea.idsia.ch/pathwyse/documentation/INSTANCE/) and
+the files alone; its docstring has the reading rules (an undirected edge gives
+two arcs, the origin is copied as the sink, `NODELIM` counts both ends, `CAP`
+is taken on the arc into a node, `TW` waits). It refuses what the format allows
+and the record does not use rather than guess at it. `check` walks every
+published tour through the converted data under each choice of main resource:
+all 83 are elementary and feasible, and cost their `objective` exactly.
+
+The main resource is a choice the format does not make: `--main cap` takes the
+first capacity, `nodelim` the node limit, `both` the two as two main resources,
+and the rest are side resources. The family's default, `PC_MAIN`'s, is
+`both` (the converter's own stays `cap`). With `--ng 8 --dynamic-ng`, a 30 s
+cap per instance and no timing, `both` proved 78 of the 96 elementary (30
+`tw0`, 47 `tw1`, and one optimum `PC_results.csv` lacks), `cap` 74 (28, 46)
+and `nodelim` 65 (27, 38). `both` proved every instance `cap` did; `nodelim`
+alone proved two `nl8-c40-tw0` ones and none at node limit 18 (#319).
+
+The instances need ng sets of more than 31 entries, so they run on the
+two-word ng set build, `bgspprc-solve-ng2` (`-DBGSPPRC_NG_WORDS=2`), with
+growing ng sets:
+
+```bash
+./build/bgspprc-solve-ng2 --ng 8 --dynamic-ng \
+  benchmarks/instances/prize_collecting/sppg/Loggi-n401-k23.vrp-n50-c25-nl8-tw0.sppg
+```
+
+The ctest `pc_smoke_fixture` solves a small synthetic instance in the format
+(`tests/fixtures/pathwyse/synthetic-pc-8`, not from the record) under each
+choice; `pc_smoke_record` solves four of the record's at their `PC_results.csv`
+objective, and is skipped without the record.
+
+`prize_collecting_optima.csv` holds the optima bgspprc proved where
+`PC_results.csv` has none, each with the commit and command that proved it:
+an elementary best path from `--dynamic-ng` whose last solve was exact.
 
 ## Quick start
 
@@ -119,6 +188,8 @@ and says on stderr when it is not the benchmark build.
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
 | `fetch_instances.sh` | Download all instance sets and their optima, from rcspp-dataset at a pinned ref | — | `instances/`, or `$INSTANCES_DIR` |
+| `fetch_prize_collecting.sh` | Download the prize-collecting record by its DOI, check its md5s, convert it ([below](#prize-collecting-instances)) | `PC_MAIN` (`cap`, `nodelim`, `both`) | `instances/prize_collecting/`, or `$INSTANCES_DIR/prize_collecting/` |
+| `pathwyse_to_sppg.py` | `convert`: PathWyse text instances to `.sppg` (`--main cap\|nodelim\|both`); `check`: walk a results file's tours through the converted instances | PathWyse text files; `PC_results.csv` | `<name>.sppg`; pass/fail per tour |
 | `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--first-resource R` ([below](#the-first-resource-of-graph-files)), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |

@@ -468,6 +468,18 @@ if(BGSPPRC_BUILD_TESTS)
                     ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks)
         # test_benchmark_build.py configures this project with it.
         set_tests_properties(python_tests PROPERTIES ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
+        # The prize-collecting family (#319): its converter's output solved
+        # by the two-word ng set CLI, on a committed synthetic instance, and
+        # on a few of the record's where it is fetched (a skip otherwise).
+        if(BGSPPRC_BUILD_CLI)
+            foreach(_pc_mode fixture record)
+                add_test(NAME pc_smoke_${_pc_mode}
+                    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/pc_smoke.sh
+                        $<TARGET_FILE:bgspprc-solve-ng2> ${BGSPPRC_PYTHON} ${_pc_mode})
+                set_tests_properties(pc_smoke_${_pc_mode} PROPERTIES
+                    TIMEOUT 60 SKIP_RETURN_CODE 77)
+            endforeach()
+        endif()
     else()
         message(WARNING "No Python with pytest found: python_tests is not "
                         "registered, so the gate skips the benchmark tooling's "

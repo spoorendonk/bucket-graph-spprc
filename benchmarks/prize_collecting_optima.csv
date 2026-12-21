@@ -1,0 +1,2 @@
+instance,objective,tour,commit,command
+Loggi-n601-k42.vrp-n100-c40-nl8-tw0,-51052,0 48 90 81 16 60 99 100,aceacf8,pathwyse_to_sppg.py convert --main nodelim; bgspprc-solve-ng2 --ng 8 --dynamic-ng
