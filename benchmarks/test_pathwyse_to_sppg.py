@@ -207,6 +207,11 @@ def test_explicit_destination_is_the_sink() -> None:
     assert sorted(arcs_by_ends(s)) == [(0, 1), (0, 2), (1, 2)]
 
 
+def test_undirected_edge_consumption_may_name_the_edge_either_way() -> None:
+    s = to_sppg(parse_pathwyse(SMALL))
+    assert to_sppg(parse_pathwyse(small({"3 2 1 3": "3 1 2 3"}))) == s
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
@@ -222,6 +227,7 @@ def test_explicit_destination_is_the_sink() -> None:
         ({"2 1 -5": "2 1 x"}, "not an integer"),
         ({"2 1 -5": "2 4 -5"}, "out of range"),
         ({"3 2 1 3": "3 2 1 3\n0 2 1 3"}, "EDGE_CONSUMPTION"),
+        ({"3 2 1 3": "3 2 1 3\n3 1 2 3"}, "EDGE_CONSUMPTION: edge 1 2 listed both ways"),
         ({"3 2 1 3\nEND\nEOF\n": "3 2 1 3\n"}, "has no END"),
         ({"TYPE : CVRP": "BOGUS"}, "unknown section"),
         ({"SIZE : 3\n": ""}, "missing SIZE"),

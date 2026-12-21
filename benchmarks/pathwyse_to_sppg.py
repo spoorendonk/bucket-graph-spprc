@@ -229,8 +229,12 @@ def parse_pathwyse(text: str, name: str = "") -> PwInstance:
         r, i, j, q = _ints(f, 4, lineno, "EDGE_CONSUMPTION")
         key3 = (res(r, lineno), node(i, lineno), node(j, lineno))
         _put(edge_cons, key3, q, lineno, "EDGE_CONSUMPTION")
-        if (i, j) not in edge_cost:
+        # An undirected edge has no direction: its row may name it either way,
+        # but only once.
+        if (i, j) not in edge_cost and (directed or (j, i) not in edge_cost):
             raise FormatError(f"line {lineno}: EDGE_CONSUMPTION of an edge with no EDGE_COST")
+        if not directed and i != j and (key3[0], key3[2], key3[1]) in edge_cons:
+            raise FormatError(f"line {lineno}: EDGE_CONSUMPTION: edge {i} {j} listed both ways")
 
     if not directed:
         for i, j in edge_cost:
