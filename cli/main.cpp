@@ -120,6 +120,8 @@ struct Options {
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
     bool join_dominance = false;
+    // Labels dropped by completion bound in sequential exact solves (#318).
+    bool completion_prune = false;
     // Release labels dominated before their extension (#231).
     bool release_dominated = true;
     // Trim slack bucket columns at compaction (#234).
@@ -275,6 +277,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
         .join_dominance = opts.join_dominance,
+        .completion_prune = opts.completion_prune,
         .release_dominated = opts.release_dominated,
         .shrink_label_columns = opts.shrink_label_columns,
         .release_parents = opts.release_parents,
@@ -1545,6 +1548,12 @@ Options:
                   the join, which skips the dominated ones (default: off);
                   same best cost (--stats: n_join_dominated). No effect with
                   --mono or a heuristic --stage
+  --completion-prune  In an exact solve that labels one direction at a time
+                  (such as with --threads 1 or --mono), drop each label whose
+                  cost plus completion bound reaches --theta, as parallel
+                  labelling always does (default: off); same best cost,
+                  fewer labels when --theta is close to it. No effect with
+                  a heuristic --stage or when fw and bw label at once
   --release-dominated  Give a label dominated before it was extended back to
                   the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)
@@ -1788,6 +1797,8 @@ static int run_main(int argc, char** argv) {
             opts.grow_label_blocks = false;
         } else if (std::strcmp(argv[i], "--join-dominance") == 0) {
             opts.join_dominance = true;
+        } else if (std::strcmp(argv[i], "--completion-prune") == 0) {
+            opts.completion_prune = true;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
             opts.concurrent_setup = true;
         } else if (std::strcmp(argv[i], "--arc-costs-at-build") == 0) {

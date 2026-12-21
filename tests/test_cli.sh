@@ -605,6 +605,23 @@ check_join_dominance() {
 }
 run_test "--join-dominance → optimal, dominated labels out of the join" check_join_dominance
 
+# --completion-prune (#318): the same optimum, fewer labels kept with theta 1%
+# above it, in each mode that labels one direction at a time.
+prune_stats() {
+  "$SOLVER" --ng 8 --theta -133872 --threads 1 --stats "$@" \
+    "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
+}
+check_completion_prune() {
+  local mode on off
+  for mode in "" --mono; do
+    on=$(prune_stats ${mode:+"$mode"} --completion-prune) || return 1
+    off=$(prune_stats ${mode:+"$mode"}) || return 1
+    grep -q "cost=-135225.000" <<<"$on" || return 1
+    [[ $(non_dominated <<<"$on") -lt $(non_dominated <<<"$off") ]] || return 1
+  done
+}
+run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
+
 check_release() {
   local on off dflt_dom last_on last_off
   on=$(acyclic_stats --no-release-parents --release-dominated) || return 1

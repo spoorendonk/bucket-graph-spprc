@@ -116,6 +116,15 @@ public:
         /// best cost; among equal-cost optima another path may come back, and
         /// the paths beside the best one may be fewer. Off by default.
         bool join_dominance = false;
+        /// An exact solve that does not label its two directions in parallel
+        /// computes the completion bounds before labelling and drops each
+        /// label that cannot reach a path below theta, as a parallel
+        /// bidirectional solve always does (#318;
+        /// BucketGraph::Options::completion_prune). Same best cost, but for
+        /// what a bucket arc filter allows, fewer labels when theta is close
+        /// to it. Elimination and fixing at a gap
+        /// over theta then label once more at the gap first. Off by default.
+        bool completion_prune = false;
         /// Gives a label dominance takes out of its bucket before it was
         /// extended back to the label pool (#231), whose next label in that
         /// bucket reuses it. On by default (#242). The same paths, costs and
@@ -667,6 +676,7 @@ private:
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
             .join_dominance = o.join_dominance,
+            .completion_prune = o.completion_prune,
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,
             .release_parents = o.release_parents,

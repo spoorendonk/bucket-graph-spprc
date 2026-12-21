@@ -640,6 +640,19 @@ public:
         // Stage::Enumerate or the heuristic stages, whose looser dominance could cost the join a
         // path it finds now. Off by default.
         bool join_dominance = false;
+        // A Stage::Exact solve that does not label its two directions in
+        // parallel (mono, symmetric, sequential bidirectional) computes the
+        // completion bounds before labelling rather than after, and drops
+        // each label whose cost plus its bucket's bound is theta or more, as
+        // a parallel bidirectional solve always does (#318). Same best cost
+        // (with a bucket arc filter a join's other half may leave the forward
+        // lists the bounds read, so bidirectional and symmetric solves keep
+        // only the filter's promise); fewer labels where theta is close to
+        // the optimum and the main resources bind, about as many at a theta
+        // far above it.
+        // Elimination and fixing at a gap over theta then need label_bounds()
+        // first (bounds_cover_gap(); Solver does it). Off by default.
+        bool completion_prune = false;
         // Gives a label dominance takes out of its bucket before it was
         // extended back to its pool (#231), for the next label of that bucket
         // to reuse: no label has it as a parent. Same paths, costs and
@@ -1288,7 +1301,7 @@ public:
     ///   and an empty one proves that no path costs below theta less that
     ///   drift. The completion bounds likewise take a cycle gaining under
     ///   the rounding of a lap (#245) for none, so the completion prunes
-    ///   (parallel bidir, Enumerate), fix_buckets() and bound-based
+    ///   (parallel bidir, Enumerate, completion_prune), fix_buckets() and bound-based
     ///   eliminate_arcs() can cut paths lapping one.
     /// - Enumerate has no dominance, so its result is every path costing
     ///   below theta (enumeration_complete()), and an empty one proves there
@@ -1311,10 +1324,10 @@ public:
     /// such a path uses. False unless the solve was exact_complete() (so also
     /// after update_arc_costs(), #160, until the next solve), and when
     /// it pruned labels against an Options::theta below `gap` (#116): the
-    /// parallel bidir and Enumerate completion prunes drop labels from c_best,
-    /// and the bw post-pass prune drops the partners label-based elimination
-    /// reads. Elimination and fixing at such a gap do nothing; run the solve
-    /// with theta at the gap first (label_bounds; Solver does).
+    /// completion prunes (parallel bidir, Enumerate, Options::completion_prune) drop labels from
+    /// c_best, and the bw post-pass prune drops the partners label-based elimination reads.
+    /// Elimination and fixing at such a gap do nothing; run the solve with theta at the gap first
+    /// (label_bounds; Solver does).
     bool bounds_cover_gap(double gap, bool label_based = false) const {
         return completion_ready_ &&
                gap <= (label_based ? std::min(bounds_theta_, partners_theta_) : bounds_theta_);
@@ -4524,11 +4537,12 @@ private:
             return false;
         };
 
-        // Completion-bound pruning: available in enumerate stage always,
-        // and in parallel Exact mode to compensate for lost
-        // has_compatible_opposite() pruning.
+        // Completion-bound pruning: available in enumerate stage always, in
+        // parallel labelling to compensate for lost has_compatible_opposite()
+        // pruning, and in any Exact solve with completion_prune (#318).
         const auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
-        const bool use_completion_prune = parallel_ && !enumerating && !completion.empty();
+        const bool use_completion_prune =
+            (parallel_ || completion_prune_active()) && !enumerating && !completion.empty();
 
         // Another pass only when one put a label into a bucket of this SCC: a
         // pass extends only this SCC's labels, so a label inserted elsewhere
@@ -4586,8 +4600,9 @@ private:
                             label->dominated = true;
                             continue;
                         }
-                        // Completion-bound pruning in parallel Exact mode:
-                        // compensates for skipping has_compatible_opposite().
+                        // Completion-bound pruning: pre_filter dropped most
+                        // such labels at birth, but not warm ones nor the
+                        // start label.
                         if (use_completion_prune && completion[bi] < INF &&
                             label->cost + completion[bi] >= opts_.theta) {
                             label->extended = true;
@@ -6194,9 +6209,12 @@ private:
         memory_cap_hit_ = false;
         solved_stage_ = opts_.stage;
         solved_ = true;
-        if (opts_.stage == Stage::Enumerate) {
+        const bool bounds_first = opts_.stage == Stage::Enumerate || completion_prune_active();
+        if (bounds_first) {
             compute_completion_bounds(Direction::Forward);
             bounds_theta_ = opts_.theta;  // the completion prune drops labels
+        }
+        if (opts_.stage == Stage::Enumerate) {
             if (fixed_.n_fixed() > 0 && std::abs(opts_.theta - fixing_theta_) > EPS) {
                 fprintf(stderr,
                         "bgspprc: warning: enumerating with gap=%.6g but "
@@ -6239,9 +6257,11 @@ private:
         total_enum_labels_ = fw_counters_.total_enum_labels;
         enum_sink_labels_ = fw_counters_.enum_sink_labels;
 
-        // Completion bounds for arc elimination and bucket fixing (BG2021 §4).
+        // Completion bounds for arc elimination and bucket fixing (BG2021 §4),
+        // unless the solve took them first: they read the arcs and the costs,
+        // nothing labelling makes, so they would come out the same.
         auto t_comp_start = Clock_::now();
-        if (opts_.stage != Stage::Enumerate) {
+        if (!bounds_first) {
             compute_completion_bounds(Direction::Forward);
         }
         // c_best of a heuristic or capped solve misses labels it dropped.
@@ -6342,8 +6362,11 @@ private:
         const bool run_parallel = is_parallel_exec && opts_.parallel_bidir && !opts_.symmetric;
         reset_release_state(run_parallel);
 
-        if (opts_.stage == Stage::Enumerate) {
+        const bool sequential_prune = !run_parallel && completion_prune_active();
+        if (opts_.stage == Stage::Enumerate || sequential_prune) {
             compute_completion_bounds_both();
+        }
+        if (opts_.stage == Stage::Enumerate) {
             if (fixed_.n_fixed() > 0 && std::abs(opts_.theta - fixing_theta_) > EPS) {
                 fprintf(stderr,
                         "bgspprc: warning: enumerating with gap=%.6g but "
@@ -6359,8 +6382,8 @@ private:
         if (run_parallel && opts_.stage != Stage::Enumerate) {
             compute_completion_bounds_both();
         }
-        // Both prune labels by cost + completion against theta (#116).
-        if (run_parallel || opts_.stage == Stage::Enumerate) {
+        // All of these prune labels by cost + completion against theta (#116).
+        if (run_parallel || opts_.stage == Stage::Enumerate || sequential_prune) {
             bounds_theta_ = opts_.theta;
         }
 
@@ -6486,10 +6509,9 @@ private:
 
         // Completion bounds for arc elimination and bucket fixing (BG2021 §4).
         auto t_comp_start = Clock_::now();
-        if (opts_.stage != Stage::Enumerate) {
-            // Recompute completion bounds using actual c_best from labels.
-            // (In parallel mode, structural bounds were pre-computed before
-            // labeling; now recompute with label-informed c_best.)
+        if (opts_.stage != Stage::Enumerate && !sequential_prune) {
+            // They read the arcs and the costs, nothing labelling makes: the
+            // parallel solve's come out as they did before its labelling.
             compute_completion_bounds_both();
         }
         // c_best of a heuristic or capped solve misses labels it dropped.
@@ -6606,6 +6628,13 @@ private:
     /// compared these labels already.
     [[nodiscard]] bool join_dominance_active() const {
         return opts_.join_dominance && opts_.stage == Stage::Exact && !eager_dominance_active();
+    }
+
+    /// Whether this solve drops labels by completion bound even when it labels
+    /// sequentially (completion_prune, #318). Exact only: the heuristic stages
+    /// stay as they are, and Enumerate has its own prune.
+    [[nodiscard]] bool completion_prune_active() const {
+        return opts_.completion_prune && opts_.stage == Stage::Exact;
     }
 
     /// Marks each forward label left for the join that a label in another

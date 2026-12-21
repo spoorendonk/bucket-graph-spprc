@@ -152,6 +152,15 @@ orientations may come back.
   cost. A change of cutoff keeps what the last solve proved; `set_theta()`
   refuses a NaN with `std::invalid_argument` (`Options::theta` and the gaps
   are not checked).
+- With a cutoff close to the optimum, `Options::completion_prune` (#318, off by
+  default) can save an exact solve many labels: it drops each label that cannot
+  reach a path below `theta`. Parallel bidirectional labelling always does so;
+  the option adds it to the other modes. It returns the same best cost (with a
+  bucket arc filter, a bidirectional or symmetric solve keeps only the filter's
+  promise: the bounds read the forward lists, which a join's other half may
+  leave). Elimination and fixing at a gap above `theta` then need labels at
+  the gap: `Solver` makes them first, `BucketGraph` does nothing until
+  `label_bounds()`.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.

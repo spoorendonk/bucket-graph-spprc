@@ -56,6 +56,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
+| [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
@@ -311,6 +312,21 @@ only if it lies at or above.
   an arc $(b, a, b')$ crossing $\mu$ stays only if a label of a bucket
   $\preceq b$, taken along $a$, joins below $g$ an opposite label of a bucket
   $\succeq b'$ [1, §4.2]; other arcs go by the bounds above.
+- **Completion prune.** Parallel bidirectional labeling and enumeration
+  compute the completion bounds before labeling and drop a label $L$ of bucket
+  $b$ when $c(L) + \mathrm{fw}(b) \ge \theta$ for a finite $\mathrm{fw}(b)$
+  (backward: $\mathrm{bw}(b)$).
+  With `completion_prune` (opt-in, #318) every other exact solve does so too:
+  forward only, symmetric, or one direction after the other. The bounds are the
+  ones elimination uses, so the solve takes them once, before labeling instead
+  of after (parallel bidirectional labeling takes them twice), and the best
+  cost is the same. With a bucket arc filter a bidirectional or symmetric solve
+  keeps only the filter's promise: the bounds read the forward lists, and a
+  join's other half and its arc may leave them.
+  It saves labels only where θ is close to the optimum and the main resources
+  bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
+  elimination or fixing at a larger gap needs labels at that gap first
+  (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
 - **Closed buckets.** Labelling keeps out of a bucket only once it is closed
   to its direction. Fixing is proven at one solve's costs and kept at later
   ones, where a label may dominate one of a path that cost $g$ or less. The

@@ -6738,11 +6738,12 @@ TEST_CASE("join_dominance: same labelling and optimum, dominated joins left out 
                     bg.update_arc_costs(reduced.data());
                     const auto paths = bg.solve();
                     check_cost_of_paths(bg, paths, false);
-                    Run out{.best = best_reduced_cost(paths),
-                            .created = bg.labels_created(),
-                            .kept = bg.non_dominated_labels(),
-                            .checks = bg.dominance_checks(),
-                            .marked = bg.join_dominated_labels()};
+                    Run out;
+                    out.best = best_reduced_cost(paths);
+                    out.created = bg.labels_created();
+                    out.kept = bg.non_dominated_labels();
+                    out.checks = bg.dominance_checks();
+                    out.marked = bg.join_dominated_labels();
                     for (const auto& p : paths) {
                         out.arcs.push_back(p.arcs);
                     }
@@ -6797,6 +6798,141 @@ TEST_CASE("join_dominance: same labelling and optimum, dominated joins left out 
     CHECK(fewer_paths > 0);
     CHECK_FALSE(BucketGraph<Pack>::Options{}.join_dominance);
     CHECK_FALSE(Solver<Pack>::Options{}.join_dominance);
+}
+
+// Sequential exact solves prune by cost + completion bound with it (#318): the
+// same paths below theta with fewer labels, c_best covering theta and no more.
+TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    // How many fewer labels it creates: mono, bidir, symmetric.
+    std::array<int64_t, 3> saved{};
+    auto run = [&]<typename Exec>(Exec exec, int mode, bool parallel) {
+        const bool bidir = mode > 0;
+        const bool symmetric = mode == 2;
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 10; ++seed) {
+                CAPTURE(mode);
+                CAPTURE(parallel);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<int> to_v = inst.to_v;
+                ProblemView pv = inst.pv;
+                if (symmetric) {
+                    // As in the join_dominance test above.
+                    std::ranges::fill(inst.lb0, 0.0);
+                    std::ranges::fill(inst.ub0, 60.0);
+                    std::vector<double> dem(n, 0.0);
+                    for (int a = 0; a < pv.n_arcs; ++a) {
+                        dem[to_v[a]] = inst.load_v[a];
+                    }
+                    for (int a = 0; a < pv.n_arcs; ++a) {
+                        inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
+                    }
+                    std::ranges::replace(to_v, n - 1, 0);
+                    pv.sink = 0;
+                    pv.arc_to = to_v.data();
+                }
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                const NgPathResource ng(n, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> dual(n, 0.0);
+                for (int v = 1; v < n - 1; ++v) {
+                    dual[v] = U(rng) * 15;
+                }
+                std::vector<double> reduced(inst.cost_v);
+                for (int a = 0; a < pv.n_arcs; ++a) {
+                    reduced[a] -=
+                        symmetric ? (dual[inst.from_v[a]] + dual[to_v[a]]) / 2 : dual[to_v[a]];
+                }
+                const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                struct Run {
+                    std::vector<std::vector<int>> arcs;  // sorted
+                    double best = INF;
+                    double best_after = INF;  // after elimination and fixing
+                    int64_t created = 0;
+                };
+                auto solve = [&](bool prune, double theta, Stage stage) {
+                    BucketGraph<Pack, Exec> bg(pv, Pack(ng),
+                                               {.bucket_steps = steps,
+                                                .theta = theta,
+                                                .bidirectional = bidir,
+                                                .symmetric = symmetric,
+                                                .stage = stage,
+                                                .completion_prune = prune},
+                                               exec);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    const auto paths = bg.solve();
+                    check_cost_of_paths(bg, paths, false);
+                    Run out;
+                    out.best = best_reduced_cost(paths);
+                    out.created = bg.labels_created();
+                    for (const auto& p : paths) {
+                        out.arcs.push_back(p.arcs);
+                    }
+                    std::ranges::sort(out.arcs);
+                    if (stage == Stage::Exact) {
+                        CHECK(bg.exact_complete());
+                        CHECK(bg.bounds_cover_gap(theta));
+                        // Its c_best says nothing of paths over theta.
+                        CHECK(bg.bounds_cover_gap(theta + 1.0) == !(prune || parallel));
+                        if (bidir && !symmetric && seed % 2 == 1) {
+                            bg.eliminate_arcs_label_based(theta);
+                        } else {
+                            bg.eliminate_arcs(theta);
+                        }
+                        bg.fix_buckets(theta);
+                        out.best_after = best_reduced_cost(bg.solve());
+                    }
+                    return out;
+                };
+                const Run all = solve(false, 1e9, Stage::Exact);
+                if (!(all.best < INF)) {
+                    continue;
+                }
+                ++found;
+                for (const double theta : {all.best + 0.5, all.best + 5.0, 1e9}) {
+                    CAPTURE(theta);
+                    const Run off = solve(false, theta, Stage::Exact);
+                    const Run on = solve(true, theta, Stage::Exact);
+                    CHECK(on.best == approx(all.best).epsilon(1e-9));
+                    CHECK(on.best_after == approx(all.best).epsilon(1e-9));
+                    CHECK(on.arcs == off.arcs);
+                    CHECK(on.created <= off.created);
+                    if (parallel) {
+                        CHECK(on.created == off.created);  // prunes already
+                    } else {
+                        saved[mode] += off.created - on.created;
+                    }
+                }
+                // The heuristic stages do not change.
+                for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2}) {
+                    CAPTURE(static_cast<int>(stage));
+                    const Run off = solve(false, all.best + 0.5, stage);
+                    const Run on = solve(true, all.best + 0.5, stage);
+                    CHECK(on.arcs == off.arcs);
+                    CHECK(on.created == off.created);
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, 0, false);
+    run(SequentialExecutor{}, 1, false);
+    run(StdThreadExecutor{}, 1, true);
+    run(SequentialExecutor{}, 2, false);
+    CHECK(found > 50);
+    for (const int64_t s : saved) {
+        CHECK(s > 0);
+    }
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.completion_prune);
+    CHECK_FALSE(Solver<Pack>::Options{}.completion_prune);
 }
 
 TEST_CASE("release_dominated and release_parents are on by default (#242, #248)") {
