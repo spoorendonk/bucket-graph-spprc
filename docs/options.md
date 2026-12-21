@@ -88,6 +88,11 @@ Options:
                   one)
   --no-eager-dominance  Turn eager dominance off with two main resources too;
                   the last of the two given wins
+  --join-dominance  Without eager dominance, check the fw labels past the
+                  midpoint against their vertex's other buckets just before
+                  the join, which skips the dominated ones (default: off);
+                  same best cost (--stats: n_join_dominated). No effect with
+                  --mono or a heuristic --stage
   --release-dominated  Give a label dominated before it was extended back to
                   the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)

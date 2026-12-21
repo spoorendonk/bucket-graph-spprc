@@ -587,6 +587,24 @@ same_stat() {
   b=$(stat_of "$1" <<<"$3")
   [[ -n $a && $a -eq $b ]]
 }
+# --join-dominance (#321): the same labelling and optimum, labels kept out of
+# the join; none with --mono or eager dominance.
+check_join_dominance() {
+  local on off mono eager
+  on=$(acyclic_stats --join-dominance) || return 1
+  off=$(acyclic_stats) || return 1
+  mono=$(acyclic_stats --join-dominance --mono) || return 1
+  eager=$(acyclic_stats --join-dominance --eager-dominance) || return 1
+  grep -q "cost=-135225.000" <<<"$on" &&
+    same_stat n_labels_created "$on" "$off" &&
+    same_stat n_dominance_checks "$on" "$off" &&
+    [[ $(stat_of n_join_dominated <<<"$on") -gt 0 ]] &&
+    [[ $(stat_of n_join_dominated <<<"$mono") == 0 ]] &&
+    [[ $(stat_of n_join_dominated <<<"$eager") == 0 ]] &&
+    ! grep -q n_join_dominated <<<"$off"
+}
+run_test "--join-dominance → optimal, dominated labels out of the join" check_join_dominance
+
 check_release() {
   local on off dflt_dom last_on last_off
   on=$(acyclic_stats --no-release-parents --release-dominated) || return 1

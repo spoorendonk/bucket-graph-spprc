@@ -109,6 +109,13 @@ public:
         /// kEagerDominanceOn2d, on since #294; a value set here always wins.
         /// eager_dominance() gives the setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
+        /// Without eager dominance, an exact bidirectional or symmetric solve
+        /// checks the forward labels past the midpoint against their vertex's
+        /// other buckets before the join, which skips the dominated ones
+        /// (#321; BucketGraph::Options::join_dominance). Same labelling and
+        /// best cost; among equal-cost optima another path may come back, and
+        /// the paths beside the best one may be fewer. Off by default.
+        bool join_dominance = false;
         /// Gives a label dominance takes out of its bucket before it was
         /// extended back to the label pool (#231), whose next label in that
         /// bucket reuses it. On by default (#242). The same paths, costs and
@@ -381,6 +388,9 @@ public:
 
     /// Passes over d's SCCs in the last solve's labelling (#221).
     [[nodiscard]] int64_t scc_passes(Direction d) const { return bg_.scc_passes(d); }
+
+    /// Forward labels join_dominance kept out of the last solve's join (#321).
+    [[nodiscard]] int64_t join_dominated_labels() const { return bg_.join_dominated_labels(); }
 
     /// Labels of d dominated after they were extended, in the last solve (#221).
     [[nodiscard]] int64_t dominated_after_extension(Direction d) const {
@@ -656,6 +666,7 @@ private:
             .mid_frac = o.mid_frac,
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
+            .join_dominance = o.join_dominance,
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,
             .release_parents = o.release_parents,

@@ -629,6 +629,17 @@ public:
         // #294; a value set here always wins. eager_dominance() gives the
         // setting in force.
         std::optional<bool> eager_dominance = std::nullopt;
+        // Without eager dominance, a bidirectional or symmetric solve in
+        // Stage::Exact checks, just before the join, each forward label past
+        // the midpoint that the join would read against the vertex's other
+        // buckets, as labelling checks a label before it extends it, and the
+        // join skips those dominated (#208, #321; join_dominated_labels()).
+        // Same labelling, same best cost; as with eager_dominance, another of
+        // several equal-cost optima may come back, and a solve that returns
+        // several paths may return fewer besides the best. No effect in mono mode, nor in
+        // Stage::Enumerate or the heuristic stages, whose looser dominance could cost the join a
+        // path it finds now. Off by default.
+        bool join_dominance = false;
         // Gives a label dominance takes out of its bucket before it was
         // extended back to its pool (#231), for the next label of that bucket
         // to reuse: no label has it as a parent. Same paths, costs and
@@ -1776,6 +1787,11 @@ public:
 
     /// Number of bw labels pruned by post-pass exact completion bounds.
     int n_bw_labels_pruned() const { return bw_labels_pruned_; }
+
+    /// Forward labels Options::join_dominance kept out of the last solve's
+    /// join (#321); 0 where it has no effect. Its dominance checks are not in
+    /// dominance_checks(), which steers the A+ refinement.
+    int64_t join_dominated_labels() const { return join_dominated_labels_; }
 
     /// Bring back all eliminated arcs and fixed buckets. Elimination and
     /// fixing do nothing until the next solve(); exact_complete() stays as it
@@ -6154,6 +6170,7 @@ private:
 
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
+        join_dominated_labels_ = 0;
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
@@ -6297,6 +6314,7 @@ private:
 
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
+        join_dominated_labels_ = 0;
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
@@ -6523,6 +6541,9 @@ private:
         std::vector<PathCandidate> candidates;
         candidates.reserve(1024);
         auto t_concat_start = Clock_::now();
+        if (join_dominance_active()) {
+            mark_dominated_before_join();
+        }
         const std::size_t left_out = collect_concat_candidates(candidates);
         timings_.concatenation = Clock_::now() - t_concat_start;
 
@@ -6577,6 +6598,60 @@ private:
             }
         }
         return true;
+    }
+
+    /// Whether this solve filters the join's forward labels (join_dominance).
+    /// Exact only: a heuristic stage's dominance ignores resources, so it may
+    /// drop a label whose join the dominator cannot make. Eager dominance has
+    /// compared these labels already.
+    [[nodiscard]] bool join_dominance_active() const {
+        return opts_.join_dominance && opts_.stage == Stage::Exact && !eager_dominance_active();
+    }
+
+    /// Marks each forward label left for the join that a label in another
+    /// bucket of its vertex dominates (#208, #321): labelling skips a label
+    /// past the midpoint before its lazy check. Only labels the join's cost
+    /// bounds let it read are checked. They stay in their buckets, marked: the
+    /// join and the elimination skip them, c_best keeps its lower value, and
+    /// none is released, so nothing points to a reused slot. Backward labels
+    /// are not checked: one past the midpoint is below every head of a join
+    /// with a forward label past it, so the join reads none of them.
+    void mark_dominated_before_join() {
+        const int64_t labelling_checks = fw_counters_.dominance_checks;
+        const AdjacencyView adj = adj_.view();
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            // Nothing joins out of the sink, nor out of a finished depot tour,
+            // and the source label is extended.
+            if (v == pv_.source || v == pv_.sink) {
+                continue;
+            }
+            // The least a join adds to a label at v, as the join bounds it.
+            double least = INF;
+            for (const int a : adj.outgoing(v)) {
+                const int j = pv_.arc_to[a];
+                if (!opts_.symmetric && j == pv_.source) {
+                    continue;
+                }
+                const double arc_cost = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
+                least = std::min(least, arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_);
+            }
+            const auto [start, end] = vertex_bucket_range(v);
+            for (int bi = start; bi < end; ++bi) {
+                const BucketColumn& col = fw_labels_.at(bi);
+                for (std::size_t i = 0; i < col.labels.size(); ++i) {
+                    if (col.costs[i] + least >= opts_.theta) {
+                        break;  // sorted
+                    }
+                    auto* L = col.labels[i];
+                    if (!L->dominated && !L->extended &&
+                        dominated_in_adjacent_buckets(L, bi, Direction::Forward, fw_labels_)) {
+                        L->dominated = true;
+                        ++join_dominated_labels_;
+                    }
+                }
+            }
+        }
+        fw_counters_.dominance_checks = labelling_checks;
     }
 
     /// Appends the joins under theta to candidates and returns how many more
@@ -7629,6 +7704,7 @@ private:
 
     // Bidirectional midpoint, adaptive with mid_frac 0
     int bw_labels_pruned_ = 0;
+    int64_t join_dominated_labels_ = 0;  // join_dominated_labels()
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
     std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()

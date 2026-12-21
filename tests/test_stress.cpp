@@ -6663,6 +6663,142 @@ TEST_CASE("eager_dominance: same optimum, fewer labels kept (#222)") {
     CHECK(kept_eager < kept_off);
 }
 
+// The join's forward labels are checked against their vertex's other buckets
+// first (#321). It drops joins and nothing else: the same labelling, and the
+// paths returned are among those without it, the best one's cost included.
+TEST_CASE("join_dominance: same labelling and optimum, dominated joins left out (#321)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int compared = 0;
+    int64_t fewer_paths = 0;
+    // Labels kept out of the join: [bidir or symmetric][n_main - 1].
+    std::array<std::array<int64_t, 2>, 2> marked{};
+    auto run = [&]<typename Exec>(Exec exec, bool bidir, bool symmetric) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 40; ++seed) {
+                CAPTURE(bidir);
+                CAPTURE(symmetric);
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<int> to_v = inst.to_v;
+                ProblemView pv = inst.pv;
+                if (symmetric) {
+                    // One depot, one time window and symmetric loads, as in
+                    // the release_dominated test below.
+                    std::ranges::fill(inst.lb0, 0.0);
+                    std::ranges::fill(inst.ub0, 60.0);
+                    std::vector<double> dem(n, 0.0);
+                    for (int a = 0; a < pv.n_arcs; ++a) {
+                        dem[to_v[a]] = inst.load_v[a];
+                    }
+                    for (int a = 0; a < pv.n_arcs; ++a) {
+                        inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
+                    }
+                    std::ranges::replace(to_v, n - 1, 0);
+                    pv.sink = 0;
+                    pv.arc_to = to_v.data();
+                }
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                const NgPathResource ng(n, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors);
+                std::mt19937 rng(seed);
+                std::uniform_real_distribution<double> U(0, 1);
+                std::vector<double> dual(n, 0.0);
+                for (int v = 1; v < n - 1; ++v) {
+                    dual[v] = U(rng) * 15;
+                }
+                std::vector<double> reduced(inst.cost_v);
+                for (int a = 0; a < pv.n_arcs; ++a) {
+                    reduced[a] -=
+                        symmetric ? (dual[inst.from_v[a]] + dual[to_v[a]]) / 2 : dual[to_v[a]];
+                }
+                const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                struct Run {
+                    std::vector<std::vector<int>> arcs;  // sorted
+                    double best = INF;
+                    int64_t created = 0;
+                    int64_t kept = 0;
+                    int64_t checks = 0;
+                    int64_t marked = 0;
+                };
+                auto solve = [&](bool join_dominance, Stage stage, bool eager) {
+                    BucketGraph<Pack, Exec> bg(pv, Pack(ng),
+                                               {.bucket_steps = steps,
+                                                .theta = 1e9,
+                                                .bidirectional = bidir,
+                                                .symmetric = symmetric,
+                                                .stage = stage,
+                                                .eager_dominance = eager,
+                                                .join_dominance = join_dominance},
+                                               exec);
+                    bg.build();
+                    bg.update_arc_costs(reduced.data());
+                    const auto paths = bg.solve();
+                    check_cost_of_paths(bg, paths, false);
+                    Run out{.best = best_reduced_cost(paths),
+                            .created = bg.labels_created(),
+                            .kept = bg.non_dominated_labels(),
+                            .checks = bg.dominance_checks(),
+                            .marked = bg.join_dominated_labels()};
+                    for (const auto& p : paths) {
+                        out.arcs.push_back(p.arcs);
+                    }
+                    std::ranges::sort(out.arcs);
+                    return out;
+                };
+                const Run off = solve(false, Stage::Exact, false);
+                const Run on = solve(true, Stage::Exact, false);
+                CHECK(on.best == approx(off.best).epsilon(1e-9));
+                CHECK(on.created == off.created);
+                CHECK(on.kept == off.kept);
+                CHECK(on.checks == off.checks);
+                CHECK(std::ranges::includes(off.arcs, on.arcs));
+                CHECK(off.marked == 0);
+                fewer_paths += static_cast<int64_t>(off.arcs.size() - on.arcs.size());
+                if (bidir) {
+                    marked[symmetric ? 1 : 0][n_main - 1] += on.marked;
+                } else {
+                    CHECK(on.marked == 0);
+                }
+
+                // No effect elsewhere: the same paths, and none marked.
+                auto unchanged = [&](Stage stage, bool eager) {
+                    CAPTURE(static_cast<int>(stage));
+                    CAPTURE(eager);
+                    const Run ref = solve(false, stage, eager);
+                    const Run got = solve(true, stage, eager);
+                    CHECK(got.marked == 0);
+                    CHECK(got.arcs == ref.arcs);
+                    CHECK(got.created == ref.created);
+                };
+                unchanged(Stage::Exact, true);
+                unchanged(Stage::Heuristic1, false);
+                unchanged(Stage::Heuristic2, false);
+                if (n == 6) {
+                    unchanged(Stage::Enumerate, false);
+                }
+                ++compared;
+            }
+        }
+    };
+    run(SequentialExecutor{}, false, false);
+    run(SequentialExecutor{}, true, false);
+    run(StdThreadExecutor{}, true, false);  // parallel bidir
+    run(SequentialExecutor{}, true, true);
+    CHECK(compared == 320);
+    for (const auto& mode : marked) {
+        for (const int64_t m : mode) {
+            CHECK(m > 0);
+        }
+    }
+    CHECK(fewer_paths > 0);
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.join_dominance);
+    CHECK_FALSE(Solver<Pack>::Options{}.join_dominance);
+}
+
 TEST_CASE("release_dominated and release_parents are on by default (#242, #248)") {
     using Pack = ResourcePack<NgPathResource>;
     CHECK(BucketGraph<Pack>::Options{}.release_dominated);
@@ -7350,23 +7486,28 @@ TEST_CASE("eager_dominance: unset follows the grid, a set value wins (#226)") {
     CHECK(sensitive > 0);
 }
 
-TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222)") {
+TEST_CASE("eager and join dominance: R1C's cost, against the brute force (#222, #321)") {
     // R1C adds a domination cost: a label dominates one in another bucket
     // only when cheaper by the duals of the cuts it is behind on.
     using Res = BasicR1CResource<1>;
     using Pack = ResourcePack<Res>;
     int checked = 0;
+    int64_t marked = 0;
     for (unsigned seed = 1; seed <= 8; ++seed) {
         const LocalR1CInstance inst(seed, 1, 120);
         const double want = inst.brute_force_min();
-        for (bool bidir : {false, true}) {
+        // Mono, then bidirectional, with eager dominance; then the check
+        // before the join instead.
+        for (int arm = 0; arm < 3; ++arm) {
             CAPTURE(seed);
-            CAPTURE(bidir);
+            CAPTURE(arm);
+            const bool eager = arm < 2;
             Solver<Pack> solver(inst.pv, Pack{Res{}},
                                 {.bucket_steps = {1.0, 0.0},
-                                 .bidirectional = bidir,
+                                 .bidirectional = arm > 0,
                                  .theta = 1e9,
-                                 .eager_dominance = true});
+                                 .eager_dominance = eager,
+                                 .join_dominance = !eager});
             solver.template resource<Res>().set_cuts(inst.vertex_cuts, inst.pv);
             solver.build();
             solver.set_stage(Stage::Exact);
@@ -7375,13 +7516,16 @@ TEST_CASE("eager_dominance: R1C's domination cost, against the brute force (#222
                 CHECK(p.reduced_cost == approx(inst.reduced_cost(p.arcs)));
                 best = std::min(best, p.reduced_cost);
             }
+            CHECK((eager ? solver.join_dominated_labels() : 0) == 0);
+            marked += solver.join_dominated_labels();
             if (want < 0.0) {
                 CHECK(best == approx(want));
                 ++checked;
             }
         }
     }
-    CHECK(checked >= 4);
+    CHECK(checked >= 6);
+    CHECK(marked > 0);
 }
 
 // A solve's paths as (reduced cost, arcs), sorted, so two solves compare

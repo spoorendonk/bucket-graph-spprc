@@ -55,6 +55,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
+| [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
@@ -191,6 +192,13 @@ labels, and a bucket with a few leaves most of its block empty.
   grid: off with one main resource, and with two the `kEagerDominanceOn2d`
   default, on since #294, after a timing on the Solomon RCSPP graphs found it
   0.78× the time there; a value set always wins.
+- **Join dominance** (opt-in): without eager dominance, a label past the
+  midpoint is compared at insertion with its own bucket only. This runs the
+  check before extension on the forward ones once labeling is done, just
+  before an exact solve's join, which then skips those a label of a bucket
+  $b'' \preceq b(L)$ dominates. The labeling and the best cost are the same;
+  fewer joins are tried, another path of the best cost may be returned, and
+  other paths may drop out.
 
 ## Bidirectional labeling and concatenation
 

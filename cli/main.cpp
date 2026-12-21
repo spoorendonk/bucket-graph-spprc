@@ -118,6 +118,8 @@ struct Options {
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
+    // Labels past the midpoint checked for dominance before the join (#321).
+    bool join_dominance = false;
     // Release labels dominated before their extension (#231).
     bool release_dominated = true;
     // Trim slack bucket columns at compaction (#234).
@@ -226,6 +228,7 @@ struct Result {
     int64_t label_pool_bytes = 0;    // the label pools' blocks (#235)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
+    int64_t n_join_dominated = 0;  // kept out of the join by --join-dominance (#321)
     // Per-direction counters (fw / bw). bw is 0 for mono.
     int64_t n_dom_fw = 0;
     int64_t n_dom_bw = 0;
@@ -271,6 +274,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .shared_join_bound = opts.shared_join_bound,
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
+        .join_dominance = opts.join_dominance,
         .release_dominated = opts.release_dominated,
         .shrink_label_columns = opts.shrink_label_columns,
         .release_parents = opts.release_parents,
@@ -318,6 +322,7 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.label_pool_bytes = solver.label_pool_bytes();
     r.n_dominance_checks = solver.dominance_checks();
     r.n_non_dominated = solver.non_dominated_labels();
+    r.n_join_dominated = solver.join_dominated_labels();
     r.n_dom_fw = solver.dominance_checks(Direction::Forward);
     r.n_dom_bw = solver.dominance_checks(Direction::Backward);
     r.n_nondom_fw = solver.non_dominated_labels(Direction::Forward);
@@ -1232,6 +1237,9 @@ static void print_result(const Result& r, const Options& opts) {
             r.n_cyclic_sccs_fw, r.n_cyclic_sccs_bw);
         std::println("  label_column_bytes={}  label_pool_bytes={}", r.label_column_bytes,
                      r.label_pool_bytes);
+        if (opts.join_dominance) {
+            std::println("  n_join_dominated={}", r.n_join_dominated);
+        }
     }
     if (r.gap.on) {
         print_gap(r, opts);
@@ -1532,6 +1540,11 @@ Options:
                   one)
   --no-eager-dominance  Turn eager dominance off with two main resources too;
                   the last of the two given wins
+  --join-dominance  Without eager dominance, check the fw labels past the
+                  midpoint against their vertex's other buckets just before
+                  the join, which skips the dominated ones (default: off);
+                  same best cost (--stats: n_join_dominated). No effect with
+                  --mono or a heuristic --stage
   --release-dominated  Give a label dominated before it was extended back to
                   the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)
@@ -1773,6 +1786,8 @@ static int run_main(int argc, char** argv) {
             opts.grow_label_blocks = true;
         } else if (std::strcmp(argv[i], "--no-grow-label-blocks") == 0) {
             opts.grow_label_blocks = false;
+        } else if (std::strcmp(argv[i], "--join-dominance") == 0) {
+            opts.join_dominance = true;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
             opts.concurrent_setup = true;
         } else if (std::strcmp(argv[i], "--arc-costs-at-build") == 0) {

@@ -93,6 +93,7 @@ enum Opt : uint8_t {
     kMidFrac,
     kAcyclicSteps,
     kEagerDominance,
+    kJoinDominance,
     kReleaseDominated,
     kReleaseParents,
     kShrinkLabelColumns,
@@ -150,6 +151,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "mid_frac", .values = {0.5, 0, 0.3, 0.7}},
         {.name = "acyclic_steps", .values = {0, 1}},
         {.name = "eager_dominance", .values = {-1, 0, 1}},
+        {.name = "join_dominance", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
         {.name = "release_parents", .values = {1, 0}},
         {.name = "shrink_label_columns", .values = {1, 0}},
@@ -1106,6 +1108,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     if (const double e = sc.opt(kEagerDominance); e >= 0) {
         o.eager_dominance = e > 0;
     }
+    o.join_dominance = sc.on(kJoinDominance);
     o.release_dominated = sc.on(kReleaseDominated);
     o.release_parents = sc.on(kReleaseParents);
     o.shrink_label_columns = sc.on(kShrinkLabelColumns);
@@ -1271,6 +1274,7 @@ private:
         to.mid_frac = from.mid_frac;
         to.acyclic_steps = from.acyclic_steps;
         to.eager_dominance = from.eager_dominance;
+        to.join_dominance = from.join_dominance;
         to.release_dominated = from.release_dominated;
         to.shrink_label_columns = from.shrink_label_columns;
         to.release_parents = from.release_parents;
