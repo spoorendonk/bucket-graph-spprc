@@ -112,12 +112,21 @@ all 83 are elementary and feasible, and cost their `objective` exactly.
 
 The main resource is a choice the format does not make: `--main cap` takes the
 first capacity, `nodelim` the node limit, `both` the two as two main resources,
-and the rest are side resources. The family's default, `PC_MAIN`'s, is
-`both` (the converter's own stays `cap`). With `--ng 8 --dynamic-ng`, a 30 s
-cap per instance and no timing, `both` proved 78 of the 96 elementary (30
-`tw0`, 47 `tw1`, and one optimum `PC_results.csv` lacks), `cap` 74 (28, 46)
-and `nodelim` 65 (27, 38). `both` proved every instance `cap` did; `nodelim`
-alone proved two `nl8-c40-tw0` ones and none at node limit 18 (#319).
+capacity first, and the rest are side resources. `binding` takes the two as
+well and puts first the one that allows fewer nodes on a path, judged by the
+capacity over the mean demand: a bidirectional solve splits main resource 0
+at its midpoint, and halving a capacity that does not bind leaves each
+direction labelling nearly every feasible path. On this family that puts the
+node limit first on the 24 `c40-nl8` instances and the capacity first on the
+rest. The family's default, `PC_MAIN`'s, is `both` (the converter's own stays
+`cap`). With `--ng 8 --dynamic-ng`, a 30 s cap per instance and no timing,
+`both` proved 78 of the 96 elementary (30 `tw0`, 47 `tw1`, and one optimum
+`PC_results.csv` lacks), `cap` 74 (28, 46) and `nodelim` 65 (27, 38). `both`
+proved every instance `cap` did; `nodelim` alone proved two `nl8-c40-tw0` ones
+and none at node limit 18 (#319). `binding` proved 80 (33, 47): every instance
+`both` proved in a run under the same load, which counted 78 again, and those
+two besides. Its last exact round was the faster on all 22 instances it
+reorders that both proved (#334).
 
 The instances need ng sets of more than 31 entries, so they run on the
 two-word ng set build, `bgspprc-solve-ng2` (`-DBGSPPRC_NG_WORDS=2`), with
@@ -197,8 +206,8 @@ and says on stderr when it is not the benchmark build.
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
 | `fetch_instances.sh` | Download all instance sets, their optima and optimal paths, from rcspp-dataset at a pinned ref | — | `instances/`, or `$INSTANCES_DIR` |
-| `fetch_prize_collecting.sh` | Download the prize-collecting record by its DOI, check its md5s, convert it ([below](#prize-collecting-instances)) | `PC_MAIN` (`cap`, `nodelim`, `both`) | `instances/prize_collecting/`, or `$INSTANCES_DIR/prize_collecting/` |
-| `pathwyse_to_sppg.py` | `convert`: PathWyse text instances to `.sppg` (`--main cap\|nodelim\|both`); `check`: walk a results file's tours through the converted instances | PathWyse text files; `PC_results.csv` | `<name>.sppg`; pass/fail per tour |
+| `fetch_prize_collecting.sh` | Download the prize-collecting record by its DOI, check its md5s, convert it ([below](#prize-collecting-instances)) | `PC_MAIN` (`cap`, `nodelim`, `both`, `binding`) | `instances/prize_collecting/`, or `$INSTANCES_DIR/prize_collecting/` |
+| `pathwyse_to_sppg.py` | `convert`: PathWyse text instances to `.sppg` (`--main cap\|nodelim\|both\|binding`); `check`: walk a results file's tours through the converted instances | PathWyse text files; `PC_results.csv` | `<name>.sppg`; pass/fail per tour |
 | `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--first-resource R` ([below](#the-first-resource-of-graph-files)), `--timeout S` | `bgspprc.csv` |
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |

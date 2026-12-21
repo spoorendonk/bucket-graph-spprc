@@ -14,6 +14,7 @@ from pathwyse_to_sppg import (
     MAIN_CHOICES,
     FormatError,
     Sppg,
+    cap_nodes,
     check,
     main,
     parse_pathwyse,
@@ -144,6 +145,44 @@ def test_main_choices_reorder_resources() -> None:
     assert [both.ub[r][1] for r in range(4)] == [10, 4, 4, 20]
 
 
+def test_cap_nodes_counts_both_ends() -> None:
+    # CAP 0: bound 10, demands 3 and 6, the origin's 0: 10 / 4.5 + 2.
+    pw = parse_pathwyse(SMALL)
+    assert cap_nodes(pw, 0) == pytest.approx(10 / 4.5 + 2)
+    # The origin's consumption is taken off the bound.
+    assert cap_nodes(parse_pathwyse(small({"0 0 0": "0 0 1"})), 0) == pytest.approx(9 / 4.5 + 2)
+    # With a DESTINATION there is no copy, and the destination's demand counts.
+    explicit = parse_pathwyse(small({"SIZE : 3": "SIZE : 3\nDESTINATION : 2"}))
+    assert cap_nodes(explicit, 0) == pytest.approx(10 / 4.5 + 1)
+    # CAP 1 has demand 2 at both nodes.
+    assert cap_nodes(pw, 1) == pytest.approx(4 / 2 + 2)
+
+
+def test_cap_nodes_without_demand_is_unbounded() -> None:
+    pw = parse_pathwyse(small({"0 1 3": "0 1 0", "0 2 6": "0 2 0"}))
+    assert cap_nodes(pw, 0) == float("inf")
+
+
+@pytest.mark.parametrize(
+    ("changes", "first_ub"),
+    [
+        # Node limit 4 < 10 / 4.5 + 2 nodes under CAP 0: the node limit first.
+        ({}, [4, 10, 4, 20]),
+        # Node limit 5 > 4.2: CAP 0 first, as --main both.
+        ({"2 0 4": "2 0 5"}, [10, 5, 4, 20]),
+        # A tie keeps CAP 0 first: 12 / 4 + 2 = 5.
+        ({"0 0 10": "0 0 12", "0 2 6": "0 2 5", "2 0 4": "2 0 5"}, [12, 5, 4, 20]),
+    ],
+)
+def test_binding_puts_the_tighter_resource_first(
+    changes: dict[str, str], first_ub: list[int]
+) -> None:
+    s = to_sppg(parse_pathwyse(small(changes)), "binding")
+    assert s.n_main == 2
+    assert [s.ub[r][1] for r in range(4)] == first_ub
+    assert s.comments[0].endswith("--main binding")
+
+
 def test_walk_follows_the_rules() -> None:
     s = to_sppg(parse_pathwyse(SMALL))
     assert walk(s, [0, 1, 3]) == -20
@@ -245,10 +284,18 @@ def test_refusals(changes: dict[str, str], message: str) -> None:
         to_sppg(parse_pathwyse(small(changes)))
 
 
-def test_main_needs_its_resource() -> None:
+@pytest.mark.parametrize("choice", ["nodelim", "both", "binding"])
+def test_main_needs_its_resource(choice: str) -> None:
     text = small({"2 NODELIM": "2 CAP"})
     with pytest.raises(FormatError, match="NODELIM"):
-        to_sppg(parse_pathwyse(text), "nodelim")
+        to_sppg(parse_pathwyse(text), choice)
+
+
+def test_binding_needs_both_bounds() -> None:
+    with pytest.raises(FormatError, match=r"resource 2 \(NODELIM\) has no RES_BOUND"):
+        to_sppg(parse_pathwyse(small({"2 0 4\n": ""})), "binding")
+    with pytest.raises(FormatError, match=r"resource 0 \(CAP\) has no RES_BOUND"):
+        to_sppg(parse_pathwyse(small({"0 0 10\n": ""})), "binding")
 
 
 def brute_force(s: Sppg) -> int:

@@ -7,7 +7,7 @@ its format (https://idea.idsia.ch/pathwyse/documentation/INSTANCE/) and the
 files alone; PathWyse's source was not read for it.
 
 Usage:
-    python3 benchmarks/pathwyse_to_sppg.py convert [--main cap|nodelim|both]
+    python3 benchmarks/pathwyse_to_sppg.py convert [--main cap|nodelim|both|binding]
         --outdir DIR FILE...
     python3 benchmarks/pathwyse_to_sppg.py check --results PC_results.csv DIR
 
@@ -38,7 +38,12 @@ published tours bear out:
 Every resource is disposable (`k d ...`). The chosen main resource or
 resources come first, the rest after them in RES_ID order (`SideResources`);
 `--main cap` (the default) takes the first CAP resource, `nodelim` the node
-limit, `both` the two as two main resources. Anything else the format allows
+limit, `both` the two as two main resources, CAP first. `binding` takes the
+two as well, and puts first the one that allows fewer nodes on a path (#334),
+since a bidirectional solve splits main resource 0 at its midpoint: the node
+limit when its bound is below `cap_nodes`, CAP's bound less the origin's
+consumption over the other nodes' mean consumption, plus the origin and its
+copy; CAP first otherwise, as `both`. Anything else the format allows
 (`NODE_COST`, `TIME`, a lower bound on a CAP or NODELIM resource, bounds per
 node on one, `CYCLIC` other than 1 without a `DESTINATION`, a `KEY : value`
 line this module does not know) is refused rather than guessed.
@@ -54,7 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
-MAIN_CHOICES = ("cap", "nodelim", "both")
+MAIN_CHOICES = ("cap", "nodelim", "both", "binding")
 _LISTS = (
     "RES_TYPE",
     "RES_BOUND",
@@ -276,17 +281,46 @@ def parse_pathwyse(text: str, name: str = "") -> PwInstance:
     )
 
 
+def cap_nodes(pw: PwInstance, r: int) -> float:
+    """About how many nodes a path holds under CAP resource r alone, counted as
+    NODELIM counts them (both ends): its bound less the origin's consumption,
+    over the mean consumption of the other nodes, plus the origin, plus the
+    origin's copy as the sink where there is one. `inf` where they consume
+    nothing."""
+    if r not in pw.res_bound:
+        raise FormatError(f"resource {r} (CAP) has no RES_BOUND")
+    copy = pw.destination is None or pw.destination == pw.origin
+    others = [pw.node_cons.get((r, v), 0) for v in range(pw.size) if v != pw.origin]
+    mean = sum(others) / len(others)
+    if mean <= 0:
+        return float("inf")
+    room = pw.res_bound[r][1] - pw.node_cons.get((r, pw.origin), 0)
+    return room / mean + 1 + (1 if copy else 0)
+
+
 def _resource_order(pw: PwInstance, main: str) -> tuple[list[int], int]:
     """The RES_IDs in `.sppg` order, and how many of them are main."""
     caps = [r for r, t in enumerate(pw.res_types) if t == "CAP"]
     limits = [r for r, t in enumerate(pw.res_types) if t == "NODELIM"]
     if main not in MAIN_CHOICES:
         raise FormatError(f"--main must be one of {', '.join(MAIN_CHOICES)}")
-    if main in ("cap", "both") and not caps:
+    if main in ("cap", "both", "binding") and not caps:
         raise FormatError(f"--main {main}: the instance has no CAP resource")
-    if main in ("nodelim", "both") and len(limits) != 1:
+    if main in ("nodelim", "both", "binding") and len(limits) != 1:
         raise FormatError(f"--main {main}: the instance needs one NODELIM resource")
-    first = {"cap": caps[:1], "nodelim": limits, "both": caps[:1] + limits}[main]
+    if main == "binding":
+        if limits[0] not in pw.res_bound:
+            raise FormatError(f"resource {limits[0]} (NODELIM) has no RES_BOUND")
+        # Resource 0 is the one a bidirectional solve splits at its midpoint:
+        # put first the one that allows fewer nodes, CAP 0 on a tie.
+        nodelim_first = pw.res_bound[limits[0]][1] < cap_nodes(pw, caps[0])
+        main = "nodelim-cap" if nodelim_first else "both"
+    first = {
+        "cap": caps[:1],
+        "nodelim": limits,
+        "both": caps[:1] + limits,
+        "nodelim-cap": limits + caps[:1],
+    }[main]
     rest = [r for r in range(len(pw.res_types)) if r not in first]
     return first + rest, len(first)
 

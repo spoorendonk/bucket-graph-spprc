@@ -17,8 +17,9 @@ set -euo pipefail
 #
 # PC_MAIN picks the main resource of the .sppg files: both (the default: the
 # first capacity and the node limit as two main resources, which proved the
-# most instances in #319), cap or nodelim (see pathwyse_to_sppg.py, whose own
-# default is cap). A copy whose stamp names this
+# most instances in #319), cap, nodelim or binding (the two, the one that
+# allows fewer nodes first, #334; see pathwyse_to_sppg.py, whose own default
+# is cap). A copy whose stamp names this
 # record and choice is kept; any other is downloaded again.
 # Requires: curl, unzip, md5sum or md5, python3 (or $PYTHON)
 
