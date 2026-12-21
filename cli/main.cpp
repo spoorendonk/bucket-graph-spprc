@@ -1553,7 +1553,8 @@ Options:
                   cost plus completion bound reaches --theta, as parallel
                   labelling always does (default: off); same best cost,
                   fewer labels when --theta is close to it. No effect with
-                  a heuristic --stage or when fw and bw label at once
+                  a heuristic --stage or --enumerate, or when fw and bw
+                  label at once
   --release-dominated  Give a label dominated before it was extended back to
                   the label pool for reuse (default: on); same results,
                   fewer label slots (--stats: n_label_slots)

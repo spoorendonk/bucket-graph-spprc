@@ -120,8 +120,8 @@ public:
         /// computes the completion bounds before labelling and drops each
         /// label that cannot reach a path below theta, as a parallel
         /// bidirectional solve always does (#318;
-        /// BucketGraph::Options::completion_prune). Same best cost, but for
-        /// what a bucket arc filter allows, fewer labels when theta is close
+        /// BucketGraph::Options::completion_prune). Same best cost (with a bucket
+        /// arc filter, see BucketGraph's), fewer labels when theta is close
         /// to it. Elimination and fixing at a gap
         /// over theta then label once more at the gap first. Off by default.
         bool completion_prune = false;

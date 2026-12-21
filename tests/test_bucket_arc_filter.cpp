@@ -311,8 +311,9 @@ TEST_CASE("bucket arc filter: optimum between whole arcs and the strict lists") 
 
 TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed (#318)") {
     // The prune reads the bounds over the filtered arcs. At a theta above it
-    // the best route on the lists stays, elimination and fixing in between
-    // too. Wide intervals, so that labels have ways on that cost too much.
+    // the best route on the lists stays, after elimination and fixing too
+    // (there checked against the brute force alone). Wide intervals, so
+    // that labels have ways on that cost too much.
     std::mt19937 rng(3180);
     int checked = 0;
     std::array<int64_t, 2> labels_saved{};

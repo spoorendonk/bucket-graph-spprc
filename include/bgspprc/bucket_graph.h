@@ -6511,7 +6511,8 @@ private:
         auto t_comp_start = Clock_::now();
         if (opts_.stage != Stage::Enumerate && !sequential_prune) {
             // They read the arcs and the costs, nothing labelling makes: the
-            // parallel solve's come out as they did before its labelling.
+            // parallel solve's come out as they did before its labelling, and
+            // are taken again only to leave that path as it was.
             compute_completion_bounds_both();
         }
         // c_best of a heuristic or capped solve misses labels it dropped.
