@@ -4215,6 +4215,23 @@ TEST_CASE("Elimination keeps the paths that need a jump arc (#115)") {
     }
 }
 
+namespace {
+
+/// `got` is the first min(k, |all|) paths of `all`, alike to the bit (#324).
+template <typename Path>
+void check_first_paths(const std::vector<Path>& got, const std::vector<Path>& all, std::size_t k) {
+    REQUIRE(got.size() == std::min(k, all.size()));
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        CAPTURE(i);
+        CHECK(got[i].arcs == all[i].arcs);
+        CHECK(got[i].vertices == all[i].vertices);
+        CHECK(got[i].reduced_cost == all[i].reduced_cost);
+        CHECK(got[i].original_cost == all[i].original_cost);
+    }
+}
+
+}  // namespace
+
 TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
     // On a 2D grid a bucket whose own bucket arc for a was eliminated gets a
     // jump arc to each Pareto-minimal bucket of its vertex still holding a,
@@ -4344,6 +4361,24 @@ TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
             // sweep k there, and only a few k elsewhere, to keep this short.
             const int k_max =
                 std::min<int>((bidir && seed == 116) ? 40 : 3, static_cast<int>(every.size()));
+            // max_built_paths (#324) also counts distinct paths: the first kx
+            // of the same solve without it, though repeats are among the
+            // candidates it realizes.
+            BucketGraph<EmptyPack> ref(inst.pv, EmptyPack{}, opts);
+            eliminate(ref);
+            ref.update_arc_costs(reduced2.data());
+            ref.set_theta(gap);
+            const auto ref_paths = ref.solve();
+            for (int kx = 1; kx <= k_max; ++kx) {
+                CAPTURE(kx);
+                auto built_opts = opts;
+                built_opts.max_built_paths = kx;
+                BucketGraph<EmptyPack> built(inst.pv, EmptyPack{}, built_opts);
+                eliminate(built);
+                built.update_arc_costs(reduced2.data());
+                built.set_theta(gap);
+                check_first_paths(built.solve(), ref_paths, static_cast<std::size_t>(kx));
+            }
             for (int kx = 1; kx <= k_max; ++kx) {
                 CAPTURE(kx);
                 auto exact_opts = opts;
@@ -4522,6 +4557,101 @@ TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {
             CHECK(capped.enumeration_complete() == std::cmp_equal(k, every.size()));
         }
     }
+}
+
+TEST_CASE("max_built_paths returns the first K paths of the full result (#324)") {
+    // It builds only a prefix of the sorted candidates and changes neither
+    // the labelling nor the join, so a solve returns the first K paths of
+    // the one without it, in the same order, at the same label counts; with
+    // max_paths set too, the first K of that one's. One thread, so equal
+    // costs come in one order.
+    using BG = BucketGraph<EmptyPack>;
+    int cut = 0;  // solves it cut short, so the case under test was reached
+    for (const bool bidir : {false, true}) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 30; ++seed) {
+                for (const int max_paths : {0, 4}) {
+                    CAPTURE(bidir, n_main, seed, max_paths);
+                    RandomTwInstance inst(seed, n_main);
+                    const BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                           .max_paths = max_paths,
+                                           .theta = 1e9,
+                                           .bidirectional = bidir};
+                    BG full(inst.pv, EmptyPack{}, opts);
+                    full.build();
+                    const auto all = full.solve();
+                    REQUIRE(full.exact_complete());
+                    const std::size_t n = all.size();
+                    for (const std::size_t k :
+                         {std::size_t{1}, std::size_t{2}, std::size_t{3}, n / 2, n, n + 3}) {
+                        if (k == 0) {
+                            continue;
+                        }
+                        CAPTURE(k);
+                        auto k_opts = opts;
+                        k_opts.max_built_paths = static_cast<int>(k);
+                        BG bg(inst.pv, EmptyPack{}, k_opts);
+                        bg.build();
+                        check_first_paths(bg.solve(), all, k);
+                        CHECK(bg.exact_complete());
+                        CHECK(bg.non_dominated_labels() == full.non_dominated_labels());
+                        CHECK(bg.dominance_checks() == full.dominance_checks());
+                        cut += k < n ? 1 : 0;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(cut > 0);
+}
+
+TEST_CASE("max_built_paths is ignored in enumeration (#324)") {
+    // An enumeration returns every path below theta, with it set or not, in
+    // Stage::Enumerate and through Solver::enumerate alike.
+    using BG = BucketGraph<EmptyPack>;
+    int several = 0;  // enumerations of two paths or more
+    for (const bool bidir : {false, true}) {
+        for (int seed = 0; seed < 30; ++seed) {
+            CAPTURE(bidir, seed);
+            RandomTwInstance inst(seed, 1);
+            const BG::Options opts{.bucket_steps = {2.0, 0.0},
+                                   .theta = 5.0,
+                                   .bidirectional = bidir,
+                                   .stage = Stage::Enumerate};
+            BG full(inst.pv, EmptyPack{}, opts);
+            full.build();
+            const auto all = full.solve();
+            REQUIRE(full.enumeration_complete());
+            several += all.size() > 1 ? 1 : 0;
+
+            auto k_opts = opts;
+            k_opts.max_built_paths = 1;
+            BG bg(inst.pv, EmptyPack{}, k_opts);
+            bg.build();
+            check_first_paths(bg.solve(), all, all.size());
+            CHECK(bg.enumeration_complete());
+
+            // Solver: its own solves stop at one path, enumerate() does not.
+            Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                                     {.bucket_steps = {2.0, 0.0},
+                                      .bidirectional = bidir,
+                                      .max_built_paths = 1,
+                                      .theta = 5.0});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            CHECK(solver.solve().size() <= 1);
+            CHECK(solver.enumerate(5.0).size() == all.size());
+        }
+    }
+    CHECK(several > 0);
+}
+
+TEST_CASE("max_built_paths refuses a negative count (#324)") {
+    RandomTwInstance inst(0, 1);
+    CHECK_THROWS_AS(BucketGraph<EmptyPack>(inst.pv, EmptyPack{}, {.max_built_paths = -1}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(Solver<EmptyPack>(inst.pv, EmptyPack{}, {.max_built_paths = -1}),
+                    std::invalid_argument);
 }
 
 namespace {
@@ -7856,6 +7986,26 @@ TEST_CASE("Symmetric mode returns each tour once, in canonical orientation (#268
                     CHECK(bg.enumeration_complete() == (max_paths == 0));
                 }
             }
+        }
+    }
+
+    // max_built_paths counts tours, not candidates (#324): each tour is
+    // among them once per orientation, and k tours come back, not k/2.
+    // Enumeration ignores it.
+    for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+        for (const int k : {1, 2, 3, 4}) {
+            CAPTURE(static_cast<int>(stage));
+            CAPTURE(k);
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                      {.bucket_steps = {1.0, 1.0},
+                                       .max_built_paths = k,
+                                       .symmetric = true,
+                                       .stage = stage});
+            bg.build();
+            const std::size_t expected =
+                stage == Stage::Enumerate ? tours.size() : std::min<std::size_t>(k, tours.size());
+            check_paths(bg.solve(), expected, false);
+            CHECK(bg.exact_complete());
         }
     }
 }

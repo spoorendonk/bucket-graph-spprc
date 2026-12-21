@@ -50,6 +50,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
+| [Paths built](#bidirectional-labeling-and-concatenation) | all | `Options::max_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
@@ -247,6 +248,12 @@ of $\theta$. With the shared join bound on and more than one thread, the
 chunks prune by the least of those bounds over all chunks as well: the
 cheapest $K$ paths cost the same, but which of equal-cost ones are returned
 may vary from run to run, so it is off by default.
+
+The paths of $\mathcal C$ are then sorted by cost and built, each from its two
+labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller
+that keeps few of many: the labels, the joins and the sort are those of the
+search without it, so it returns the first $K$ of the same paths, where
+`max_paths` prunes the join and may keep others. Enumeration ignores it.
 
 ## Completion bounds, fixing and elimination
 

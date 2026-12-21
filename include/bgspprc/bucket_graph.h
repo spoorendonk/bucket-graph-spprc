@@ -545,6 +545,17 @@ public:
         // v0.2.0 (#224). On a 2D grid, about √ξ per main resource.
         double xi = 100.0;
         int max_paths = 0;  // 0 = unlimited
+        // Paths a solve builds, from the candidates sorted by reduced cost
+        // (#324): with K > 0 only the K cheapest are realized (their arc
+        // lists walked and allocated) and returned, 0 = all of them. Unlike
+        // max_paths it changes neither the labelling nor the join nor the
+        // sort, so the result is the first K paths of the one without it,
+        // where max_paths prunes the join and may return other ones. Where a
+        // path may be among the candidates more than once (symmetric mode, a
+        // multi-jump front) it counts distinct paths, as max_paths does; with
+        // both set the smaller holds. Ignored in Stage::Enumerate, whose
+        // paths are all wanted. A negative value throws std::invalid_argument.
+        int max_built_paths = 0;
         double theta = -1e-6;
         // Ignored, in symmetric mode too, on a view where an arc a label can
         // take consumes a negative amount of the first main resource: that
@@ -743,6 +754,9 @@ private:
         // takes 0 and 0.5 (the default), both the middle, and refuses others.
         if (opts_.symmetric && opts_.mid_frac != 0.0 && opts_.mid_frac != 0.5) {
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
+        }
+        if (opts_.max_built_paths < 0) {
+            throw std::invalid_argument("BucketGraph: max_built_paths must be 0 (all) or positive");
         }
         // Symmetric depot tours come back to the depot, so the depot's arcs
         // lie on cycles, and the arc into it usually consumes nothing.
@@ -6984,12 +6998,24 @@ private:
             parallel_sort(executor_, candidates.begin(), candidates.end(), cmp);
         }
 
+        // max_built_paths builds only a prefix of the sorted candidates (#324).
+        std::size_t build = candidates.size();
+        if (const std::size_t cap = built_paths_cap(); cap > 0) {
+            build = std::min(build, cap);
+        }
         std::vector<Path> paths;
-        paths.reserve(limit);
-        for (const auto& c : candidates) {
-            paths.push_back(realize_path(c));
+        paths.reserve(build);
+        for (std::size_t i = 0; i < build; ++i) {
+            paths.push_back(realize_path(candidates[i]));
         }
         return paths;
+    }
+
+    /// How many paths max_built_paths lets a solve build, 0 = all (#324).
+    /// Stage::Enumerate ignores it: an enumeration returns every path.
+    [[nodiscard]] std::size_t built_paths_cap() const {
+        return opts_.stage == Stage::Enumerate ? 0
+                                               : static_cast<std::size_t>(opts_.max_built_paths);
     }
 
     /// select_and_realize when one path may be among the candidates more
@@ -7050,6 +7076,7 @@ private:
             }
             return h;
         };
+        const std::size_t built_cap = built_paths_cap();
         std::vector<Path> paths;
         std::unordered_multimap<std::size_t, std::size_t> seen;  // hash -> paths index
         for (std::size_t i = 0; i < n; ++i) {
@@ -7080,6 +7107,12 @@ private:
             }
             seen.emplace(h, paths.size());
             paths.push_back(std::move(p));
+            // max_built_paths counts distinct paths, so a repeat skipped
+            // above never leaves fewer (#324). Apart from `full`, which is
+            // max_paths' and also asks Enumerate whether one is left.
+            if (built_cap > 0 && paths.size() == built_cap) {
+                break;
+            }
         }
         return paths;
     }

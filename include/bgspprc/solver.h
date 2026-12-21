@@ -48,6 +48,16 @@ public:
         bool parallel_bidir = true;
         /// Most paths a solve returns; 0 = unlimited.
         int max_paths = 0;
+        /// Most paths a solve builds and returns, from all those it found in
+        /// cost order; 0 = all (#324). Unlike max_paths it does not prune the
+        /// search's join, so the paths returned are the K cheapest of those
+        /// returned without it, in the same order, and only the time spent
+        /// building the rest is saved; max_paths may return other paths. With
+        /// both set the smaller holds. A tour and its reverse in symmetric
+        /// mode count once. Ignored by enumeration (enumerate() or
+        /// Stage::Enumerate), whose paths are all wanted. Off by default; a
+        /// negative value throws std::invalid_argument.
+        int max_built_paths = 0;
         /// Only paths of reduced cost below theta are returned. The initial
         /// cutoff: set_theta() moves it between solves (#228).
         double theta = -1e-6;
@@ -619,6 +629,7 @@ private:
             .bucket_steps = o.bucket_steps,
             .xi = o.xi,
             .max_paths = o.max_paths,
+            .max_built_paths = o.max_built_paths,
             .theta = o.theta,
             .bidirectional = o.bidirectional,
             .symmetric = o.symmetric,
