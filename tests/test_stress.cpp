@@ -4654,6 +4654,120 @@ TEST_CASE("max_built_paths refuses a negative count (#324)") {
                     std::invalid_argument);
 }
 
+TEST_CASE("set_max_built_paths gives the next solve what a construction with K gives (#327)") {
+    // One BucketGraph and one Solver take a new count before each solve, up,
+    // down and back to all, without a rebuild; each solve returns the first K
+    // of the full result, as one constructed with K does, and the count
+    // touches neither the search nor its proof. One thread, as in the #324 test.
+    using BG = BucketGraph<EmptyPack>;
+    int cut = 0;  // solves it cut short, so the case under test was reached
+    for (const bool bidir : {false, true}) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 15; ++seed) {
+                CAPTURE(bidir, n_main, seed);
+                RandomTwInstance inst(seed, n_main);
+                const std::array<double, 2> steps{2.0, n_main == 2 ? 2.0 : 0.0};
+                const BG::Options opts{.bucket_steps = steps, .theta = 1e9, .bidirectional = bidir};
+                BG full(inst.pv, EmptyPack{}, opts);
+                full.build();
+                const auto all = full.solve();
+                REQUIRE(full.exact_complete());
+                const std::size_t n = all.size();
+
+                BG bg(inst.pv, EmptyPack{}, opts);
+                bg.build();
+                Solver<EmptyPack> solver(
+                    inst.pv, EmptyPack{},
+                    {.bucket_steps = steps, .bidirectional = bidir, .theta = 1e9});
+                solver.set_stage(Stage::Exact);
+                solver.build();
+                for (const std::size_t k :
+                     {std::size_t{1}, std::size_t{3}, n + 3, std::size_t{2}, std::size_t{0}}) {
+                    CAPTURE(k);
+                    const std::size_t want = k == 0 ? n : k;
+                    bg.set_max_built_paths(static_cast<int>(k));
+                    check_first_paths(bg.solve(), all, want);
+                    CHECK(bg.non_dominated_labels() == full.non_dominated_labels());
+                    CHECK(bg.dominance_checks() == full.dominance_checks());
+
+                    auto k_opts = opts;
+                    k_opts.max_built_paths = static_cast<int>(k);
+                    BG constructed(inst.pv, EmptyPack{}, k_opts);
+                    constructed.build();
+                    check_first_paths(constructed.solve(), all, want);
+
+                    solver.set_max_built_paths(static_cast<int>(k));
+                    check_first_paths(solver.solve(), all, want);
+                    // Setting it drops no proof.
+                    REQUIRE(solver.exact_complete());
+                    REQUIRE(bg.exact_complete());
+                    solver.set_max_built_paths(1);
+                    bg.set_max_built_paths(1);
+                    CHECK(solver.exact_complete());
+                    CHECK(bg.exact_complete());
+                    cut += want < n ? 1 : 0;
+                }
+            }
+        }
+    }
+    CHECK(cut > 0);
+}
+
+TEST_CASE("set_max_built_paths is ignored in enumeration (#327)") {
+    using BG = BucketGraph<EmptyPack>;
+    int several = 0;  // enumerations of two paths or more
+    for (const bool bidir : {false, true}) {
+        for (int seed = 0; seed < 30; ++seed) {
+            CAPTURE(bidir, seed);
+            RandomTwInstance inst(seed, 1);
+            BG bg(inst.pv, EmptyPack{},
+                  {.bucket_steps = {2.0, 0.0},
+                   .theta = 5.0,
+                   .bidirectional = bidir,
+                   .stage = Stage::Enumerate});
+            bg.build();
+            const auto all = bg.solve();
+            REQUIRE(bg.enumeration_complete());
+            several += all.size() > 1 ? 1 : 0;
+            bg.set_max_built_paths(1);
+            check_first_paths(bg.solve(), all, all.size());
+            CHECK(bg.enumeration_complete());
+
+            Solver<EmptyPack> solver(
+                inst.pv, EmptyPack{},
+                {.bucket_steps = {2.0, 0.0}, .bidirectional = bidir, .theta = 5.0});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            solver.set_max_built_paths(1);
+            CHECK(solver.solve().size() <= 1);
+            CHECK(solver.enumerate(5.0).size() == all.size());
+            // The count is still in force after the enumeration.
+            solver.set_stage(Stage::Exact);
+            CHECK(solver.solve().size() <= 1);
+        }
+    }
+    CHECK(several > 0);
+}
+
+TEST_CASE("set_max_built_paths refuses a negative count and keeps the old one (#327)") {
+    using BG = BucketGraph<EmptyPack>;
+    RandomTwInstance inst(0, 1);
+    BG bg(inst.pv, EmptyPack{}, {.bucket_steps = {2.0, 0.0}, .theta = 1e9});
+    bg.build();
+    REQUIRE(bg.solve().size() > 1);
+    bg.set_max_built_paths(1);
+    CHECK_THROWS_AS(bg.set_max_built_paths(-1), std::invalid_argument);
+    CHECK(bg.solve().size() == 1);
+
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{}, {.bucket_steps = {2.0, 0.0}, .theta = 1e9});
+    solver.set_stage(Stage::Exact);
+    solver.build();
+    REQUIRE(solver.solve().size() > 1);
+    solver.set_max_built_paths(1);
+    CHECK_THROWS_AS(solver.set_max_built_paths(-1), std::invalid_argument);
+    CHECK(solver.solve().size() == 1);
+}
+
 namespace {
 
 /// The #115 cycle 0 -> 1 <-> 2 -> 3 plus an arc 0 -> 2 (arc 4) costing 1000,

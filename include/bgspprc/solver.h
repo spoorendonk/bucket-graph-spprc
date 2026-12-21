@@ -56,7 +56,8 @@ public:
         /// both set the smaller holds. A tour and its reverse in symmetric
         /// mode count once. Ignored by enumeration (enumerate() or
         /// Stage::Enumerate), whose paths are all wanted. Off by default; a
-        /// negative value throws std::invalid_argument.
+        /// negative value throws std::invalid_argument. The initial count:
+        /// set_max_built_paths() changes it between solves (#327).
         int max_built_paths = 0;
         /// Only paths of reduced cost below theta are returned. The initial
         /// cutoff: set_theta() moves it between solves (#228).
@@ -243,6 +244,18 @@ public:
 
     /// The cutoff the next solve() prices at: Options::theta, or the last set_theta().
     [[nodiscard]] double theta() const noexcept { return opts_.theta; }
+
+    /// Options::max_built_paths of the next solve() (#327), for a caller that
+    /// learns how many paths it can use from one solve to the next; 0 = all.
+    /// Takes effect at the next solve(), without a rebuild: that returns what
+    /// it would had the solver been constructed with `k`. The search does not
+    /// read it, so what the last solve proved stays, and enumerate() still
+    /// returns every path. A negative value throws std::invalid_argument and
+    /// leaves the count as it was.
+    void set_max_built_paths(int k) {
+        bg_.set_max_built_paths(k);
+        opts_.max_built_paths = k;
+    }
 
     /// Solve SPPRC — returns paths of reduced cost below theta().
     /// Runs one stage, current_stage(), and may advance it for the next call:

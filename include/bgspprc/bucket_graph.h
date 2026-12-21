@@ -555,6 +555,7 @@ public:
         // multi-jump front) it counts distinct paths, as max_paths does; with
         // both set the smaller holds. Ignored in Stage::Enumerate, whose
         // paths are all wanted. A negative value throws std::invalid_argument.
+        // set_max_built_paths() changes it between solves (#327).
         int max_built_paths = 0;
         double theta = -1e-6;
         // Ignored, in symmetric mode too, on a view where an arc a label can
@@ -739,6 +740,12 @@ public:
     }
 
 private:
+    static void check_max_built_paths(int k) {
+        if (k < 0) {
+            throw std::invalid_argument("BucketGraph: max_built_paths must be 0 (all) or positive");
+        }
+    }
+
     void check_options_and_view() {
         // Symmetric mode is the depot convention: single depot tours from a
         // source that is also the sink (#126).
@@ -755,9 +762,7 @@ private:
         if (opts_.symmetric && opts_.mid_frac != 0.0 && opts_.mid_frac != 0.5) {
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
-        if (opts_.max_built_paths < 0) {
-            throw std::invalid_argument("BucketGraph: max_built_paths must be 0 (all) or positive");
-        }
+        check_max_built_paths(opts_.max_built_paths);
         // Symmetric depot tours come back to the depot, so the depot's arcs
         // lie on cycles, and the arc into it usually consumes nothing.
         if (opts_.acyclic_steps && opts_.symmetric) {
@@ -1208,6 +1213,14 @@ public:
 
     void set_stage(Stage s) { opts_.stage = s; }
     void set_theta(double t) { opts_.theta = t; }
+    /// Options::max_built_paths of the next solve(), 0 = all (#327). It only
+    /// decides how many of the paths found are built, so the grid, the labels
+    /// and what the last solve proved all stay. A negative value throws
+    /// std::invalid_argument and leaves the count as it was.
+    void set_max_built_paths(int k) {
+        check_max_built_paths(k);
+        opts_.max_built_paths = k;
+    }
 
     /// False when the last solve() ran Stage::Enumerate and threw or stopped at
     /// one of its caps (max_enum_labels, max_paths, kEnumSccLabelCap); true
