@@ -401,3 +401,22 @@ def test_capacity_report_names_other_costs_and_orders() -> None:
     assert not ok and "  i0 ng8 ng8: -1.0 and -1.002" in table
     with pytest.raises(rc.JobError, match="not a row of each resource order"):
         rc.capacity_report(rows("time", "-1.0"), rows("time", "-1.0"))
+
+
+@pytest.mark.parametrize(
+    ("cost", "paths", "optimal", "match"),
+    [
+        ("-1.000", "3", -1.0, True),
+        ("-1.002", "3", -1.0, False),
+        # bgspprc's row of no path, against the cheapest path's cost (rcspp-dataset#6).
+        ("0.000", "0", 0.0, True),
+        ("0.000", "0", 0.005, True),
+        ("0.000", "0", -1.0, False),
+        # PathWyse's rows have no paths column, and report the cheapest path.
+        ("0.005", None, 0.005, True),
+        ("0.000", None, 0.005, False),
+    ],
+)
+def test_matches_reference(cost: str, paths: str | None, optimal: float, match: bool) -> None:
+    row: Row = {"cost": cost} if paths is None else {"cost": cost, "paths": paths}
+    assert rc.matches_reference(row, optimal) is match

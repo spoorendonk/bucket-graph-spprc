@@ -4,8 +4,7 @@
 # Reads results from benchmarks/bgspprc.csv (produced by run_benchmarks.sh),
 # looks up reference optima, and reports PASS/FAIL/SKIP per instance.
 #
-# Optimal lookup (fetch_instances.sh downloads the tables with the instances;
-# roberti's ng tables are tracked here):
+# Optimal lookup (fetch_instances.sh downloads the tables with the instances):
 #   spprclib, roberti: benchmarks/instances/<set>/, by the row's ng value:
 #     ng non-empty: optimal-ng<ng>.csv; spprclib falls back to optimal.csv
 #       when that file is missing, roberti does not
@@ -28,6 +27,9 @@
 #   PASS   cost ≤ optimal + 0.001
 #   FAIL   cost > optimal + 0.001, or no result
 #   SKIP   no reference optimal available
+#   A reference is the cheapest path's cost whatever its sign, and a solve at
+#   the default theta that finds no path below 0 reports cost 0, so it passes
+#   against a reference of 0 or more.
 #
 # Output:
 #   Per-instance table and PASS/FAIL/SKIP summary counts.

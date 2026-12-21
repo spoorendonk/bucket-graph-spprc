@@ -7,19 +7,21 @@ verifies optimal costs, and compares runtimes against published results.
 
 ```
 benchmarks/
-├── instances/             from rcspp-dataset (fetch_instances.sh), but roberti's ng tables
+├── instances/             from rcspp-dataset (fetch_instances.sh)
 │   ├── spprclib/          45 SPPRC instances (.sppcc)
 │   │   ├── optimal.csv            reference costs (elementary)
 │   │   ├── optimal-ng{8,16,24}.csv  reference costs with ng neighborhoods
+│   │   ├── solutions/             a path per reference cost, <instance>.{elementary,ng<k>}.sol
 │   │   └── *.sppcc               instance files
 │   ├── roberti/           31 CVRP pricing instances (.vrp)
 │   │   ├── optimal.csv            reference costs (elementary)
-│   │   ├── optimal-ng{8,16,24}.csv  tracked here until the dataset has them (#304)
+│   │   ├── optimal-ng{8,16,24}.csv  reference costs with ng neighborhoods
+│   │   ├── solutions/
 │   │   └── *.vrp
 │   ├── rcspp/             56 Solomon RCSPP instances (.graph)
-│   │   ├── ng8/           *.graph, optimal-ng8.csv
-│   │   ├── ng16/          *.graph, optimal-ng16.csv
-│   │   └── ng24/          *.graph, optimal-ng24.csv
+│   │   ├── ng8/           *.graph, optimal.csv, optimal-ng8.csv, solutions/
+│   │   ├── ng16/          *.graph, optimal.csv, optimal-ng16.csv, solutions/
+│   │   └── ng24/          *.graph, optimal.csv, optimal-ng24.csv, solutions/
 │   └── prize_collecting/  96 prize-collecting RCESPP instances (fetch_prize_collecting.sh)
 │       ├── PC_results.csv         the record's optima and tours
 │       ├── pathwyse/              instance files, PathWyse's text format
@@ -51,20 +53,27 @@ benchmarks/
 
 ## Instance sources
 
-The first three sets and their reference optima come from
+The first three sets, their reference optima and a path for each (`.sol`
+files, but for the few values the dataset's README lists) come from
 [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset), at the commit
 `fetch_instances.sh` pins (`REF`; a tag once the dataset has one). The script
 records it in `instances/.rcspp-dataset-ref` and downloads again when it
 differs. New reference values go to the dataset, not into a copy here:
 `gen_optimal_ng.py` reports where the consensus of `bgspprc.csv` differs from
-its tables. roberti's ng tables are the exception, tracked here until the
-dataset has them (#304).
+its tables.
+
+A reference value is the cost of the cheapest path that visits at least one
+customer, whatever its sign. bgspprc at its default theta returns only paths
+below 0 and reports cost 0 with no path, which the checks (`check_optimal.sh`,
+`gen_optimal_ng.py`, `run_comparison.py`) take as agreeing with a value of 0 or
+more: most rcspp values are 0.000, and roberti's F-n72-k4_a is 0.005 at ng 16
+and 24.
 
 | Set | Format | Content |
 |-----|--------|---------|
 | spprclib | `.sppcc` | SPPRC instances; elementary and ng optima |
-| roberti | `.vrp` | Roberti CVRP pricing instances (capacity only); elementary optima, on rounded distances |
-| rcspp | `.graph` | Solomon RCSPP instances, one directory per ng size; ng optima |
+| roberti | `.vrp` | Roberti CVRP pricing instances (capacity only); elementary and ng optima, on rounded distances |
+| rcspp | `.graph` | Solomon RCSPP instances, one directory per ng size; elementary and ng optima |
 | prize_collecting | PathWyse text → `.sppg` | Prize-collecting RCESPP instances of Basso, Minoli and Salani, from their own record ([below](#prize-collecting-instances)); elementary optima |
 
 ### Prize-collecting instances
@@ -187,7 +196,7 @@ and says on stderr when it is not the benchmark build.
 
 | Script | Description | Input | Output |
 |--------|-------------|-------|--------|
-| `fetch_instances.sh` | Download all instance sets and their optima, from rcspp-dataset at a pinned ref | — | `instances/`, or `$INSTANCES_DIR` |
+| `fetch_instances.sh` | Download all instance sets, their optima and optimal paths, from rcspp-dataset at a pinned ref | — | `instances/`, or `$INSTANCES_DIR` |
 | `fetch_prize_collecting.sh` | Download the prize-collecting record by its DOI, check its md5s, convert it ([below](#prize-collecting-instances)) | `PC_MAIN` (`cap`, `nodelim`, `both`) | `instances/prize_collecting/`, or `$INSTANCES_DIR/prize_collecting/` |
 | `pathwyse_to_sppg.py` | `convert`: PathWyse text instances to `.sppg` (`--main cap\|nodelim\|both`); `check`: walk a results file's tours through the converted instances | PathWyse text files; `PC_results.csv` | `<name>.sppg`; pass/fail per tour |
 | `run_benchmarks.sh` | Run solver on instances, deduplicate results | Instance files/dirs, `--ng K`, `--mode M`, `--threads N` (rows under mode `M-tN`), `--theta T` (rows under `M-thetaT`), `--first-resource R` ([below](#the-first-resource-of-graph-files)), `--timeout S` | `bgspprc.csv` |

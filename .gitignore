@@ -3,9 +3,9 @@ build*/
 benchmarks/instances/**/*.sppcc
 benchmarks/instances/**/*.vrp
 benchmarks/instances/**/*.graph
-# Its reference optima come with it, but for roberti's ng tables (#304).
+# Its reference optima and optimal paths come with it (#320).
 benchmarks/instances/**/optimal*.csv
-!benchmarks/instances/roberti/optimal-ng*.csv
+benchmarks/instances/**/solutions/
 benchmarks/instances/.rcspp-dataset-ref
 # The prize-collecting record (fetch_prize_collecting.sh): its own DOI and
 # licence, cited and never committed (#319).

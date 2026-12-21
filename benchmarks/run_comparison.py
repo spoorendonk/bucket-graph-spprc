@@ -492,10 +492,11 @@ def check_commit(run: Run) -> None:
 
 def digests(root: Path) -> dict[str, str]:
     """The SHA-256 of every instance file under root, and of rcspp-dataset's
-    optima tables that come with them (not roberti's ng tables, tracked here)."""
+    optima tables and optimal paths that come with them."""
     patterns = (
         *("spprclib/*.sppcc", "roberti/*.vrp", "rcspp/ng*/*.graph"),
-        *("spprclib/optimal*.csv", "roberti/optimal.csv", "rcspp/ng*/optimal-ng*.csv"),
+        *("spprclib/optimal*.csv", "roberti/optimal*.csv", "rcspp/ng*/optimal*.csv"),
+        *("spprclib/solutions/*.sol", "roberti/solutions/*.sol", "rcspp/ng*/solutions/*.sol"),
     )
     return {
         str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest()
@@ -547,10 +548,20 @@ def check_rows(run: Run) -> str:
                 optimal = {o["instance"]: o["optimal"] for o in rows}.get(r["instance"])
             if optimal is None:
                 raise JobError(f"{where}: no reference cost in {f.name}")
-            if abs(float(r["cost"]) - float(optimal)) > COST_TOLERANCE:
+            if not matches_reference(r, float(optimal)):
                 raise JobError(f"{where}: cost {r['cost']}, the reference is {optimal}")
             n += 1
     return f"{n} solves with every column and the reference cost"
+
+
+def matches_reference(row: Row, optimal: float) -> bool:
+    """Whether a row's cost is the reference one. A reference is the cheapest
+    path's cost whatever its sign (rcspp-dataset#6), and bgspprc at its default
+    theta returns only paths below 0: its row of no path (`paths` 0, cost 0)
+    matches a reference of 0 or more."""
+    if row.get("paths") == "0" and optimal >= -COST_TOLERANCE:
+        return True
+    return abs(float(row["cost"]) - optimal) <= COST_TOLERANCE
 
 
 def check_records(run: Run) -> str:

@@ -13,11 +13,14 @@ not into a copy here:
 
   spprclib  spprclib/optimal-ng<k>.csv
   rcspp     rcspp/ng<k>/optimal-ng<k>.csv (bgspprc.csv's sets ng8, ng16, ng24)
-  roberti   roberti/optimal-ng<k>.csv, tracked here until the dataset has them
-            (#304)
+  roberti   roberti/optimal-ng<k>.csv
 
 The dataset lists a value only when two different searches agree on it, so an
-instance one mode solved alone is reported as only in the consensus.
+instance one mode solved alone is reported as only in the consensus. A value
+is the cheapest path's cost whatever its sign (rcspp-dataset#6), and a solve at
+the default theta that finds no path below 0 says only that it is 0 or more:
+such a consensus (every agreeing row with `paths` 0) matches any table value of
+0 or more.
 
 roberti's tables are not from bgspprc.csv: its roberti rows are on unrounded
 distances, and the reader rounds them since #303. They are the consensus of an
@@ -64,17 +67,24 @@ def table_path(s: str, ng: str) -> Path:
     return ROOT / "instances" / s / f"optimal-ng{ng}.csv"
 
 
-def consensus(bg_path: Path, sets: list[str]) -> dict[tuple[str, str], dict[str, float]]:
+def consensus(
+    bg_path: Path, sets: list[str]
+) -> tuple[dict[tuple[str, str], dict[str, float]], set[tuple[str, str, str]]]:
     """(set, ng) -> {instance: optimal} from the agreed cost across solved modes,
-    for the sets given.
+    for the sets given, and the (set, ng, instance) whose every agreeing row
+    found no path (`paths` 0, cost 0).
 
     Raises on a genuine cross-mode disagreement (a correctness red flag —
     check_consistency.py covers this, but we re-assert it here)."""
     seen: dict[tuple[str, str, str], set[float]] = defaultdict(set)
+    found: set[tuple[str, str, str]] = set()
     with open(bg_path) as f:
         for r in csv.DictReader(f):
             if (s := set_of(r)) in sets and r["status"] == "OK" and r["cost"]:
-                seen[(s, r["ng"], r["instance"])].add(round(float(r["cost"]), QUANT))
+                key = (s, r["ng"], r["instance"])
+                seen[key].add(round(float(r["cost"]), QUANT))
+                if r["paths"] != "0":
+                    found.add(key)
 
     out: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)
     conflicts: list[tuple[str, str, str, list[float]]] = []
@@ -87,7 +97,7 @@ def consensus(bg_path: Path, sets: list[str]) -> dict[tuple[str, str], dict[str,
         for s, ng, inst, costs in conflicts:
             print(f"CONFLICT {s} ng{ng} {inst}: modes disagree {costs}", file=sys.stderr)
         raise SystemExit(f"{len(conflicts)} cross-mode cost conflict(s); run check_consistency.py")
-    return out
+    return out, seen.keys() - found
 
 
 def read_table(path: Path) -> dict[str, float]:
@@ -97,16 +107,22 @@ def read_table(path: Path) -> dict[str, float]:
         return {r["instance"]: float(r["optimal"]) for r in rows}
 
 
-def differences(ours: dict[str, float], table: dict[str, float]) -> tuple[list[str], list[str]]:
+def differences(
+    ours: dict[str, float], table: dict[str, float], no_path: frozenset[str] = frozenset()
+) -> tuple[list[str], list[str]]:
     """Where the consensus and the table differ: one line per instance of a
     value the table lacks or has otherwise, and the instances only the table
-    has (none of the CSV's modes solved them, so there is nothing to send)."""
+    has (none of the CSV's modes solved them, so there is nothing to send).
+    An instance in no_path, where no mode found a path below 0, agrees with a
+    table value of 0 or more."""
     differ, unsolved = [], []
     for inst in sorted(ours.keys() | table.keys()):
         if inst not in table:
             differ.append(f"{inst}: {ours[inst]:.{QUANT}f}, not in the table")
         elif inst not in ours:
             unsolved.append(inst)
+        elif inst in no_path and round(table[inst], QUANT) >= 0:
+            continue
         elif round(ours[inst] - table[inst], QUANT) != 0:
             differ.append(f"{inst}: {ours[inst]:.{QUANT}f}, the table has {table[inst]:.{QUANT}f}")
     return differ, unsolved
@@ -124,7 +140,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    cons = consensus(Path(args.bg), args.sets)
+    cons, no_path = consensus(Path(args.bg), args.sets)
     differ = False
     for s in args.sets:
         for ng in NGS:
@@ -132,7 +148,8 @@ def main() -> int:
             if not path.exists():
                 print(f"{path}: not found, run fetch_instances.sh", file=sys.stderr)
                 return 2
-            diff, unsolved = differences(cons.get((s, ng), {}), read_table(path))
+            none_found = frozenset(i for (s2, ng2, i) in no_path if (s2, ng2) == (s, ng))
+            diff, unsolved = differences(cons.get((s, ng), {}), read_table(path), none_found)
             differ = differ or bool(diff)
             print(f"  {s:9} ng{ng:<2} {len(diff):2} differences, {len(unsolved):2} unsolved here")
             for line in diff:
