@@ -35,7 +35,7 @@ expect_exit_and_output() {
   shift 2
   local out rc=0
   out=$("$@" 2>&1) || rc=$?
-  [ "$rc" -eq "$expected_exit" ] && echo "$out" | grep -q "$expected_str"
+  [ "$rc" -eq "$expected_exit" ] && grep -q "$expected_str" <<<"$out"
 }
 
 TMP=$(mktemp -d)
@@ -168,9 +168,9 @@ run_test "--ng 1 cycle.sppg → the ng optimum laps the cycle, cost=-80.000 (#31
 check_dynamic_ng() {
   local out
   out=$("$SOLVER" --ng 1 --dynamic-ng "$FIXTURES/cycle.sppg" 2>&1) || return 1
-  echo "$out" | grep -q "cost=-20.000" &&
-    echo "$out" | grep -q "dynamic_ng: rounds=2  entries_added=3  status=elementary" &&
-    ! echo "$out" | grep -q "warning"
+  grep -q "cost=-20.000" <<<"$out" &&
+    grep -q "dynamic_ng: rounds=2  entries_added=3  status=elementary" <<<"$out" &&
+    ! grep -q "warning" <<<"$out"
 }
 run_test "--dynamic-ng cycle.sppg → the elementary optimum, cost=-20.000 in 2 rounds (#310)" \
   check_dynamic_ng
@@ -180,9 +180,9 @@ check_dynamic_ng_round_limit() {
   out=$("$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-rounds 1 --csv "$FIXTURES/cycle.sppg" \
     2>"$TMP/dyn.err") || return 1
   err=$(cat "$TMP/dyn.err")
-  echo "$out" | grep -q ",ng_rounds,ng_entries_added,ng_status$" &&
-    echo "$out" | grep -q "^cycle,.*,-80.000,.*,1,0,round-limit$" &&
-    echo "$err" | grep -q "warning: --dynamic-ng stopped (round-limit).*lower bound"
+  grep -q ",ng_rounds,ng_entries_added,ng_status$" <<<"$out" &&
+    grep -q "^cycle,.*,-80.000,.*,1,0,round-limit$" <<<"$out" &&
+    grep -q "warning: --dynamic-ng stopped (round-limit).*lower bound" <<<"$err"
 }
 run_test "--dynamic-ng-rounds 1 → round-limit, a lower bound warned (#310)" \
   check_dynamic_ng_round_limit
@@ -532,10 +532,11 @@ acyclic_stats() { "$SOLVER" --ng 8 --stats "$@" "$FIXTURES/spprclib/B-n45-k6-54.
 check_acyclic() {
   local out
   out=$(acyclic_stats --acyclic-steps) || return 1
-  echo "$out" | grep -q "cost=-135225.000" &&
-    echo "$out" | grep -q "n_cyclic_sccs_fw=0  n_cyclic_sccs_bw=0" &&
-    echo "$out" | grep -q "n_dominated_after_extension_fw=0  n_dominated_after_extension_bw=0" &&
-    acyclic_stats --acyclic-steps --steps 0,1 | grep -q "cost=-135225.000"
+  grep -q "cost=-135225.000" <<<"$out" &&
+    grep -q "n_cyclic_sccs_fw=0  n_cyclic_sccs_bw=0" <<<"$out" &&
+    grep -q "n_dominated_after_extension_fw=0  n_dominated_after_extension_bw=0" <<<"$out" &&
+    out=$(acyclic_stats --acyclic-steps --steps 0,1) &&
+    grep -q "cost=-135225.000" <<<"$out"
 }
 run_test "--acyclic-steps → optimal, no cyclic SCC" check_acyclic
 run_test "--acyclic-steps with a first step → exit 1" \
@@ -1256,17 +1257,17 @@ done
 # of -135000 is above B-n45's optimum, -135225, so the cut leaves the best path.
 G45=(--ng 8 "$B45")
 check_study() {  # the output in $1: the second solve agrees, no warning
-  echo "$1" | grep -q "gap=-135000  exact=yes" || return 1
-  echo "$1" | grep -q "resolve: cost=-135225.000  paths=1 .*check=ok" || return 1
-  ! echo "$1" | grep -q "warning"
+  grep -q "gap=-135000  exact=yes" <<<"$1" || return 1
+  grep -q "resolve: cost=-135225.000  paths=1 .*check=ok" <<<"$1" || return 1
+  ! grep -q "warning" <<<"$1"
 }
 check_fix() {
   local out
   out=$("$SOLVER" --fix -135000 "$@" "${G45[@]}" 2>&1) || return 1
   check_study "$out" || return 1
-  echo "$out" | grep -q -E "fixed_buckets=[1-9][0-9]*/.*  jump_arcs=0 " || return 1
-  echo "$out" | grep -q -E "  fix=[0-9.]+ms" || return 1
-  ! echo "$out" | grep -q -E "elim=|eliminated_arcs="
+  grep -q -E "fixed_buckets=[1-9][0-9]*/.*  jump_arcs=0 " <<<"$out" || return 1
+  grep -q -E "  fix=[0-9.]+ms" <<<"$out" || return 1
+  ! grep -q -E "elim=|eliminated_arcs=" <<<"$out"
 }
 run_test "--fix: fixes only, solves again to the same cost (#264)" check_fix
 run_test "--fix --no-jump-arcs: the same, with no jump arcs either way (#264)" \
@@ -1278,22 +1279,23 @@ check_eliminate() {
   local out
   out=$("$SOLVER" --eliminate -135000 "$@" "${G45[@]}" 2>&1) || return 1
   check_study "$out" || return 1
-  echo "$out" | grep -q -E "eliminated_arcs=[1-9][0-9]*/.*  jump_arcs=[1-9][0-9]* " || return 1
-  echo "$out" | grep -q -E "  elim=[0-9.]+ms" || return 1
-  ! echo "$out" | grep -q -E "fix=|fixed_buckets="
+  grep -q -E "eliminated_arcs=[1-9][0-9]*/.*  jump_arcs=[1-9][0-9]* " <<<"$out" || return 1
+  grep -q -E "  elim=[0-9.]+ms" <<<"$out" || return 1
+  ! grep -q -E "fix=|fixed_buckets=" <<<"$out"
 }
 run_test "--eliminate: eliminates only, solves again to the same cost (#264)" check_eliminate
 check_eliminate_label_based() {
+  local out
   check_eliminate --eliminate-label-based || return 1
-  "$SOLVER" --eliminate -135000 --eliminate-label-based "${G45[@]}" 2>&1 |
-    grep -q "ms (label-based)"
+  out=$("$SOLVER" --eliminate -135000 --eliminate-label-based "${G45[@]}" 2>&1) || return 1
+  grep -q "ms (label-based)" <<<"$out"
 }
 run_test "--eliminate-label-based: the same cost (#264)" check_eliminate_label_based
 check_eliminate_no_jump_arcs() {
   local out with without
   out=$("$SOLVER" --eliminate -135000 --no-jump-arcs "${G45[@]}" 2>&1) || return 1
   check_study "$out" || return 1
-  echo "$out" | grep -q "  jump_arcs=0 " || return 1
+  grep -q "  jump_arcs=0 " <<<"$out" || return 1
   # Elimination keeps the arcs the jump arcs would stand in for (#274).
   with=$(eliminated --eliminate -135000)
   without=$(eliminated --eliminate -135000 --no-jump-arcs)
@@ -1305,9 +1307,9 @@ check_fix_eliminate() {
   local out
   out=$("$SOLVER" --fix -135000 --eliminate -135000 "$@" "${G45[@]}" 2>&1) || return 1
   check_study "$out" || return 1
-  echo "$out" | grep -q -E "  fix=[0-9.]+ms  elim=[0-9.]+ms" || return 1
-  echo "$out" | grep -q -E "fixed_buckets=[1-9][0-9]*/" || return 1
-  echo "$out" | grep -q -E "eliminated_arcs=[1-9][0-9]*/"
+  grep -q -E "  fix=[0-9.]+ms  elim=[0-9.]+ms" <<<"$out" || return 1
+  grep -q -E "fixed_buckets=[1-9][0-9]*/" <<<"$out" || return 1
+  grep -q -E "eliminated_arcs=[1-9][0-9]*/" <<<"$out"
 }
 run_test "--fix --eliminate: both, the same cost (#264)" check_fix_eliminate
 run_test "--fix --eliminate --no-jump-arcs: both, the same cost (#264)" \
