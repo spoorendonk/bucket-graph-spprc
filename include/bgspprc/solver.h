@@ -161,6 +161,13 @@ public:
         /// to it. Elimination and fixing at a gap
         /// over theta then label once more at the gap first. Off by default.
         bool completion_prune = false;
+        /// An exact bidirectional solve drops each backward label below the
+        /// midpoint (by more than the join's tolerance) when it is made, as no
+        /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
+        /// Same best cost, fewer dominance checks; a solve a label cap cuts may return fewer paths
+        /// or a costlier best one. No effect in mono or symmetric mode, with mid_frac 0 or with
+        /// balance_midpoint. Off by default.
+        bool drop_below_midpoint = false;
         /// In an exact solve, dominance counts a customer the dominated label
         /// can no longer reach within the main resources' windows as visited
         /// by it (#338; BucketGraph::Options::ng_reachability). Fewer labels
@@ -760,6 +767,7 @@ private:
             .eager_dominance = o.eager_dominance,
             .join_dominance = o.join_dominance,
             .completion_prune = o.completion_prune,
+            .drop_below_midpoint = o.drop_below_midpoint,
             .ng_reachability = o.ng_reachability,
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,

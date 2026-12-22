@@ -663,6 +663,24 @@ check_completion_prune() {
 }
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
 
+# --drop-below-midpoint (#350): the same optimum and labels made, fewer kept and
+# compared, on a graph with time windows.
+midpoint_stats() {
+  "$SOLVER" --ng 8 --threads 1 --stats "$@" \
+    "$FIXTURES/midpoint/R209_25_snap436.graph" 2>/dev/null
+}
+check_drop_below_midpoint() {
+  local on off
+  on=$(midpoint_stats --mid-frac 0.2 --drop-below-midpoint) || return 1
+  off=$(midpoint_stats --mid-frac 0.2) || return 1
+  grep -q "cost=-2737.407 " <<<"$on" &&
+    grep -q "cost=-2737.407 " <<<"$off" &&
+    same_stat n_labels_created "$on" "$off" &&
+    [[ $(stat_of n_non_dominated_bw <<<"$on") -lt $(stat_of n_non_dominated_bw <<<"$off") ]] &&
+    [[ $(stat_of n_dominance_checks <<<"$on") -lt $(stat_of n_dominance_checks <<<"$off") ]]
+}
+run_test "--drop-below-midpoint → optimal, fewer bw labels kept" check_drop_below_midpoint
+
 # --prune-to-built-paths (#332): as many paths and the same best cost as
 # --max-built-paths alone, from fewer candidates; refused without it, and
 # --enumerate refuses a count.

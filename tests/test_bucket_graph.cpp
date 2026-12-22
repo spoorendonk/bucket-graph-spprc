@@ -5223,6 +5223,7 @@ TEST_CASE("Loads in tenths give the paths of whole loads (#348)") {
         o.no_jump_arcs = seed / 3 % 2 == 1;
         o.balance_midpoint = seed / 6 % 4 == 1;
         o.completion_prune = seed / 6 % 4 == 2;
+        o.drop_below_midpoint = seed / 6 % 4 >= 2;  // #350
         for (std::size_t k = 0; k < 4; ++k) {
             BG bg(g.pv, pack(g), o);
             bg.build();

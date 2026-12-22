@@ -58,6 +58,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
+| [Backward labels below the midpoint](#bidirectional-labeling-and-concatenation) | kept | `--drop-below-midpoint`; `Options::drop_below_midpoint` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
@@ -250,6 +251,24 @@ $\mu$ and never be made. So if a labelled arc consumes a negative amount of
 it, even one of rounding size, the solve labels forward only, in symmetric
 mode too (#271); `bidirectional()` tells which mode is in force. A negative
 consumption of the second main resource changes nothing.
+
+A backward label past $\mu$ is stored but not extended. One whose resource is
+itself below $\mu$ by more than the join's tolerance (1e-9, for the rounding of
+the two directions) is not joined either: a forward label left to join is past
+$\mu$, and needs a backward one at or above its own resource less that
+tolerance. With `drop_below_midpoint` (opt-in, #350) an exact solve drops such
+a label when it is made, before any dominance check. The other backward labels
+and the best cost are the same. Some forward labels past $\mu$ may go too: one
+is kept only if the least backward cost at a next vertex brings it below
+$\theta$, a test that reads no resource, so the labels dropped used to count
+there. It saves checks where windows let a backward label land below $\mu$,
+as time windows do, and nothing where every arc into a vertex consumes the
+same amount, as with capacity. A solve that a label or memory cap cuts, which
+is not exact, may return fewer paths or a costlier best one with it, since its
+join also takes the forward labels left unextended below $\mu$. The option has
+no effect in mono and symmetric mode, in the other stages, with the fraction 0
+or with `balance_midpoint`.
+
 Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.

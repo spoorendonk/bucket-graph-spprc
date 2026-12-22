@@ -101,6 +101,7 @@ enum Opt : uint8_t {
     kBalanceMidpoint,
     kJoinDominance,
     kCompletionPrune,
+    kDropBelowMidpoint,
     kNgReachability,
     kReleaseDominated,
     kReleaseParents,
@@ -169,6 +170,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "balance_midpoint", .values = {0, 1}},
         {.name = "join_dominance", .values = {0, 1}},
         {.name = "completion_prune", .values = {0, 1}},
+        {.name = "drop_below_midpoint", .values = {0, 1}},
         {.name = "ng_reachability", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
         {.name = "release_parents", .values = {1, 0}},
@@ -1158,6 +1160,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.balance_midpoint = sc.on(kBalanceMidpoint);
     o.join_dominance = sc.on(kJoinDominance);
     o.completion_prune = sc.on(kCompletionPrune);
+    o.drop_below_midpoint = sc.on(kDropBelowMidpoint);
     o.ng_reachability = sc.on(kNgReachability);
     o.release_dominated = sc.on(kReleaseDominated);
     o.release_parents = sc.on(kReleaseParents);
@@ -1333,6 +1336,7 @@ private:
         to.balance_midpoint = from.balance_midpoint;
         to.join_dominance = from.join_dominance;
         to.completion_prune = from.completion_prune;
+        to.drop_below_midpoint = from.drop_below_midpoint;
         to.ng_reachability = from.ng_reachability;
         to.release_dominated = from.release_dominated;
         to.shrink_label_columns = from.shrink_label_columns;

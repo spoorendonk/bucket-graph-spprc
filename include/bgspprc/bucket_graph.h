@@ -714,6 +714,25 @@ public:
         // Elimination and fixing at a gap over theta then need label_bounds()
         // first (bounds_cover_gap(); Solver does it). Off by default.
         bool completion_prune = false;
+        // A bidirectional Stage::Exact solve drops a backward label at birth
+        // when its q[0] is below the midpoint by more than EPS
+        // (under_window): it is never extended, and the join pairs a forward
+        // label past the midpoint only with a backward one at or above it
+        // (#350). Same best cost and other backward labels; fewer forward
+        // ones past the midpoint, maybe, as has_compatible_opposite() reads
+        // the least backward cost whatever the load; fewer dominance checks
+        // where a backward extension can land below the midpoint (time
+        // windows, say), none saved where every arc into a vertex consumes
+        // the same amount of q[0]. A solve a label cap cuts
+        // (max_scc_labels, max_label_bytes; exact_complete() false) may
+        // return fewer paths or a costlier best one with it: its join also
+        // reads forward labels the cap left unextended below the midpoint,
+        // whose partners may be the labels dropped. No effect in mono or
+        // symmetric mode, in the other stages, with mid_frac 0 (the midpoint
+        // then moves by the backward labels counted) or with
+        // balance_midpoint (which has no midpoint before the labels are
+        // made). Off by default.
+        bool drop_below_midpoint = false;
         // Dominance counts a customer the dominated label can no longer reach
         // within the main resources' windows as visited by it, as no path it
         // may become goes there (#338): fewer labels where the windows bind.
@@ -4917,6 +4936,9 @@ private:
         const bool use_completion_prune =
             (parallel_ || completion_prune_active()) && !enumerating && !completion.empty();
 
+        // Backward labels that nothing reads (drop_below_midpoint, #350).
+        const bool drop_below = dir == Direction::Backward && drop_below_midpoint_active();
+
         // Another pass only when one put a label into a bucket of this SCC: a
         // pass extends only this SCC's labels, so a label inserted elsewhere
         // would give it nothing to do. An acyclic grid's SCCs (acyclic_steps)
@@ -5027,8 +5049,9 @@ private:
                             return false;
                         }
                         bool keep = true;
-                        if (prune_past_mid && past_mid(new_label, dir, mid) &&
-                            !has_compatible_opposite(new_label, opts_.theta)) {
+                        if ((drop_below && under_window(new_label->q[0], mid)) ||
+                            (prune_past_mid && past_mid(new_label, dir, mid) &&
+                             !has_compatible_opposite(new_label, opts_.theta))) {
                             keep = false;
                         } else if (use_completion_prune) {
                             int nbi = new_label->bucket;
@@ -6828,6 +6851,25 @@ private:
     [[nodiscard]] bool balance_midpoint_active() const {
         return opts_.balance_midpoint && opts_.stage == Stage::Exact && opts_.bidirectional &&
                !opts_.symmetric;
+    }
+
+    /// Whether this solve drops backward labels below its midpoint at birth
+    /// (drop_below_midpoint, #350). What reads backward labels or their
+    /// bounds after labelling does without them. A path's forward load at a
+    /// vertex is at most EPS over its backward one (over_window, the join), so
+    /// where the backward one is dropped, the forward one is below the
+    /// midpoint. The join: that forward label was extended, or a cap cut the
+    /// solve (past_mid). Elimination: below the midpoint bw_suffix_bound() takes the
+    /// completion bound, never above their cost, and labels_cover_arc() asks
+    /// for backward buckets at or above it. Fixing: a path whose backward
+    /// load at a bucket is below the midpoint has its forward one there or in
+    /// an earlier bucket, below the midpoint too, where c_best and the suffix
+    /// completion bound it. They dominate no label at or above the midpoint,
+    /// as that has the greater q[0]. Exact only: Heuristic1 keeps one label a
+    /// bucket, which may be one of them.
+    [[nodiscard]] bool drop_below_midpoint_active() const {
+        return opts_.drop_below_midpoint && opts_.stage == Stage::Exact && opts_.bidirectional &&
+               !opts_.symmetric && opts_.mid_frac > 0.0 && !opts_.balance_midpoint;
     }
 
     /// Where balance_midpoint's k-th step from the low end of q[0]'s range ends.

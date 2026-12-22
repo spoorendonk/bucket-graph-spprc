@@ -21,6 +21,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <random>
@@ -688,6 +689,55 @@ TEST_CASE("path_bounds() is what elimination reads, and never too high (#302)") 
     });
     CHECK(gone > 500);
     CHECK(kept > 500);
+}
+
+TEST_CASE("Path bounds hold with drop_below_midpoint (#350)") {
+    std::int64_t kept = 0;
+    std::int64_t kept_with_drop = 0;
+    const auto run = [&](auto exec, int n_main, unsigned seed) {
+        using BG = BucketGraph<NgPack, decltype(exec)>;
+        Graph g(6, n_main, 18.0);
+        fill_with_loop(g, seed, Mode::Bidir);
+        const Sets sets = sets_of(g.n, 3, seed % 2 == 0);
+        const auto routes = all_routes(g, sets);
+        const auto least = least_through(g, routes);
+        NgOracle oracle(g.pv, sets);
+        const double theta = 8.0;
+        for (const bool drop : {false, true}) {
+            CAPTURE(drop);
+            auto o = exact_options<BG>(Mode::Bidir, n_main);
+            o.drop_below_midpoint = drop;
+            BG bg(g.pv, NgPack(g.ng<NgPathResource>(sets)), o);
+            bg.build();
+            bg.solve();
+            (drop ? kept_with_drop : kept) += bg.non_dominated_labels();
+            const PathBounds b = found(bg.path_bounds());
+            CHECK(too_high(b, routes) == 0);
+            CHECK(vertices_off(b, g, oracle, [](double bound, double exact) {
+                      return bound <= exact + kTol;
+                  }) == 0);
+            // It labels backward over the whole window, so it drops nothing.
+            const PathBounds exact = found(bg.label_path_bounds(INF));
+            CHECK(arcs_off(exact, least) == 0);
+            CHECK(vertices_off(exact, g, oracle, same) == 0);
+
+            bg.solve();
+            bg.eliminate_arcs(theta);
+            bg.fix_buckets(theta);
+            CHECK(too_high(found(bg.path_bounds()), routes, theta) == 0);
+            const double again = best_cost(bg.solve());
+            CHECK((oracle.best() >= theta || same(again, oracle.best())));
+            CHECK(too_high(found(bg.path_bounds()), routes, theta) == 0);
+        }
+    };
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            CAPTURE(n_main, seed);
+            run(SequentialExecutor{}, n_main, seed);
+            run(StdThreadExecutor{}, n_main, seed);
+        }
+    }
+    CHECK(kept_with_drop < kept);
 }
 
 TEST_CASE("path_bounds() is empty when the last labelling proves nothing (#302)") {

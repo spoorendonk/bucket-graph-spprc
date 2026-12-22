@@ -133,6 +133,8 @@ struct Options {
     bool join_dominance = false;
     // Labels dropped by completion bound in sequential exact solves (#318).
     bool completion_prune = false;
+    // Backward labels below the midpoint dropped when made (#350).
+    bool drop_below_midpoint = false;
     // Customers out of a label's reach count as visited in ng dominance (#338).
     bool ng_reachability = false;
     // Release labels dominated before their extension (#231).
@@ -304,6 +306,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .eager_dominance = opts.eager_dominance,
         .join_dominance = opts.join_dominance,
         .completion_prune = opts.completion_prune,
+        .drop_below_midpoint = opts.drop_below_midpoint,
         .ng_reachability = opts.ng_reachability,
         .release_dominated = opts.release_dominated,
         .shrink_label_columns = opts.shrink_label_columns,
@@ -1708,6 +1711,13 @@ Options:
                   fewer labels when --theta is close to it. No effect with
                   a heuristic --stage or --enumerate, or when fw and bw
                   label at once
+  --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
+                  below the midpoint when it is made, as no join needs it
+                  (default: off); same best cost, fewer dominance checks
+                  where time windows bind. A solve cut by a label or memory
+                  cap may return a costlier path with it. No effect with
+                  --mono, --symmetric, --balance-midpoint, --mid-frac 0, a
+                  heuristic --stage or --enumerate
   --ng-reachability  With --ng, let dominance count a customer a label can no
                   longer reach, within the main resources' windows, as
                   visited by it (default: off); same best cost, fewer labels
@@ -1985,6 +1995,8 @@ static int run_main(int argc, char** argv) {
             opts.balance_midpoint = true;
         } else if (std::strcmp(argv[i], "--completion-prune") == 0) {
             opts.completion_prune = true;
+        } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
+            opts.drop_below_midpoint = true;
         } else if (std::strcmp(argv[i], "--ng-reachability") == 0) {
             opts.ng_reachability = true;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {

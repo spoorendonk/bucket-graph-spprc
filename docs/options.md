@@ -132,6 +132,13 @@ Options:
                   fewer labels when --theta is close to it. No effect with
                   a heuristic --stage or --enumerate, or when fw and bw
                   label at once
+  --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
+                  below the midpoint when it is made, as no join needs it
+                  (default: off); same best cost, fewer dominance checks
+                  where time windows bind. A solve cut by a label or memory
+                  cap may return a costlier path with it. No effect with
+                  --mono, --symmetric, --balance-midpoint, --mid-frac 0, a
+                  heuristic --stage or --enumerate
   --ng-reachability  With --ng, let dominance count a customer a label can no
                   longer reach, within the main resources' windows, as
                   visited by it (default: off); same best cost, fewer labels

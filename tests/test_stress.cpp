@@ -7966,6 +7966,223 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     CHECK_FALSE(Solver<Pack>::Options{}.completion_prune);
 }
 
+// Backward labels below the midpoint are dropped when made (#350): the same
+// paths, fewer backward labels and no more forward ones, and elimination and
+// fixing that still keep the best path.
+TEST_CASE("drop_below_midpoint: same paths from fewer backward labels (#350)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    // Backward labels and dominance checks saved, by main resources.
+    std::array<int64_t, 2> dropped{};
+    std::array<int64_t, 2> checks_saved{};
+    auto run = [&]<typename Exec>(Exec exec) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 40; ++seed) {
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                RandomTwInstance inst(seed, n_main);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                const NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                        neighbors);
+                const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                struct Run {
+                    std::vector<std::vector<int>> arcs;  // sorted
+                    double best = INF;
+                    std::array<double, 2> best_after{INF, INF};
+                    int64_t created = 0;
+                    int64_t checks = 0;
+                    int64_t fw = 0;
+                    int64_t bw = 0;
+                };
+                auto solve = [&](bool drop, double mid_frac, double theta) {
+                    BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
+                                               {.bucket_steps = steps,
+                                                .theta = theta,
+                                                .bidirectional = true,
+                                                .mid_frac = mid_frac,
+                                                .drop_below_midpoint = drop},
+                                               exec);
+                    bg.build();
+                    const auto paths = bg.solve();
+                    check_cost_of_paths(bg, paths, false);
+                    CHECK(bg.exact_complete());
+                    Run out;
+                    out.best = best_reduced_cost(paths);
+                    for (const auto& p : paths) {
+                        out.arcs.push_back(p.arcs);
+                    }
+                    std::ranges::sort(out.arcs);
+                    out.created = bg.labels_created();
+                    out.checks = bg.dominance_checks();
+                    out.fw = bg.non_dominated_labels(Direction::Forward);
+                    out.bw = bg.non_dominated_labels(Direction::Backward);
+                    // The second round eliminates and fixes from the labels of
+                    // a solve on what the first one left.
+                    for (double& after : out.best_after) {
+                        if (seed % 2 == 1) {
+                            bg.eliminate_arcs_label_based(theta);
+                        } else {
+                            bg.eliminate_arcs(theta);
+                        }
+                        bg.fix_buckets(theta);
+                        after = best_reduced_cost(bg.solve());
+                    }
+                    return out;
+                };
+                for (const double mid_frac : {0.3, 0.5, 0.7}) {
+                    CAPTURE(mid_frac);
+                    const Run all = solve(false, mid_frac, 1e9);
+                    if (!(all.best < INF)) {
+                        continue;
+                    }
+                    ++found;
+                    for (const double theta : {all.best + 0.5, 1e9}) {
+                        CAPTURE(theta);
+                        const Run off = solve(false, mid_frac, theta);
+                        const Run on = solve(true, mid_frac, theta);
+                        CHECK(on.arcs == off.arcs);
+                        CHECK(on.best == approx(all.best).epsilon(1e-9));
+                        for (const double after : on.best_after) {
+                            CHECK(after == approx(all.best).epsilon(1e-9));
+                        }
+                        CHECK(on.created == off.created);
+                        // A forward label past the midpoint is kept by the
+                        // least backward cost at a next vertex, whatever its
+                        // load, so without the labels dropped theta may
+                        // refuse more of those.
+                        if (theta == 1e9) {
+                            CHECK(on.fw == off.fw);
+                        } else {
+                            CHECK(on.fw <= off.fw);
+                        }
+                        CHECK(on.bw <= off.bw);
+                        CHECK(on.checks <= off.checks);
+                        dropped[n_main - 1] += off.bw - on.bw;
+                        checks_saved[n_main - 1] += off.checks - on.checks;
+                    }
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{});
+    run(StdThreadExecutor{});  // parallel bidir
+    CHECK(found > 100);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(dropped[i] > 0);
+        CHECK(checks_saved[i] > 0);
+    }
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.drop_below_midpoint);
+    CHECK_FALSE(Solver<Pack>::Options{}.drop_below_midpoint);
+}
+
+// A solve the label cap cuts claims nothing with the option either (#350): its
+// paths are real ones, none under the optimum, and elimination and fixing
+// leave the graph as it is.
+TEST_CASE("drop_below_midpoint: a capped solve is not exact and proves nothing (#350)") {
+    int paths_seen = 0;
+    for (int seed = 0; seed < 60; ++seed) {
+        CAPTURE(seed);
+        // Open windows and one bucket a vertex: the customers are one SCC.
+        RandomTwInstance inst(seed, 1);
+        std::ranges::fill(inst.lb0, 0.0);
+        std::ranges::fill(inst.ub0, 60.0);
+        auto make = [&](int cap) {
+            return BucketGraph<EmptyPack>(inst.pv, EmptyPack{},
+                                          {.bucket_steps = {60.0, 0.0},
+                                           .theta = 1e9,
+                                           .bidirectional = true,
+                                           .max_scc_labels = cap,
+                                           .drop_below_midpoint = true});
+        };
+        auto whole = make(1000000);
+        whole.build();
+        const double best = best_reduced_cost(whole.solve());
+        CHECK(whole.exact_complete());
+
+        auto cut = make(1);
+        cut.build();
+        const auto paths = cut.solve();
+        CHECK(cut.label_cap_hit());
+        CHECK_FALSE(cut.exact_complete());
+        check_cost_of_paths(cut, paths, false);
+        CHECK(best_reduced_cost(paths) >= best - 1e-6);
+        paths_seen += static_cast<int>(paths.size());
+        cut.eliminate_arcs(best + 0.5);
+        cut.eliminate_arcs_label_based(best + 0.5);
+        cut.fix_buckets(best + 0.5);
+        CHECK(cut.eliminated_bucket_arcs() == 0);
+        CHECK(cut.n_fixed_buckets() == 0);
+    }
+    CHECK(paths_seen > 0);
+}
+
+// Only an exact, asymmetric, bidirectional solve at a fixed midpoint drops
+// them (#350), and Solver passes the option on.
+TEST_CASE("drop_below_midpoint: no effect in other stages and modes (#350)") {
+    int64_t solver_dropped = 0;
+    for (int seed = 0; seed < 20; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        RandomTwInstance depot(seed, 1);
+        std::ranges::replace(depot.to_v, depot.pv.n_vertices - 1, 0);
+        depot.pv.sink = 0;
+        struct Mode {
+            bool bidir = true;
+            bool symmetric = false;
+            Stage stage = Stage::Exact;
+            double mid_frac = 0.5;
+            bool balance = false;
+        };
+        auto run = [](const ProblemView& pv, bool drop, const Mode& m) {
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                      {.bucket_steps = {2.0, 0.0},
+                                       .theta = 0.0,
+                                       .bidirectional = m.bidir,
+                                       .symmetric = m.symmetric,
+                                       .stage = m.stage,
+                                       .mid_frac = m.mid_frac,
+                                       .balance_midpoint = m.balance,
+                                       .drop_below_midpoint = drop});
+            bg.build();
+            const auto paths = bg.solve();
+            return std::tuple(paths.size(), best_reduced_cost(paths), bg.labels_created(),
+                              bg.dominance_checks(), bg.non_dominated_labels());
+        };
+        for (const Mode& m : {Mode{.stage = Stage::Heuristic1}, Mode{.stage = Stage::Heuristic2},
+                              Mode{.stage = Stage::Enumerate}, Mode{.bidir = false},
+                              Mode{.mid_frac = 0.0}, Mode{.balance = true}}) {
+            CAPTURE(static_cast<int>(m.stage));
+            CAPTURE(m.bidir);
+            CAPTURE(m.mid_frac);
+            CAPTURE(m.balance);
+            CHECK(run(inst.pv, true, m) == run(inst.pv, false, m));
+        }
+        const Mode symmetric{.symmetric = true};
+        CHECK(run(depot.pv, true, symmetric) == run(depot.pv, false, symmetric));
+
+        auto solver_labels = [&](bool drop) {
+            Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                                     {.bucket_steps = {2.0, 0.0},
+                                      .bidirectional = true,
+                                      .theta = 1e9,
+                                      .drop_below_midpoint = drop});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            const double best = best_reduced_cost(solver.solve());
+            return std::pair(best, solver.non_dominated_labels(Direction::Backward));
+        };
+        const auto on = solver_labels(true);
+        const auto off = solver_labels(false);
+        CHECK(on.first == off.first);
+        solver_dropped += off.second - on.second;
+    }
+    CHECK(solver_dropped > 0);
+}
+
 TEST_CASE("release_dominated and release_parents are on by default (#242, #248)") {
     using Pack = ResourcePack<NgPathResource>;
     CHECK(BucketGraph<Pack>::Options{}.release_dominated);
