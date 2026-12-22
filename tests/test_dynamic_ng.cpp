@@ -154,11 +154,12 @@ using DynPack = ResourcePack<R>;
 /// solve_dynamic_ng from `sets` on the exact stage, no limits.
 template <typename R>
 DynamicNgResult<typename Solver<DynPack<R>>::Path> solve_dynamic(const Graph& g, Sets sets,
-                                                                 bool bidir, double theta = 1e9) {
+                                                                 bool bidir, double theta = 1e9,
+                                                                 bool ng_reachability = false) {
     const ProblemView& pv = g.pv;
     Solver<DynPack<R>> s(
         pv, make_resource_pack(R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
-        {.bidirectional = bidir, .theta = theta});
+        {.bidirectional = bidir, .theta = theta, .ng_reachability = ng_reachability});
     s.set_stage(Stage::Exact);
     auto res = solve_dynamic_ng(s, sets);
     CHECK(s.current_stage() == Stage::Exact);
@@ -354,6 +355,11 @@ static void check_random_elementary(bool bidir) {
         }
         ++solved;
         CHECK(res.status == DynamicNgStatus::Elementary);
+        // The sets grow between solves, and with them who is out of reach.
+        const auto reach = solve_dynamic<R>(g, sets, bidir, 1e9, true);
+        CHECK(reach.status == DynamicNgStatus::Elementary);
+        REQUIRE(!reach.paths.empty());
+        CHECK(reach.paths[0].reduced_cost == approx(want));
         REQUIRE(!res.paths.empty());
         CHECK(res.paths[0].reduced_cost == approx(want));
         CHECK(is_elementary(res.paths[0].vertices));

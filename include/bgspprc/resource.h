@@ -130,6 +130,24 @@ struct ResourcePack {
         return total;
     }
 
+    /// domination_cost() of the resources but the one at index Skip, which
+    /// the caller has compared itself (BucketGraph's ng_reachability, #338).
+    template <std::size_t Skip>
+    [[nodiscard]] double domination_cost_without(Direction dir, int vertex, const StatesTuple& s1,
+                                                 const StatesTuple& s2) const {
+        double total = 0.0;
+        auto add = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if constexpr (I != Skip) {
+                total += std::get<I>(resources).domination_cost(dir, vertex, std::get<I>(s1),
+                                                                std::get<I>(s2));
+            }
+        };
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+            (add(std::integral_constant<std::size_t, Is>{}), ...);
+        }(std::index_sequence_for<Rs...>{});
+        return total;
+    }
+
     /// Size of the compile-time resource state tuple in bytes.
     static constexpr std::size_t label_state_size() { return sizeof(StatesTuple); }
 

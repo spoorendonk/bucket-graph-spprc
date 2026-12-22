@@ -659,6 +659,22 @@ check_built_paths() {
 }
 run_test "--prune-to-built-paths → same paths count, fewer candidates" check_built_paths
 
+# --ng-reachability (#338): the same optimum, fewer labels kept (on one thread:
+# here parallel labelling prunes them by completion bound); nothing to do
+# without ng sets.
+check_ng_reachability() {
+  local on off none_on none_off
+  on=$(acyclic_stats --threads 1 --ng-reachability) || return 1
+  off=$(acyclic_stats --threads 1) || return 1
+  none_on=$(graph_stats --ng 0 --ng-reachability) || return 1
+  none_off=$(graph_stats --ng 0) || return 1
+  grep -q "cost=-135225.000" <<<"$on" &&
+    [[ $(non_dominated <<<"$on") -lt $(non_dominated <<<"$off") ]] &&
+    same_stat n_labels_created "$none_on" "$none_off" &&
+    same_stat n_non_dominated "$none_on" "$none_off"
+}
+run_test "--ng-reachability → optimal, fewer labels kept" check_ng_reachability
+
 check_release() {
   local on off dflt_dom last_on last_off
   on=$(acyclic_stats --no-release-parents --release-dominated) || return 1

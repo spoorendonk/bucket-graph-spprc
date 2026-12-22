@@ -307,6 +307,14 @@ on stderr, for an instance of more than `64·W` vertices. Such a build's
 `--ng K` keeps up to `K` entries a set, as many as the instance has vertices;
 on the local remap `K` is cut to 31.
 
+With either, `Options::ng_reachability` (#338, off by default) lets dominance
+in an exact solve count a customer that a label can no longer reach, within the
+main resources' windows, as visited by it. It creates fewer labels where the
+windows bind and returns the same best cost, though another path of that cost
+may come back, and fewer paths beside the best one. A custom ng resource takes
+part if it has the `for_each_ng_member` of these two, and is left alone
+otherwise.
+
 ## Growing ng sets
 
 An ng-path optimum may visit a vertex twice, and is then only a lower bound

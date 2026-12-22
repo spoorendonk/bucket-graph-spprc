@@ -59,6 +59,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
 | [c_best over the SCC](#labeling) | off; every bucket of the SCC's vertices is walked | `--scc-c-best`; `Options::scc_c_best` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
+| [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
@@ -383,6 +384,24 @@ $$
 $M$ is stored in 32 bits, one per member of the current vertex's $N(v)$,
 remapped at each extension, and one for the destination mark [2, §4.2.2], so
 $|N(v)| \le 31$.
+
+With `ng_reachability` (opt-in, #338) dominance in an exact solve also counts
+as visited what a label can no longer reach: $L_1$ passes the ng test at $v$ if
+$M_1 \subseteq M_2 \cup U(L_2)$, where
+
+$$
+U(L) = \lbrace w \in N(v) : q_r(L) + d_r(v, w) > u^r_w \text{ for some main resource } r \rbrace
+$$
+
+and $d_r(v, w)$ is the least consumption of $r$ over the paths from $v$ to
+$w$ (over the arc alone it would be wrong where consumptions break the
+triangle inequality); backward labels mirror it, with $q_r(L) - d_r(w, v) <
+l^r_w$. No completion of $L_2$ visits a vertex of $U(L_2)$, so what $L_1$ may
+not do there is no loss, and the best cost is the same. $M$ itself does not
+change: extension and the join read the visited vertices only. The bounds
+$u^r_w - d_r(v, w)$ are computed once per grid and ng sets, one shortest path
+search per vertex and main resource that stops once $N(v)$ is settled. A main
+resource that some arc consumes a negative amount of rules out nobody.
 
 ## Rank-1 cuts
 

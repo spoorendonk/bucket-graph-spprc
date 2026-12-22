@@ -250,6 +250,25 @@ public:
                data_->bit_map[static_cast<size_t>(vertex) * data_->n_vertices_ + vertex] >= 0;
     }
 
+    /// Calls f(w, bit) for each w != vertex the state at vertex has a bit
+    /// for, `bit` holding it alone: what Options::ng_reachability needs
+    /// (#338). An entry listed twice in the ng set comes twice.
+    template <typename F>
+    void for_each_ng_member(int vertex, F&& f) const {
+        if (vertex < 0 || vertex >= data_->n_vertices_) {
+            return;
+        }
+        for (const int w : data_->neighbors_[vertex]) {
+            if (w < 0 || w >= data_->n_vertices_ || w == vertex) {
+                continue;
+            }
+            const int8_t bit = data_->bit_map[static_cast<size_t>(vertex) * data_->n_vertices_ + w];
+            if (bit >= 0) {
+                f(w, uint32_t{1} << bit);
+            }
+        }
+    }
+
 private:
     const NgPathData* data_ = nullptr;  // not owned
 };
@@ -288,6 +307,10 @@ struct NgPathResource : NgPathData {
     }
     [[nodiscard]] bool refuses_self_loop(int vertex) const {
         return view().refuses_self_loop(vertex);
+    }
+    template <typename F>
+    void for_each_ng_member(int vertex, F&& f) const {
+        view().for_each_ng_member(vertex, std::forward<F>(f));
     }
 };
 

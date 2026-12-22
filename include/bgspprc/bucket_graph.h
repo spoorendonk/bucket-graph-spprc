@@ -41,6 +41,7 @@
 #include "bucket.h"
 #include "executor.h"
 #include "label.h"
+#include "ng_reach.h"
 #include "parallel_sort.h"
 #include "problem_view.h"
 #include "resource.h"
@@ -667,6 +668,17 @@ public:
         // Elimination and fixing at a gap over theta then need label_bounds()
         // first (bounds_cover_gap(); Solver does it). Off by default.
         bool completion_prune = false;
+        // Dominance counts a customer the dominated label can no longer reach
+        // within the main resources' windows as visited by it, as no path it
+        // may become goes there (#338): fewer labels where the windows bind.
+        // The labels keep the customers they visited, which is what extension
+        // and the join read. Same best cost; among equal-cost optima another
+        // path may come back, and a solve that returns several paths may
+        // return fewer besides the best. Stage::Exact only (no other stage
+        // compares ng sets), with an ng resource that lists its sets
+        // (for_each_ng_member, as the library's do), and nothing by a main
+        // resource some arc consumes a negative amount of. Off by default.
+        bool ng_reachability = false;
         // Gives a label dominance takes out of its bucket before it was
         // extended back to its pool (#231), for the next label of that bucket
         // to reuse: no label has it as a parent. Same paths, costs and
@@ -968,6 +980,7 @@ public:
     /// the old numbers back. Anything else needs a new graph: the vertex,
     /// arc and resource counts, the arcs' ends, the source and the sink.
     void build() {
+        ng_reach_.invalidate();  // its limits come from the view's numbers
         build_timings_ = {};
         auto t = Clock_::now();
         // The time since t, added to `phase`; t moves to now.
@@ -2236,6 +2249,37 @@ private:
     using NgWord = detail::NgKeyTraits<NgKey>::Word;
     static constexpr std::size_t kNgWords = detail::NgKeyTraits<NgKey>::kWords;
 
+    /// Whether the pack's ng resource lists its sets, as ng_reachability needs.
+    static constexpr bool lists_ng_members() {
+        if constexpr (has_ng_) {
+            return detail::ListsNgMembers<
+                std::tuple_element_t<ng_idx_, decltype(std::declval<Pack>().resources)>, NgKey>;
+        } else {
+            return false;
+        }
+    }
+
+    /// Sets ng_reach_on_ for this solve and, with it on, brings ng_reach_ up
+    /// to the view and the ng sets, which may have changed since the last
+    /// solve (solve_dynamic_ng grows them without a build()). Before any
+    /// label is made: their column keys read both.
+    void prepare_ng_reachability() {
+        ng_reach_on_ = false;
+        if constexpr (lists_ng_members()) {
+            if (!opts_.ng_reachability || opts_.stage != Stage::Exact) {
+                return;
+            }
+            ng_reach_.prepare(std::get<ng_idx_>(pack_.resources),
+                              {.pv = pv_,
+                               .adj = adj_.view(),
+                               .n_main = n_main_,
+                               .symmetric = opts_.symmetric,
+                               .backward = opts_.bidirectional && !opts_.symmetric},
+                              [this](int a) { return never_labelled(a); });
+            ng_reach_on_ = true;
+        }
+    }
+
     /// Stands in for the ng column in a pack without ng: takes no space.
     struct NoNgColumn {
         void clear() noexcept {}
@@ -3461,6 +3505,15 @@ private:
 
         double dom_cost = L1->cost;
 
+        if constexpr (lists_ng_members()) {
+            if (ng_reach_on_) {
+                return ng_subset_or_unreachable(L1, L2) &&
+                       dom_cost + pack_.template domination_cost_without<ng_idx_>(
+                                      dir, L1->vertex, L1->resource_states, L2->resource_states) <=
+                           victim_slack;
+            }
+        }
+
         if constexpr (Pack::size > 0) {
             dom_cost +=
                 pack_.domination_cost(dir, L1->vertex, L1->resource_states, L2->resource_states);
@@ -3469,8 +3522,9 @@ private:
         return dom_cost <= victim_slack;
     }
 
-    /// Extract a label's ng key (the compressed state, e.g. self bit stripped).
-    NgKey label_ng_bits(const Label<Pack>* L) const {
+    /// The customers L visited, as an ng key (the compressed state, e.g. self
+    /// bit stripped).
+    NgKey visited_ng_bits(const Label<Pack>* L) const {
         if constexpr (has_ng_) {
             auto& ng_res = std::get<ng_idx_>(pack_.resources);
             const auto& state = std::get<ng_idx_>(L->resource_states);
@@ -3478,6 +3532,28 @@ private:
         } else {
             return NgKey{};
         }
+    }
+
+    /// The ng key dominance compares L by, as a dominator or as a victim, and
+    /// the SoA column holds: the customers it visited, and with
+    /// ng_reachability those it can no longer reach. Only for dominance:
+    /// extension and the join read the label's state.
+    NgKey label_ng_bits(const Label<Pack>* L) const {
+        const NgKey visited = visited_ng_bits(L);
+        if constexpr (lists_ng_members()) {
+            if (ng_reach_on_) {
+                return ng_reach_.with_unreachable(visited, L->vertex, L->dir, L->q);
+            }
+        }
+        return visited;
+    }
+
+    /// Whether L2 visited, or can no longer reach, each customer of its ng
+    /// set that L1 visited (#338).
+    bool ng_subset_or_unreachable(const Label<Pack>* L1, const Label<Pack>* L2) const {
+        const NgKey k1 = visited_ng_bits(L1);
+        return detail::ng_key_subset(k1, visited_ng_bits(L2)) ||
+               detail::ng_key_subset(k1, label_ng_bits(L2));
     }
 
     /// Appends L's entry to bucket bi, unsorted. Like every insertion, it
@@ -6248,6 +6324,7 @@ private:
         timings_.reset();
         const auto t_setup_start = Clock_::now();
         refresh_arc_costs();
+        prepare_ng_reachability();
 
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
@@ -6398,6 +6475,7 @@ private:
         // again from the end of the bw pass to the start of the fw one.
         auto setup_from = Clock_::now();
         refresh_arc_costs();
+        prepare_ng_reachability();
 
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
@@ -7586,6 +7664,10 @@ private:
     double xi_ = 100.0;                                  // current ξ (BG2021 §6.3)
     std::array<bool, 2> derived_step_ = {false, false};  // step r follows ξ
     std::array<bool, 2> main_nondisposable_ = {false, false};
+    // Read by dominates() and the column keys while ng_reach_on_, which each
+    // solve sets (prepare_ng_reachability, #338).
+    bool ng_reach_on_ = false;
+    detail::NgReachability<NgKey> ng_reach_;
 
     const double* reduced_costs_ = nullptr;
     // Set by update_arc_costs and build_bucket_arcs, cleared by

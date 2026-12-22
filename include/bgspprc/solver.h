@@ -136,6 +136,13 @@ public:
         /// to it. Elimination and fixing at a gap
         /// over theta then label once more at the gap first. Off by default.
         bool completion_prune = false;
+        /// In an exact solve, dominance counts a customer the dominated label
+        /// can no longer reach within the main resources' windows as visited
+        /// by it (#338; BucketGraph::Options::ng_reachability). Fewer labels
+        /// where the windows bind, same best cost; among equal-cost optima
+        /// another path may come back, and the paths beside the best one may
+        /// be fewer. Needs an ng resource. Off by default.
+        bool ng_reachability = false;
         /// Gives a label dominance takes out of its bucket before it was
         /// extended back to the label pool (#231), whose next label in that
         /// bucket reuses it. On by default (#242). The same paths, costs and
@@ -698,6 +705,7 @@ private:
             .eager_dominance = o.eager_dominance,
             .join_dominance = o.join_dominance,
             .completion_prune = o.completion_prune,
+            .ng_reachability = o.ng_reachability,
             .release_dominated = o.release_dominated,
             .shrink_label_columns = o.shrink_label_columns,
             .release_parents = o.release_parents,

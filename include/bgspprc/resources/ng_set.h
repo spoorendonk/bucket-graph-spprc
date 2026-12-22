@@ -197,6 +197,20 @@ public:
                NgSetData<W>::test_bit(data_->ng_mask_[vertex], vertex);
     }
 
+    /// Calls f(w, bit) for each w != vertex in N(vertex), `bit` holding w's
+    /// bit alone, as NgPathView does (#338).
+    template <typename F>
+    void for_each_ng_member(int vertex, F&& f) const {
+        if (vertex < 0 || vertex >= data_->n_vertices_) {
+            return;
+        }
+        for (int w = 0; w < data_->n_vertices_; ++w) {
+            if (w != vertex && NgSetData<W>::test_bit(data_->ng_mask_[vertex], w)) {
+                f(w, data_->self_mask_[w]);
+            }
+        }
+    }
+
 private:
     const NgSetData<W>* data_ = nullptr;  // not owned
 };
@@ -234,6 +248,10 @@ struct NgSetResource : NgSetData<W> {
     }
     [[nodiscard]] bool refuses_self_loop(int vertex) const {
         return view().refuses_self_loop(vertex);
+    }
+    template <typename F>
+    void for_each_ng_member(int vertex, F&& f) const {
+        view().for_each_ng_member(vertex, std::forward<F>(f));
     }
 };
 

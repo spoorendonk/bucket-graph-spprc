@@ -96,6 +96,7 @@ enum Opt : uint8_t {
     kEagerDominance,
     kJoinDominance,
     kCompletionPrune,
+    kNgReachability,
     kReleaseDominated,
     kReleaseParents,
     kShrinkLabelColumns,
@@ -157,6 +158,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "eager_dominance", .values = {-1, 0, 1}},
         {.name = "join_dominance", .values = {0, 1}},
         {.name = "completion_prune", .values = {0, 1}},
+        {.name = "ng_reachability", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
         {.name = "release_parents", .values = {1, 0}},
         {.name = "shrink_label_columns", .values = {1, 0}},
@@ -1117,6 +1119,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     }
     o.join_dominance = sc.on(kJoinDominance);
     o.completion_prune = sc.on(kCompletionPrune);
+    o.ng_reachability = sc.on(kNgReachability);
     o.release_dominated = sc.on(kReleaseDominated);
     o.release_parents = sc.on(kReleaseParents);
     o.shrink_label_columns = sc.on(kShrinkLabelColumns);
@@ -1286,6 +1289,7 @@ private:
         to.eager_dominance = from.eager_dominance;
         to.join_dominance = from.join_dominance;
         to.completion_prune = from.completion_prune;
+        to.ng_reachability = from.ng_reachability;
         to.release_dominated = from.release_dominated;
         to.shrink_label_columns = from.shrink_label_columns;
         to.release_parents = from.release_parents;
