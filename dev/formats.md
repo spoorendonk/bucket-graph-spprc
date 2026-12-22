@@ -68,8 +68,10 @@ refused when none does. One JSON object, with
 
 - `num_customers` n, `source` 0, `sink` n+1, `capacity` Q, and `demand`, a
   list of n+2 integers, 0 at both ends;
-- `ng`, n+2 lists: each customer's ng set, itself included, of at most 31
-  (`--ng` is refused);
+- `ng`, n+2 lists: each customer's ng set, itself included (`--ng` is
+  refused). `bgspprc-solve` refuses a set of more than 31, except in a
+  `BGSPPRC_NG_WORDS=W` build on a file of at most 64·W vertices, which takes
+  any size;
 - `route_fixed_cost`, added to every route's cost (here on the arcs out of the
   source);
 - `arcs`, an object of parallel lists: `tail`, `head` and `reduced_cost`. At

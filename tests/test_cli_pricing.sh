@@ -90,6 +90,27 @@ expect_cost -27.000 "$TMP/wide_arc.json"
 
 expect_error "drop --ng" "$SOLVE" --ng 8 "$DIR/tiny_arc.json"
 
+# ng sets of 32 are past the 31 entries the local remap keeps, so a build
+# without BGSPPRC_NG_WORDS refuses them rather than price another problem (#314).
+ng_file() {
+  awk -v n="$1" 'BEGIN {
+    for (v = 1; v <= n; v++) { all = all (v > 1 ? "," : "") v; d = d ",1" }
+    for (v = 1; v <= n; v++) sets = sets ",[" all "]"
+    printf "{\"format\":\"vrpsolver-pricing-2\",\"num_customers\":%d,\"source\":0,", n
+    printf "\"sink\":%d,\"capacity\":10,\"route_fixed_cost\":0,\"cuts\":[],", n + 1
+    printf "\"demand\":[0%s,0],\"ng\":[[]%s,[]],", d, sets
+    printf "\"arcs\":{\"tail\":[0,1],\"head\":[1,%d],\"reduced_cost\":[-1,0]}}\n", n + 1
+  }'
+}
+ng_file 31 >"$TMP/ng31.json"
+ng_file 32 >"$TMP/ng32.json"
+expect_cost -1.000 "$TMP/ng31.json"
+if [[ "$("$SOLVE" --version)" == *"ng set"* ]]; then
+  expect_cost -1.000 "$TMP/ng32.json"
+else
+  expect_error "more than 31 entries in the ng set of customer 1" "$SOLVE" "$TMP/ng32.json"
+fi
+
 # The file's bucket arcs (#288) admit the fixtures' optimal routes, at the
 # file's width and at ξ's.
 for mode in "--bucket-arcs" "--bucket-arcs --file-step" "--bucket-arcs --mono" \

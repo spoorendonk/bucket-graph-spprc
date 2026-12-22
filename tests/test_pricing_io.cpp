@@ -240,6 +240,28 @@ TEST_CASE("read_pricing: data outside the format throws") {
         });
 }
 
+TEST_CASE("read_pricing: an ng set keeps every entry, past the local remap's 31 (#314)") {
+    constexpr int kCustomers = 40;
+    std::string all;
+    std::string demand = "0";
+    std::string ng = "[]";
+    for (int v = 1; v <= kCustomers; ++v) {
+        all += (v > 1 ? ", " : "") + std::to_string(v);
+    }
+    for (int v = 1; v <= kCustomers; ++v) {
+        demand += ", 1";
+        ng += ", [" + all + "]";
+    }
+    std::istringstream in(R"({"format": "vrpsolver-pricing-2", "num_customers": 40, "source": 0,
+        "sink": 41, "capacity": 10, "route_fixed_cost": 0, "cuts": [], "demand": [)" +
+                          demand + ", 0], \"ng\": [" + ng + R"(, []],
+        "arcs": {"tail": [0, 1], "head": [1, 41], "reduced_cost": [-1, 0]}})");
+    const auto p = io::read_pricing(in);
+    REQUIRE(p.inst.ng_neighbors.size() == 42);
+    CHECK(p.inst.ng_neighbors[1].size() == 40);
+    CHECK(p.inst.ng_neighbors[40].back() == 40);
+}
+
 TEST_CASE("read_pricing: a file cut short throws") {
     std::string text = pricing_text("tiny_vertex.json");
     text.resize(text.rfind('}'));

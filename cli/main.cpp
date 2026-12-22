@@ -899,6 +899,16 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
         return r;
     }
     const auto pv = pricing.inst.problem_view();
+    // A set the ng resource would cut prices another problem (#314).
+    const auto entries = static_cast<std::size_t>(ng_set_entries(pv.n_vertices));
+    const auto& ng_sets = pricing.inst.ng_neighbors;
+    const auto cut =
+        std::ranges::find_if(ng_sets, [&](const auto& s) { return s.size() > entries; });
+    if (cut != ng_sets.end()) {
+        r.error = std::format("more than {} entries in the ng set of customer {}", entries,
+                              cut - ng_sets.begin());
+        return r;
+    }
     // The file's bucket arcs (#288), borrowed from `pricing` for the solve.
     std::optional<BucketArcFilter> filter;
     if (opts.bucket_arcs) {

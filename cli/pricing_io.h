@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <bgspprc/problem_view.h>
 #include <bgspprc/r1c.h>
-#include <bgspprc/resources/ng_path.h>
 #include <cmath>
 #include <cstddef>
 #include <istream>
@@ -225,9 +224,6 @@ inline void check_vertices(const Raw& raw) {
         const std::string of = " ng set of customer " + std::to_string(v);
         require(distinct_ids(ng, 1, n), "a vertex out of range or given twice in the" + of);
         require(std::ranges::contains(ng, v), "the customer is not in the" + of);
-        // NgPathData would drop the entries past them.
-        require(ng.size() <= static_cast<std::size_t>(kMaxNgNeighbors),
-                "more than " + std::to_string(kMaxNgNeighbors) + " entries in the" + of);
     }
 }
 
