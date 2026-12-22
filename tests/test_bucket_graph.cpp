@@ -5097,12 +5097,21 @@ TEST_CASE("Label-based elimination finds partners across a rounded bucket edge (
     pv.vertex_ub = v_ub.data();
     pv.n_main_resources = 1;
 
-    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
-                              {.bucket_steps = {0.1, 1.0}, .theta = 1e9, .bidirectional = true});
-    bg.build();
-    REQUIRE(bg.solve().size() == 1);
-    bg.eliminate_arcs_label_based(0.0);  // the path costs -2
-    const auto paths = bg.solve();
-    REQUIRE(paths.size() == 1);
-    CHECK(paths[0].reduced_cost == approx(-2.0));
+    // Midpoint 0.15: the third bucket, [0.2, 0.3), lies past it, so only the
+    // partner found there keeps the arc. At 0.25 the bucket holds the midpoint
+    // and the completion bounds decide.
+    for (const double mid_frac : {0.3, 0.5}) {
+        CAPTURE(mid_frac);
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                  {.bucket_steps = {0.1, 1.0},
+                                   .theta = 1e9,
+                                   .bidirectional = true,
+                                   .mid_frac = mid_frac});
+        bg.build();
+        REQUIRE(bg.solve().size() == 1);
+        bg.eliminate_arcs_label_based(0.0);  // the path costs -2
+        const auto paths = bg.solve();
+        CHECK(paths.size() == 1);
+        CHECK((!paths.empty() && paths[0].reduced_cost == approx(-2.0)));
+    }
 }
