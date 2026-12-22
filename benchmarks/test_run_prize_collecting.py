@@ -1,6 +1,7 @@
 """Tests for run_prize_collecting.py: what each solver's output counts as, which
 solves are due, and the whole job list on stand-in solvers."""
 
+import argparse
 import csv
 import json
 import re
@@ -272,7 +273,9 @@ class Fake:
             self.path / "taskset", '#!/bin/sh\nexport FAKE_CPUS="$2"\nshift 2\nexec "$@"\n'
         )
         self.executable(
-            self.path / "timeout", '#!/bin/sh\nexport FAKE_LIMIT="$1"\nshift\nexec "$@"\n'
+            self.path / "timeout",
+            '#!/bin/sh\n[ "$1" = --foreground ] || exit 125\n'
+            'export FAKE_LIMIT="$2"\nshift 2\nexec "$@"\n',
         )
         for name in ("bgspprc", "pathwyse"):
             (self.out / f"{name}.build.txt").write_text("benchmark flags: yes\n")
@@ -435,9 +438,45 @@ def test_a_wrong_optimum_is_a_row_and_fails_the_report(
         assert fake.run(job) == 0
     capsys.readouterr()
     assert fake.run("report") == 1
-    assert f"1 WRONG, an optimum whose tour does not have its cost:\n  {SMALL}: PWBucket" in (
-        capsys.readouterr().out
+    assert (
+        f"1 WRONG, a claimed optimum refuted by its tour or another run:\n  {SMALL}: PWBucket"
+        in (capsys.readouterr().out)
     )
+
+
+def test_repetitions_are_merged_without_losing_a_wrong_answer(fake: Fake) -> None:
+    """The arm's merged row, from the statuses, costs and peaks of its runs."""
+    run = rpc.PrizeRun(
+        argparse.Namespace(
+            out=fake.out,
+            instances=fake.instances,
+            cpus="4,5",
+            minutes=45,
+            memory="none",
+            max_busy=0.05,
+        )
+    )
+
+    def merged(*runs: tuple[str, str, str]) -> cm.Row:
+        for rep in rc.REPS:
+            run.csv("main", rep, rpc.T2).unlink(missing_ok=True)
+        for rep, (status, cost, peak) in zip(rc.REPS, runs, strict=False):
+            row = {"instance": SMALL, "status": status, "cost": cost, "peak_kib": peak}
+            times = {"time_s": "1", "solve_s": "1"} if status == "OK" else {}
+            rpc.write_rows(run.csv("main", rep, rpc.T2), [row | times | {"wall_s": "1"}])
+        [row] = run.merged(rpc.T2)
+        return row
+
+    ok, wrong = ("OK", "-9.000", "10"), ("WRONG", "", "10")
+    assert merged(ok, ok, ok, ok)["status"] == "OK"
+    # In a repetition alone, where two of three are still `OK`.
+    assert merged(ok, ok, wrong, ok)["status"] == "WRONG"
+    # Both tours walk at their cost, but one is no optimum.
+    row = merged(ok, ok, ("OK", "-8.000", "10"), ok)
+    assert row["status"] == "WRONG" and not row["cost"] and not row["time_s"]
+    # The row is the second run, and so is its memory.
+    row = merged(("TIMEOUT", "", "9999"), ok)
+    assert row["status"] == "OK" and row["peak_kib"] == "10"
 
 
 def test_a_kill_is_memory_only_near_the_limit(

@@ -29,9 +29,10 @@ on the 96 instances fetch_prize_collecting.sh fetches (PC_MAIN=binding):
            prove is run once more, not three times
   long     600 s, once, `t2` and `PWBucket` on what that arm did not prove
 
-A job starts no solve once it is 45 min old (`--minutes`) and exits 3 with some
-left: give the same command again. Rows are written as they finish. `warmup`
-and `main` stop once they have taken 8 h, and go on only with --over-8h.
+A job starts no solve once it is 45 min old (`--minutes`), so it ends within 48
+min, `long` within 56, and exits 3 with some left: give the same command again.
+Rows are written as they finish. `warmup` and `main` stop once they have taken
+8 h, and go on only with --over-8h.
 
 A row is OK, a proven elementary optimum, only when its solver ends normally
 and says so, and its path, walked through the instance, is elementary and
@@ -39,9 +40,9 @@ feasible and has its cost. Everything else has no cost and is named: TIMEOUT,
 MEMORY (killed, 137, at half of --memory or more), CAPPED (bgspprc's label or
 memory cap), CYCLIC (bgspprc stopped on a path with a cycle, a bound), BOUND
 (PathWyse the same), NO_PATH, WRONG (a claimed optimum whose path does not
-walk or costs something else: the report fails on it), and ERROR(rc) for
-another crash. Output the script does not know, or a run stopped from outside,
-is no row: the job stops.
+walk or costs something else, or that another repetition of the arm beats: the
+report fails on it), and ERROR(rc) for another crash. Output the script does
+not know, or a run stopped from outside, is no row: the job stops.
 
 `report` merges the repetitions into DIR/results/{main,long}/ARM.csv, checks
 every proven cost against the record's optima, prize_collecting_optima.csv and
@@ -265,7 +266,9 @@ class PrizeRun(rc.Run):
                 *self.limits(),
                 *(("taskset", "-c", self.cpus) if arm.pinned else ()),
                 *(sys.executable, str(rc.BENCH / "measure.py"), str(measured)),
-                *(timeout, f"{limit}s"),
+                # In the job's process group, so that Ctrl-C reaches the solver
+                # and leaves none running on the CPUs of the next job.
+                *(timeout, "--foreground", f"{limit}s"),
                 *self.solver_command(arm, name),
             ]
             done = subprocess.run(
@@ -278,8 +281,8 @@ class PrizeRun(rc.Run):
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as f:
             f.write(f"$ {' '.join(command)}\n{done.stdout}(exit {done.returncode})\n")
-        pw = parse_pathwyse((self.data / "pathwyse" / name).read_text(), name)
-        instance = read_sppg(sppg_text(to_sppg(pw)))
+        # The `checks` job holds this file to be the converted PathWyse one.
+        instance = read_sppg((self.data / "sppg" / f"{name}.sppg").read_text())
         if arm.solver == "bgspprc":
             row = read_bgspprc(done.returncode, done.stdout, path, instance)
         else:
@@ -351,11 +354,18 @@ class PrizeRun(rc.Run):
             if wrong := [r for r in (warm[name], *runs) if r["status"] == "WRONG"]:
                 rows.append(wrong[0])
                 continue
-            if warm[name]["status"] == "OK":
-                rows.append(merge_row(f"{arm.name} {name}", warm[name], runs))
+            if warm[name]["status"] != "OK":
+                rows.append(runs[0])
                 continue
-            peaks = [int(r["peak_kib"]) for r in (warm[name], *runs) if r["peak_kib"]]
-            rows.append(runs[0] | {"peak_kib": str(max(peaks)) if peaks else ""})
+            # Two claimed optima that both walk at their cost: the dearer one
+            # is none.
+            claims = [r for r in (warm[name], *runs) if r["status"] == "OK"]
+            worst = max(claims, key=lambda r: float(r["cost"]))
+            if float(worst["cost"]) - min(float(r["cost"]) for r in claims) > cm.PC_TOLERANCE:
+                blank = dict.fromkeys(("cost", "time_s", "solve_s", "rounds"), "")
+                rows.append(worst | blank | {"status": "WRONG"})
+                continue
+            rows.append(merge_row(f"{arm.name} {name}", warm[name], runs))
         return rows
 
     def work(self, job: str) -> bool:

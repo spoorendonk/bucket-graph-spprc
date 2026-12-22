@@ -1930,7 +1930,10 @@ def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
     if bad:
         lines += [f"{len(bad)} DIFFER:", *bad]
     if wrong:
-        lines += [f"{len(wrong)} WRONG, an optimum whose tour does not have its cost:", *wrong]
+        lines += [
+            f"{len(wrong)} WRONG, a claimed optimum refuted by its tour or another run:",
+            *wrong,
+        ]
     return "\n".join(lines), not bad and not wrong
 
 
