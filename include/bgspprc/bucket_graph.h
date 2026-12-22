@@ -5065,6 +5065,11 @@ private:
     /// vertex is the order of the full walk. A bucket's c_best is INF from
     /// reset_c_best() until its own SCC sets it for good, so the running
     /// vertex minimum equals the minimum over all the vertex's buckets.
+    /// Except in a balanced solve (Options::balance_midpoint), which passes
+    /// over an SCC again at each step and sets its c_best anew: that may rise
+    /// where a label left for a dominator that costs more, and the running
+    /// minimum then stays below the full walk's. It is read only as a lower
+    /// bound, so that may cost work, never a path.
     void propagate_scc_c_best(const std::vector<int>& scc_bs, Direction dir) {
         const bool fw = dir == Direction::Forward;
         std::vector<double>& best = fw ? c_best_ : bw_c_best_;
