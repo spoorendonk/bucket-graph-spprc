@@ -12,6 +12,7 @@
 #include <bgspprc/types.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <new>
 #include <random>
 #include <span>
 #include <type_traits>
@@ -411,6 +412,104 @@ TEST_CASE("solve_dynamic_ng: elementary_cutoff solves at the bound, theta put ba
             CHECK(s.current_stage() == stage);
         }
     }
+}
+
+TEST_CASE("cut_cycles: no visit of the path's ends between them (#337)") {
+    using S = Solver<DynPack<NgPathResource>>;
+    Graph g = cycle_graph();
+    g.add(1, 0, -10, 1);
+    g.finish(10.0);
+    const ProblemView& pv = g.pv;
+    const Sets sets(5);
+    const S s(
+        pv,
+        make_resource_pack(NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+        {.theta = 1e9});
+    const S::Path back{.vertices = {0, 1, 0, 1, 2, 4},
+                       .arcs = {0, 7, 0, 1, 5},
+                       .reduced_cost = -20.0,
+                       .original_cost = -20.0};
+    for (const bool keep_first : {true, false}) {
+        CAPTURE(keep_first);
+        const auto cut = detail::cut_cycles(s, back, keep_first);
+        REQUIRE(cut.has_value());
+        if (cut) {
+            CHECK(cut->vertices == std::vector<int>{0, 1, 2, 4});
+            CHECK(cut->reduced_cost == approx(-10.0));
+        }
+    }
+}
+
+namespace {
+
+/// Constrains nothing; throws std::bad_alloc at the `*left`-th extension from
+/// setting it, 0 for never.
+struct FuseResource {
+    using State = int;
+    int* left;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc_id*/) const {
+        if (*left > 0 && --*left == 0) {
+            throw std::bad_alloc();
+        }
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*s1*/,
+                                            State /*s2*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+
+}  // namespace
+
+TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage and ng sets the caller's (#337)") {
+    using S = Solver<ResourcePack<NgPathResource, FuseResource>>;
+    const Graph g = cycle_graph();
+    const ProblemView& pv = g.pv;
+    int empty = 0;  // throws before the sets grew, the heuristic solve's first
+    int grown = 0;
+    bool done = false;
+    for (int at = 1; at < 1000 && !done; ++at) {
+        CAPTURE(at);
+        int left = 0;
+        Sets sets(5);
+        S s(pv,
+            make_resource_pack(
+                NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets),
+                FuseResource{&left}),
+            {.theta = 5.0, .completion_prune = true});
+        s.build();
+        s.set_stage(Stage::Exact);
+        left = at;
+        try {
+            solve_dynamic_ng(s, sets, {.elementary_cutoff = true});
+            done = true;
+        } catch (const std::bad_alloc&) {
+            CHECK(s.current_stage() == Stage::Exact);
+            CHECK(s.theta() == 5.0);
+            const bool none = sets == Sets(5);
+            ++(none ? empty : grown);
+            // At the caller's sets and theta: laps while the sets are empty.
+            const auto paths = s.solve();
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == approx(none ? -80.0 : -20.0));
+        }
+    }
+    CHECK(done);
+    CHECK(empty > 0);
+    CHECK(grown > 0);
 }
 
 /// `cutoff`: with elementary_cutoff and the completion prune it prunes by, at

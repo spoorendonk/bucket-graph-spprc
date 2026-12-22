@@ -233,8 +233,8 @@ inline std::vector<std::vector<int>> fill_ng_sets(std::vector<std::vector<int>> 
 }
 
 /// The path with one visit kept of each vertex between its ends, the first or
-/// the last, repriced by cost_of(); nullopt when an arc it then needs is
-/// missing or the walk is infeasible (a cut may break a window without the
+/// the last, and none of the ends' own vertices there, repriced by cost_of(); nullopt when an arc
+/// it then needs is missing or the walk is infeasible (a cut may break a window without the
 /// triangle inequality). Of parallel arcs over a cut it takes the one of least
 /// base cost, which need not be the cheapest at the reduced costs: the walk is
 /// a bound either way.
@@ -248,6 +248,8 @@ std::optional<typename Solver<Pack, Exec>::Path> cut_cycles(
         return std::nullopt;
     }
     std::vector<char> seen(static_cast<std::size_t>(pv.n_vertices), 0);
+    seen[static_cast<std::size_t>(path.vertices[0])] = 1;
+    seen[static_cast<std::size_t>(path.vertices[last])] = 1;
     std::vector<std::size_t> keep;  // positions between the ends
     for (std::size_t k = 1; k < last; ++k) {
         const std::size_t i = keep_first ? k : last - k;
@@ -357,6 +359,32 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& s
     }
 }
 
+/// One Heuristic1 solve over `sets` filled up to the capacity (fill_ng_sets),
+/// the solver's stage and ng resource put back after it, a throw included.
+template <typename Pack, Executor Exec>
+std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
+    Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>& sets) {
+    using R = growable_ng_t<Pack>;
+    const ProblemView& pv = solver.view();
+    const Stage own = solver.current_stage();
+    R ng(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to,
+         fill_ng_sets(sets, pv.n_vertices, kNgSetCapacity<R>));
+    const auto exchange = [&](Stage stage) {
+        std::swap(solver.template resource<R>(), ng);
+        solver.resources_changed();
+        solver.set_stage(stage);
+    };
+    exchange(Stage::Heuristic1);
+    try {
+        auto paths = solver.solve();
+        exchange(own);
+        return paths;
+    } catch (...) {
+        exchange(own);
+        throw;
+    }
+}
+
 }  // namespace detail
 
 /// Solve with growing ng sets (#310). Puts `sets` in the pack's ng resource
@@ -381,8 +409,8 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& s
 /// DynamicNgResult::theta the last one's, which is what exact_complete() then
 /// speaks for; the solver keeps its own theta. Elimination or fixing at a gap
 /// above it labels again first, as after any such solve (Solver::set_theta()).
-/// After a throw from the heuristic solve the pack still holds the filled sets:
-/// set_ng_sets() puts the caller's back.
+/// After a throw the solver is at its own theta and stage, and the pack holds
+/// `sets`.
 template <typename Pack, Executor Exec>
 DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     Solver<Pack, Exec>& solver, std::vector<std::vector<int>>& sets,
@@ -401,12 +429,10 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
 
     const bool cutoff = opts.elementary_cutoff && stage == Stage::Exact;
     detail::ElementaryBound<Pack, Exec> bound(solver.theta());
-    if (cutoff) {
-        set_ng_sets(solver, detail::fill_ng_sets(sets, solver.view().n_vertices, kCapacity));
-        solver.set_stage(Stage::Heuristic1);
-        bound.offer(solver, solver.solve());
-    }
     set_ng_sets(solver, sets);
+    if (cutoff) {
+        bound.offer(solver, detail::solve_filled(solver, sets));
+    }
 
     DynamicNgResult<typename Solver<Pack, Exec>::Path> res;
     for (;;) {
