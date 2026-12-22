@@ -5570,6 +5570,192 @@ TEST_CASE("Solver passes arrival_prune on (#351)") {
     CHECK(labels[1] < labels[0]);
 }
 
+TEST_CASE("arrival_join_bound changes no path in symmetric mode (#349)") {
+    // Depot 0; an arc's length and load read the same both ways, half of each
+    // end's prize and demand per arc.
+    std::size_t several = 0;  // solves returning two paths or more
+    for (int seed = 0; seed < 10; ++seed) {
+        constexpr int kVertices = 8;
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::vector<double> x(kVertices);
+        std::vector<double> y(kVertices);
+        std::vector<double> prize(kVertices);
+        std::vector<double> demand(kVertices);
+        for (int v = 0; v < kVertices; ++v) {
+            x[v] = U(rng) * 10;
+            y[v] = U(rng) * 10;
+            prize[v] = v > 0 ? U(rng) * 14 : 0;
+            demand[v] = v > 0 ? 1 + static_cast<int>(U(rng) * 3) : 0;
+        }
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> cost;
+        std::vector<double> length;
+        std::vector<double> load;
+        for (int u = 0; u < kVertices; ++u) {
+            for (int v = 0; v < kVertices; ++v) {
+                if (u == v) {
+                    continue;
+                }
+                const double d = std::hypot(x[u] - x[v], y[u] - y[v]);
+                from.push_back(u);
+                to.push_back(v);
+                cost.push_back(d - (prize[u] + prize[v]) / 2);
+                length.push_back(d + 1);
+                load.push_back((demand[u] + demand[v]) / 2);
+            }
+        }
+        const std::vector<double> least(kVertices, 0.0);
+        const std::vector<double> longest(kVertices, 24.0);
+        const std::vector<double> capacity(kVertices, 7.0);
+        const std::array<const double*, 2> arc_res{length.data(), load.data()};
+        const std::array<const double*, 2> lb{least.data(), least.data()};
+        const std::array<const double*, 2> ub{longest.data(), capacity.data()};
+        ProblemView pv;
+        pv.n_vertices = kVertices;
+        pv.source = 0;
+        pv.sink = 0;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 2;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = lb.data();
+        pv.vertex_ub = ub.data();
+
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            pv.n_main_resources = n_main;
+            auto run = [&]<typename Exec>(Exec exec, Stage stage, int max_paths, double theta) {
+                CAPTURE(seed, n_main, exec.n_threads(), static_cast<int>(stage), max_paths, theta);
+                auto solve_with = [&](bool on) {
+                    using BG = BucketGraph<EmptyPack, Exec>;
+                    typename BG::Options opts{.bucket_steps = {2.0, 1.0},
+                                              .max_paths = max_paths,
+                                              .theta = theta,
+                                              .bidirectional = true,
+                                              .symmetric = true,
+                                              .stage = stage};
+                    opts.arrival_join_bound = on;
+                    BG bg(pv, EmptyPack{}, opts, exec);
+                    bg.build();
+                    auto paths = bg.solve();
+                    return std::tuple{std::move(paths), bg.path_candidates(),
+                                      bg.enumeration_complete()};
+                };
+                const auto want = solve_with(false);
+                const auto got = solve_with(true);
+                check_first_paths(std::get<0>(got), std::get<0>(want), std::get<0>(want).size());
+                CHECK(std::get<1>(got) == std::get<1>(want));
+                CHECK(std::get<2>(got) == std::get<2>(want));
+                several += std::get<0>(want).size() > 1 ? 1 : 0;
+            };
+            for (const int max_paths : {0, 1, 3}) {
+                for (const double theta : {-10.0, 0.0}) {
+                    run(SequentialExecutor{}, Stage::Exact, max_paths, theta);
+                    run(InOrderChunksExecutor{}, Stage::Exact, max_paths, theta);
+                }
+                run(SequentialExecutor{}, Stage::Enumerate, max_paths, -10.0);
+            }
+        }
+    }
+    CHECK(several > 100);
+}
+
+TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
+    // Loads and steps in tenths, inexact in binary: partners often lie a
+    // rounding error to either side of a bucket edge. Each arc's cost and
+    // loads read the same both ways, so the instance also serves symmetric
+    // mode, with vertex n - 1 a copy of the depot otherwise.
+    std::size_t found = 0;  // solves returning a path
+    int64_t off = 0;
+    int64_t on = 0;
+    for (unsigned seed = 0; seed < 300; ++seed) {
+        std::mt19937 rng(seed);
+        auto draw = [&](int lo, int hi) {
+            return lo + static_cast<int>(rng() % static_cast<unsigned>(hi - lo + 1));
+        };
+        const bool symmetric = seed % 2 == 1;
+        const int n_main = draw(1, 2);
+        const int n = draw(5, 7);
+        const int n_customers_end = symmetric ? n : n - 1;
+        std::vector<int> prize(n, 0);
+        std::array<std::vector<int>, 2> half{std::vector<int>(n, 0), std::vector<int>(n, 0)};
+        for (int v = 1; v < n_customers_end; ++v) {
+            prize[v] = draw(0, 8);
+            half[0][v] = draw(1, 3);
+            half[1][v] = draw(0, 3);
+        }
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> cost;
+        std::array<std::vector<double>, 2> load;
+        std::vector<int> length(static_cast<std::size_t>(n) * n);
+        for (int u = 0; u < n; ++u) {
+            for (int v = 0; v < u; ++v) {
+                length[(u * n) + v] = length[(v * n) + u] = draw(1, 9);
+            }
+        }
+        for (int u = 0; u < n_customers_end; ++u) {
+            for (int v = symmetric ? 0 : 1; v < n; ++v) {
+                if (u == v || (u == 0 && v == n_customers_end)) {
+                    continue;
+                }
+                from.push_back(u);
+                to.push_back(v);
+                cost.push_back(length[(u * n) + v] - prize[u] - prize[v]);
+                for (int r = 0; r < 2; ++r) {
+                    load[r].push_back((half[r][u] + half[r][v]) * 0.1);
+                }
+            }
+        }
+        const std::vector<double> least(n, 0.0);
+        const std::vector<double> most0(n, draw(8, 16) * 0.1);
+        const std::vector<double> most1(n, draw(8, 16) * 0.1);
+        const std::array<const double*, 2> arc_res{load[0].data(), load[1].data()};
+        const std::array<const double*, 2> lb{least.data(), least.data()};
+        const std::array<const double*, 2> ub{most0.data(), most1.data()};
+        ProblemView pv;
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = symmetric ? 0 : n - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = n_main;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = lb.data();
+        pv.vertex_ub = ub.data();
+        pv.n_main_resources = n_main;
+
+        const double step = draw(1, 3) * 0.1;
+        for (const double theta : {-12.0, -3.0}) {
+            CAPTURE(seed, symmetric, n_main, step, theta);
+            BucketGraph<EmptyPack>::Options opts{.bucket_steps = {step, step},
+                                                 .theta = theta,
+                                                 .bidirectional = true,
+                                                 .symmetric = symmetric,
+                                                 .stage = Stage::Exact};
+            BucketGraph<EmptyPack> plain(pv, EmptyPack{}, opts);
+            opts.arrival_prune = true;
+            opts.arrival_join_bound = true;
+            BucketGraph<EmptyPack> bounded(pv, EmptyPack{}, opts);
+            plain.build();
+            bounded.build();
+            const auto want = plain.solve();
+            check_first_paths(bounded.solve(), want, want.size());
+            found += want.empty() ? 0 : 1;
+            off += plain.non_dominated_labels();
+            on += bounded.non_dominated_labels();
+        }
+    }
+    CAPTURE(found, off, on);
+    CHECK(found > 100);
+    CHECK(on < off);
+}
+
 TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
     using BG = BucketGraph<EmptyPack>;
     int several = 0;  // enumerations of two paths or more

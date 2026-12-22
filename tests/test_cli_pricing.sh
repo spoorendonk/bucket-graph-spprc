@@ -149,7 +149,7 @@ for name in vertex arc; do
        skip && /^  \],/ { skip = 0 }' "$DIR/sym_$name.json" >"$TMP/no_cuts_$name.json"
 done
 for mode in "" "--no-parallel" "--no-jump-arcs" "--mid-frac 0" "--steps 1,1" "--file-step"; do
-  for symmetric in "" "--symmetric"; do
+  for symmetric in "" "--symmetric" "--symmetric --arrival-join-bound"; do
     # shellcheck disable=SC2086 # a mode is a list of options, maybe empty
     {
       expect_cost -64.250 "$DIR/sym_vertex.json" $mode $symmetric

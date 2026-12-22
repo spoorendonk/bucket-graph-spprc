@@ -641,6 +641,13 @@ public:
         // symmetric mode, in Stage::Enumerate, or in a solve that labels both
         // directions at once (parallel bidir, balance_midpoint).
         bool arrival_prune = false;
+        // In symmetric mode the join tests a label across an arc once against
+        // the cheapest label it could join there, before it walks the head's
+        // buckets (#349). Without it only the vertex's cheapest label and
+        // then each bucket's own bound are tested. Same paths in the same
+        // order. No effect in the other modes, whose join starts with such a
+        // test already.
+        bool arrival_join_bound = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
         // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
@@ -7643,6 +7650,16 @@ private:
                         // is still checked at emission. A shared bound is
                         // read again at each bw bucket.
                         double break_thr = bound - fw_arc - min_dom_cost_;
+
+                        // c_best_ covers the buckets below its own on both
+                        // axes, so its value at k_hi bounds all those the
+                        // loop below visits, and the skip there refuses each.
+                        if (opts_.symmetric && opts_.arrival_join_bound &&
+                            fw_arc + c_best_[bw_start + k_hi[0] * bw_nb[1] + k_hi[1]] +
+                                    min_dom_cost_ >=
+                                bound) {
+                            continue;
+                        }
 
                         // fw's states across a, the same for every bw label:
                         // extended once, at the first pair that passes the

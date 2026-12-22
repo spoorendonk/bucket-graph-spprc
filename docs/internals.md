@@ -51,6 +51,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Side join bound](#bidirectional-labeling-and-concatenation) | off | `--side-join-bound`; `Options::side_join_bound` |
+| [Arrival join bound](#bidirectional-labeling-and-concatenation) | off; symmetric mode only | `Options::arrival_join_bound`; `--arrival-join-bound` in a build that reads pricing files |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
@@ -306,6 +307,17 @@ refuses. It only skips joins that would be refused, so the paths and their
 order are the same. It pays where a limit left out of the grid refuses most
 joins, and costs a pass over the buckets read otherwise, so it is off by
 default.
+
+The join bounds $L_b$'s cost from below before it reads any label: by the
+least at $w$, then, walking $w$'s buckets, by the least over those left and by
+each bucket's own. Outside symmetric mode the walk starts at the first bucket
+that can hold a partner, so its first bound already covers partners only. In
+symmetric mode, where the partners are forward labels read as their reverses,
+it starts at $w$'s first bucket. With the arrival join bound on, $L_f$ is first
+tested against $c_{\text{best}}$ of the last bucket that can hold a partner,
+which covers every bucket below it, and most forward labels stop there. It
+skips only joins the walk would refuse, so the paths and their order are the
+same. It is off by default.
 
 The paths of $\mathcal C$ are then sorted by cost and built, each from its two
 labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller

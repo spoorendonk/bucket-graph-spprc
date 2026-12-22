@@ -218,12 +218,13 @@ Options:
 
 A build with `-DBGSPPRC_R1C_WORDS="1;2"` also reads VRPSolver's pricing
 problems (`.json`, with rank-1 cuts), and its `--help` goes on with their
-options: `--write-routes DIR`, `--bucket-arcs`, `--file-step` and `--symmetric`.
-The last solves a symmetric file, one whose every arc has an arc back at the
+options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric` and
+`--arrival-join-bound`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
 same reduced cost, by labelling forward only and joining the labels with their
 own reverses; it is off by default, finds the same optimum (with
 `--bucket-arcs`, a different relaxation, maybe another one), and refuses a file
-that is not symmetric
+that is not symmetric.
+`--arrival-join-bound` only spares its join work
 ([grammar and options](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#json)).
 
 ## Instance formats

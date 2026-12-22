@@ -102,6 +102,10 @@ public:
         /// the vertex (#351): fewer labels, same best cost. Sequential
         /// bidirectional solves only; see BucketGraph::Options::arrival_prune.
         bool arrival_prune = false;
+        /// In symmetric mode, skip a label's join across an arc at once when
+        /// the cheapest label it could join there is too costly (#349); same
+        /// paths. See BucketGraph::Options::arrival_join_bound.
+        bool arrival_join_bound = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
         /// every solve; the default 0.5 is the middle of the range (#224).
@@ -749,6 +753,7 @@ private:
             .shared_join_bound = o.shared_join_bound,
             .side_join_bound = o.side_join_bound,
             .arrival_prune = o.arrival_prune,
+            .arrival_join_bound = o.arrival_join_bound,
             .mid_frac = o.mid_frac,
             .balance_midpoint = o.balance_midpoint,
             .acyclic_steps = o.acyclic_steps,

@@ -125,6 +125,8 @@ struct Options {
     bool side_join_bound = false;
     // fw labels past the midpoint pruned at their arrival bucket (#351).
     bool arrival_prune = false;
+    // The symmetric join's one test per label and arc (#349).
+    bool arrival_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
@@ -297,6 +299,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .shared_join_bound = opts.shared_join_bound,
         .side_join_bound = opts.side_join_bound,
         .arrival_prune = opts.arrival_prune,
+        .arrival_join_bound = opts.arrival_join_bound,
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
         .join_dominance = opts.join_dominance,
@@ -1804,7 +1807,9 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   exactly its reduced cost, or a cut's arc memory without the
                   arc back of one in it. A route may come back as its reverse.
                   Not with --mono, --acyclic-steps, --eliminate-label-based
-                  or a --mid-frac other than 0 and 0.5)";
+                  or a --mid-frac other than 0 and 0.5
+  --arrival-join-bound  With --symmetric, have the join pass over a label at
+                  once where no label it could join is cheap enough; same paths)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2043,6 +2048,8 @@ static int run_main(int argc, char** argv) {
             opts.file_step = true;
         } else if (kPricing && std::strcmp(argv[i], "--symmetric") == 0) {
             opts.symmetric = true;
+        } else if (kPricing && std::strcmp(argv[i], "--arrival-join-bound") == 0) {
+            opts.arrival_join_bound = true;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
