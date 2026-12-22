@@ -14,8 +14,9 @@
 # other three, a cli/main_<build>.cpp that only includes it, since each build's
 # defines reach code the others do not. They are then four tests that run side
 # by side, where one test over all four took 10 min. pre-push knows a unit by
-# the path in its test's name, so four tests of one source would not do. The
-# tests' sources, two targets each, are quick enough as they are.
+# the path in its test's name, so four tests of one source would not do.
+# tests/test_fuzz.cpp, 5 min for its two builds, is split the same way; the
+# other tests' sources, two targets each, are quick enough as they are.
 #
 # The library is header-only, so the units below are what reach its headers;
 # `.clang-tidy`'s HeaderFilterRegex reports on `include/bgspprc/` and `cli/`
@@ -99,9 +100,18 @@ endif()
 
 if(BGSPPRC_CLANG_TIDY)
     foreach(unit IN LISTS BGSPPRC_LINT_UNITS)
+        # HeaderFilterRegex takes in cli/main.cpp where another unit includes
+        # it, but nothing under tests/: name test_fuzz.cpp beside it here, or
+        # its findings in this build go unreported.
+        set(_bgspprc_tidy_filter "")
+        if(unit STREQUAL "tests/test_fuzz_nosimd.cpp")
+            set(_bgspprc_tidy_filter
+                "--header-filter=(include/bgspprc|cli)/|tests/test_fuzz[.]cpp")
+        endif()
         add_test(NAME "clang_tidy:${unit}"
             COMMAND ${BGSPPRC_CLANG_TIDY} -p ${CMAKE_BINARY_DIR}
-                    --quiet --warnings-as-errors=* ${_bgspprc_tidy_sysroot}
+                    --quiet --warnings-as-errors=* ${_bgspprc_tidy_filter}
+                    ${_bgspprc_tidy_sysroot}
                     ${CMAKE_CURRENT_SOURCE_DIR}/${unit})
         set_tests_properties("clang_tidy:${unit}" PROPERTIES LABELS lint)
     endforeach()

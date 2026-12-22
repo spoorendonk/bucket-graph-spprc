@@ -346,7 +346,7 @@ if(BGSPPRC_BUILD_TESTS)
     # gate's seed range (fuzz_smoke), and `test_fuzz --seeds A:B` the long
     # sweep. Both SIMD builds, as for every test target.
     foreach(_variant fuzz fuzz_nosimd)
-        add_executable(test_${_variant} tests/test_fuzz.cpp)
+        add_executable(test_${_variant} tests/test_${_variant}.cpp)
         target_link_libraries(test_${_variant} PRIVATE bgspprc)
         set_property(TARGET test_${_variant} PROPERTY JOB_POOL_COMPILE bgspprc_heavy)
         add_test(NAME ${_variant}_smoke COMMAND test_${_variant})
@@ -570,7 +570,8 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
-        tests/test_thread_start.cpp tests/test_fuzz.cpp docs/figures/bucket_graph.cpp)
+        tests/test_thread_start.cpp tests/test_fuzz.cpp tests/test_fuzz_nosimd.cpp
+        docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp cli/main_nosimd.cpp cli/main_ng2.cpp
             cli/main_r1c.cpp tests/test_instance_io.cpp tests/test_pricing_io.cpp)
