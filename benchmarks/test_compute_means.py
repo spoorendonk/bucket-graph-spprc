@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from compute_means import (
     GAP_SHARES,
     OLD_SHIFT,
+    PC_ARMS,
+    PC_OPTIMA,
     SEED,
     best_cells,
     bg_status,
@@ -46,6 +48,15 @@ from compute_means import (
     pathwyse11_table,
     pathwyse_claim,
     pathwyse_table,
+    pc_by_class,
+    pc_class,
+    pc_counts,
+    pc_means,
+    pc_memory,
+    pc_profile,
+    pc_references,
+    pc_report,
+    pc_rows,
     pull_claim,
     quartiles,
     ratio_ci,
@@ -1632,5 +1643,166 @@ class TestGapStudy:
         assert "error: no rows under" in capsys.readouterr().err
         for argv in (["gap-fix"], ["summary", "--gap", str(tmp_path)]):
             monkeypatch.setattr(sys, "argv", ["compute_means.py", *argv])
+            with pytest.raises(SystemExit):
+                main()
+
+
+# ── The prize-collecting family ──
+
+PC_HEADER = "instance,limit_s,status,cost,time_s,wall_s,peak_kib"
+PC_EASY = "Loggi-n401-k23.vrp-n50-c25-nl8-tw1"
+PC_OPEN = "Loggi-n401-k23.vrp-n100-c40-nl8-tw0"
+PC_HARD = "Loggi-n501-k24.vrp-n50-c40-nl18-tw0"
+
+
+def _pc_row(name: str, time: str = "", limit: str = "120", status: str = "OK") -> str:
+    """A proven row at cost -10, or one with only its wall time and memory."""
+    cost = "-10.000" if status == "OK" else ""
+    return f"{name},{limit},{status},{cost},{time},{time or limit},2048"
+
+
+def _pc_dir(tmp_path: Path) -> Path:
+    """Three instances: every arm proves EASY, PWBucket alone does not prove
+    OPEN, and only par proves HARD, t2 not in its long pass either."""
+    rows = {
+        "main/t2": [_pc_row(PC_EASY, "0.9"), _pc_row(PC_OPEN, "3.9")],
+        "main/par": [_pc_row(PC_EASY, "0.4"), _pc_row(PC_OPEN, "1"), _pc_row(PC_HARD, "50")],
+        "main/PWBucket": [_pc_row(PC_EASY, "1.9"), _pc_row(PC_OPEN, status="BOUND")],
+        "long/t2": [_pc_row(PC_HARD, limit="600", status="CAPPED")],
+        "long/PWBucket": [
+            _pc_row(PC_OPEN, "300", "600"),
+            _pc_row(PC_HARD, limit="600", status="TIMEOUT"),
+        ],
+    }
+    for arm in ("t2", "PWBucket"):
+        rows[f"main/{arm}"].append(_pc_row(PC_HARD, status="TIMEOUT"))
+    for name, lines in rows.items():
+        path = tmp_path / "results" / f"{name}.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path.parent, path.name, PC_HEADER, lines)
+    return tmp_path / "results"
+
+
+def _pc_record(tmp_path: Path, objective: str = "-10") -> Path:
+    """The record: EASY's optimum, and no result on the others."""
+    return _write(
+        tmp_path,
+        "PC_results.csv",
+        "instance,PWBucket_status,solution_status,objective,tour",
+        [f"{PC_EASY},OptimizationComplete,Optimal,{objective},0 1 2 ", f"{PC_HARD},TimeLimit,,,"],
+    )
+
+
+class TestPrizeCollecting:
+    def test_class(self) -> None:
+        assert pc_class(PC_EASY) == {"size": "50", "capacity": "25", "limit": "8", "tw": "1"}
+        with pytest.raises(ValueError, match="not named"):
+            pc_class("A-n32-k5")
+
+    def test_references_add_the_committed_optima(self, tmp_path: Path) -> None:
+        optima = pc_references(_pc_record(tmp_path))
+        assert optima[PC_EASY] == -10 and PC_HARD not in optima
+        assert len(optima) == len(PC_OPTIMA.read_text().splitlines())
+
+    def test_counts_at_both_limits(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        table = pc_counts(pc_rows(results, "main"), pc_rows(results, "long"))
+        assert "proven in 120 s" in table and "proven in 600 s" in table
+        assert _table_lines(table) == [
+            ["t2", "2/3", "1/2", "1/1", "2/3", "1/2", "1/1", "1 TIMEOUT"],
+            # No long pass: no count at its limit.
+            ["par", "3/3", "2/2", "1/1", "", "", "", ""],
+            ["PWBucket", "1/3", "0/2", "1/1", "2/3", "1/2", "1/1", "1 BOUND, 1 TIMEOUT"],
+        ]
+
+    def test_counts_before_the_long_pass(self, tmp_path: Path) -> None:
+        main_rows = pc_rows(_pc_dir(tmp_path), "main")
+        table = pc_counts(main_rows, {arm: {} for arm in PC_ARMS})
+        assert "600" not in table
+        assert _table_lines(table)[0] == ["t2", "2/3", "1/2", "1/1", "1 TIMEOUT"]
+
+    def test_means_are_over_the_rows_both_prove(self, tmp_path: Path) -> None:
+        lines = _table_lines(pc_means(pc_rows(_pc_dir(tmp_path), "main")))
+        assert lines[0] == [
+            "t2",
+            "1",
+            "setup and solve",
+            "0.900",
+            "1.900",
+            "2.11",
+            "0.900",
+            "1.900",
+            "2.11",
+        ]
+        assert [line[:3] for line in lines] == [
+            [arm, "1", time] for arm in ("t2", "par") for time in ("setup and solve", "wall")
+        ]
+
+    def test_profile_is_over_all_instances(self, tmp_path: Path) -> None:
+        lines = _table_lines(pc_profile(pc_rows(_pc_dir(tmp_path), "main")))
+        # PWBucket is 2.1 times slower than t2 on EASY, 4.75 times than par.
+        assert lines == [
+            ["t2, PWBucket", "t2", "67%", "67%", "67%", "67%", "67%", "67%"],
+            ["t2, PWBucket", "PWBucket", "0%", "0%", "33%", "33%", "33%", "33%"],
+            ["par, PWBucket", "par", "100%", "100%", "100%", "100%", "100%", "100%"],
+            ["par, PWBucket", "PWBucket", "0%", "0%", "33%", "33%", "33%", "33%"],
+        ]
+
+    def test_memory(self, tmp_path: Path) -> None:
+        table = pc_memory(pc_rows(_pc_dir(tmp_path), "main"))
+        assert "1 rows all prove" in table
+        assert _table_lines(table)[0] == ["t2", "2", "2", "2"]
+
+    def test_by_class(self, tmp_path: Path) -> None:
+        lines = _table_lines(pc_by_class(pc_rows(_pc_dir(tmp_path), "main")))
+        assert [line[:3] for line in lines] == [
+            ["time windows", "no", "2"],
+            ["time windows", "yes", "1"],
+            ["node limit", "8", "2"],
+            ["node limit", "18", "1"],
+            ["capacity", "25", "1"],
+            ["capacity", "40", "2"],
+            ["size", "50", "2"],
+            ["size", "100", "1"],
+        ]
+        assert lines[0][3:] == ["1", "2", "0", "0", "", ""]
+        assert lines[1][3:] == ["1", "1", "1", "1", "0.900", "1.900"]
+
+    def test_costs(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        text, ok = pc_report(results, _pc_record(tmp_path))
+        assert ok
+        assert "Costs: 3 instances proven, 1 at the known optimum." in text
+        assert f"  {PC_HARD}: -10 by par" in text
+        assert f"  {PC_OPEN}: -10 by t2, par, PWBucket" in text
+        text, ok = pc_report(results, _pc_record(tmp_path, "-11"))
+        assert not ok
+        assert "1 DIFFER" in text and "reference -11.000" in text
+
+    def test_arms_that_disagree_on_an_unknown_optimum(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        path = results / "main" / "par.csv"
+        path.write_text(path.read_text().replace(f"{PC_OPEN},120,OK,-10", f"{PC_OPEN},120,OK,-9"))
+        text, ok = pc_report(results, _pc_record(tmp_path))
+        assert not ok and "reference none" in text
+
+    def test_main(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        results = _pc_dir(tmp_path)
+        argv = ["compute_means.py", "prize-collecting", "--pc", str(results), "--pc-record"]
+        monkeypatch.setattr(sys, "argv", [*argv, str(_pc_record(tmp_path))])
+        assert main() == 0
+        assert "Proven elementary optima:" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", [*argv, str(_pc_record(tmp_path, "-11"))])
+        assert main() == 1
+        monkeypatch.setattr(sys, "argv", [*argv[:3], str(tmp_path / "none")])
+        assert main() == 1
+        assert "error: no rows in" in capsys.readouterr().err
+        for bad in (["prize-collecting"], ["summary", "--pc", str(results)]):
+            monkeypatch.setattr(sys, "argv", ["compute_means.py", *bad])
             with pytest.raises(SystemExit):
                 main()

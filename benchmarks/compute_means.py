@@ -43,6 +43,14 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              eliminated or added (median and range, overall and per Solomon
              class), peak memory and the rows whose second solve's cost
              differs. run_gap_study.py's `report` prints them too.
+  prize-collecting
+             the prize-collecting family (#341): run_prize_collecting.py's
+             merged rows under `--pc DIR`, bgspprc's growing ng sets (t2, par)
+             against PathWyse 1.1.0's DSSR (PWBucket), both to a proven
+             elementary optimum: instances proven at each limit and by class,
+             the means over the rows both prove, a performance profile, peak
+             memory, and every proven cost against the record's (exits 1
+             where one differs). run_prize_collecting.py's `report` prints it.
 
 `all` prints the published tables: pathwyse11 and rcspp.
 
@@ -64,6 +72,7 @@ Usage:
     python3 benchmarks/compute_means.py [TABLE] [--rows] [--shift S]
     python3 benchmarks/compute_means.py rcspp-costs --theta-bg CSV... --theta-pw CSV...
     python3 benchmarks/compute_means.py gap-fix|gap-elim --gap DIR
+    python3 benchmarks/compute_means.py prize-collecting --pc DIR [--pc-record CSV]
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
 
@@ -98,7 +107,7 @@ import re
 import statistics
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1705,6 +1714,225 @@ class MarkError(Exception):
     nothing the script makes."""
 
 
+# ── The prize-collecting family (#341) ──
+
+PC_INSTANCES = 96
+PC_ARMS = ("t2", "par", "PWBucket")
+PC_OPTIMA = ROOT / "prize_collecting_optima.csv"
+PC_RECORD = ROOT / "instances" / "prize_collecting" / "PC_results.csv"
+PC_SHIFT = 0.1  # seconds
+PC_TOLERANCE = 1e-3 + 1e-9  # the costs are whole numbers, printed to 0.001
+PC_PROFILE = (1, 2, 5, 10, 100)
+PC_NAME = re.compile(r"-n(?P<size>\d+)-c(?P<capacity>\d+)-nl(?P<limit>\d+)-tw(?P<tw>\d)$")
+PC_CLASSES = (
+    ("tw", "time windows"),
+    ("limit", "node limit"),
+    ("capacity", "capacity"),
+    ("size", "size"),
+)
+
+PcRows = dict[str, dict[str, Row]]  # arm -> instance -> row
+
+
+def pc_references(record: Path) -> dict[str, float]:
+    """The proven optima of the record's PC_results.csv, and those bgspprc
+    proved beyond it (prize_collecting_optima.csv)."""
+    with open(record, newline="") as f:
+        optima = {
+            r["instance"]: float(r["objective"])
+            for r in csv.DictReader(f)
+            if r["solution_status"] == "Optimal"
+        }
+    with open(PC_OPTIMA, newline="") as f:
+        return optima | {r["instance"]: float(r["objective"]) for r in csv.DictReader(f)}
+
+
+def pc_rows(results: Path, which: str) -> PcRows:
+    """The rows of a pass, `main` or `long`: an arm without a CSV has none."""
+    rows: PcRows = {arm: {} for arm in PC_ARMS}
+    for arm in PC_ARMS:
+        path = results / which / f"{arm}.csv"
+        if path.exists():
+            with open(path, newline="") as f:
+                rows[arm] = {r["instance"]: r for r in csv.DictReader(f)}
+    return rows
+
+
+def pc_proven(rows: dict[str, Row]) -> set[str]:
+    return {name for name, r in rows.items() if r["status"] == "OK"}
+
+
+def pc_class(instance: str) -> dict[str, str]:
+    m = PC_NAME.search(instance)
+    if m is None:
+        raise ValueError(f"{instance} is not named as the prize-collecting family is")
+    return m.groupdict()
+
+
+def pc_counts(main: PcRows, long: PcRows) -> str:
+    """Instances proven at the main pass's limit, and by the end of the long
+    pass, whose rows are those the main pass did not prove; then the statuses
+    of the rest of the main pass."""
+    ran = [a for a in PC_ARMS if main[a]]
+    limit = next(iter(main[ran[0]].values()))["limit_s"]
+    head = ["arm", f"proven in {limit} s", "no windows", "windows"]
+    long_limit = next((r["limit_s"] for a in ran for r in long[a].values()), "")
+    if long_limit:
+        head += [f"proven in {long_limit} s", "no windows", "windows"]
+    head.append(f"the others at {limit} s")
+
+    def cells(proven: set[str], names: Iterable[str]) -> list[str]:
+        out = [f"{len(proven)}/{len(set(names))}"]
+        for tw in "01":
+            half = {n for n in names if pc_class(n)["tw"] == tw}
+            out.append(f"{len(proven & half)}/{len(half)}")
+        return out
+
+    body = []
+    for arm in ran:
+        proven = pc_proven(main[arm])
+        line = [arm, *cells(proven, main[arm])]
+        if long_limit:
+            line += cells(proven | pc_proven(long[arm]), main[arm]) if long[arm] else ["", "", ""]
+        rest = Counter(r["status"] for r in main[arm].values() if r["status"] != "OK")
+        body.append([*line, ", ".join(f"{n} {s}" for s, n in sorted(rest.items()))])
+    return "\n".join(markdown(head, body, 1))
+
+
+def pc_means(main: PcRows) -> str:
+    """Each bgspprc arm against PWBucket over the rows both prove: the setup
+    and solve time's and the wall time's geometric means, shifted and not."""
+    head = ["arm", "rows both prove", "time", f"arm sgm {PC_SHIFT:g} s", "PWBucket", "ratio"]
+    head += ["arm geo", "PWBucket", "ratio"]
+    body = []
+    for arm in PC_ARMS[:-1]:
+        both = sorted(pc_proven(main[arm]) & pc_proven(main["PWBucket"]))
+        if not both:
+            continue
+        for column, name in (("time_s", "setup and solve"), ("wall_s", "wall")):
+            line = [arm, str(len(both)), name]
+            for shift in (PC_SHIFT, 0.0):
+                ours, theirs = (
+                    shifted_geomean([float(main[a][n][column]) for n in both], shift)
+                    for a in (arm, "PWBucket")
+                )
+                ratio = f"{theirs / ours:.2f}" if ours > 0 else "–"
+                line += [f"{ours:.3f}", f"{theirs:.3f}", ratio]
+            body.append(line)
+    return "\n".join(markdown(head, body, 3))
+
+
+def pc_profile(main: PcRows) -> str:
+    """The share of all instances an arm proves within a factor of the fastest
+    arm's time: t2 and par each against PWBucket alone."""
+    head = ["arms", "arm", *(f"≤ {f}×" for f in PC_PROFILE), "proven"]
+    body = []
+    for arm in PC_ARMS[:-1]:
+        if not (main[arm] and main["PWBucket"]):
+            continue
+        pair = (arm, "PWBucket")
+        times = {a: {n: float(main[a][n]["time_s"]) for n in pc_proven(main[a])} for a in pair}
+        for a in pair:
+            line = [f"{arm}, PWBucket", a]
+            for factor in PC_PROFILE:
+                within = sum(
+                    t <= factor * min(times[b].get(n, math.inf) for b in pair)
+                    for n, t in times[a].items()
+                )
+                line.append(f"{100 * within / len(main[a]):.0f}%")
+            body.append([*line, f"{100 * len(times[a]) / len(main[a]):.0f}%"])
+    return "\n".join(markdown(head, body, 2))
+
+
+def pc_memory(main: PcRows) -> str:
+    """Peak memory in MiB over the rows every arm proves, and over all rows."""
+    ran = [a for a in PC_ARMS if main[a]]
+    common = set.intersection(*(pc_proven(main[a]) for a in ran))
+    body = []
+    for arm in ran:
+        peaks = {n: int(r["peak_kib"]) / 1024 for n, r in main[arm].items() if r["peak_kib"]}
+        shared = [peaks[n] for n in sorted(common) if n in peaks]
+        geo = f"{shifted_geomean(shared, 0.0):.0f}" if shared else ""
+        most = f"{max(shared):.0f}" if shared else ""
+        body.append([arm, geo, most, f"{max(peaks.values()):.0f}" if peaks else ""])
+    head = ["arm", f"geo MiB, {len(common)} rows all prove", "max of them", "max of all"]
+    return "\n".join(markdown(head, body, 1))
+
+
+def pc_by_class(main: PcRows) -> str:
+    """Per value of each class: the instances each arm proves, and t2 and
+    PWBucket's shifted means over the rows both prove."""
+    ran = [a for a in PC_ARMS if main[a]]
+    means_of = [a for a in ("t2", "PWBucket") if a in ran]
+    names = sorted(set().union(*(main[a] for a in ran)))
+    both = set.intersection(*(pc_proven(main[a]) for a in means_of))
+    head = ["class", "", "instances", *(f"{a} proven" for a in ran), "both"]
+    head += [f"{a} sgm" for a in means_of]
+    body = []
+    for key, title in PC_CLASSES:
+        for value in sorted({pc_class(n)[key] for n in names}, key=int):
+            group = {n for n in names if pc_class(n)[key] == value}
+            shown = {"0": "no", "1": "yes"}[value] if key == "tw" else value
+            shared = sorted(group & both)
+            line = [title, shown, str(len(group))]
+            line += [str(len(group & pc_proven(main[a]))) for a in ran]
+            line.append(str(len(shared)))
+            for a in means_of:
+                times = [float(main[a][n]["time_s"]) for n in shared]
+                line.append(f"{shifted_geomean(times, PC_SHIFT):.3f}" if times else "")
+            body.append(line)
+    return "\n".join(markdown(head, body, 2))
+
+
+def pc_tables(results: Path) -> str:
+    """Every table of the family, without the record."""
+    main, long = pc_rows(results, "main"), pc_rows(results, "long")
+    if not any(main.values()):
+        raise ValueError(f"no rows in {results / 'main'}")
+    parts = [
+        ("Proven elementary optima", pc_counts(main, long)),
+        (f"Times in seconds, geometric means shifted by {PC_SHIFT:g} s and not", pc_means(main)),
+        ("Instances proven within a factor of the faster arm's time", pc_profile(main)),
+        ("Peak memory", pc_memory(main)),
+        (f"By class, times shifted by {PC_SHIFT:g} s", pc_by_class(main)),
+    ]
+    return "\n\n".join(f"{title}:\n\n{table}" for title, table in parts)
+
+
+def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
+    """Every proven cost against the known optima and between the arms, and
+    whether they agree."""
+    optima = pc_references(record)
+    found: dict[str, dict[str, float]] = defaultdict(dict)
+    for which in ("main", "long"):
+        for arm, rows in pc_rows(results, which).items():
+            for name in pc_proven(rows):
+                found[name][arm] = float(rows[name]["cost"])
+    known, new, bad = 0, [], []
+    for name in sorted(found):
+        costs = found[name]
+        want = optima.get(name, min(costs.values()))
+        if any(abs(c - want) > PC_TOLERANCE for c in costs.values()):
+            said = ", ".join(f"{a} {c:.3f}" for a, c in costs.items())
+            reference = f"{want:.3f}" if name in optima else "none"
+            bad.append(f"  {name}: {said}; reference {reference}")
+        elif name in optima:
+            known += 1
+        else:
+            new.append(f"  {name}: {want:.0f} by {', '.join(costs)}")
+    lines = [f"Costs: {len(found)} instances proven, {known} at the known optimum."]
+    if new:
+        lines += [f"{len(new)} without a known optimum, for {PC_OPTIMA.name}:", *new]
+    if bad:
+        lines += [f"{len(bad)} DIFFER:", *bad]
+    return "\n".join(lines), not bad
+
+
+def pc_report(results: Path, record: Path) -> tuple[str, bool]:
+    costs, ok = pc_costs(results, record)
+    return f"{pc_tables(results)}\n\n{costs}", ok
+
+
 def regenerate(
     path: Path, tables: dict[str, Callable[[], str]]
 ) -> tuple[list[str], list[str], int]:
@@ -1827,6 +2055,7 @@ def main() -> int:
             "modes",
             "gap-fix",
             "gap-elim",
+            "prize-collecting",
             "all",
         ],
     )
@@ -1834,6 +2063,18 @@ def main() -> int:
         "--gap",
         metavar="DIR",
         help="gap-fix and gap-elim: run_gap_study.py's --out, whose report merged the rows",
+    )
+    ap.add_argument(
+        "--pc",
+        metavar="DIR",
+        help="prize-collecting: run_prize_collecting.py's DIR/results, its merged rows",
+    )
+    ap.add_argument(
+        "--pc-record",
+        type=Path,
+        default=PC_RECORD,
+        metavar="CSV",
+        help="prize-collecting: the record's PC_results.csv (default: the fetched one)",
     )
     pages_mode = ap.add_mutually_exclusive_group()
     pages_mode.add_argument(
@@ -1899,6 +2140,18 @@ def main() -> int:
             print(f"error: {e}", file=sys.stderr)
             return 1
         return 0
+    if (args.pc is None) != (args.table != "prize-collecting"):
+        ap.error("prize-collecting takes --pc DIR, and no other table does")
+    if args.pc is not None:
+        if args.rows:
+            ap.error("prize-collecting takes no --rows")
+        try:
+            text, ok = pc_report(Path(args.pc), args.pc_record)
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(text)
+        return 0 if ok else 1
     if args.table == "rcspp-costs":
         if args.rows or not (args.theta_bg and args.theta_pw):
             ap.error("rcspp-costs takes --theta-bg and --theta-pw, and no --rows")

@@ -41,6 +41,7 @@ benchmarks/
 ├── merge_repetitions.py   merge a solver's repeated runs into one CSV of medians
 ├── run_comparison.py      the next published comparison, job by job (#254): drives the scripts above
 ├── run_pricing_comparison.py  the same for VRPSolver's pricing files (#278), kept outside the repository
+├── run_prize_collecting.py  the timed run on the prize-collecting family (#341), PathWyse 1.1.0 beside it
 ├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
@@ -213,10 +214,11 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of four arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
+| `run_prize_collecting.py` | The timed run on the prize-collecting family (#341), both solvers to a proven elementary optimum ([below](#the-prize-collecting-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
@@ -501,6 +503,49 @@ and its errors name a file by its id in `DIR/files.json`. The jobs are `build`,
 the plan) and `block-01` to `block-20`, which stop at 15 h (`--over-15h` goes
 on); `--help` has the rest.
 
+#### The prize-collecting run
+
+`run_prize_collecting.py` runs both solvers on the
+[prize-collecting family](#prize-collecting-instances)
+([#341](https://github.com/spoorendonk/bucket-graph-spprc/issues/341)). It is
+not the comparison above: there both solve the same ng relaxation, here both
+solve the elementary problem to a proof, each by its own method, so its rows
+and tables are its own.
+
+| Arm | Solver | Threads |
+|-----|--------|---------|
+| `t2` | bgspprc on two-word ng sets, `--ng 8 --dynamic-ng --threads 2` | two, pinned |
+| `par` | the same without `--threads` | all |
+| `PWBucket` | PathWyse 1.1.0 on the record's files as published, DSSR, both directions at once | two, pinned |
+
+`PWBucket` takes the record's own `pathwyse.set` with four lines changed: no
+time limit of its own (`timeout` decides, for both solvers), no data
+collection, no solution file, and `algo/default/join/type = bucket_node`, which
+PathWyse's `SUGGESTED_SETTINGS.md` gives for `PWBucket`, in place of
+`ordered`: an untimed comparison of the two joins is on
+[#340](https://github.com/spoorendonk/bucket-graph-spprc/issues/340).
+
+```bash
+benchmarks/fetch_prize_collecting.sh
+python3 benchmarks/run_prize_collecting.py --out DIR status
+xk lock -- python3 benchmarks/run_prize_collecting.py --out DIR build
+xk lock -- python3 benchmarks/run_prize_collecting.py --out DIR checks
+xk lock -- python3 benchmarks/run_prize_collecting.py --out DIR warmup   # then main, then long
+python3 benchmarks/run_prize_collecting.py --out DIR report
+```
+
+`warmup` solves all 96 once at 120 s. `main` then runs three repetitions of
+the rows it proved, for their median, and one more run of the others, which is
+their result. `long` gives `t2` and `PWBucket` 600 s, once, on what each did
+not prove in `main`: counts of proven instances, in no mean. The jobs stop and
+resume as those of the repeated run do, and `warmup` and `main` together stop
+at 8 h (`--over-8h` goes on). `smoke` solves the eight 50-node and eight
+100-node instances of one graph at 30 s, untimed, and `report --smoke` prints
+the tables on them. `report` exits 1 when a proven cost differs from
+`PC_results.csv`, `prize_collecting_optima.csv` or another arm's, and lists the
+optima that neither file has. Its rows are described
+[below](#prize-collecting-rows).
+
 ### Fixing and elimination at the root gap (rcspp)
 
 The rcspp instances are the root pricing problems of a Solomon VRPTW ng-route
@@ -681,6 +726,22 @@ plus:
 `pathwyse-1.1.0/bgspprc.csv` has the columns of `bgspprc.csv`, for modes
 `bidir_vec` (line `seq`), `para_bidir_vec` (`par`) and `para_bidir_vec-t2`
 (`t2`, `--threads 2`); the committed run has `par` and `t2` only.
+
+### Prize-collecting rows
+
+`run_prize_collecting.py` writes a CSV per arm, for each repetition and, merged,
+under `DIR/results/{main,long}/`:
+
+| Column | Description |
+|--------|-------------|
+| `instance`, `limit_s`, `timestamp` | The instance, the time limit in seconds, the end of the run (UTC) |
+| `status` | `OK` only for a proven elementary optimum: the solver ended normally and says so, and PathWyse's tour, walked through the instance, is elementary, feasible and has its cost. Otherwise `TIMEOUT`; `MEMORY` (killed at the memory limit); `CAPPED` (bgspprc's label or memory cap cut a round, whatever path it has); `CYCLIC` (bgspprc stopped with a cycle on its best path, a lower bound); `BOUND` (PathWyse's `Super optimal`, the same); `NO_PATH` (no elementary optimum and no bound given); `ERROR(rc)`, killed by another signal |
+| `cost` | The optimum; empty unless `OK`, as are the two times |
+| `time_s` | Setup and solve with the instance in memory. bgspprc: the CLI's `ms`, the grid and every `--dynamic-ng` round, but not the choice of the first ng sets, which only `wall_s` has. PathWyse: the timer patch's `Setup and solve time`, every DSSR iteration |
+| `solve_s` | bgspprc's `solve_ms`, every round; PathWyse's `PWBucket Time` |
+| `wall_s`, `peak_kib` | As in `bgspprc.csv`; the wall time includes reading the instance, and is there for a timeout too |
+| `rounds` | bgspprc's solves, the first and one per growth of the ng sets |
+| `tour` | PathWyse's tour, in the file's ids, the last node the depot's copy |
 
 ### Per-row joins (`compute_means.py --rows`)
 
