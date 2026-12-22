@@ -926,6 +926,7 @@ private:
     struct ViewSetup {
         bool bidirectional = false;
         std::array<bool, 2> main_nondisposable = {false, false};
+        bool whole_loads = false;
         std::vector<double> bw_mid_offset;
     };
     static_assert(std::is_nothrow_move_assignable_v<std::vector<double>>);  // build_buckets
@@ -939,15 +940,33 @@ private:
         for (int r = 0; r < n_main_; ++r) {
             s.main_nondisposable[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
         }
+        s.whole_loads = main_loads_whole();
         s.bw_mid_offset = s.bidirectional && !opts_.symmetric
                               ? least_consumption_in()
                               : std::vector<double>(pv_.n_vertices, 0.0);
         return s;
     }
 
+    /// Whether every main resource consumption and window is a whole number, so
+    /// that a path's loads are sums without rounding: under 2^52 in magnitude,
+    /// and so is a load, as its window bounds it. Bucket steps are not asked
+    /// for: a label that took a jump may still have a fractional load.
+    [[nodiscard]] bool main_loads_whole() const {
+        const auto whole = [](double x) { return std::abs(x) < 0x1p52 && x == std::floor(x); };
+        for (int r = 0; r < n_main_; ++r) {
+            if (!std::all_of(pv_.arc_resource[r], pv_.arc_resource[r] + pv_.n_arcs, whole) ||
+                !std::all_of(pv_.vertex_lb[r], pv_.vertex_lb[r] + pv_.n_vertices, whole) ||
+                !std::all_of(pv_.vertex_ub[r], pv_.vertex_ub[r] + pv_.n_vertices, whole)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void set_view_setup(ViewSetup&& s) noexcept {
         opts_.bidirectional = s.bidirectional;
         main_nondisposable_ = s.main_nondisposable;
+        whole_loads_ = s.whole_loads;
         bw_mid_offset_ = std::move(s.bw_mid_offset);
     }
 
@@ -1007,10 +1026,16 @@ private:
         return label_limit_[dir == Direction::Backward ? 1 : 0];
     }
 
-    /// Whether labeling leaves `label` unextended at the bidir midpoint.
+    /// Whether labeling leaves `label` unextended at the bidir midpoint. A
+    /// label up to EPS past it is still extended (#348): a load may pass its
+    /// window by EPS (over_window), so a bucket whose ub is the midpoint holds
+    /// labels just past it, and elimination and fixing read such a bucket's
+    /// c_best as complete. A path's fw and bw loads also round apart, so one
+    /// at the midpoint may be past it in both directions, unjoined.
     [[nodiscard]] bool past_mid(const Label<Pack>* label, Direction dir, double mid) const {
-        return dir == Direction::Forward ? label->q[0] > mid
-                                         : label->q[0] - bw_mid_offset_[label->vertex] < mid;
+        return dir == Direction::Forward
+                   ? over_window(label->q[0], mid)
+                   : under_window(label->q[0] - bw_mid_offset_[label->vertex], mid);
     }
 
 public:
@@ -1255,7 +1280,7 @@ public:
             left = left || v != pv_.source;
             for (int r = 0; r < n_main_; ++r) {
                 q[r] = std::max(q[r] + pv_.arc_resource[r][a], pv_.vertex_lb[r][v]);
-                if (q[r] > pv_.vertex_ub[r][v]) {
+                if (over_window(q[r], pv_.vertex_ub[r][v])) {
                     return std::nullopt;
                 }
             }
@@ -2091,9 +2116,9 @@ private:
         if (!opts_.bidirectional) {
             return bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
         }
-        return bound_exceeds(c_best_[bi], suffix_completion(bi), theta) &&
+        return bound_exceeds(c_best_bound_[bi], suffix_completion(bi), theta) &&
                bound_exceeds(bw_c_best_bound_[bi], prefix_completion(bi), theta) &&
-               bound_exceeds(c_best_[bi], bw_c_best_bound_[bi], theta);
+               bound_exceeds(c_best_bound_[bi], bw_c_best_bound_[bi], theta);
     }
 
     /// The buckets labelling in direction dir keeps out of.
@@ -2964,7 +2989,7 @@ private:
                     double d = pv_.arc_resource[r][a];
                     if (dir == Direction::Forward) {
                         q_target[r] = std::max(b.lb[r] + d, pv_.vertex_lb[r][other_v]);
-                        if (q_target[r] > pv_.vertex_ub[r][other_v]) {
+                        if (over_window(q_target[r], pv_.vertex_ub[r][other_v])) {
                             feasible = false;
                             break;
                         }
@@ -2976,7 +3001,7 @@ private:
                         // the completion bounds cover it.
                         const double lb_o = pv_.vertex_lb[r][other_v];
                         const double ub_o = pv_.vertex_ub[r][other_v];
-                        if (std::min(b.ub[r] - d, ub_o) < lb_o) {
+                        if (under_window(std::min(b.ub[r] - d, ub_o), lb_o)) {
                             feasible = false;
                             break;
                         }
@@ -3518,12 +3543,12 @@ private:
             double d = arc_resource(arc, r);
             if (dir == Direction::Forward) {
                 new_q[r] = std::max(parent->q[r] + d, pv_.vertex_lb[r][new_v]);
-                if (new_q[r] > pv_.vertex_ub[r][new_v]) {
+                if (over_window(new_q[r], pv_.vertex_ub[r][new_v])) {
                     return nullptr;
                 }
             } else {
                 new_q[r] = std::min(parent->q[r] - d, pv_.vertex_ub[r][new_v]);
-                if (new_q[r] < pv_.vertex_lb[r][new_v]) {
+                if (under_window(new_q[r], pv_.vertex_lb[r][new_v])) {
                     return nullptr;
                 }
             }
@@ -3581,13 +3606,13 @@ private:
             if (dir == Direction::Forward) {
                 q_base = std::max(q_base, buckets_[arc.jump_bucket].lb[r]);
                 new_q[r] = std::max(q_base + d, pv_.vertex_lb[r][new_v]);
-                if (new_q[r] > pv_.vertex_ub[r][new_v]) {
+                if (over_window(new_q[r], pv_.vertex_ub[r][new_v])) {
                     return nullptr;
                 }
             } else {
                 q_base = std::min(q_base, bucket_top(arc.jump_bucket, r));
                 new_q[r] = std::min(q_base - d, pv_.vertex_ub[r][new_v]);
-                if (new_q[r] < pv_.vertex_lb[r][new_v]) {
+                if (under_window(new_q[r], pv_.vertex_lb[r][new_v])) {
                     return nullptr;
                 }
             }
@@ -3677,8 +3702,9 @@ private:
             return false;
         }
 
-        // Main resources compare exactly: windows are checked without EPS, so
-        // a dominator an EPS past L2 can be cut at a window L2 meets (#114).
+        // Main resources compare exactly: a window cuts at one load (its bound
+        // and EPS, over_window), so a dominator an EPS past L2 can be cut at a
+        // window L2 meets (#114).
         // Cost compares within cost_slack() of L2's cost, a few ulps, not a
         // fixed EPS, which chained (#247).
         for (int r = 0; r < n_main_; ++r) {
@@ -5001,7 +5027,7 @@ private:
                             return false;
                         }
                         bool keep = true;
-                        if (prune_past_mid && new_label->q[0] > mid &&
+                        if (prune_past_mid && past_mid(new_label, dir, mid) &&
                             !has_compatible_opposite(new_label, opts_.theta)) {
                             keep = false;
                         } else if (use_completion_prune) {
@@ -5483,8 +5509,9 @@ private:
     /// (forward q' ≥ q + d, backward q' ≤ q − d; window clamps and jumps only
     /// add to that), and its labels stay inside the SCC's buckets until it
     /// leaves. So its inside arcs but the last consume at most
-    /// span(b) = max ub − lb(b) forward (ub(b) − min lb backward), and the
-    /// last at most d_max: the last inside arc's target bucket may lie in
+    /// span(b) = max ub − lb(b) forward (ub(b) − min lb backward), EPS more
+    /// where a load passes its window by that (over_window), and the last at
+    /// most d_max: the last inside arc's target bucket may lie in
     /// the SCC while its label jumps out. Its cost is at least
     /// Σc' + λΣd ≥ dist'(b) + λ (span(b) + d_max), the bound kept. With two
     /// main resources each one gives a valid bound; take the one whose
@@ -5548,7 +5575,7 @@ private:
             if (completion[bi] < INF) {
                 const double span =
                     fw ? best_hi - buckets_[bi].lb[best_r] : buckets_[bi].ub[best_r] - best_lo;
-                completion[bi] += best_lambda * (span + best_dmax);
+                completion[bi] += best_lambda * (span + EPS + best_dmax);
             }
         }
         return true;
@@ -6102,13 +6129,13 @@ private:
             if (dir == Direction::Forward) {
                 base_q = is_jump ? buckets_[jump_bi].lb[r] : buckets_[src_bi].lb[r];
                 q_arr[r] = std::max(base_q + d, pv_.vertex_lb[r][head_v]);
-                if (q_arr[r] > pv_.vertex_ub[r][head_v]) {
+                if (over_window(q_arr[r], pv_.vertex_ub[r][head_v])) {
                     return -1;
                 }
             } else {
                 base_q = is_jump ? buckets_[jump_bi].ub[r] : buckets_[src_bi].ub[r];
                 q_arr[r] = std::min(base_q - d, pv_.vertex_ub[r][head_v]);
-                if (q_arr[r] < pv_.vertex_lb[r][head_v]) {
+                if (under_window(q_arr[r], pv_.vertex_lb[r][head_v])) {
                     return -1;
                 }
             }
@@ -6577,6 +6604,7 @@ private:
         vertex_min_bw_c_best_.assign(pv_.n_vertices, INF);
         // A solve can return before saving it (infeasible source or sink),
         // and fixing still reads it.
+        c_best_bound_.assign(nb, INF);
         bw_c_best_bound_.assign(nb, INF);
         // Set again once the solve has labelled and computed completions,
         // which it skips when it returns early.
@@ -7056,7 +7084,7 @@ private:
         // Fixing and elimination need bw_c_best over every bw label, before
         // the prune below drops some by fw c_best (#111).
         if (!opts_.symmetric) {
-            save_bw_c_best_bound();
+            save_c_best_bounds();
         }
 
         // Post-pass: prune bw labels incompatible with any fw path
@@ -7081,7 +7109,7 @@ private:
         if (opts_.symmetric) {
             // Symmetric: populate bw_c_best from fw c_best via mirror
             populate_symmetric_bw_c_best();
-            save_bw_c_best_bound();
+            save_c_best_bounds();
         }
         timings_.completion_bounds = Clock_::now() - t_comp_start;
         if (bounds_only_) {
@@ -7181,7 +7209,7 @@ private:
             bw_pool_.resize(0);
             populate_symmetric_bw_c_best();
         }
-        save_bw_c_best_bound();
+        save_c_best_bounds();
         return out;
     }
 
@@ -8176,10 +8204,98 @@ private:
         }
     }
 
-    void save_bw_c_best_bound() {
-        bw_c_best_bound_.resize(buckets_.size());
-        for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
-            bw_c_best_bound_[bi] = bw_c_best_[bi];
+    /// Keep c_best and bw_c_best for fixing and elimination. Fixing takes both
+    /// at one bucket, though a path's fw and bw loads at a vertex may round to
+    /// either side of a bucket edge: it then fixed a bucket the path uses
+    /// (#348). So a label within join_pad of an edge counts in the bucket
+    /// across it too. Whole loads do not round, and there a fw label often
+    /// lies right on an edge, so they keep the tighter bounds. (After
+    /// elimination a jump can raise one to an edge that is not whole; that has
+    /// lost no path in 460,000 random instances with steps in tenths, but is
+    /// not proven.) So does symmetric mode: its midpoint never moves, and
+    /// c_best and the completion bound alone cover every label a path within
+    /// the gap needs there.
+    void save_c_best_bounds() {
+        c_best_bound_ = c_best_;
+        bw_c_best_bound_ = bw_c_best_;
+        if (!opts_.symmetric && !whole_loads_) {
+            count_across_edges(Direction::Forward, fw_labels_, c_best_bound_);
+            count_across_edges(Direction::Backward, bw_labels_, bw_c_best_bound_);
+        }
+    }
+
+    /// Lower best, direction dir's c_best, by the labels within join_pad of
+    /// the edge of the next bucket the opposite direction may have them in:
+    /// fw labels just above a bucket's lb, bw ones just below its ub.
+    void count_across_edges(Direction dir, const BucketLabels& bl,
+                            std::vector<double>& best) const {
+        const bool fw = dir == Direction::Forward;
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            const auto [start, end] = vertex_bucket_range(v);
+            const auto& nb = vertex_n_buckets_[v];
+            const std::array<int, 2> stride{nb[1], 1};
+            bool lowered = false;
+            for (int bi = start; bi < end; ++bi) {
+                const std::array<int, 2> offset{(bi - start) / nb[1], (bi - start) % nb[1]};
+                const auto& column = bl.at(bi);
+                for (std::size_t i = 0; i < column.costs.size(); ++i) {
+                    int across = bi;
+                    for (int r = 0; r < n_main_; ++r) {
+                        const double q = r == 0 ? column.q0[i] : column.q1[i];
+                        const double pad = join_pad(v, r, q);
+                        int k = offset[r];
+                        if (fw) {
+                            for (; k > 0 && q - pad < buckets_[across].lb[r]; --k) {
+                                across -= stride[r];
+                            }
+                        } else {
+                            for (; k + 1 < nb[r] && q + pad >= buckets_[across].ub[r]; ++k) {
+                                across += stride[r];
+                            }
+                        }
+                    }
+                    if (column.costs[i] < best[across]) {
+                        best[across] = column.costs[i];
+                        lowered = true;
+                    }
+                }
+            }
+            if (lowered) {
+                propagate_over_vertex(v, dir, best);
+            }
+        }
+    }
+
+    /// Make best, direction dir's c_best, monotone over vertex v's buckets: a
+    /// bucket's is at most that of the one below it (backward: above) on
+    /// either axis, as update_c_best's second pass has it.
+    void propagate_over_vertex(int v, Direction dir, std::vector<double>& best) const {
+        const int start = vertex_bucket_start_[v];
+        const auto& nb = vertex_n_buckets_[v];
+        if (dir == Direction::Forward) {
+            for (int k0 = 0; k0 < nb[0]; ++k0) {
+                for (int k1 = 0; k1 < nb[1]; ++k1) {
+                    const int bi = start + k0 * nb[1] + k1;
+                    if (k0 > 0) {
+                        best[bi] = std::min(best[bi], best[bi - nb[1]]);
+                    }
+                    if (k1 > 0) {
+                        best[bi] = std::min(best[bi], best[bi - 1]);
+                    }
+                }
+            }
+            return;
+        }
+        for (int k0 = nb[0] - 1; k0 >= 0; --k0) {
+            for (int k1 = nb[1] - 1; k1 >= 0; --k1) {
+                const int bi = start + k0 * nb[1] + k1;
+                if (k0 + 1 < nb[0]) {
+                    best[bi] = std::min(best[bi], best[bi + nb[1]]);
+                }
+                if (k1 + 1 < nb[1]) {
+                    best[bi] = std::min(best[bi], best[bi + 1]);
+                }
+            }
         }
     }
 
@@ -8198,21 +8314,8 @@ private:
         }
         // Second pass: monotone propagation (larger → smaller) + vertex min
         for (int v = 0; v < pv_.n_vertices; ++v) {
+            propagate_over_vertex(v, Direction::Backward, bw_c_best_);
             auto [start, end] = vertex_bucket_range(v);
-            auto& nb = vertex_n_buckets_[v];
-            for (int k0 = nb[0] - 1; k0 >= 0; --k0) {
-                for (int k1 = nb[1] - 1; k1 >= 0; --k1) {
-                    int bi = start + k0 * nb[1] + k1;
-                    if (k0 + 1 < nb[0]) {
-                        int next = start + (k0 + 1) * nb[1] + k1;
-                        bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
-                    }
-                    if (k1 + 1 < nb[1]) {
-                        int next = start + k0 * nb[1] + (k1 + 1);
-                        bw_c_best_[bi] = std::min(bw_c_best_[bi], bw_c_best_[next]);
-                    }
-                }
-            }
             double vmin = INF;
             for (int bi = start; bi < end; ++bi) {
                 vmin = std::min(vmin, bw_c_best_[bi]);
@@ -8314,6 +8417,7 @@ private:
     double xi_ = 100.0;                                  // current ξ (BG2021 §6.3)
     std::array<bool, 2> derived_step_ = {false, false};  // step r follows ξ
     std::array<bool, 2> main_nondisposable_ = {false, false};
+    bool whole_loads_ = false;  // see main_loads_whole()
     // Read by dominates() and the column keys while ng_reach_on_, which each
     // solve sets (prepare_ng_reachability, #338).
     bool ng_reach_on_ = false;
@@ -8347,10 +8451,13 @@ private:
     // adjacent-bucket dominance check reads its skips from one array (#218).
     std::vector<double> c_best_;
     std::vector<double> bw_c_best_;
-    std::vector<double> fw_completion_;    // forward cost-to-go (b → sink)
-    std::vector<double> bw_completion_;    // backward cost-to-go (b → source)
-    std::vector<double> bw_c_best_bound_;  // bw_c_best before the bw post-pass prune
-    bool completion_ready_ = false;        // last solve() computed completions for this grid
+    std::vector<double> fw_completion_;  // forward cost-to-go (b → sink)
+    std::vector<double> bw_completion_;  // backward cost-to-go (b → source)
+    // c_best and bw_c_best (before the bw post-pass prune) as fixing and
+    // elimination read them (save_c_best_bounds).
+    std::vector<double> c_best_bound_;
+    std::vector<double> bw_c_best_bound_;
+    bool completion_ready_ = false;  // last solve() computed completions for this grid
     // Largest gap the last solve's c_best (bounds_theta_) and its bw labels
     // as label-based partners (partners_theta_) cover: the theta it pruned
     // them against, or INF when it pruned none (bounds_cover_gap).

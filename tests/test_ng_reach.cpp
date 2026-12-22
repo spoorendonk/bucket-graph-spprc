@@ -278,6 +278,34 @@ TEST_CASE("ng_reachability: same optimum with sets of 20, 39 and 69 customers (#
     CHECK(check_agree<NgSetResource<2>>(70, 0, 20.0, 5, Mode::Mono, seq, 0.07) > 0);
 }
 
+TEST_CASE("ng_reachability: a customer met a rounding error past its window (#348)") {
+    // 0 -> 2 -> 1 meets 1 at 0.1 + 0.2, over 0.3 by rounding, which its window
+    // allows. Held out of reach at 2, 1 would let 0 -> 1 -> 2 dominate 0 -> 2.
+    Graph g(4, 1, 1.0);
+    g.add(0, 1, -10.0, 0.0);
+    g.add(1, 2, 0.0, 0.1);
+    g.add(0, 2, 0.0, 0.1);
+    g.add(2, 1, -20.0, 0.2);
+    g.add(1, 3, 0.0, 0.0);
+    g.add(2, 3, 0.0, 0.0);
+    g.ub[0][1] = 0.3;
+    g.finish(3);
+    REQUIRE(0.1 + 0.2 > g.ub[0][1]);
+    const Sets sets{{}, {1}, {1, 2}, {}};
+    const auto check = [&](const auto& ng) {
+        for (const Mode mode : {Mode::Mono, Mode::Bidir}) {
+            for (const bool reach : {false, true}) {
+                CAPTURE(static_cast<int>(mode), reach);
+                const Run run = solve(g, ng, mode, reach, SequentialExecutor{});
+                CHECK(run.best == approx(-20.0));
+                CHECK(run.best_after == approx(-20.0));
+            }
+        }
+    };
+    check(g.ng<NgPathResource>(sets));
+    check(g.ng<NgSetResource<1>>(sets));
+}
+
 TEST_CASE("ng_reachability: the heuristic stages and enumeration do not change (#338)") {
     for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2, Stage::Enumerate}) {
         CAPTURE(static_cast<int>(stage));

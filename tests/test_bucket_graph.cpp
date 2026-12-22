@@ -1,12 +1,14 @@
 #include "approx.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/r1c.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
+#include <bgspprc/resources/side.h>
 #include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
 #include <catch2/catch_test_macros.hpp>
@@ -16,6 +18,7 @@
 #include <memory>
 #include <new>
 #include <numbers>
+#include <random>
 #include <set>
 #include <type_traits>
 #include <utility>
@@ -4983,13 +4986,12 @@ TEST_CASE("An arc consuming nothing leads no bucket up backward (#344)") {
         double step;
     };
     // Whole loads, steps inexact in binary, a last bucket cut short by the
-    // window, and two main resources. The windows of loads in tenths have room
-    // for their sums' rounding, or some paths are refused for it (#348).
+    // window, and two main resources.
     for (const Grid& t : {Grid{.n_main = 1, .unit = 1.0, .cap = 12.0, .step = 1.0},
-                          Grid{.n_main = 1, .unit = 0.1, .cap = 3.0 + 1e-9, .step = 0.3},
+                          Grid{.n_main = 1, .unit = 0.1, .cap = 3.0, .step = 0.3},
                           Grid{.n_main = 1, .unit = 1.0, .cap = 10.0, .step = 3.0},
                           Grid{.n_main = 2, .unit = 1.0, .cap = 6.0, .step = 1.0},
-                          Grid{.n_main = 2, .unit = 0.1, .cap = 0.7 + 1e-9, .step = 0.1}}) {
+                          Grid{.n_main = 2, .unit = 0.1, .cap = 0.7, .step = 0.1}}) {
         CAPTURE(t.n_main);
         CAPTURE(t.cap);
         CAPTURE(t.step);
@@ -5114,4 +5116,208 @@ TEST_CASE("Label-based elimination finds partners across a rounded bucket edge (
         CHECK(paths.size() == 1);
         CHECK((!paths.empty() && paths[0].reduced_cost == approx(-2.0)));
     }
+}
+
+namespace {
+/// A random digraph with its own window per vertex and three resources, each
+/// number drawn whole and multiplied by unit: in tenths its sums round, in
+/// ones they do not, and both have the same paths.
+struct UnitGraph {
+    int n = 0;
+    int n_main = 1;
+    std::vector<int> from, to;
+    std::vector<double> cost;
+    std::array<std::vector<double>, 3> d, lb, ub;
+    std::array<const double*, 3> arc_res{}, v_lb{}, v_ub{};
+    ProblemView pv;
+
+    UnitGraph(unsigned seed, double unit) {
+        std::mt19937 rng(seed);
+        // Not uniform_int_distribution, whose draws differ between libraries.
+        const auto draw = [&](int a, int b) {
+            return a + static_cast<int>(rng() % static_cast<unsigned>(b - a + 1));
+        };
+        n = draw(4, 8);
+        n_main = draw(1, 2);
+        std::array<std::vector<int>, 3> demand;
+        for (auto& dem : demand) {
+            for (int v = 0; v < n; ++v) {
+                dem.push_back(draw(0, 4));
+            }
+        }
+        for (int u = 0; u < n - 1; ++u) {
+            for (int v = 1; v < n; ++v) {
+                if (u == v || draw(0, 9) >= 7) {
+                    continue;
+                }
+                from.push_back(u);
+                to.push_back(v);
+                cost.push_back(draw(-10, 6));
+                const auto uv = static_cast<std::size_t>(v);
+                // Zero consumption only from a lower to a higher vertex.
+                const int first = u < v ? demand[0][uv] : std::max(1, demand[0][uv]);
+                d[0].push_back((v == n - 1 ? 0 : first) * unit);
+                d[1].push_back(demand[1][uv] * unit);
+                d[2].push_back(demand[2][uv] * unit);
+            }
+        }
+        for (std::size_t r = 0; r < 3; ++r) {
+            const int cap = draw(5, 14);
+            for (int v = 0; v < n; ++v) {
+                const bool terminal = v == 0 || v == n - 1;
+                const int l = terminal || draw(0, 1) == 1 ? 0 : draw(0, cap / 2);
+                const int u = terminal || draw(0, 1) == 1 ? cap : draw(l, cap);
+                lb[r].push_back(l * unit);
+                ub[r].push_back(u * unit);
+            }
+            arc_res[r] = d[r].data();
+            v_lb[r] = lb[r].data();
+            v_ub[r] = ub[r].data();
+        }
+        pv.n_vertices = n;
+        pv.source = 0;
+        pv.sink = n - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 3;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = n_main;
+    }
+};
+}  // namespace
+
+TEST_CASE("Loads in tenths give the paths of whole loads (#348)") {
+    // Windows were strict while a join allows EPS, so a sum rounding past its
+    // window was refused in one direction and not in the other, and elimination
+    // and fixing took the best path out.
+    using Pack = ResourcePack<SideResources>;
+    using BG = BucketGraph<Pack>;
+    const auto best_cost = [](const std::vector<BG::Path>& paths) {
+        return paths.empty() ? INF : paths[0].reduced_cost;
+    };
+    int solved = 0;
+    std::array<int, 6> wrong{};  // forward, bidirectional, then after each removal
+    int refused = 0;             // returned paths cost_of has none for
+    for (unsigned seed = 0; seed < 3000; ++seed) {
+        const UnitGraph whole(seed, 1.0);
+        const UnitGraph g(seed, 0.1);
+        const auto pack = [](const UnitGraph& u) {
+            return Pack{SideResources(u.pv, u.n_main, 3 - u.n_main)};
+        };
+        const double step = 1.0 + (seed % 3);
+        BG reference(whole.pv, pack(whole), {.bucket_steps = {step, step}, .theta = 1e9});
+        reference.build();
+        const double best = best_cost(reference.solve());
+
+        BG::Options o{.bucket_steps = {0.1 * step, 0.1 * step}, .theta = 1e9};
+        BG mono(g.pv, pack(g), o);
+        mono.build();
+        wrong[0] += best_cost(mono.solve()) == best ? 0 : 1;
+        solved += best < INF ? 1 : 0;
+
+        o.bidirectional = true;
+        o.no_jump_arcs = seed / 3 % 2 == 1;
+        o.balance_midpoint = seed / 6 % 4 == 1;
+        o.completion_prune = seed / 6 % 4 == 2;
+        for (std::size_t k = 0; k < 4; ++k) {
+            BG bg(g.pv, pack(g), o);
+            bg.build();
+            const auto paths = bg.solve();
+            if (k == 0) {
+                wrong[1] += best_cost(paths) == best ? 0 : 1;
+                for (const auto& p : paths) {
+                    refused += mono.cost_of(p.arcs).has_value() ? 0 : 1;
+                }
+            }
+            if (best >= INF) {
+                break;
+            }
+            if (k == 0) {
+                bg.eliminate_arcs(best + 0.5);
+            } else if (k == 1) {
+                bg.eliminate_arcs_label_based(best + 0.5);
+            } else {
+                bg.fix_buckets(best + 0.5);
+            }
+            if (k == 3) {
+                bg.eliminate_arcs(best + 0.5);
+            }
+            wrong[k + 2] += best_cost(bg.solve()) == best ? 0 : 1;
+        }
+    }
+    CHECK(solved > 2000);
+    CHECK(wrong == std::array<int, 6>{});
+    CHECK(refused == 0);
+}
+
+TEST_CASE("Fixing keeps a bucket whose path rounds across its edge (#348)") {
+    // One path 0 -> 1 -> 2 -> 3 of 0.5, steps 0.1. At one vertex its forward
+    // load is 0.30000000000000004, the lower edge of the fourth bucket, and its
+    // backward load 0.3, in the third, and the midpoint leaves one of the two
+    // unlabelled. Fixing took the bucket of that one out.
+    struct Case {
+        std::array<double, 3> d;
+        double mid_frac;
+        int vertex;
+        double unlabelled;  // the load there
+    };
+    const double fw_load = 0.1 + 0.2;
+    const double bw_load = 0.5 - 0.2;
+    REQUIRE(fw_load == 3 * 0.1);
+    REQUIRE(bw_load < fw_load);
+    REQUIRE(0.5 - 0.15 - 0.05 == bw_load);
+    const auto fixed = [](const std::array<double, 3>& d, double cap, double step, double mid_frac,
+                          int vertex, double load) {
+        const std::array<int, 3> from = {0, 1, 2};
+        const std::array<int, 3> to = {1, 2, 3};
+        const std::array<double, 3> cost = {-1.0, -1.0, -1.0};
+        const std::array<double, 4> lb{};
+        const std::array<double, 4> ub = {cap, cap, cap, cap};
+        const std::array<const double*, 1> arc_res = {d.data()};
+        const std::array<const double*, 1> v_lb = {lb.data()};
+        const std::array<const double*, 1> v_ub = {ub.data()};
+        ProblemView pv;
+        pv.n_vertices = 4;
+        pv.source = 0;
+        pv.sink = 3;
+        pv.n_arcs = 3;
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = 1;
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                  {.bucket_steps = {step, 1.0},
+                                   .theta = 1e9,
+                                   .bidirectional = true,
+                                   .mid_frac = mid_frac});
+        bg.build();
+        REQUIRE(bg.solve().size() == 1);
+        bg.fix_buckets(0.0);  // the path costs -3
+        CHECK(bg.solve().size() == 1);
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            const Bucket& b = bg.bucket(bi);
+            if (b.vertex == vertex && b.lb[0] <= load && load < b.ub[0]) {
+                return bg.is_bucket_fixed(bi);
+            }
+        }
+        FAIL("no bucket holds the load");
+        return false;
+    };
+    // Past the midpoint 0.05 at vertex 1, the forward search never reaches 2.
+    CHECK_FALSE(fixed({0.1, 0.2, 0.2}, 0.5, 0.1, 0.1, 2, fw_load));
+    // Under the midpoint 0.45 at vertex 2, the backward one never reaches 1.
+    CHECK_FALSE(fixed({fw_load, 0.05, 0.15}, 0.5, 0.1, 0.9, 1, bw_load));
+
+    // Whole loads do not round: a label on an edge leaves the bucket below it
+    // to be fixed.
+    CHECK_FALSE(fixed({3.0, 1.0, 1.0}, 5.0, 1.0, 0.9, 1, 3.0));
+    CHECK(fixed({3.0, 1.0, 1.0}, 5.0, 1.0, 0.9, 1, 2.0));
 }

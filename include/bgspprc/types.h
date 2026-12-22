@@ -30,4 +30,17 @@ inline constexpr double INF = std::numeric_limits<double>::infinity();
 inline constexpr double NEG_INF = -std::numeric_limits<double>::infinity();
 inline constexpr double EPS = 1e-9;
 
+/// The one rule for a load at a window's bound (#348): it may pass the bound
+/// by EPS, as a join lets a forward load pass the backward one. Loads that
+/// are inexact in binary (tenths) round apart forward and backward, so with
+/// strict windows one direction refused a path the other took: 0.5 - 0.2 - 0.3
+/// is under 0. Labels, bucket arcs, elimination and cost_of all ask these two;
+/// a new window check must too.
+constexpr bool over_window(double q, double ub) {
+    return q > ub + EPS;
+}
+constexpr bool under_window(double q, double lb) {
+    return q < lb - EPS;
+}
+
 }  // namespace bgspprc

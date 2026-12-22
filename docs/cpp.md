@@ -214,9 +214,11 @@ What the values hold for:
   read its backward lists in forward-only mode, which only lowers a value.
 - **The costs at the call.** The result is a copy, and does not follow a later
   `update_arc_costs()`.
-- **Whole-number loads, to be exact.** With loads that are inexact in binary,
-  the join accepts halves up to `EPS` apart where a window is checked strictly,
-  so which paths count as feasible within rounding can differ (#348).
+- **Loads within `EPS`.** A load may pass its window's bound by `EPS`, as in a
+  solve, and `prefix` and `suffix` compare loads within it too, so a load that
+  is inexact in binary, such as a sum of tenths, still finds its own step. The
+  limits of that tolerance are under
+  [Main and side resources](#main-and-side-resources).
 
 `prefix(v, q) + suffix(v, q)` bounds every path through `v` at load `q`, but
 the halves need not fit together in the other resources, and a resource that
@@ -278,6 +280,13 @@ the view, then call `solver.build()` before the next solve.
   `SideResources(pv, n_grid, pv.n_resources - n_grid)` with
   `n_grid = std::min(pv.n_main_resources, 2)`; more than `kMaxSideResources`
   throws `std::invalid_argument`.
+- A load may pass its window's bound by `EPS` (1e-9), since sums of numbers
+  inexact in binary, such as 0.1, round: 0.1 + 0.2 fits a window ending at
+  0.3. The tolerance is absolute. Loads so large that their rounding exceeds it
+  (fractional ones from about a million on) can still make the search miss a
+  path that fills its window exactly, and windows meant to differ by less than
+  it are the same. Whole numbers do not round: scale consumptions and windows
+  to them where you can, e.g. tenths by 10.
 - `solver.cost_of(arcs)` prices a source-to-sink walk (arc ids in order) as
   labeling would, under the current reduced costs and resource states: an
   `optional` of its reduced and original cost, empty if the walk is

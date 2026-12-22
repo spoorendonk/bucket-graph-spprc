@@ -84,12 +84,12 @@ struct SideResources {
             const double ub = vertex_ub[first + i][vertex];
             if (dir == Direction::Forward) {
                 q[i] = std::max(q[i], lb);
-                if (q[i] > ub) {
+                if (over_window(q[i], ub)) {
                     return {q, INF};
                 }
             } else {
                 q[i] = std::min(q[i], ub);
-                if (q[i] < lb) {
+                if (under_window(q[i], lb)) {
                     return {q, INF};
                 }
             }

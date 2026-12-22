@@ -905,6 +905,39 @@ TEST_CASE("Path bounds where the first main resource falls (#302)") {
     }
 }
 
+TEST_CASE("Path bounds cover a path whose load rounds past its window (#348)") {
+    // In doubles 0.1 + 0.2 is over 0.3, and 0.3 - 0.2 - 0.1 under 0.
+    for (const Mode mode : {Mode::Mono, Mode::Bidir}) {
+        CAPTURE(static_cast<int>(mode));
+        using BG = BucketGraph<EmptyPack>;
+        Graph g(3, 1, 0.3);
+        g.add(0, 1, -1.0, 0.1);
+        g.add(1, 2, -2.0, 0.2);
+        g.finish(2);
+        BG bg(g.pv, EmptyPack{}, exact_options<BG>(mode, 1, 0.1));
+        bg.build();
+        REQUIRE(bg.solve().size() == 1);
+        for (const double through : found(bg.path_bounds()).through) {
+            CHECK(through <= -3.0 + kTol);
+        }
+
+        const PathBounds exact = found(bg.label_path_bounds(INF));
+        CHECK(exact.through.at(0) == approx(-3.0));
+        CHECK(exact.through.at(1) == approx(-3.0));
+        CHECK(exact.prefix(1, std::array{0.1}) == approx(-1.0));
+        CHECK(exact.prefix(2, std::array{0.3}) == approx(-3.0));
+        CHECK(exact.suffix(1, std::array{0.1}) == approx(-2.0));
+        CHECK(exact.suffix(0, std::array{0.0}) == approx(-3.0));
+
+        // That labelling is what elimination and fixing now read.
+        bg.fix_buckets(-2.5);
+        bg.eliminate_arcs(-2.5);
+        const auto again = bg.solve();
+        REQUIRE(again.size() == 1);
+        CHECK(again[0].reduced_cost == approx(-3.0));
+    }
+}
+
 TEST_CASE("Path bounds charge a rank-1 cut across the join (#302)") {
     int charged = 0;
     each_case(10, [&](Mode mode, int n_main, unsigned seed) {

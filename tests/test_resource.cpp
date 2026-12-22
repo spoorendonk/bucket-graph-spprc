@@ -116,6 +116,43 @@ TEST_CASE("StandardResource extend_to_vertex backward") {
     CHECK(c3 >= INF);
 }
 
+TEST_CASE("A load may pass its window by EPS and no more (#348)") {
+    const double lb[] = {0.0, 0.5};
+    const double ub[] = {1.0, 0.8};
+    const double consumption[] = {0.1};
+    const StandardResource std_res(consumption, lb, ub, 0, 1, 1);
+
+    const double* arc_res[] = {consumption};
+    const double* v_lb[] = {lb};
+    const double* v_ub[] = {ub};
+    const int from[] = {0};
+    const int to[] = {1};
+    ProblemView pv;
+    pv.n_vertices = 2;
+    pv.source = 0;
+    pv.sink = 1;
+    pv.n_arcs = 1;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    const SideResources side(pv, 0, 1);
+
+    const auto cost = [&](Direction dir, double q) {
+        SideResources::State s{};
+        s[0] = q;
+        const double c = side.extend_to_vertex(dir, s, 1).second;
+        CHECK(std_res.extend_to_vertex(dir, q, 1).second == c);
+        return c;
+    };
+    CHECK(cost(Direction::Forward, 0.8 + 0.5 * EPS) == 0.0);
+    CHECK(cost(Direction::Forward, 0.8 + 2.0 * EPS) >= INF);
+    CHECK(cost(Direction::Backward, 0.5 - 0.5 * EPS) == 0.0);
+    CHECK(cost(Direction::Backward, 0.5 - 2.0 * EPS) >= INF);
+}
+
 TEST_CASE("StandardResource domination_cost forward") {
     double consumption[] = {1.0};
     double lb[] = {0.0, 0.0};
@@ -130,7 +167,7 @@ TEST_CASE("StandardResource domination_cost forward") {
     // s1 > s2 → infeasible (INF)
     CHECK(res.domination_cost(Direction::Forward, 0, 15.0, 10.0) >= INF);
 
-    // Exact, no EPS: windows are checked strictly (#114)
+    // Exact, no EPS: a window cuts at one load (#114)
     CHECK(res.domination_cost(Direction::Forward, 0, 0.1 + 0.2, 0.3) >= INF);
 }
 
@@ -148,7 +185,7 @@ TEST_CASE("StandardResource domination_cost backward") {
     // s1 < s2 → infeasible (INF)
     CHECK(res.domination_cost(Direction::Backward, 0, 30.0, 40.0) >= INF);
 
-    // Exact, no EPS: windows are checked strictly (#114)
+    // Exact, no EPS: a window cuts at one load (#114)
     CHECK(res.domination_cost(Direction::Backward, 0, 0.3, 0.1 + 0.2) >= INF);
 }
 

@@ -26,7 +26,7 @@ namespace detail {
 /// Standard disposable resource (time windows, capacity, etc.).
 ///
 /// State = double (accumulated consumption q).
-/// Extension: q' = max(q + d_a, lb[v']), infeasible if q' > ub[v'].
+/// Extension: q' = max(q + d_a, lb[v']), infeasible if q' > ub[v'] + EPS.
 /// Domination cost: INF when L1's state exceeds L2's (forward: s1 > s2,
 /// backward: s1 < s2), otherwise 0 (Meta-Solver §4.2.1).
 /// Concatenation cost: INF when fw/bw states are incompatible at join vertex.
@@ -82,26 +82,26 @@ struct StandardResource {
     }
 
     /// Extend to vertex: clamp to vertex bounds and check feasibility.
-    /// Forward: q = max(q, lb[v]), infeasible if q > ub[v].
-    /// Backward: q = min(q, ub[v]), infeasible if q < lb[v].
+    /// Forward: q = max(q, lb[v]), infeasible if q > ub[v] + EPS.
+    /// Backward: q = min(q, ub[v]), infeasible if q < lb[v] - EPS.
     [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction dir, State q,
                                                             int vertex) const {
         if (dir == Direction::Forward) {
             double q_new = std::max(q, lb[vertex]);
-            if (q_new > ub[vertex]) {
+            if (over_window(q_new, ub[vertex])) {
                 return {q_new, INF};
             }
             return {q_new, 0.0};
         }
         double q_new = std::min(q, ub[vertex]);
-        if (q_new < lb[vertex]) {
+        if (under_window(q_new, lb[vertex])) {
             return {q_new, INF};
         }
         return {q_new, 0.0};
     }
 
-    /// Exact, not within EPS: extend_to_vertex checks windows strictly, so a
-    /// dominator an EPS past s2 could be cut where s2 is not (#114).
+    /// Exact, not within EPS: extend_to_vertex cuts at one load (the bound and
+    /// EPS), so a dominator an EPS past s2 could be cut where s2 is not (#114).
     [[nodiscard]] double domination_cost(Direction dir, int /*vertex*/, State s1, State s2) const {
         if (dir == Direction::Forward) {
             if (s1 > s2) {

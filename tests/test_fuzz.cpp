@@ -870,7 +870,7 @@ private:
             bool ok = true;
             for (std::size_t r = 0; r < next.size(); ++r) {
                 next[r] = std::max(next[r] + g_.cons[r][ua], g_.lb[r][static_cast<std::size_t>(u)]);
-                ok = ok && next[r] <= g_.ub[r][static_cast<std::size_t>(u)];
+                ok = ok && !bgspprc::over_window(next[r], g_.ub[r][static_cast<std::size_t>(u)]);
             }
             if (!ok || (act_.ng && ng_refuses(g_, verts_, u))) {
                 continue;
