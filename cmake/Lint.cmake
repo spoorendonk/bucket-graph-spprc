@@ -5,16 +5,16 @@
 #                       git checkout to list them, so a source export has none.
 #   clang_tidy:<path>   clang-tidy on one translation unit, warnings as errors.
 #                       One test per unit, named by its path from the
-#                       repository root: pre-push then tidies only the units a
-#                       push reaches (headers through a stub unit, via the
-#                       ninja dependency log) and caches the passes.
+#                       repository root. pre-push runs them all, with the rest
+#                       of the suite; .githooks/tidy, by hand, only those a
+#                       change reaches.
 #
 # clang-tidy runs a source once per target that compiles it, one after another.
 # So the CLI's four builds are four sources (#354): cli/main.cpp and, for the
 # other three, a cli/main_<build>.cpp that only includes it, since each build's
 # defines reach code the others do not. They are then four tests that run side
-# by side, where one test over all four took 10 min. pre-push knows a unit by
-# the path in its test's name, so four tests of one source would not do.
+# by side, where one test over all four took 10 min. .githooks/tidy knows a unit
+# by the path in its test's name, so four tests of one source would not do.
 # tests/test_fuzz.cpp, 5 min for its two builds, is split the same way; the
 # other tests' sources, two targets each, are quick enough as they are.
 #
@@ -42,7 +42,7 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/.clang-format-version" _bgspprc_pin LI
 string(STRIP "${_bgspprc_pin}" _bgspprc_pin)
 # The leading N[.N...] of the pin, matched in as many components as it names
 # (`22` takes any 22.x, `22.1.8` only 22.1.8): the rule pre-commit and
-# pre-push apply, so configure registers a lint test only for a tool the hooks
+# .githooks/tidy apply, so configure registers a lint test only for a tool they
 # would run.
 string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" _bgspprc_pin "${_bgspprc_pin}")
 if(NOT _bgspprc_pin)
@@ -136,8 +136,8 @@ endif()
 # between releases. A missing or other-version tool is a configure warning
 # that drops its tests.
 #
-# Not the hooks under .githooks/: they are wcp's (`wcp doctor` tracks their
-# bytes), and a finding there is fixed upstream, not here.
+# Not the hooks under .githooks/: they are copies of files several repositories
+# share, and a finding there is fixed at their source, not here.
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/requirements-dev.txt" _bgspprc_reqs
     REGEX "^[A-Za-z0-9_.-]+==")

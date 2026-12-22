@@ -666,7 +666,9 @@ private:
 
     /// bg_.build(), with the claims a new grid starts with. A refusal (#161)
     /// keeps bg_'s grid and proof, and so these claims; any other throw has
-    /// dropped bg_'s proof, so they go too (#190).
+    /// dropped bg_'s proof, so they go too (#190). Every rebuild outside
+    /// solve() goes through here; solve() has dropped the claims before its
+    /// refinement calls bg_.build() itself (try_refine_buckets).
     void rebuild() {
         try {
             bg_.build();

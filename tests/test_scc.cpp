@@ -1,3 +1,6 @@
+// detail::tarjan_scc (#162): its numbering against the recursive Tarjan it
+// replaced, the partition, the topological order, and a chain too deep to
+// recurse on.
 #include <algorithm>
 #include <bgspprc/scc.h>
 #include <catch2/catch_test_macros.hpp>

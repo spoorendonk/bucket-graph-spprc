@@ -3,6 +3,8 @@
 How to build, test and change bucket-graph-spprc. The README and the docs
 site cover using it; this file, outside the site, is for working on it, and
 [formats.md](formats.md) has the instance files' grammar.
+[engine-invariants.md](engine-invariants.md) is what to read before changing the
+labelling engine.
 
 ## Compilers
 
@@ -24,7 +26,8 @@ cmake --build build
 ```
 
 libc++ has no `<experimental/simd>`, so with Apple clang the engine's SIMD
-loops take their scalar paths; a Homebrew GCC (libstdc++) builds them. The
+loops take their scalar paths; a Homebrew GCC (libstdc++) builds them. So only a
+libstdc++ build checks the SIMD paths. The
 benchmark scripts run each solve under `timeout`: a recent macOS has one in
 `/usr/bin`, and on an older one `brew install coreutils` adds GNU's as
 `gtimeout`, which the scripts fall back on. With neither, they stop before the
@@ -57,8 +60,29 @@ doctest's `Approx` the tests were written against (#300) as near as Catch2
 gives it: 100 float epsilons of 1 + the expected value's magnitude, where
 `Catch::Approx` alone is exact at 0.
 
-Every test target is built twice, once with `BGSPPRC_DISABLE_SIMD`, so a SIMD
-path that diverges from its scalar fallback fails the suite. Besides the C++
+When you write a test:
+
+- The file is `tests/test_<module>.cpp`, and test case names are descriptive and
+  unique within an executable. A file whose name does not say what it covers
+  says so at its top.
+- Register an executable with `bgspprc_discover_tests(<target> <name>)`.
+- Every test target is built twice, normally and with `BGSPPRC_DISABLE_SIMD`, so
+  a SIMD path that diverges from its scalar fallback fails the suite. Register
+  both when adding a target.
+- Catch2's assertions are not thread-safe. Never `CHECK` or `REQUIRE` in a task
+  an executor may run on a worker thread, a resource's hooks under parallel
+  bidir included: collect what the task saw and check it after.
+- A test that needs a proven result calls `set_stage(Stage::Exact)`: a `Solver`
+  starts at `Stage::Heuristic1`, whose empty result proves nothing.
+- `tests/test_cli.sh` holds the docs to the binary: `docs/options.md` shows
+  `--help` verbatim, and the README's example solve prints what the README
+  shows. Change them with the CLI.
+
+The Python suite, the lint and the docs checks are ctest tests only where
+configure finds their tools; otherwise it warns and drops them. Read the
+configure warnings before you trust a green run.
+
+Besides the C++
 tests, ctest runs the CLI's integration test (`tests/test_cli.sh`, which also
 runs the README's example solve and compares `--help` with
 [`docs/options.md`](../docs/options.md)), a benchmark smoke (two committed spprclib
@@ -98,15 +122,28 @@ assertion abort is a failure the shrinker reduces too.
 ## Build and gate
 
 The local gate is the three blocks under `## Build & Test` in
-[CLAUDE.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CLAUDE.md):
+[AGENTS.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/AGENTS.md):
 clean, build (Ninja when installed) and the full ctest suite. The `pre-push`
 hook in `.githooks/` runs them in a fresh worktree of the pushed commit, after
 checking for a review receipt; configuring the build once points
 `core.hooksPath` at `.githooks` (`-DBGSPPRC_INSTALL_GIT_HOOKS=OFF` opts
 out; configure never writes the `core.hooksPath` of a project that embeds
-bgspprc). CLAUDE.md also covers the compilers, the lint
-tests (label `lint`), the Python tools in `.venv`
-(`uv venv && uv pip install -r requirements-dev.txt`) and the review receipt.
+bgspprc). The hooks, the review receipt and the lint are under
+[Hooks and lint](#hooks-and-lint).
+
+The blocks must run unattended on stock Ubuntu 24.04 (configure picks `g++-14`
+over its GCC 13) and on macOS, which has no `nproc`: there the job count comes
+from `OMP_NUM_THREADS`, where pre-push puts its jobs cap, else from `getconf`.
+
+The root `CMakeLists.txt` defines every target but those of `examples/`;
+dependencies come by FetchContent. What must not reach a project that embeds the
+library (the CLI, tests and examples, the compile database, `core.hooksPath`,
+the lint) is off unless `PROJECT_IS_TOP_LEVEL`. `.clangd` reads
+`build/compile_commands.json`, so symbol lookup needs a configured build.
+
+A target that compiles `cli/main.cpp` or `tests/test_stress.cpp` joins the Ninja
+job pool `bgspprc_heavy`, described below. A new translation unit joins
+`BGSPPRC_LINT_UNITS`.
 
 The two heaviest translation units to compile at -O2 are
 `tests/test_stress.cpp` (about 2.2 GB, in both test runners) and
@@ -118,6 +155,70 @@ Ninja compiles at most `BGSPPRC_HEAVY_COMPILE_JOBS` of the two at once (job
 pool `bgspprc_heavy`), by default one per 6 GiB of the host's memory, so a
 `-j` build sized for its CPUs does not run them all side by side (#225). The
 other units are not capped. Other generators have no pools.
+
+## Versions
+
+A version bump changes `project(VERSION)`, `CITATION.cff`'s `version`, the
+FetchContent `GIT_TAG` in `docs/cpp.md` and the `version` of the README's
+software BibTeX together: the `version_sync` test fails otherwise.
+
+## Hooks and lint
+
+The git hooks in `.githooks/` are tracked shell files and the whole gate:
+no test runs on GitHub when you push. The hooks need nothing installed but the
+project's own tools. Leave the provenance line at the top of each in place when
+you edit it. No Claude Code hooks are kept here: `.claude/` is ignored local
+tooling.
+
+- **pre-commit** formats the staged C++ files with clang-format, says which it
+  changed, then checks every tracked C++ file (`--dry-run -Werror`).
+- **commit-msg** enforces Conventional Commits (`feat`, `fix`, `refactor`,
+  `test`, `docs`, `style`, `perf`, `chore`, `build`, `ci`) and warns of a
+  subject over 72 characters. It refuses a subject that would close an issue
+  (`fix: #12 ...`) unless the body closes it too: write `fix(#12): ...`.
+- **pre-push** refuses merge commits and unsquashed `fixup!`/`squash!`/`amend!`
+  commits on main, and a HEAD without a review receipt (`AGENTS.md` has the
+  commands); then it runs the **Build & Test** blocks (a docs-only push skips
+  them unless it touches a `ci-code` path) through `local-ci`, the script beside
+  it. No hook runs `tidy`, the other script there: it runs clang-tidy on what a
+  change reaches, by hand.
+
+No workflow runs on a push but `.github/workflows/docs.yml`, which only deploys
+the docs site. A workflow added later runs only on `workflow_dispatch` or a
+`schedule` at most weekly.
+
+Lint runs as ctest tests (`cmake/Lint.cmake`, label `lint`). Its tools are
+pinned, clang-format and clang-tidy at 22.1.8 exactly (`.clang-format-version`,
+`requirements-dev.txt`), and found in `.venv/bin` first. pre-commit and
+configure skip a tool at another version with a warning, so such a machine
+pushes unlinted. Never bump a pin in this repository alone.
+
+pre-push runs the `test` block as it stands, so every lint test: clang-tidy on
+each unit in full, uncached, with every finding an error. After a header change,
+run the whole lint yourself first (`ctest --test-dir build -L lint -j4`): a
+finding in a template shows only in a unit that instantiates it, and one found
+at the push costs the whole gate.
+
+A finding is fixed, not silenced, a type error too. `.clang-tidy` gives a reason
+for each disabled check, and only two are accepted: the check fights a
+convention this code holds on purpose, or it is a defect in clang-tidy itself.
+
+`.clang-format` and `.clang-tidy` enforce the style (Google-based) and the
+naming: `lower_case` functions, variables and namespaces, `CamelCase` types, a
+trailing `_` on private members. Short capitals that mirror the papers are
+allowed (`L`/`L0`, `P`/`D`, `N`/`W`/`A`). Constants are not case-checked (`INF`,
+`EPS`, `NEG_INF` in `types.h`; tuning knobs are `kCamelCase`): follow the
+surrounding file.
+
+## Python tooling
+
+The Python here is benchmark tooling in `benchmarks/` (tests:
+`benchmarks/test_<module>.py`, pytest), `docs/conf.py` and `docs/figures/*.py`;
+it is not a package. The scripts need Python 3.10 or later: where `python3` is
+older, as macOS's own is, run them with `.venv/bin/python`. `pyproject.toml` holds only the `docs` dependency group:
+never `uv sync`, which removes the tools `requirements-dev.txt` put in `.venv`.
+Write full type annotations (`mypy --strict`), built-in generics and `|` unions.
+`ruff format` and `ruff check --fix` fix most lint findings (`ruff.toml`).
 
 ## Documentation site
 
@@ -140,14 +241,19 @@ are the `docs` dependency group of `pyproject.toml`, which holds nothing else:
 worktree, run it from the main checkout, or install the group there with
 `uv pip install --group docs`: `uv run` would make the worktree a `.venv` of
 its own with the docs group alone, and configure, which takes the worktree's
-`.venv` before the main checkout's, would then find no pytest there.
+`.venv` before the main checkout's, would then find no pytest there. With the
+group installed that way, build the site with:
+
+```bash
+.venv/bin/python -m sphinx -W -E -q -b html docs build/docs/html
+```
 
 The gate keeps the build warning-free: the ctest test `docs_build` (label
 `docs`) runs it, into the build directory's `docs/html`, when configure finds
 `doxygen` and the `.venv` Python has the `docs` group. Without either,
 configure warns and the test is not registered. A push that changes only the
 README or files under `docs/` still runs the gate (the `ci-code` block in
-CLAUDE.md).
+`AGENTS.md`).
 
 The `docs` workflow (`.github/workflows/docs.yml`) builds the site and deploys
 it to GitHub Pages. It runs on a release tag (`v` and a digit), by hand
@@ -220,6 +326,26 @@ packing is not monotone in width: an `R1Cut` whose d reduces gets a narrower
 field and may pack differently from its `R1VertexCut` twin.
 
 ## Benchmark tables
+
+[`benchmarks/README.md`](../benchmarks/README.md) has the instance sets, the
+scripts and how to reproduce each table. Beside what it says:
+
+- Every table and every number from runs in the README and `docs/results.md`
+  comes from `benchmarks/compute_means.py`: `--check` (the `results_tables`
+  test) fails where a page differs, `--write` rewrites the marked tables and
+  claims. Never commit a materialized join CSV.
+  `python3 benchmarks/compute_means.py pathwyse11-summary` prints the README's
+  results table, and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
+  runs the benchmark smoke and the table check.
+- A rerun gets a CSV of its own (`BGSPPRC_CSV=FILE`): the committed
+  `bgspprc.csv` has its rcspp rows with capacity as the first resource, and the
+  scripts refuse to mix the two orders.
+- Timings to publish use the benchmark build (`-DBGSPPRC_BENCHMARK_BUILD=ON`);
+  the gate stays at `-O2`.
+- Instances and reference optima are fetched, not committed
+  (`benchmarks/fetch_instances.sh`); a new reference value goes to
+  rcspp-dataset. The prize-collecting set has its own DOI and licence: cite it,
+  and commit nothing of it.
 
 The benchmark tables in the README and on the results page come solely from
 `benchmarks/compute_means.py`, which reads the source CSVs (`bgspprc.csv`,

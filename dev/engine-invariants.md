@@ -1,0 +1,135 @@
+# Engine invariants
+
+What must stay true when you change the labelling engine
+(`include/bgspprc/bucket_graph.h`, `solver.h`, `label.h` and the resources): read
+this before you change any of them.
+
+Breaking one of these gives a wrong result or a memory blow-up. This page has the
+invariants that span several functions. One that belongs to a single function or
+member is in the comment there (for example `ViewSetup`, `filter_bucket_arcs`,
+`eliminate_and_repair`, `push_entry`, `BucketLabels::at`, `closed_`,
+`min_dom_cost_`, `eager_dominance_active`): read the comments of everything you
+change or call. Check a change to `bucket_graph.h` against both.
+
+## Structure
+
+- `Solver<Pack, Exec>` (`solver.h`) wraps `BucketGraph<Pack, Exec>`
+  (`bucket_graph.h`) with stage control: one stage per `solve()`, Heuristic1 →
+  Heuristic2 → Exact across calls, Enumerate only on request. A `Solver` starts
+  at `Stage::Heuristic1`, whose empty result proves nothing: a test or
+  benchmark that needs a proven result calls `set_stage(Stage::Exact)`.
+- The engine finds an ng resource by duck-typing `compress_state`, so a view
+  type keeps it. R1C views keep the `is_r1c_resource` tag, which the engine does
+  not read but flowty's `has_r1c` does.
+- An R1C state is in the layout of the vertex it is at: read its bits only
+  through `field(cut, vertex)`
+  ([rank-1 cut layout](development.md#rank-1-cut-layout)).
+- `Label` has no padding (64 B for an ng or single-standard label, one cache
+  line) and a `BucketArc` is 16 B. `static_assert`s hold both: keep them when
+  adding a member.
+- Keep these in step, each pair being one rule written twice:
+  - `cost_of(arcs)`, which reprices a walk, and `extend_label`;
+  - `arc_bound_exceeds` and `least_arc_bounds` (#302);
+  - the join's tests in `collect_concat_candidates` and those of `least_join`
+    (#302), and its first bucket `k_lo` and `arrival_bw_c_best` (#351);
+  - the `EPS` of `past_mid`, of the join and of `drop_below_midpoint`'s
+    `under_window` (#350).
+
+## What a solve proves
+
+- **Proof holds per cost and `theta`.** `c_best`, the completion bounds and the
+  labels prove something only for the costs and `theta` they were made at.
+  `update_arc_costs()` clears `exact_complete()` and `bounds_cover_gap()` (#160),
+  and elimination and fixing at a gap above the solve's `theta` wait for
+  `label_bounds(gap)` (#116). After changing a resource through `resource<R>()`
+  or borrowed data, call `update_arc_costs()` or `resources_changed()`.
+- **An inexact solve proves nothing.** One cut by a label cap (`at_label_cap`)
+  or run at a heuristic stage leaves `exact_complete()` false, and elimination
+  and fixing skip it (#115). Clear `memory_cap_hit_` wherever `label_cap_hit_`
+  is cleared.
+- **Nor does a throw** (#183, #186). Reset what a solve sets up in
+  `abandon_solve()` or at the next solve's start, change bucket or jump arcs
+  after `build()` only inside `change_arcs`, and rebuild from `Solver` only
+  through `rebuild()`, except inside `solve()`, which has dropped the last
+  solve's claims already (`try_refine_buckets`).
+
+## Labelling and labels
+
+- **Windows.** A load may pass its window's bound by `EPS`, everywhere (#348):
+  a new window check asks `over_window` or `under_window` (`types.h`).
+- **Dominance.** In every scan `q` compares exactly, never within `EPS` (#114;
+  the bidirectional join keeps `EPS` on `q`), and cost within
+  `cost_slack()` of the victim's cost, as in `dominates()` (#247; only
+  Heuristic1's single-label replacement keeps `EPS`).
+- **Releasing labels.** Release only a label nothing points to: never one that
+  was extended (but through `release_parents`' cascade, once childless), one in
+  a bucket vector or from `live_bi`, or a warm parent (`warm_parents_`,
+  `holding_releases_`); and into the pool it came from (`bw_own_pool_`). Every
+  insert path counts its parent's child (`count_child`), and a counted label is
+  freed only through `free_childless`. A parallel compaction task frees
+  nothing: `free_compacted_tails` does, on the direction's own thread.
+- **Dominance keys.** The ng column and `dominates()` read `label_ng_bits()`,
+  which with `ng_reachability` adds the customers out of reach (#338). Extension
+  and the join read the label's state, never the column.
+- **Several passes.** With `balance_midpoint` `process_scc` runs over an SCC
+  once a step (#328): what it keeps per solve must survive that, as
+  `scc_labels_` does. Its cutoff is `label_limit(dir)`, never `midpoint_`.
+- **Dropped labels.** Dominated labels leave their bucket at insertion
+  (`place_label`, #215), but never the bucket `process_scc` is walking
+  (`live_bi`), where they stay marked until `compact_labels`.
+- **Each path once.** On a 2D grid one path can have two labels at incomparable
+  `q` (two jump arcs for one arc, `multi_jump_front_`): keep both, since each
+  admits paths the other does not, and let `select_distinct` drop the repeat
+  (#164). Symmetric mode reaches each tour once per orientation:
+  `select_distinct` turns it to its canonical one (`canonicalize_tour`, #268)
+  and the caps take `max_path_copies`; don't filter one orientation's candidates
+  instead. `canonicalize_tour` reverses by `paired_arc`, never `mirror_arc`.
+  The join takes only forward labels never extended, but for `cross_join`
+  (below), and warm injection leaves one label per warm walk (`warm_extended`,
+  #266, #275).
+- **Joining across the midpoint** (`cross_join`, #333). Labelling and the join
+  both ask `crosses()`: an arc neither takes loses a path, one both take joins it
+  twice. Read `crossing_`, set per solve, never the option: `label_path_bounds()`
+  is `Stage::Exact` too and must leave no arc out. `c_best` then has no label past
+  the midpoint, so `completion_ready_` stays false. The best cost hides a mistake
+  here, and `select_distinct` drops a second join's path: test with dominance
+  off, the paths against a brute force's and the joins (`path_candidates()`)
+  against one per orientation of a tour (`tests/test_cross_join.cpp`).
+
+## Bounds and directions
+
+- **Bidirectional bounds.** `c_best` is a bound only at or below the midpoint
+  the last solve labelled with (`labelled_mid_`), `bw_c_best` only at or above
+  it; elsewhere use `fw_prefix_bound` and `bw_suffix_bound` (#111). Fixing needs
+  the forward, backward and concatenation bounds all above `theta`.
+- **Backward labels may be missing below the midpoint**
+  (`drop_below_midpoint`, #350). Anything new that reads them or `bw_c_best`
+  after labelling takes the completion bound there, as `bw_suffix_bound` does.
+- **Both directions at one bucket.** A path's forward and backward loads at a
+  vertex may round to either side of a bucket edge (#348). Fixing reads
+  `c_best_bound_` and `bw_c_best_bound_`, which count a label across the edge
+  too and are saved before the backward post-pass prune (`save_c_best_bounds`).
+  A search for join partners by bucket widens its range by `join_pad`.
+- **A bucket is [lb, ub)**, closed only as its vertex's last: backward code
+  takes its largest load from `bucket_top`, never from `ub` (#344), but for the
+  two places whose comments say why.
+- **`c_best_` and `bw_c_best_` are cumulative** over a vertex's earlier (later)
+  buckets on both axes. `arrival_prune` and `arrival_join_bound` read one value
+  for a whole range of buckets on that ground, and `scc_c_best` also needs
+  `reset_c_best()` before each solve (#339, #349, #351).
+- **With a caller's bucket arc filter**, elimination and fixing read the opposite
+  direction's completion through `prefix_completion` and `suffix_completion`,
+  never at the bucket itself (#317).
+- **Switching direction modes.** A build may switch between bidirectional and
+  forward-only (#277). Backward state must not
+  outlive a switch to forward only, nor `label_path_bounds()` there: what a build
+  adds per backward direction, `drop_backward()` drops (#302). Read the mode
+  from `opts_.bidirectional`, never from `opts_.symmetric`.
+- **Parallel directions.** Under parallel bidir and `concurrent_setup` a
+  direction writes only its own state (its pool, `completion_scratch(dir)`,
+  label columns).
+- **Completion bounds** cover every move a label can make, the jump to a later
+  bucket of its vertex included (`for_each_completion_edge`).
+  `completion_bounds_pass` reads nothing that labelling makes: `completion_prune`
+  computes the bounds once, before labelling (#318). A `NEG_INF` completion
+  makes bound sums NaN: compare through `bound_exceeds`.

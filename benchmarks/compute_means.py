@@ -111,6 +111,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+# The source CSVs are here. Commit no joined CSV beside them: it goes stale when
+# one of them is rerun.
 ROOT = Path(__file__).resolve().parent
 
 # A CSV row, or a joined row built from them: column -> cell.

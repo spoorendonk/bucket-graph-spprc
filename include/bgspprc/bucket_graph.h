@@ -964,7 +964,8 @@ private:
 
     /// What labelling derives from the view's arrays beside the grid. Every
     /// build() reads it anew, since the caller may have changed them in place
-    /// (#277), and puts it in force with the grid it belongs to.
+    /// (#277), and puts it in force with the grid it belongs to. Whatever
+    /// else the engine derives from them goes in here, never in init() alone.
     struct ViewSetup {
         bool bidirectional = false;
         std::array<bool, 2> main_nondisposable = {false, false};
@@ -978,6 +979,8 @@ private:
         // The midpoint argument (least_consumption_in), the symmetric mirror
         // and the bounds read on each side of the midpoint all need q[0] never
         // to fall along a path, so such a view is labelled forward only (#271).
+        // In symmetric mode too: read the mode from opts_.bidirectional, never
+        // from opts_.symmetric.
         s.bidirectional = bidir_asked_ && !main_consumption_may_fall();
         for (int r = 0; r < n_main_; ++r) {
             s.main_nondisposable[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
@@ -1064,6 +1067,8 @@ private:
         return least;
     }
 
+    /// Where labelling dir stops extending now. While labelling, read this,
+    /// never midpoint_: a balanced solve moves it from step to step (#328).
     [[nodiscard]] double label_limit(Direction dir) const {
         return label_limit_[dir == Direction::Backward ? 1 : 0];
     }
@@ -1837,7 +1842,8 @@ public:
         return static_cast<int64_t>(pool_.released()) + static_cast<int64_t>(bw_pool_.released());
     }
 
-    /// Number of bucket arcs eliminated since last build.
+    /// Number of bucket arcs eliminated since last build: the engine's own,
+    /// as build() counts the arcs only after the caller's filter (#288).
     int64_t eliminated_bucket_arcs() const {
         return initial_bucket_arc_count_ - current_bucket_arc_count();
     }
@@ -2297,6 +2303,7 @@ private:
     /// Runs `change`, which changes the bucket or jump arcs or the fixed
     /// buckets. They are consistent only once it is through, so one that
     /// throws takes the proof with it and has the next solve reset them (#186).
+    /// Whatever adds or drops bucket or jump arcs after build() runs in here.
     template <typename F>
     void change_arcs(F change) {
         arcs_whole_ = false;
@@ -2329,7 +2336,8 @@ private:
     /// A solve() threw (#183). Whatever it left half done proves nothing, and
     /// nor does an earlier solve's state it had not reset yet. The labels are
     /// dropped because the pools they point into may be freed already
-    /// (save_warm_labels would read them).
+    /// (save_warm_labels would read them). State a solve sets up is reset
+    /// here or at the next solve's start.
     void abandon_solve() noexcept {
         invalidate_proof();
         label_cap_hit_ = false;
@@ -2413,7 +2421,8 @@ private:
     /// either (warm_parents_). The caller takes it out of no bucket that
     /// process_scc is walking (live_bi): the label being extended is there,
     /// not yet marked extended. Its pool is the one it came from
-    /// (dropped_pool).
+    /// (dropped_pool). The caller reads nothing from `label` afterwards: its
+    /// slot may go to the bucket's next label.
     ///
     /// With release_parents (#240) it marks `label` dropped instead and
     /// frees it, and then its parents, while each is childless
@@ -2628,6 +2637,8 @@ private:
 
         /// Gives back each column's spare room past `floor` entries when it
         /// holds less than half its capacity (shrink_label_columns, #234).
+        /// That reallocates its vectors, so no pointer into a column's data
+        /// is held across a compaction.
         void shrink_slack(std::size_t floor) {
             detail::shrink_slack(labels, floor);
             detail::shrink_slack(costs, floor);
@@ -2667,7 +2678,9 @@ private:
 
         [[nodiscard]] std::size_t size() const { return slot_.size(); }
 
-        /// Bucket bi's column, an empty one if it has none yet.
+        /// Bucket bi's column, an empty one if it has none yet. That one is
+        /// shared and stays empty: after anything that may insert into bi,
+        /// take the reference again.
         [[nodiscard]] const BucketColumn& at(int bi) const {
             const int32_t s = slot_[static_cast<std::size_t>(bi)];
             return s == kNoColumn ? empty_ : column(s);
@@ -3431,7 +3444,8 @@ private:
 
     /// Runs `eliminate`, which erases bucket arcs of direction dir, then makes
     /// up for those arcs where a label there may dominate one in a bucket that
-    /// kept them: by jump arcs, or with no_jump_arcs by keeping them.
+    /// kept them: by jump arcs, or with no_jump_arcs by keeping them. Every
+    /// pass that erases bucket arcs runs in here (#274).
     template <typename F>
     void eliminate_and_repair(Direction dir, F eliminate) {
         if (opts_.no_jump_arcs) {
@@ -3446,7 +3460,8 @@ private:
 
     /// Drops the bucket arcs of direction dir the caller's filter refuses
     /// (#288), right after build_bucket_arcs(dir), and repairs as the
-    /// engine's own elimination does. Nothing without a filter.
+    /// engine's own elimination does. Nothing without a filter. Every site
+    /// that lays bucket arcs calls it next, or the refused arcs are back.
     void filter_bucket_arcs(Direction dir) {
         if (!bucket_arc_filter_) {
             return;
@@ -3691,6 +3706,9 @@ private:
         }
 
         // All checks passed — compute bucket before allocation for locality
+        // From the label's own q, never arc.to_bucket: that is where the
+        // source bucket's lower (backward: upper) corner lands, and a label
+        // further into its bucket may land in a later (earlier) one.
         int bi = vertex_bucket_index(new_v, new_q);
         auto* L = pool_for(dir).allocate(bi);
         L->vertex = new_v;
@@ -3915,7 +3933,9 @@ private:
     }
 
     /// Appends L's entry to bucket bi, unsorted. Like every insertion, it
-    /// counts L as its parent's child (count_child).
+    /// counts L as its parent's child (count_child). The scans and the join
+    /// break on a bucket's cost order: a caller that may leave it unsorted
+    /// sorts it at the SCC boundary, as process_scc does for Enumerate (#117).
     void push_entry(BucketLabels& bl, int bi, Label<Pack>* L) const {
         BucketColumn& col = bl.col(bi);
         count_child(L);
@@ -4337,7 +4357,9 @@ private:
     /// process_scc skips the lazy check. Not in Heuristic1, whose one label
     /// per bucket (or a shared depot's buckets, which take the dominance
     /// path) keeps the lazy check, nor in Enumerate, which keeps no
-    /// dominance: there the option has no effect.
+    /// dominance: there the option has no effect. A site is gated on this,
+    /// never on opts_.eager_dominance: as a bool, that optional says only
+    /// whether it was set (#226).
     [[nodiscard]] bool eager_dominance_active() const {
         return eager_dominance() && opts_.stage != Stage::Heuristic1 &&
                opts_.stage != Stage::Enumerate;
@@ -4440,6 +4462,9 @@ private:
     /// move but by an insertion's shift, which the walk tolerates.
     bool try_insert_label(Label<Pack>* new_label, int actual_bi, Direction dir, BucketLabels& bl,
                           int& label_count, int live_bi) {
+        // actual_bi is the label's own bucket, never the bucket arc's
+        // to_bucket: a label may land past that one, in a bucket that is
+        // closed while to_bucket is not.
         if (closed_to(dir).test(actual_bi)) {
             return false;
         }
@@ -7371,7 +7396,7 @@ private:
     }
 
     /// Forward only: gives up what label_path_bounds() laid and labelled
-    /// backward.
+    /// backward. Whatever else a build adds per backward direction goes here.
     void drop_backward() {
         bw_labels_.clear();
         bw_pool_.resize(0);
@@ -7817,6 +7842,9 @@ private:
                         // Symmetric: bw stores raw q; the mirrored q_bw = lb + ub - bw->q[r]
                         // must satisfy q_bw >= q_thr_forward[r], which rearranges to
                         // bw->q[r] <= q_thr_mirror[r] = lb + ub - q_thr_forward[r].
+                        // The tests keep an EPS on q, which dominance does not (#114):
+                        // fw and bw labels sum a path's consumptions from opposite
+                        // ends, so the two round apart.
                         double q_thr_forward[2] = {0.0, 0.0};
                         double q_thr_mirror[2] = {0.0, 0.0};
                         // The bw buckets of j that can hold a feasible bw
@@ -8146,7 +8174,7 @@ private:
 
     /// The K the join and the sort are pruned to, 0 = none: max_paths, or
     /// with prune_to_built_paths the smaller of it and max_built_paths (#332),
-    /// which Stage::Enumerate ignores.
+    /// which Stage::Enumerate ignores. Prune by this, never by max_paths alone.
     [[nodiscard]] int path_limit() const {
         const int built = opts_.prune_to_built_paths ? static_cast<int>(built_paths_cap()) : 0;
         if (built == 0) {
@@ -8613,7 +8641,8 @@ private:
     bool grid_whole_ = false;
     bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
     BucketFixBitmap fixed_;   // ruled out at a gap so far
-    // Those closed to forward [0] and backward [1] labels (close_buckets).
+    // Those closed to forward [0] and backward [1] labels (close_buckets):
+    // labelling reads these, never fixed_ (#273).
     std::array<BucketFixBitmap, 2> closed_;
     // Least fw (bw) label cost in bucket b or a bucket below (above) it at
     // its vertex, by bucket index: a vertex's buckets are contiguous, so the
@@ -8800,6 +8829,9 @@ private:
                 continue;
             }
             warm_parents_.emplace_back(parent, node.arc);
+            // Not given back when it is not inserted, unlike labelling's fresh
+            // labels (release_label): the nodes below extend it all the same,
+            // so it may be a parent.
             try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
             // Only a node at or below this solve's midpoint (in a balanced
             // solve, the forward direction's first limit) becomes a parent,
@@ -8845,7 +8877,8 @@ private:
     // midpoint, or in a balanced solve the end of its current step. Written
     // only between the directions' passes.
     std::array<double, 2> label_limit_{INF, -INF};
-    // Balanced solves only, else empty: labels made in each SCC so far.
+    // Balanced solves only, else empty: labels made in each SCC so far, over
+    // process_scc's several passes, which max_scc_labels caps together.
     std::array<std::vector<int>, 2> scc_labels_;
     std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()
     double labelled_mid_ = INF;          // midpoint the last bidir solve labelled with
@@ -8862,6 +8895,8 @@ private:
     double resource_min_lb_ = 0.0;
     double resource_max_ub_ = 0.0;
 
+    // Every cost early exit of a dominance scan adds it: a resource's
+    // domination cost may be negative, so a costlier label can still dominate.
     double min_dom_cost_ = 0.0;  // cached pack_.min_domination_cost()
 
     // BG2021 §6.3 A+: dominance check counters (reset per solve)
