@@ -91,6 +91,11 @@ public:
         /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
         /// (the default SequentialExecutor), or where a 2D grid's join keeps every join.
         bool shared_join_bound = false;
+        /// Before the join tests a backward bucket's labels, ask the pack's
+        /// SideResources and StandardResource whether any of them can join
+        /// (#336); same paths. For a pack resource that refuses most joins,
+        /// see BucketGraph::Options::side_join_bound.
+        bool side_join_bound = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
         /// every solve; the default 0.5 is the middle of the range (#224).
@@ -717,6 +722,7 @@ private:
             .max_scc_labels = o.max_scc_labels,
             .max_label_bytes = o.max_label_bytes,
             .shared_join_bound = o.shared_join_bound,
+            .side_join_bound = o.side_join_bound,
             .mid_frac = o.mid_frac,
             .balance_midpoint = o.balance_midpoint,
             .acyclic_steps = o.acyclic_steps,

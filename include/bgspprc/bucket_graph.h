@@ -618,6 +618,16 @@ public:
         // a one-thread executor, or on a 2D grid with a multi-jump front
         // (where the join keeps every join).
         bool shared_join_bound = false;
+        // The join skips a bw bucket whole when a pack resource with
+        // relax_for_join (RelaxesForJoin: SideResources, StandardResource)
+        // refuses the fw label against the least restrictive of the bucket's
+        // states (#336), where it otherwise finds that out label by label.
+        // Same paths in the same order. Pays when such a resource refuses
+        // most joins, as a tight limit left out of the grid does; else it
+        // costs a pass over each bucket read, per join chunk, and an earlier
+        // extension of the fw label. No effect in mono mode or with a pack
+        // without such a resource.
+        bool side_join_bound = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
         // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
@@ -7041,6 +7051,39 @@ private:
         fw_counters_.dominance_checks = labelling_checks;
     }
 
+    /// The least restrictive join states of each bw bucket a join chunk has
+    /// read (side_join_bound, #336), made at its first read.
+    struct JoinRelaxations {
+        static constexpr int kUnread = -1;
+        static constexpr int kEmpty = -2;  // no label to join
+        std::vector<int> slot;             // by bucket: into states, or the above
+        std::vector<typename Pack::StatesTuple> states;
+    };
+
+    /// Whether the pack refuses fw_states, already across the join's arc, at
+    /// every label the join reads in bucket bi of vertex v, whose column is
+    /// col. False says nothing.
+    bool join_bucket_refused(JoinRelaxations& relaxed, Symmetry sym, int v, int bi,
+                             const BucketColumn& col, const Pack::StatesTuple& fw_states) const {
+        int& slot = relaxed.slot[bi];
+        if (slot == JoinRelaxations::kUnread) {
+            slot = JoinRelaxations::kEmpty;
+            for (const auto* L : col.labels) {
+                if (L->dominated) {
+                    continue;
+                }
+                if (slot == JoinRelaxations::kEmpty) {
+                    slot = static_cast<int>(relaxed.states.size());
+                    relaxed.states.push_back(L->resource_states);
+                } else {
+                    pack_.relax_for_join(sym, relaxed.states.back(), L->resource_states);
+                }
+            }
+        }
+        return slot == JoinRelaxations::kEmpty ||
+               pack_.refuses_relaxed(sym, v, fw_states, relaxed.states[slot]);
+    }
+
     /// Appends the joins under theta to candidates and returns how many more
     /// it left out (see `keep` below), for select_and_realize.
     std::size_t collect_concat_candidates(std::vector<PathCandidate>& candidates) {
@@ -7095,6 +7138,8 @@ private:
             return x.reduced_cost < y.reduced_cost;
         };
 
+        const bool side_bound = Pack::relaxes_for_join && opts_.side_join_bound;
+
         // A bound on the bw labels in each bucket the join reads. Symmetric
         // mode reads the raw fw buckets, so there it is their own c_best:
         // bw_c_best_ holds the mirror bucket's, which on a 2D grid does not
@@ -7114,6 +7159,10 @@ private:
         executor_.parallel_for_chunked(0, n_arcs, [&](int c_begin, int c_end, int chunk_idx) {
             std::vector<PathCandidate> local;
             std::size_t dropped = 0;
+            JoinRelaxations relaxed;
+            if (side_bound) {
+                relaxed.slot.assign(buckets_.size(), JoinRelaxations::kUnread);
+            }
             double bound = opts_.theta;  // a join must cost less than this
             // The bound, first lowered to the shared one when that is on.
             auto cur_bound = [&] {
@@ -7238,13 +7287,25 @@ private:
 
                         // fw's states across a, the same for every bw label:
                         // extended once, at the first pair that passes the
-                        // filters (#335), since often none does. Its cost is
+                        // filters (#335), since often none does, or with
+                        // side_join_bound at the first bucket. Its cost is
                         // not in break_thr: min_dom_cost_ bounds it and the
                         // concatenation cost together, neither one alone.
                         std::optional<std::pair<typename Pack::StatesTuple, double>> fw_ext;
 
                         // Set when no bw label still to visit can join fw.
                         bool rest_skipped = false;
+
+                        // Makes fw_ext; false, ending the scan, when fw
+                        // cannot cross a.
+                        auto extend_fw = [&] {
+                            if (!fw_ext) {
+                                fw_ext.emplace(pack_.extend_along_arc(Direction::Forward,
+                                                                      fw->resource_states, a));
+                                rest_skipped = fw_ext->second >= INF;
+                            }
+                            return !rest_skipped;
+                        };
 
                         // Unified emission path for any (bw, bw_cost) pair that has
                         // already passed feasibility. Keeps the SIMD per-lane loop
@@ -7256,15 +7317,10 @@ private:
                             double total_cost = fw_arc + bw_cost;
                             double total_real_cost = fw->real_cost + bw->real_cost + arc_real_cost;
                             if constexpr (Pack::size > 0) {
-                                if (!fw_ext) {
-                                    fw_ext.emplace(pack_.extend_along_arc(Direction::Forward,
-                                                                          fw->resource_states, a));
-                                }
-                                const auto& [ext_states, ext_cost] = *fw_ext;
-                                if (ext_cost >= INF) {
-                                    rest_skipped = true;
+                                if (!extend_fw()) {
                                     return;
                                 }
+                                const auto& [ext_states, ext_cost] = *fw_ext;
                                 total_cost += ext_cost;
                                 double cc = pack_.concatenation_cost(sym, j, ext_states,
                                                                      bw->resource_states);
@@ -7299,6 +7355,15 @@ private:
 
                                 const BucketColumn& bw_col =
                                     opts_.symmetric ? fw_labels_.at(bbi) : bw_labels_.at(bbi);
+                                if (side_bound) {
+                                    if (!extend_fw()) {
+                                        break;
+                                    }
+                                    if (join_bucket_refused(relaxed, sym, j, bbi, bw_col,
+                                                            fw_ext->first)) {
+                                        continue;
+                                    }
+                                }
                                 const auto& bw_costs = bw_col.costs;
 #ifdef BGSPPRC_HAS_SIMD
                                 const auto& bw_q0 = bw_col.q0;

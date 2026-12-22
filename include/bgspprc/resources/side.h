@@ -2,6 +2,7 @@
 
 #include "../problem_view.h"
 #include "../types.h"
+#include "standard.h"
 
 #include <algorithm>
 #include <array>
@@ -127,6 +128,13 @@ struct SideResources {
             }
         }
         return 0.0;
+    }
+
+    /// See RelaxesForJoin (resource.h).
+    void relax_for_join(Symmetry sym, State& acc, const State& s) const {
+        for (int i = 0; i < n; ++i) {
+            acc[i] = detail::relaxed_join_amount(sym, acc[i], s[i]);
+        }
     }
 };
 

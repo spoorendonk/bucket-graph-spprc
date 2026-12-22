@@ -5226,6 +5226,246 @@ TEST_CASE("shared_join_bound cuts the candidates of later join chunks (#210, #34
     CHECK(fewer > 0);
 }
 
+namespace {
+
+/// Counts the pairs the join tests: first in its pack, it is asked about each
+/// pair that reaches concatenation_cost, and never about a whole bucket.
+struct PairCountResource {
+    using State = char;
+    int64_t* pairs;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc_id*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*s_fw*/,
+                                            State /*s_bw*/) const {
+        ++*pairs;
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+static_assert(!RelaxesForJoin<PairCountResource>);
+static_assert(!EmptyPack::relaxes_for_join);
+static_assert(!ResourcePack<PairCountResource>::relaxes_for_join);
+static_assert(ResourcePack<PairCountResource, SideResources>::relaxes_for_join);
+
+/// SideResources for symmetric mode, where the caller vouches that the
+/// consumptions and windows read the same both ways.
+struct SymmetricSideResources {
+    using State = SideResources::State;
+    SideResources side;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction dir) const { return side.init_state(dir); }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction dir, const State& s,
+                                                            int arc_id) const {
+        return side.extend_along_arc(dir, s, arc_id);
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction dir, const State& s,
+                                                            int vertex) const {
+        return side.extend_to_vertex(dir, s, vertex);
+    }
+    [[nodiscard]] double domination_cost(Direction dir, int vertex, const State& s1,
+                                         const State& s2) const {
+        return side.domination_cost(dir, vertex, s1, s2);
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry sym, int vertex, const State& s_fw,
+                                            const State& s_bw) const {
+        return side.concatenation_cost(sym, vertex, s_fw, s_bw);
+    }
+    [[nodiscard]] double min_domination_cost() const { return side.min_domination_cost(); }
+    void relax_for_join(Symmetry sym, State& acc, const State& s) const {
+        side.relax_for_join(sym, acc, s);
+    }
+};
+static_assert(RelaxesForJoin<SymmetricSideResources>);
+
+/// Solves with and without side_join_bound, in one join chunk and in four,
+/// and checks that nothing but the pairs tested differs. Adds those to off
+/// and on. make_side(pv) is the resource outside the grid.
+void check_side_join_bound(const ProblemView& pv, auto make_side, bool symmetric, int64_t& off,
+                           int64_t& on) {
+    using Side = decltype(make_side(pv));
+    using Pack = ResourcePack<PairCountResource, Side>;
+    auto run = [&]<typename Exec>(Exec exec, Stage stage, int max_paths, bool shared) {
+        CAPTURE(exec.n_threads(), static_cast<int>(stage), max_paths, shared);
+        using BG = BucketGraph<Pack, Exec>;
+        auto solve_with = [&](bool side, int64_t& pairs) {
+            typename BG::Options opts{.bucket_steps = {8.0, 4.0},
+                                      .max_paths = max_paths,
+                                      .theta = 1e9,
+                                      .bidirectional = true,
+                                      .symmetric = symmetric,
+                                      .stage = stage};
+            opts.shared_join_bound = shared;
+            opts.side_join_bound = side;
+            BG bg(pv, Pack{PairCountResource{&pairs}, make_side(pv)}, opts, exec);
+            bg.build();
+            auto paths = bg.solve();
+            return std::tuple{std::move(paths), bg.path_candidates(), bg.non_dominated_labels(),
+                              bg.dominance_checks(), bg.enumeration_complete()};
+        };
+        int64_t without = 0;
+        int64_t with = 0;
+        const auto want = solve_with(false, without);
+        const auto got = solve_with(true, with);
+        check_first_paths(std::get<0>(got), std::get<0>(want), std::get<0>(want).size());
+        CHECK(std::get<1>(got) == std::get<1>(want));
+        CHECK(std::get<2>(got) == std::get<2>(want));
+        CHECK(std::get<3>(got) == std::get<3>(want));
+        CHECK(std::get<4>(got) == std::get<4>(want));
+        CHECK(with <= without);
+        off += without;
+        on += with;
+    };
+    for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+        for (const int max_paths : {0, 3}) {
+            run(SequentialExecutor{}, stage, max_paths, false);
+            run(InOrderChunksExecutor{}, stage, max_paths, false);
+            run(InOrderChunksExecutor{}, stage, max_paths, true);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("side_join_bound skips joins and changes no path (#336)") {
+    // A limit on the arcs of a path, outside the grid, refuses most joins.
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        int64_t off_standard = 0;
+        int64_t on_standard = 0;
+        int64_t off_side = 0;
+        int64_t on_side = 0;
+        for (int seed = 0; seed < 12; ++seed) {
+            CAPTURE(n_main, seed);
+            const RandomTwInstance inst(seed, n_main, 10);
+            const std::vector<double> hops(inst.pv.n_arcs, 1.0);
+            const std::vector<double> least(inst.pv.n_vertices, 0.0);
+            const std::vector<double> most(inst.pv.n_vertices, 4.0);
+            check_side_join_bound(
+                inst.pv,
+                [&](const ProblemView& pv) {
+                    return StandardResource(hops.data(), least.data(), most.data(), pv.source,
+                                            pv.sink, pv.n_arcs);
+                },
+                false, off_standard, on_standard);
+
+            // The same limit as the view's third resource.
+            const std::array<const double*, 3> arc_res{inst.arc_res[0], inst.arc_res[1],
+                                                       hops.data()};
+            const std::array<const double*, 3> lb{inst.v_lb[0], inst.v_lb[1], least.data()};
+            const std::array<const double*, 3> ub{inst.v_ub[0], inst.v_ub[1], most.data()};
+            ProblemView three = inst.pv;
+            three.n_resources = 3;
+            three.arc_resource = arc_res.data();
+            three.vertex_lb = lb.data();
+            three.vertex_ub = ub.data();
+            check_side_join_bound(
+                three, [&](const ProblemView& pv) { return SideResources(pv, n_main, 3 - n_main); },
+                false, off_side, on_side);
+        }
+        CAPTURE(n_main, off_standard, on_standard, off_side, on_side);
+        CHECK(on_standard < off_standard);
+        CHECK(on_side < off_side);
+    }
+}
+
+TEST_CASE("side_join_bound changes no path in symmetric mode (#336)") {
+    // Depot 0; a tour's length is the grid's, its load SideResources': half
+    // of each end's demand per arc, so a tour and its reverse agree.
+    int64_t off = 0;
+    int64_t on = 0;
+    for (int seed = 0; seed < 12; ++seed) {
+        CAPTURE(seed);
+        constexpr int kVertices = 8;
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::vector<double> x(kVertices);
+        std::vector<double> y(kVertices);
+        std::vector<double> prize(kVertices);
+        std::vector<double> demand(kVertices);
+        for (int v = 0; v < kVertices; ++v) {
+            x[v] = U(rng) * 10;
+            y[v] = U(rng) * 10;
+            prize[v] = v > 0 ? U(rng) * 14 : 0;
+            demand[v] = v > 0 ? 1 + static_cast<int>(U(rng) * 3) : 0;
+        }
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> cost;
+        std::vector<double> length;
+        std::vector<double> load;
+        for (int u = 0; u < kVertices; ++u) {
+            for (int v = 0; v < kVertices; ++v) {
+                if (u == v) {
+                    continue;
+                }
+                const double d = std::hypot(x[u] - x[v], y[u] - y[v]);
+                from.push_back(u);
+                to.push_back(v);
+                cost.push_back(d - (prize[u] + prize[v]) / 2);
+                length.push_back(d + 1);
+                load.push_back((demand[u] + demand[v]) / 2);
+            }
+        }
+        const std::vector<double> least(kVertices, 0.0);
+        const std::vector<double> longest(kVertices, 32.0);
+        const std::vector<double> capacity(kVertices, 5.0);
+        const std::array<const double*, 2> arc_res{length.data(), load.data()};
+        const std::array<const double*, 2> lb{least.data(), least.data()};
+        const std::array<const double*, 2> ub{longest.data(), capacity.data()};
+        ProblemView pv;
+        pv.n_vertices = kVertices;
+        pv.source = 0;
+        pv.sink = 0;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 2;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = lb.data();
+        pv.vertex_ub = ub.data();
+        pv.n_main_resources = 1;
+        check_side_join_bound(
+            pv,
+            [](const ProblemView& view) {
+                return SymmetricSideResources{SideResources(view, 1, 1)};
+            },
+            true, off, on);
+    }
+    CAPTURE(off, on);
+    CHECK(on < off);
+}
+
+TEST_CASE("Solver passes side_join_bound on (#336)") {
+    using Pack = ResourcePack<PairCountResource, SideResources>;
+    std::array<int64_t, 2> pairs{};
+    std::array<double, 2> best{};
+    const RandomTwInstance inst(3, 1, 14);
+    for (const bool side : {false, true}) {
+        Solver<Pack> solver(inst.pv,
+                            Pack{PairCountResource{&pairs[side]}, SideResources(inst.pv, 1, 1)},
+                            {.bucket_steps = {8.0, 0.0}, .theta = 1e9, .side_join_bound = side});
+        solver.set_stage(Stage::Exact);
+        solver.build();
+        best[side] = best_reduced_cost(solver.solve());
+    }
+    CHECK(best[0] == best[1]);
+    CHECK(pairs[1] < pairs[0]);
+}
+
 TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
     using BG = BucketGraph<EmptyPack>;
     int several = 0;  // enumerations of two paths or more

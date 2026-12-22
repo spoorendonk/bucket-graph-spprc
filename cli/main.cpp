@@ -121,6 +121,8 @@ struct Options {
     bool balance_midpoint = false;
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
+    // The join skips bw buckets the side resources refuse whole (#336).
+    bool side_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
@@ -290,6 +292,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .max_built_paths = opts.max_built_paths,
         .prune_to_built_paths = opts.prune_to_built_paths,
         .shared_join_bound = opts.shared_join_bound,
+        .side_join_bound = opts.side_join_bound,
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
         .join_dominance = opts.join_dominance,
@@ -1643,6 +1646,9 @@ Options:
                   each by its own); not with --max-paths 0 (unless with
                   --prune-to-built-paths), --mono or one thread; which of
                   equal-cost paths are returned may then vary
+  --side-join-bound  Have the join skip a backward bucket none of whose labels
+                  the resources outside the grid let a forward label join;
+                  same paths, faster where such a resource refuses most joins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
@@ -1916,6 +1922,8 @@ static int run_main(int argc, char** argv) {
             opts.prune_to_built_paths = true;
         } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
             opts.shared_join_bound = true;
+        } else if (std::strcmp(argv[i], "--side-join-bound") == 0) {
+            opts.side_join_bound = true;
         } else if (std::strcmp(argv[i], "--eager-dominance") == 0) {
             opts.eager_dominance = true;
         } else if (std::strcmp(argv[i], "--no-eager-dominance") == 0) {

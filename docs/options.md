@@ -88,6 +88,9 @@ Options:
                   each by its own); not with --max-paths 0 (unless with
                   --prune-to-built-paths), --mono or one thread; which of
                   equal-cost paths are returned may then vary
+  --side-join-bound  Have the join skip a backward bucket none of whose labels
+                  the resources outside the grid let a forward label join;
+                  same paths, faster where such a resource refuses most joins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not

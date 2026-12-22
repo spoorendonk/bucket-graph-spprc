@@ -423,6 +423,15 @@ fixed on earlier bounds stay: after reconfiguring a resource so that a
 loop it refused becomes allowed, call `reset_elimination()` as well as
 `update_arc_costs()`.
 
+A resource may also define `void relax_for_join(Symmetry sym, State& acc,
+const State& s) const`, which widens `acc` so that it refuses a join only
+where both states did: when `concatenation_cost(sym, v, s_fw, acc)` is `INF`,
+so must that of every state merged into `acc` be. With `side_join_bound` on,
+the bidirectional join then asks it about a whole backward bucket before the
+bucket's labels. `SideResources` and `StandardResource` define it. A type
+derived from one of them with another `concatenation_cost` must keep that
+promise or hide the function.
+
 ## Examples
 
 Two standalone programs in

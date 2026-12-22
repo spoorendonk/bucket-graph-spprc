@@ -2340,6 +2340,82 @@ TEST_CASE("SideResources refuses resources outside the view, and outlives it") {
     CHECK(paths[0].reduced_cost == approx(4.0));
 }
 
+TEST_CASE("relax_for_join refuses only what every merged state does (#336)") {
+    // The contract of RelaxesForJoin, on random states and the odd ones out:
+    // a NaN passes every compare, so a bucket with one must not be refused.
+    constexpr int kSides = 2;
+    const double arc[] = {0.0};
+    const double lb[] = {0.0};
+    const double ub[] = {10.0};
+    const double* arcs[] = {arc, arc};
+    const double* lbs[] = {lb, lb};
+    const double* ubs[] = {ub, ub};
+    ProblemView pv;
+    pv.n_vertices = 1;
+    pv.n_arcs = 1;
+    pv.n_resources = kSides;
+    pv.arc_resource = arcs;
+    pv.vertex_lb = lbs;
+    pv.vertex_ub = ubs;
+    const StandardResource standard(arc, lb, ub, 0, 0, 1);
+    const SideResources side(pv, 0, kSides);
+    static_assert(RelaxesForJoin<StandardResource>);
+    static_assert(RelaxesForJoin<SideResources>);
+
+    std::mt19937 rng(336);
+    std::uniform_int_distribution<int> amount(0, 10);
+    std::uniform_int_distribution<int> odd(0, 39);
+    auto draw = [&] {
+        switch (odd(rng)) {
+            case 0:
+                return std::nan("");
+            case 1:
+                return INF;
+            case 2:
+                return NEG_INF;
+            default:
+                return static_cast<double>(amount(rng));
+        }
+    };
+    int refused_standard = 0;
+    int refused_side = 0;
+    for (const Symmetry sym : {Symmetry::Asymmetric, Symmetry::Symmetric}) {
+        for (int trial = 0; trial < 5000; ++trial) {
+            const int n_states = 1 + trial % 4;
+            std::vector<double> amounts(n_states);
+            std::vector<SideResources::State> states(n_states);
+            for (int k = 0; k < n_states; ++k) {
+                amounts[k] = draw();
+                for (int i = 0; i < kSides; ++i) {
+                    states[k][i] = draw();
+                }
+            }
+            double acc = amounts[0];
+            SideResources::State side_acc = states[0];
+            for (int k = 1; k < n_states; ++k) {
+                standard.relax_for_join(sym, acc, amounts[k]);
+                side.relax_for_join(sym, side_acc, states[k]);
+            }
+            const double fw = draw();
+            const SideResources::State side_fw{draw(), draw()};
+            if (standard.concatenation_cost(sym, 0, fw, acc) >= INF) {
+                ++refused_standard;
+                for (const double s : amounts) {
+                    CHECK(standard.concatenation_cost(sym, 0, fw, s) >= INF);
+                }
+            }
+            if (side.concatenation_cost(sym, 0, side_fw, side_acc) >= INF) {
+                ++refused_side;
+                for (const auto& s : states) {
+                    CHECK(side.concatenation_cost(sym, 0, side_fw, s) >= INF);
+                }
+            }
+        }
+    }
+    CHECK(refused_standard > 0);
+    CHECK(refused_side > 0);
+}
+
 // ── Generalized R1C (#86, #142) ──
 
 namespace {

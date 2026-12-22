@@ -50,6 +50,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
+| [Side join bound](#bidirectional-labeling-and-concatenation) | off | `--side-join-bound`; `Options::side_join_bound` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
@@ -284,6 +285,16 @@ of $\theta$. With the shared join bound on and more than one thread, the
 chunks prune by the least of those bounds over all chunks as well: the
 cheapest $K$ paths cost the same, but which of equal-cost ones are returned
 may vary from run to run, so it is off by default.
+
+A join is tested on the main resources and on cost first, and on the pack's
+resources last, label by label. With the side join bound on, a chunk keeps for
+each backward bucket it reads the least restrictive state of its labels, the
+largest amount of each `SideResources` and `StandardResource` (the smallest in
+symmetric mode), and skips the bucket for a forward label that even that state
+refuses. It only skips joins that would be refused, so the paths and their
+order are the same. It pays where a limit left out of the grid refuses most
+joins, and costs a pass over the buckets read otherwise, so it is off by
+default.
 
 The paths of $\mathcal C$ are then sorted by cost and built, each from its two
 labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller

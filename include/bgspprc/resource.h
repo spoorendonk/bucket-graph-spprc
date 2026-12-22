@@ -29,6 +29,19 @@ concept Resource = requires(const R& r, Direction dir, Symmetry sym, R::State s,
     { r.min_domination_cost() } -> std::same_as<double>;
 };
 
+/// A resource whose join states can be merged into one that stands for them
+/// all (optional, #336). relax_for_join(sym, acc, s) widens acc so that it
+/// refuses a join only where both did: when concatenation_cost(sym, v, s_fw,
+/// acc) is INF, so is that of every state merged into acc, at any v and s_fw.
+/// The states are backward ones, or in symmetric mode the forward ones joined
+/// in their place. A type derived from one that has it, with another
+/// concatenation_cost, must keep this or hide it.
+template <typename R>
+concept RelaxesForJoin =
+    Resource<R> && requires(const R& r, Symmetry sym, R::State& acc, const R::State& s) {
+        { r.relax_for_join(sym, acc, s) } -> std::same_as<void>;
+    };
+
 /// Compile-time pack of resources. Labels carry a tuple of all states.
 template <Resource... Rs>
 struct ResourcePack {
@@ -188,6 +201,43 @@ struct ResourcePack {
             return INF;
         }
         return total;
+    }
+
+    /// Whether any resource can refuse a set of join states at once.
+    static constexpr bool relaxes_for_join = (RelaxesForJoin<Rs> || ...);
+
+    /// Merges s into acc for the resources that can (RelaxesForJoin); the
+    /// others' states in acc stay and mean nothing.
+    void relax_for_join(Symmetry sym, StatesTuple& acc, const StatesTuple& s) const {
+        auto do_relax = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+            (([&] {
+                 if constexpr (RelaxesForJoin<Rs>) {
+                     std::get<Is>(resources).relax_for_join(sym, std::get<Is>(acc),
+                                                            std::get<Is>(s));
+                 }
+             }()),
+             ...);
+        };
+        do_relax(std::index_sequence_for<Rs...>{});
+    }
+
+    /// Whether a resource refuses s_fw against every state merged into
+    /// relaxed (relax_for_join): concatenation_cost is INF for each of them.
+    [[nodiscard]] bool refuses_relaxed(Symmetry sym, int vertex, const StatesTuple& s_fw,
+                                       const StatesTuple& relaxed) const {
+        bool refused = false;
+        auto do_ask = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+            (([&] {
+                 if constexpr (RelaxesForJoin<Rs>) {
+                     refused = refused ||
+                               std::get<Is>(resources).concatenation_cost(
+                                   sym, vertex, std::get<Is>(s_fw), std::get<Is>(relaxed)) >= INF;
+                 }
+             }()),
+             ...);
+        };
+        do_ask(std::index_sequence_for<Rs...>{});
+        return refused;
     }
 };
 

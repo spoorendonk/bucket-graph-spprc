@@ -3,9 +3,25 @@
 #include "../types.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace bgspprc {
+
+namespace detail {
+
+/// Of two amounts of a standard resource, the one easier to join: the larger
+/// backward one, or the smaller forward one that symmetric mode joins. A NaN
+/// passes concatenation_cost's compares, so with one nothing is refused.
+[[nodiscard]] inline double relaxed_join_amount(Symmetry sym, double a, double b) {
+    const bool symmetric = sym == Symmetry::Symmetric;
+    if (std::isnan(a) || std::isnan(b)) {
+        return symmetric ? NEG_INF : INF;
+    }
+    return symmetric ? std::min(a, b) : std::max(a, b);
+}
+
+}  // namespace detail
 
 /// Standard disposable resource (time windows, capacity, etc.).
 ///
@@ -114,6 +130,11 @@ struct StandardResource {
             }
         }
         return 0.0;
+    }
+
+    /// See RelaxesForJoin (resource.h).
+    void relax_for_join(Symmetry sym, State& acc, State s) const {
+        acc = detail::relaxed_join_amount(sym, acc, s);
     }
 };
 
