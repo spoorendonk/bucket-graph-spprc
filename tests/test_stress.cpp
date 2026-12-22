@@ -4954,34 +4954,48 @@ TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths 
 }
 
 TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join chunks (#332)") {
-    // Four chunks on any host, each with a heap of its own, with the shared
-    // bound and without.
+    // Four chunks on any host, each with a heap of its own. With
+    // shared_join_bound only the costs are checked, and that no more is kept:
+    // not that the shared bound took effect, which hangs on how they run.
     ThreadPool pool(4);
     using BG = BucketGraph<EmptyPack, ThreadPoolExecutor>;
-    int cut = 0;  // solves it cut short, so the case under test was reached
+    int cut = 0;  // solves whose join kept fewer candidates than the full one
     for (int n_main = 1; n_main <= 2; ++n_main) {
         for (int seed = 0; seed < 20; ++seed) {
             RandomTwInstance inst(seed, n_main);
-            BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
-                             .theta = 1e9,
-                             .bidirectional = true};
+            const BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                   .theta = 1e9,
+                                   .bidirectional = true};
             BG full(inst.pv, EmptyPack{}, opts, ThreadPoolExecutor(pool));
             full.build();
             const auto all = full.solve();
-            opts.prune_to_built_paths = true;
-            for (const bool shared : {false, true}) {
-                opts.shared_join_bound = shared;
-                for (const int k : {1, 3}) {
+            for (const int k : {1, 3}) {
+                // max_paths = k prunes the join by the same heaps.
+                auto max_opts = opts;
+                max_opts.max_paths = k;
+                BG by_max_paths(inst.pv, EmptyPack{}, max_opts, ThreadPoolExecutor(pool));
+                by_max_paths.build();
+                by_max_paths.solve();
+                for (const bool shared : {false, true}) {
                     CAPTURE(n_main, seed, shared, k);
-                    opts.max_built_paths = k;
-                    BG bg(inst.pv, EmptyPack{}, opts, ThreadPoolExecutor(pool));
+                    auto built_opts = opts;
+                    built_opts.max_built_paths = k;
+                    built_opts.prune_to_built_paths = true;
+                    built_opts.shared_join_bound = shared;
+                    BG bg(inst.pv, EmptyPack{}, built_opts, ThreadPoolExecutor(pool));
                     bg.build();
                     const auto got = bg.solve();
                     REQUIRE(got.size() == std::min<std::size_t>(k, all.size()));
                     for (std::size_t i = 0; i < got.size(); ++i) {
                         CHECK(got[i].reduced_cost == approx(all[i].reduced_cost));
                     }
-                    cut += got.size() < all.size() ? 1 : 0;
+                    // The shared bound may prune more, by how the chunks run.
+                    if (shared) {
+                        CHECK(bg.path_candidates() <= by_max_paths.path_candidates());
+                    } else {
+                        CHECK(bg.path_candidates() == by_max_paths.path_candidates());
+                    }
+                    cut += bg.path_candidates() < full.path_candidates() ? 1 : 0;
                 }
             }
         }
