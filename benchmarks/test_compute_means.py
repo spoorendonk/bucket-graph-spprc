@@ -1799,7 +1799,8 @@ class TestPrizeCollecting:
         assert "Proven elementary optima:" in capsys.readouterr().out
         monkeypatch.setattr(sys, "argv", [*argv, str(_pc_record(tmp_path, "-11"))])
         assert main() == 1
-        monkeypatch.setattr(sys, "argv", [*argv[:3], str(tmp_path / "none")])
+        argv[3] = str(tmp_path / "none")
+        monkeypatch.setattr(sys, "argv", [*argv, str(_pc_record(tmp_path))])
         assert main() == 1
         assert "error: no rows in" in capsys.readouterr().err
         for bad in (["prize-collecting"], ["summary", "--pc", str(results)]):
