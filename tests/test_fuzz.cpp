@@ -722,6 +722,9 @@ struct Phase {
 
 constexpr std::size_t kMaxWalks = 20000;
 constexpr std::size_t kMaxWalkLength = 40;
+// Partial walks: with arcs that consume nothing (kZeroCons) most may reach the
+// sink too late, so that kMaxWalks never stops a search of many minutes.
+constexpr std::size_t kMaxPartialWalks = 1000000;
 
 /// The R1C coefficient of a walk: the sum of ⌊Σ k_v / d⌋ over its maximal
 /// runs on memory, a run's sum counting every visit to a coefficient vertex.
@@ -845,7 +848,7 @@ private:
             record();
             return;
         }
-        if (arcs_.size() >= kMaxWalkLength) {
+        if (arcs_.size() >= kMaxWalkLength || ++partial_walks_ > kMaxPartialWalks) {
             oracle_.overflow = true;
             return;
         }
@@ -908,6 +911,7 @@ private:
     std::vector<std::vector<int>> out_;
     std::vector<int> verts_;
     std::vector<int> arcs_;
+    std::size_t partial_walks_ = 0;
     Oracle oracle_;
 };
 
