@@ -37,7 +37,7 @@ solve_one() {
 
 case "$mode" in
 fixture)
-  for main in cap nodelim both; do
+  for main in cap nodelim both binding; do
     "$python" "$convert" convert --main "$main" --outdir "$tmp/$main" \
       "$here/fixtures/pathwyse/synthetic-pc-8"
     solve_one "$tmp/$main/synthetic-pc-8.sppg" -3776 --ng 1

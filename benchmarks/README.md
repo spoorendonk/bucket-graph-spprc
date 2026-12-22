@@ -94,7 +94,7 @@ DOI, checks each file's md5 against the record, unpacks it under
 `instances/prize_collecting/` and converts it to `.sppg`:
 
 ```bash
-benchmarks/fetch_prize_collecting.sh                    # PC_MAIN=both by default
+benchmarks/fetch_prize_collecting.sh                    # PC_MAIN=binding by default
 PC_MAIN=cap benchmarks/fetch_prize_collecting.sh        # converts again for another main resource
 python3 benchmarks/pathwyse_to_sppg.py check \
   --results benchmarks/instances/prize_collecting/PC_results.csv \
@@ -118,16 +118,16 @@ capacity over the mean demand: a bidirectional solve splits main resource 0
 at its midpoint, and halving a capacity that does not bind leaves each
 direction labelling nearly every feasible path. On this family that puts the
 node limit first on the 24 `c40-nl8` instances and the capacity first on the
-rest. The family's default, `PC_MAIN`'s, is `both` (the converter's own stays
-`cap`). With `--ng 8 --dynamic-ng`, a 30 s cap per instance and no timing,
-`both` proved 78 of the 96 elementary (31 `tw0`, one of them an instance whose
-optimum `PC_results.csv` lacks, and 47 `tw1`), `cap` 74 (28, 46) and `nodelim`
-65 (27, 38). `both` proved every instance `cap` did; `nodelim` alone proved two
-`c40-nl8-tw0` ones and none at node limit 18 (#319). `binding` proved 80 (33,
-47): every instance `both` proved in a run under the same load, which counted
-78 again, and the two `c40-nl8-tw0` ones only `nodelim` had proved. Its last
-exact round was the faster on all 22 instances it reorders that both runs
-proved (#334).
+rest. The family's default, `PC_MAIN`'s, is `binding` since #334, `both`
+before it (the converter's own stays `cap`). With `--ng 8 --dynamic-ng`, a
+30 s cap per instance and no timing, `both` proved 78 of the 96 elementary
+(31 `tw0`, one of them an instance whose optimum `PC_results.csv` lacks, and
+47 `tw1`), `cap` 74 (28, 46) and `nodelim` 65 (27, 38). `both` proved every
+instance `cap` did; `nodelim` alone proved two `c40-nl8-tw0` ones and none at
+node limit 18 (#319). `binding` proved 80 (33, 47): every instance `both`
+proved in a run under the same load, which counted 78 again, and the two
+`c40-nl8-tw0` ones only `nodelim` had proved. Its last exact round was the
+faster on all 22 instances it reorders that both runs proved (#334).
 
 The instances need ng sets of more than 31 entries, so they run on the
 two-word ng set build, `bgspprc-solve-ng2` (`-DBGSPPRC_NG_WORDS=2`), with

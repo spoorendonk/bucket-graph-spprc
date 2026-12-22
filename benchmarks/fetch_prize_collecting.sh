@@ -15,11 +15,11 @@ set -euo pipefail
 # doi:10.5281/zenodo.22097942, CC BY 4.0. Nothing of it is committed here:
 # it has its own DOI and licence, and is cited.
 #
-# PC_MAIN picks the main resource of the .sppg files: both (the default: the
-# first capacity and the node limit as two main resources, which proved the
-# most instances in #319), cap, nodelim or binding (the two, the one that
-# allows fewer nodes first, #334; see pathwyse_to_sppg.py, whose own default
-# is cap). A copy whose stamp names this
+# PC_MAIN picks the main resource of the .sppg files: binding (the default:
+# the first capacity and the node limit as two main resources, the one that
+# allows fewer nodes first, which proved every instance both did and two more
+# in #334), both (the two, capacity first, #319), cap or nodelim; see
+# pathwyse_to_sppg.py, whose own default is cap. A copy whose stamp names this
 # record and choice is kept; any other is downloaded again.
 # Requires: curl, unzip, md5sum or md5, python3 (or $PYTHON)
 
@@ -31,7 +31,7 @@ FILES=(
     "PC_results.csv 864c004d38d945a259e276fc0e39c970"
     "pathwyse.set 28f8b842deb539a1894fc790c7cf9a59"
 )
-MAIN="${PC_MAIN:-both}"
+MAIN="${PC_MAIN:-binding}"
 PYTHON="${PYTHON:-python3}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
