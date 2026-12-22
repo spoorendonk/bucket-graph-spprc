@@ -5111,7 +5111,8 @@ TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths 
 TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join chunks (#332)") {
     // Four chunks on any host, each with a heap of its own. With
     // shared_join_bound only the costs are checked, and that no more is kept:
-    // not that the shared bound took effect, which hangs on how they run.
+    // whether the shared bound took effect hangs on how the chunks run, and
+    // the next test runs them in order for that.
     ThreadPool pool(4);
     using BG = BucketGraph<EmptyPack, ThreadPoolExecutor>;
     int cut = 0;  // solves whose join kept fewer candidates than the full one
@@ -5156,6 +5157,73 @@ TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join c
         }
     }
     CHECK(cut > 0);
+}
+
+namespace {
+
+/// Reports four threads but runs everything on the caller's, chunks in index
+/// order: what a chunk reads of the ones before it is the same every run.
+struct InOrderChunksExecutor {
+    static constexpr int kChunks = 4;
+
+    void parallel_for(int begin, int end, auto&& f) const {
+        SequentialExecutor{}.parallel_for(begin, end, f);
+    }
+    void parallel_for_chunked(int begin, int end, auto&& f) const {
+        const int size = (std::max(end - begin, 0) + kChunks - 1) / kChunks;
+        for (int c = 0; c < kChunks; ++c) {
+            const int lo = std::min(begin + c * size, end);
+            const int hi = std::min(lo + size, end);
+            if (lo < hi) {
+                f(lo, hi, c);
+            }
+        }
+    }
+    void parallel_invoke(auto&& f, auto&& g) const { SequentialExecutor{}.parallel_invoke(f, g); }
+    [[nodiscard]] int n_threads() const { return kChunks; }
+};
+static_assert(Executor<InOrderChunksExecutor>);
+
+}  // namespace
+
+TEST_CASE("shared_join_bound cuts the candidates of later join chunks (#210, #346)") {
+    // The chunks run in order, so a later one prunes by the earlier ones'
+    // full heaps: fewer candidates than with a bound per chunk, the same
+    // cheapest costs, and as many under max_paths = K as under
+    // max_built_paths = K with prune_to_built_paths.
+    using BG = BucketGraph<EmptyPack, InOrderChunksExecutor>;
+    int fewer = 0;  // solves whose join the shared bound cut down
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 20; ++seed) {
+            RandomTwInstance inst(seed, n_main);
+            for (const int k : {1, 3}) {
+                CAPTURE(n_main, seed, k);
+                auto solve_with = [&](bool built, bool shared) {
+                    BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                     .theta = 1e9,
+                                     .bidirectional = true};
+                    (built ? opts.max_built_paths : opts.max_paths) = k;
+                    opts.prune_to_built_paths = built;
+                    opts.shared_join_bound = shared;
+                    BG bg(inst.pv, EmptyPack{}, opts);
+                    bg.build();
+                    auto paths = bg.solve();
+                    return std::pair{std::move(paths), bg.path_candidates()};
+                };
+                const auto [own, own_candidates] = solve_with(false, false);
+                const auto [shared, shared_candidates] = solve_with(false, true);
+                REQUIRE(shared.size() == own.size());
+                for (std::size_t i = 0; i < own.size(); ++i) {
+                    CHECK(shared[i].reduced_cost == approx(own[i].reduced_cost));
+                }
+                CHECK(shared_candidates <= own_candidates);
+                fewer += shared_candidates < own_candidates ? 1 : 0;
+                CHECK(solve_with(true, false).second == own_candidates);
+                CHECK(solve_with(true, true).second == shared_candidates);
+            }
+        }
+    }
+    CHECK(fewer > 0);
 }
 
 TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
