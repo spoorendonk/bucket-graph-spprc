@@ -8488,6 +8488,142 @@ TEST_CASE("scc_c_best: same bounds, counts and results, solve after solve (#339)
     CHECK(cost_sensitive > 0);
 }
 
+TEST_CASE("skip_batch_sorts: same labels, checks and paths, solve after solve (#352)") {
+    // The labels one extension step makes come in arc order. Shuffled arcs put
+    // them out of bucket order, parallel ones (cheaper but longer) put several
+    // in one bucket, and more than 16 in a batch, and the jump arcs of the
+    // solves after elimination bring in more of a vertex. No two costs tie, so
+    // the runs must agree exactly, in every mode, on both grids, with eager
+    // dominance on and off.
+    using Pack = ResourcePack<NgPathResource>;
+    enum class Mode : std::uint8_t { Mono, Bidir, Symmetric };
+    struct Run {
+        std::vector<std::vector<int>> paths;
+        std::vector<double> path_costs;
+        int64_t created = 0;
+        int64_t kept = 0;
+        int64_t checks = 0;
+        int64_t extended_dominated = 0;
+        int64_t eliminated = 0;
+        int fixed = 0;
+        bool operator==(const Run&) const = default;
+    };
+    int64_t jump_arcs = 0;
+    std::size_t n_paths = 0;
+    auto run = [&]<typename Exec>(Exec exec, Mode mode, int n_main, bool eager, int seed) {
+        CAPTURE(static_cast<int>(mode));
+        CAPTURE(n_main);
+        CAPTURE(eager);
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, n_main, 16);
+        const int n = inst.pv.n_vertices;
+        ProblemView pv = inst.pv;
+        std::vector<double> dem(n, 0.0);
+        for (int a = 0; a < pv.n_arcs; ++a) {
+            dem[inst.to_v[a]] = inst.load_v[a];
+        }
+        if (mode == Mode::Symmetric) {  // one depot, equal windows, loads halved
+            std::ranges::fill(inst.lb0, 0.0);
+            std::ranges::fill(inst.ub0, 60.0);
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                inst.load_v[a] = (dem[inst.from_v[a]] + dem[inst.to_v[a]]) / 2;
+            }
+            std::ranges::replace(inst.to_v, n - 1, 0);
+            pv.sink = 0;
+        }
+        // Two of three pairs of ends get a second arc, the same both ways.
+        std::vector<int> order;
+        for (int a = 0; a < pv.n_arcs; ++a) {
+            order.push_back(a);
+            if ((inst.from_v[a] + inst.to_v[a]) % 3 != 0) {
+                order.push_back(pv.n_arcs + a);
+            }
+        }
+        std::mt19937 rng(seed);
+        std::ranges::shuffle(order, rng);
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> cost;
+        std::vector<double> time;
+        std::vector<double> load;
+        for (int k : order) {
+            const int a = k % pv.n_arcs;
+            const bool second = k >= pv.n_arcs;
+            from.push_back(inst.from_v[a]);
+            to.push_back(inst.to_v[a]);
+            cost.push_back(inst.cost_v[a] - (second ? 0.3 * inst.time_v[a] : 0.0));
+            time.push_back(inst.time_v[a] * (second ? 1.2 : 1.0));
+            load.push_back(inst.load_v[a]);
+        }
+        const std::array<const double*, 2> arc_res{time.data(), load.data()};
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.arc_resource = arc_res.data();
+        std::vector<std::vector<int>> neighbors(n);
+        for (int v = 0; v < n; ++v) {
+            neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+        }
+        const NgPathResource ng(n, pv.n_arcs, from.data(), to.data(), neighbors);
+        auto solve = [&](bool skip) {
+            BucketGraph<Pack, Exec> bg(pv, Pack(ng),
+                                       {.bucket_steps = {3.0, n_main == 2 ? 2.0 : 0.0},
+                                        .max_paths = 50,
+                                        .theta = 0.0,
+                                        .bidirectional = mode != Mode::Mono,
+                                        .symmetric = mode == Mode::Symmetric,
+                                        .stage = Stage::Exact,
+                                        .eager_dominance = eager,
+                                        .skip_batch_sorts = skip},
+                                       exec);
+            bg.build();
+            std::vector<Run> runs;
+            for (int i = 0; i < 3; ++i) {
+                Run r;
+                for (const auto& p : bg.solve()) {
+                    r.paths.push_back(p.arcs);
+                    r.path_costs.push_back(p.reduced_cost);
+                }
+                r.created = bg.labels_created();
+                r.kept = bg.non_dominated_labels();
+                r.checks = bg.dominance_checks();
+                r.extended_dominated = bg.dominated_after_extension(Direction::Forward) +
+                                       bg.dominated_after_extension(Direction::Backward);
+                bg.eliminate_arcs(5.0);
+                bg.fix_buckets(5.0);
+                r.eliminated = bg.eliminated_bucket_arcs();
+                r.fixed = bg.n_fixed_buckets();
+                runs.push_back(std::move(r));
+            }
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                jump_arcs += std::ssize(bg.jump_arcs(bi, Direction::Forward));
+            }
+            return runs;
+        };
+        const std::vector<Run> off = solve(false);
+        const std::vector<Run> on = solve(true);
+        REQUIRE(on.size() == off.size());
+        for (std::size_t i = 0; i < off.size(); ++i) {
+            CAPTURE(i);
+            CHECK(on[i] == off[i]);
+            n_paths += off[i].paths.size();
+        }
+    };
+    for (int n_main : {1, 2}) {
+        for (bool eager : {false, true}) {
+            for (int seed = 0; seed < 10; ++seed) {
+                for (Mode mode : {Mode::Mono, Mode::Bidir, Mode::Symmetric}) {
+                    run(SequentialExecutor{}, mode, n_main, eager, seed);
+                }
+                run(StdThreadExecutor{}, Mode::Bidir, n_main, eager, seed);  // parallel bidir
+            }
+        }
+    }
+    CHECK(jump_arcs > 0);
+    CHECK(n_paths > 0);
+}
+
 TEST_CASE("Symmetric mode returns no empty depot path under a positive theta (#263)") {
     // Depot 0 (source == sink) and vertex 1: the one tour is 0→1→0 at 28.
     // The start label at the depot costs 0, and was returned as a path []

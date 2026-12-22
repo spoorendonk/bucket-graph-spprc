@@ -147,6 +147,10 @@ Options:
   --scc-c-best    After each SCC, update the dominance bounds of its own
                   buckets only (default: walk every bucket of its vertices,
                   slow with many buckets a vertex); same results
+  --skip-batch-sorts  Sort the labels one extension makes only where their order
+                  matters (default: always, by bucket and by cost within one);
+                  same results but for the order of ties. No effect with a
+                  heuristic --stage or in enumeration
   --fix G         After the solve, fix buckets at gap G, then solve again at
                   the same costs and theta, and print the times, the fixed
                   buckets (count and share, and those closed to forward and

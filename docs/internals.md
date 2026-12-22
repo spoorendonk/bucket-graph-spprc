@@ -58,6 +58,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
 | [c_best over the SCC](#labeling) | off; every bucket of the SCC's vertices is walked | `--scc-c-best`; `Options::scc_c_best` |
+| [Skipped batch sorts](#labeling) | off; every batch of new labels is sorted | `--skip-batch-sorts`; `Options::skip_batch_sorts` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
@@ -209,6 +210,13 @@ labels, and a bucket with a few leaves most of its block empty.
   every bucket of the SCC's vertices. On a fine grid nearly every bucket is its
   own SCC, so the walks cost the square of the buckets per vertex; the option
   visits the SCC's own buckets only. The bounds, labels and paths are the same.
+- **Skipped batch sorts** (`skip_batch_sorts`, opt-in, #352): an exact solve
+  collects the labels one label's extensions make, sorts them by bucket, and
+  inserts those of one bucket together, sorted by cost. The option skips the
+  first sort when they are in bucket order already or each is at another
+  vertex, where the order of insertion does not matter, and the second when
+  they are in cost order. The labels and paths are the same, but for the order
+  of ties.
 
 ## Bidirectional labeling and concatenation
 

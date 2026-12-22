@@ -104,6 +104,7 @@ enum Opt : uint8_t {
     kConcurrentSetup,
     kArcCostsAtBuild,
     kSccCBest,
+    kSkipBatchSorts,
     kStep0,
     kStep1,
     kXi,
@@ -166,6 +167,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "concurrent_setup", .values = {0, 1}},
         {.name = "arc_costs_at_build", .values = {0, 1}},
         {.name = "scc_c_best", .values = {0, 1}},
+        {.name = "skip_batch_sorts", .values = {0, 1}},
         {.name = "step0", .values = {0, 0.5, 1, 3}},
         {.name = "step1", .values = {0, 0.5, 2}},
         {.name = "xi", .values = {100, 2, 10}},
@@ -1127,6 +1129,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.concurrent_setup = sc.on(kConcurrentSetup);
     o.arc_costs_at_build = sc.on(kArcCostsAtBuild);
     o.scc_c_best = sc.on(kSccCBest);
+    o.skip_batch_sorts = sc.on(kSkipBatchSorts);
     return o;
 }
 
@@ -1297,6 +1300,7 @@ private:
         to.concurrent_setup = from.concurrent_setup;
         to.arc_costs_at_build = from.arc_costs_at_build;
         to.scc_c_best = from.scc_c_best;
+        to.skip_batch_sorts = from.skip_batch_sorts;
     }
 
     /// Asked for, and no arc a label can take consumes a negative amount of

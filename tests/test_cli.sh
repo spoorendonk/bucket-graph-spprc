@@ -620,6 +620,18 @@ check_scc_c_best() {
 }
 run_test "--scc-c-best → optimal, the same counts" check_scc_c_best
 
+# --skip-batch-sorts (#352): the same optimum and counts.
+check_skip_batch_sorts() {
+  local on off
+  on=$(acyclic_stats --skip-batch-sorts) || return 1
+  off=$(acyclic_stats) || return 1
+  grep -q "cost=-135225.000" <<<"$on" &&
+    same_stat n_labels_created "$on" "$off" &&
+    same_stat n_non_dominated "$on" "$off" &&
+    same_stat n_dominance_checks "$on" "$off"
+}
+run_test "--skip-batch-sorts → optimal, the same counts" check_skip_batch_sorts
+
 # --completion-prune (#318): the same optimum, fewer labels kept with theta 1%
 # above it, in each mode that labels one direction at a time.
 prune_stats() {

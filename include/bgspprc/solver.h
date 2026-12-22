@@ -191,6 +191,10 @@ public:
         /// BucketGraph::Options::scc_c_best): less work on a grid with many
         /// buckets per vertex. Off by default. The same labels and paths.
         bool scc_c_best = false;
+        /// Sorts the labels made in one extension step only where their order
+        /// matters (#352; BucketGraph::Options::skip_batch_sorts). Off by
+        /// default. The same labels and paths, but for the order of ties.
+        bool skip_batch_sorts = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -713,6 +717,7 @@ private:
             .concurrent_setup = o.concurrent_setup,
             .arc_costs_at_build = o.arc_costs_at_build,
             .scc_c_best = o.scc_c_best,
+            .skip_batch_sorts = o.skip_batch_sorts,
         };
     }
 

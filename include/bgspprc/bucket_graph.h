@@ -736,6 +736,13 @@ public:
         // costs the square of the buckets per vertex. Same bounds, labels,
         // checks and paths. Off by default.
         bool scc_c_best = false;
+        // Labelling sorts the labels one extension step makes by bucket, and
+        // those of one bucket by cost, only where that changes something
+        // (#352): not a batch in bucket order or with every label at another
+        // vertex, nor a group in cost order. Same labels, counts and paths,
+        // but for the order of ties. Stage::Exact only, as the batches are.
+        // Off by default.
+        bool skip_batch_sorts = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -2044,6 +2051,11 @@ private:
         // Scratch, not a counter: the entries an insertion takes out of its
         // bucket (place_label), kept here to reuse its capacity per direction.
         std::vector<uint32_t> drops;
+        // Scratch too, for skip_batch_sorts (#352): by vertex, the last batch
+        // that had a label there, and the number of batches looked at. The
+        // number never goes back, so the marks need no clearing.
+        std::vector<uint64_t> batch_at_vertex;
+        uint64_t batch_id = 0;
         void reset() {
             dominance_checks = 0;
             non_dominated_labels = 0;
@@ -4185,8 +4197,12 @@ private:
         }
 
         // Sort batch by cost ascending for intra-batch dominance.
-        std::sort(batch, batch + batch_size,
-                  [](const Label<Pack>* a, const Label<Pack>* b) { return a->cost < b->cost; });
+        const auto cheaper = [](const Label<Pack>* a, const Label<Pack>* b) {
+            return a->cost < b->cost;
+        };
+        if (!opts_.skip_batch_sorts || !std::is_sorted(batch, batch + batch_size, cheaper)) {
+            std::sort(batch, batch + batch_size, cheaper);
+        }
 
         // 1. Intra-batch dominance (sorted by cost, i < j only).
         for (int i = 0; i < batch_size; ++i) {
@@ -4534,6 +4550,26 @@ private:
         return bucket_scc[bi] == scc_id;
     }
 
+    /// Whether process_batch must sort buf, with skip_batch_sorts (#352): not
+    /// when it is in bucket order, nor when every label is at another vertex.
+    /// Each is then a group of its own, and the groups' order does not matter,
+    /// as an insertion reads and changes only its own vertex's buckets.
+    bool batch_needs_sort(const Label<Pack>* const* buf, int n, Direction dir) {
+        if (std::is_sorted(buf, buf + n, [](const Label<Pack>* a, const Label<Pack>* b) {
+                return a->bucket < b->bucket;
+            })) {
+            return false;
+        }
+        auto& dc = counters_for(dir);
+        if (std::cmp_less(dc.batch_at_vertex.size(), pv_.n_vertices)) {
+            dc.batch_at_vertex.resize(pv_.n_vertices, 0);
+        }
+        const uint64_t id = ++dc.batch_id;
+        return std::any_of(buf, buf + n, [&](const Label<Pack>* L) {
+            return std::exchange(dc.batch_at_vertex[L->vertex], id) == id;
+        });
+    }
+
     /// Groups a flat buffer of labels by target bucket, dispatches
     /// single-label groups to try_insert_label, multi-label groups
     /// to batch_try_insert. Sets `changed` when it inserts a label into a
@@ -4545,8 +4581,11 @@ private:
         }
 
         // Sort by target bucket index.
-        std::sort(buf, buf + n,
-                  [](const Label<Pack>* a, const Label<Pack>* b) { return a->bucket < b->bucket; });
+        if (!opts_.skip_batch_sorts || batch_needs_sort(buf, n, dir)) {
+            std::sort(buf, buf + n, [](const Label<Pack>* a, const Label<Pack>* b) {
+                return a->bucket < b->bucket;
+            });
+        }
 
         // Scan for groups with the same target bucket.
         int group_start = 0;
