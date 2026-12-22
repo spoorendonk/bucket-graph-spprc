@@ -39,6 +39,14 @@ CYCLE = (
     " its cost is a lower bound on the elementary optimum\n"
 )
 
+# The file --write-path writes.
+PATH_FILE = f"""\
+# bgspprc 0.3.0 (v0.2.0-343-gd486378) [ng set: 2 words]: x.sppg
+# elementary: yes  exact: yes
+cost {OPTIMUM}
+path {TOUR}
+"""
+
 # PathWyse 1.1.0's, with the timer patch.
 PATHWYSE = """\
 [ PathWyse ver. 1.1]
@@ -78,9 +86,10 @@ def pathwyse_out(
 
 
 def test_a_bgspprc_proof_has_its_cost_times_and_rounds() -> None:
-    assert rpc.read_bgspprc(0, bgspprc_out()) == {
+    assert rpc.read_bgspprc(0, bgspprc_out(), PATH_FILE, INSTANCE) == {
         "status": "OK",
         "cost": "-3776.000",
+        "tour": TOUR,
         "time_s": "0.087900",
         "solve_s": "0.079225",
         "rounds": "2",
@@ -95,6 +104,7 @@ def test_a_bgspprc_proof_has_its_cost_times_and_rounds() -> None:
         (0, bgspprc_out("time-limit", CAPPED), "CAPPED"),
         (0, bgspprc_out("time-limit", CYCLE), "CYCLIC"),
         (0, bgspprc_out("no-path"), "NO_PATH"),
+        (0, bgspprc_out("time-limit"), "UNPARSED"),  # without its warning
         (124, "", "TIMEOUT"),
         (124, bgspprc_out(), "TIMEOUT"),
         (137, "", "MEMORY"),
@@ -105,9 +115,23 @@ def test_a_bgspprc_proof_has_its_cost_times_and_rounds() -> None:
     ],
 )
 def test_a_bgspprc_run_without_a_proof_has_no_cost(code: int, out: str, status: str) -> None:
-    row = rpc.read_bgspprc(code, out)
+    row = rpc.read_bgspprc(code, out, PATH_FILE, INSTANCE)
     assert row["status"] == status
     assert not {"cost", "time_s", "solve_s"} & row.keys()
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        ("", "UNPARSED"),
+        (PATH_FILE.replace("exact: yes", "exact: no"), "UNPARSED"),
+        (PATH_FILE.replace(TOUR, "0 2 3 4 8"), "WRONG"),  # another cost
+        (PATH_FILE.replace(TOUR, "0 2 3 2 8"), "WRONG"),  # a cycle
+    ],
+)
+def test_a_bgspprc_proof_needs_a_path_that_reprices(path: str, status: str) -> None:
+    row = rpc.read_bgspprc(0, bgspprc_out(), path, INSTANCE)
+    assert row["status"] == status and "cost" not in row
 
 
 def test_a_pathwyse_proof_has_its_cost_times_and_tour() -> None:
@@ -126,8 +150,8 @@ def test_a_pathwyse_proof_has_its_cost_times_and_tour() -> None:
         # Its own time limit, exit 0: a cyclic tour, whose cost is a bound.
         (0, pathwyse_out("Super optimal", "Timelimit reached", -9999, "0 2 3 2 3 8"), "BOUND"),
         (0, pathwyse_out("Super optimal"), "BOUND"),
-        (0, pathwyse_out(ended="Timelimit reached"), "NO_PATH"),
-        (0, pathwyse_out("Infeasible"), "NO_PATH"),
+        (0, pathwyse_out(ended="Timelimit reached"), "UNPARSED"),
+        (0, pathwyse_out("Infeasible"), "UNPARSED"),
         (124, "", "TIMEOUT"),
         (137, "", "MEMORY"),
         (136, "", "ERROR(136)"),
@@ -141,19 +165,14 @@ def test_a_pathwyse_run_without_a_proof_has_no_cost(code: int, out: str, status:
     assert row == {"status": status}
 
 
-@pytest.mark.parametrize(
-    ("cost", "tour", "said"),
-    [(-3777, TOUR, "costs -3776, not"), (OPTIMUM, "0 2 3 2 8", "0 2 3 2 8")],
-)
-def test_an_optimal_tour_that_does_not_reprice_stops_the_job(
-    cost: float, tour: str, said: str
-) -> None:
-    with pytest.raises(rc.JobError, match=said):
-        rpc.read_pathwyse(0, pathwyse_out(cost=cost, tour=tour), INSTANCE)
+@pytest.mark.parametrize(("cost", "tour"), [(-3777, TOUR), (OPTIMUM, "0 2 3 2 8")])
+def test_a_pathwyse_tour_that_does_not_reprice_is_wrong(cost: float, tour: str) -> None:
+    row = rpc.read_pathwyse(0, pathwyse_out(cost=cost, tour=tour), INSTANCE)
+    assert row == {"status": "WRONG", "tour": tour}
 
 
 def test_what_is_no_result() -> None:
-    for status in ("OK", "TIMEOUT", "MEMORY", "CAPPED", "CYCLIC", "BOUND", "ERROR(136)"):
+    for status in ("OK", "TIMEOUT", "MEMORY", "CAPPED", "CYCLIC", "BOUND", "WRONG", "ERROR(136)"):
         assert not rpc.no_result(status)
     # A missing binary, bad arguments, an interrupt.
     for status in ("UNPARSED", "ERROR(127)", "ERROR(1)", "ERROR(130)", "ERROR(143)"):
@@ -176,9 +195,10 @@ def test_settings_change_only_their_keys() -> None:
 # ── The job list ──
 
 # Both stand-ins take their run's outcome from plan.json, {"ARM NAME": [exit
-# code, output]} with a proof by default, and write a line to calls.txt.
+# code, output]} with a proof by default, and write a line to calls.txt, with
+# the CPUs and the limit the stand-in taskset and timeout were given.
 FAKE = """#!{python}
-import json, sys
+import json, os, sys
 from pathlib import Path
 
 root = Path({root!r})
@@ -186,8 +206,13 @@ name = Path(sys.argv[-1]).name.removesuffix(".sppg")
 arm = {arm}
 settings = Path("pathwyse.set")
 with open(root / "calls.txt", "a") as f:
-    print(arm, name, settings.read_text().count("bucket_node") if settings.exists() else "", file=f)
+    given = os.environ.get("FAKE_CPUS", "all"), os.environ["FAKE_LIMIT"]
+    joins = settings.read_text().count("bucket_node") if settings.exists() else 0
+    print(arm, name, *given, joins, file=f)
 code, out = json.loads((root / "plan.json").read_text()).get(f"{{arm}} {{name}}", (0, {proof!r}))
+if "--write-path" in sys.argv:
+    where = Path(sys.argv[sys.argv.index("--write-path") + 1])
+    (where / f"{{name}}.path").write_text({path!r})
 print(out, end="")
 sys.exit(code)
 """
@@ -229,18 +254,26 @@ class Fake:
                 root=str(tmp_path),
                 arm='"t2" if "--threads" in sys.argv else "par"',
                 proof=bgspprc_out(),
+                path=PATH_FILE,
             ),
         )
         self.executable(
             builds / rpc.PWBUCKET.build / "bin" / "pathwyse",
             FAKE.format(
-                python=sys.executable, root=str(tmp_path), arm='"PWBucket"', proof=pathwyse_out()
+                python=sys.executable,
+                root=str(tmp_path),
+                arm='"PWBucket"',
+                proof=pathwyse_out(),
+                path="",
             ),
         )
-        # macOS has neither; what they do is not under test.
         self.path = tmp_path / "path"
-        self.executable(self.path / "taskset", '#!/bin/sh\nshift 2\nexec "$@"\n')
-        self.executable(self.path / "timeout", '#!/bin/sh\nshift\nexec "$@"\n')
+        self.executable(
+            self.path / "taskset", '#!/bin/sh\nexport FAKE_CPUS="$2"\nshift 2\nexec "$@"\n'
+        )
+        self.executable(
+            self.path / "timeout", '#!/bin/sh\nexport FAKE_LIMIT="$1"\nshift\nexec "$@"\n'
+        )
         for name in ("bgspprc", "pathwyse"):
             (self.out / f"{name}.build.txt").write_text("benchmark flags: yes\n")
         (self.out / "commit.txt").write_text(rc.head() + "\n")
@@ -258,14 +291,19 @@ class Fake:
     def plan(self, outcomes: dict[str, tuple[int, str]]) -> None:
         (self.root / "plan.json").write_text(json.dumps(outcomes))
 
-    def calls(self) -> list[tuple[str, str]]:
-        """(arm, instance) of each solve since the last call."""
+    def calls(self, limit: str = "120s") -> list[tuple[str, str]]:
+        """(arm, instance) of each solve since the last call, all with `limit`,
+        the arms' CPUs, and the changed settings for PathWyse."""
         path = self.root / "calls.txt"
         lines = path.read_text().splitlines() if path.exists() else []
         path.unlink(missing_ok=True)
-        for line in lines:  # PathWyse reads the changed settings
-            assert line.split()[2:] == (["1"] if line.startswith("PWBucket") else [])
-        return [(line.split()[0], line.split()[1]) for line in lines]
+        calls = []
+        for line in lines:
+            arm, name, *given = line.split()
+            cpus = "all" if arm == "par" else "4,5"
+            assert given == [cpus, limit, "1" if arm == "PWBucket" else "0"]
+            calls.append((arm, name))
+        return calls
 
     def run(self, job: str, *options: str) -> int:
         common = ["--out", str(self.out), "--instances", str(self.instances), "--memory", "none"]
@@ -314,7 +352,7 @@ def test_the_whole_job_list(fake: Fake, capsys: pytest.CaptureFixture[str]) -> N
     assert fake.run("status") == 0
     assert "long     2 solves left" in capsys.readouterr().out
     assert fake.run("long") == 0
-    assert sorted(fake.calls()) == [("PWBucket", HARD), ("t2", HARD)]
+    assert sorted(fake.calls("600s")) == [("PWBucket", HARD), ("t2", HARD)]
     capsys.readouterr()
     assert fake.run("report") == 0
     out = capsys.readouterr().out
@@ -335,7 +373,7 @@ def test_the_smoke_takes_one_base_and_its_own_report(
     assert fake.run("report", "--smoke") == 1
     assert "smoke has 6 solves left" in capsys.readouterr().err
     assert fake.run("smoke") == 0  # without the checks
-    assert sorted(set(fake.calls())) == sorted((a, n) for a in ARMS for n in (SMALL, HARD))
+    assert sorted(set(fake.calls("30s"))) == sorted((a, n) for a in ARMS for n in (SMALL, HARD))
     assert fake.run("report", "--smoke") == 0
     assert "2 instances proven" in capsys.readouterr().out
     assert not (fake.out / "results").exists()
@@ -348,12 +386,72 @@ def test_a_stopped_job_goes_on_where_it_was(fake: Fake, capsys: pytest.CaptureFi
     fake.plan({f"par {HARD}": (143, "")})
     assert fake.run("smoke") == 1
     assert "ERROR(143) is no result" in capsys.readouterr().err
-    done = fake.calls()
+    done = fake.calls("30s")
     fake.plan({})
     assert fake.run("smoke") == 0
-    assert len(fake.calls()) == 6 - len(done) + 1
+    assert len(fake.calls("30s")) == 6 - len(done) + 1
     assert fake.run("smoke") == 0
     assert fake.calls() == []
+
+
+def test_the_main_pass_resumes_and_keeps_mixed_outcomes(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    timeout = (124, "")
+    assert fake.run("checks") == 0
+    # The warm-up proves neither arm's HARD, and par's SMALL is unproven later.
+    fake.plan({f"par {HARD}": timeout, f"t2 {HARD}": timeout})
+    assert fake.run("warmup") == 0
+    fake.calls()
+    fake.plan({f"par {SMALL}": timeout, f"PWBucket {OTHER}": (143, "")})
+    assert fake.run("main") == 1  # interrupted in the first repetition
+    first = fake.calls()
+    fake.plan({f"par {SMALL}": timeout})
+    assert fake.run("main") == 0
+    calls = [*first[:-1], *fake.calls()]
+    assert {c: calls.count(c) for c in calls} == {
+        (a, n): 1 if n == HARD and a != "PWBucket" else 3
+        for a in ARMS
+        for n in (SMALL, HARD, OTHER)
+    }
+    capsys.readouterr()
+    assert fake.run("status") == 0
+    # par times out in its repetitions, but has no long pass.
+    assert "long     done" in capsys.readouterr().out
+    assert fake.run("report") == 0
+    rows = fake.rows("results", "main", "par.csv")
+    assert rows[SMALL]["status"] == "TIMEOUT" and not rows[SMALL]["cost"]
+    assert rows[HARD]["status"] == "OK"  # by its one more run
+
+
+def test_a_wrong_optimum_is_a_row_and_fails_the_report(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    fake.plan({f"PWBucket {SMALL}": (0, pathwyse_out(cost=-3777))})
+    assert fake.run("warmup") == 0
+    fake.plan({})  # the other runs are right
+    for job in ("main", "long"):
+        assert fake.run(job) == 0
+    capsys.readouterr()
+    assert fake.run("report") == 1
+    assert f"1 WRONG, an optimum whose tour does not have its cost:\n  {SMALL}: PWBucket" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_kill_is_memory_only_near_the_limit(
+    fake: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.plan({f"t2 {SMALL}": (137, "")})
+    assert fake.run("smoke") == 1  # no limit
+    assert "killed, not at the memory limit" in capsys.readouterr().err
+    # The stand-in's few MiB against a limit of 1 MiB, then of 1 TiB.
+    monkeypatch.setattr(rpc.PrizeRun, "limits", lambda run: [])
+    assert fake.run("smoke", "--memory", "1T") == 1
+    if Path("/usr/bin/time").exists() and sys.platform == "linux":
+        assert fake.run("smoke", "--memory", "1M") == 0
+        assert fake.rows("smoke", "once", "t2.csv")[SMALL]["status"] == "MEMORY"
 
 
 def test_the_main_pass_stops_at_8_hours(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:

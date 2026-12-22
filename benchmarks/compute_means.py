@@ -1904,8 +1904,12 @@ def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
     whether they agree."""
     optima = pc_references(record)
     found: dict[str, dict[str, float]] = defaultdict(dict)
+    wrong = []
     for which in ("main", "long"):
         for arm, rows in pc_rows(results, which).items():
+            wrong += [
+                f"  {n}: {arm}, {r['tour']}" for n, r in rows.items() if r["status"] == "WRONG"
+            ]
             for name in pc_proven(rows):
                 found[name][arm] = float(rows[name]["cost"])
     known, new, bad = 0, [], []
@@ -1925,7 +1929,9 @@ def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
         lines += [f"{len(new)} without a known optimum, for {PC_OPTIMA.name}:", *new]
     if bad:
         lines += [f"{len(bad)} DIFFER:", *bad]
-    return "\n".join(lines), not bad
+    if wrong:
+        lines += [f"{len(wrong)} WRONG, an optimum whose tour does not have its cost:", *wrong]
+    return "\n".join(lines), not bad and not wrong
 
 
 def pc_report(results: Path, record: Path) -> tuple[str, bool]:

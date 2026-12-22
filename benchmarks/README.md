@@ -542,7 +542,8 @@ resume as those of the repeated run do, and `warmup` and `main` together stop
 at 8 h (`--over-8h` goes on). `smoke` solves the eight 50-node and eight
 100-node instances of one graph at 30 s, untimed, and `report --smoke` prints
 the tables on them. `report` exits 1 when a proven cost differs from
-`PC_results.csv`, `prize_collecting_optima.csv` or another arm's, and lists the
+`PC_results.csv`, `prize_collecting_optima.csv` or another arm's, or a claimed
+optimum's path does not have its cost, and lists the
 optima that neither file has. Its rows are described
 [below](#prize-collecting-rows).
 
@@ -735,13 +736,13 @@ under `DIR/results/{main,long}/`:
 | Column | Description |
 |--------|-------------|
 | `instance`, `limit_s`, `timestamp` | The instance, the time limit in seconds, the end of the run (UTC) |
-| `status` | `OK` only for a proven elementary optimum: the solver ended normally and says so, and PathWyse's tour, walked through the instance, is elementary, feasible and has its cost. Otherwise `TIMEOUT`; `MEMORY` (killed at the memory limit); `CAPPED` (bgspprc's label or memory cap cut a round, whatever path it has); `CYCLIC` (bgspprc stopped with a cycle on its best path, a lower bound); `BOUND` (PathWyse's `Super optimal`, the same); `NO_PATH` (no elementary optimum and no bound given); `ERROR(rc)`, killed by another signal |
+| `status` | `OK` only for a proven elementary optimum: the solver ended normally and says so, and its path, walked through the instance, is elementary, feasible and has its cost. Otherwise `TIMEOUT`; `MEMORY` (killed at the memory limit); `CAPPED` (bgspprc's label or memory cap cut a round, whatever path it has); `CYCLIC` (bgspprc stopped with a cycle on its best path, a lower bound); `BOUND` (PathWyse's `Super optimal`, the same); `NO_PATH` (bgspprc found none); `WRONG` (a claimed optimum whose path fails the walk, in any repetition: `report` exits 1); `ERROR(rc)`, killed by another signal |
 | `cost` | The optimum; empty unless `OK`, as are the two times |
 | `time_s` | Setup and solve with the instance in memory. bgspprc: the CLI's `ms`, the grid and every `--dynamic-ng` round, but not the choice of the first ng sets, which only `wall_s` has. PathWyse: the timer patch's `Setup and solve time`, every DSSR iteration |
 | `solve_s` | bgspprc's `solve_ms`, every round; PathWyse's `PWBucket Time` |
 | `wall_s`, `peak_kib` | As in `bgspprc.csv`; the wall time includes reading the instance, and is there for a timeout too |
 | `rounds` | bgspprc's solves, the first and one per growth of the ng sets |
-| `tour` | PathWyse's tour, in the file's ids, the last node the depot's copy |
+| `tour` | The path, in the file's ids, the last node the depot's copy |
 
 ### Per-row joins (`compute_means.py --rows`)
 

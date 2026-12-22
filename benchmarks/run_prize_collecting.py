@@ -22,8 +22,8 @@ on the 96 instances fetch_prize_collecting.sh fetches (PC_MAIN=binding):
            job refuses another commit
   checks   the record's files, one easy instance per arm with every column, the
            build records and the memory measured
-  smoke    one instance of each class (node limit, capacity, time windows,
-           size) per arm, 30 s: no timing, and no idle machine asked for
+  smoke    the 16 instances of one graph, two of each class but the size, per
+           arm at 30 s: no timing, and no idle machine asked for
   warmup   all 96 at 120 s, once per arm; `status` then projects the rest
   main     three repetitions of what the warm-up proved; a row it did not
            prove is run once more, not three times
@@ -34,11 +34,13 @@ left: give the same command again. Rows are written as they finish. `warmup`
 and `main` stop once they have taken 8 h, and go on only with --over-8h.
 
 A row is OK, a proven elementary optimum, only when its solver ends normally
-and says so, and the tour PathWyse prints has its cost on the instance.
-Everything else has no cost and is named: TIMEOUT, MEMORY (killed, 137),
-CAPPED (bgspprc's label or memory cap), CYCLIC (bgspprc stopped on a path with
-a cycle, a bound), BOUND (PathWyse the same), NO_PATH, and ERROR(rc) for
-another crash. Output the script cannot read, or a run stopped from outside,
+and says so, and its path, walked through the instance, is elementary and
+feasible and has its cost. Everything else has no cost and is named: TIMEOUT,
+MEMORY (killed, 137, at half of --memory or more), CAPPED (bgspprc's label or
+memory cap), CYCLIC (bgspprc stopped on a path with a cycle, a bound), BOUND
+(PathWyse the same), NO_PATH, WRONG (a claimed optimum whose path does not
+walk or costs something else: the report fails on it), and ERROR(rc) for
+another crash. Output the script does not know, or a run stopped from outside,
 is no row: the job stops.
 
 `report` merges the repetitions into DIR/results/{main,long}/ARM.csv, checks
@@ -118,8 +120,23 @@ def failure(code: int) -> str:
     return "MEMORY" if code == 137 else f"ERROR({code})"
 
 
-def read_bgspprc(code: int, out: str) -> Row:
-    """A row's cells from `bgspprc-solve --csv --dynamic-ng`'s output."""
+def proven(instance: Sppg, cost: str, tour: str, cells: Row) -> Row:
+    """The row of a claimed optimum, whose tour must walk at its cost."""
+    row = {"status": "OK", "cost": f"{float(cost):.3f}", "tour": tour, **cells}
+    try:
+        walked = walk(instance, [int(v) for v in tour.split()])
+    except ValueError as e:
+        print(f"WRONG: the optimal tour {tour}: {e}", file=sys.stderr)
+        return {"status": "WRONG", "tour": tour}
+    if abs(walked - float(cost)) > cm.PC_TOLERANCE:
+        print(f"WRONG: the optimal tour {tour} costs {walked}, not {cost}", file=sys.stderr)
+        return {"status": "WRONG", "tour": tour}
+    return row
+
+
+def read_bgspprc(code: int, out: str, path: str, instance: Sppg) -> Row:
+    """A row's cells from the output of `bgspprc-solve --csv --dynamic-ng` and
+    the file --write-path wrote, empty without one."""
     if code != 0:
         return {"status": failure(code)}
     lines = out.splitlines()
@@ -130,22 +147,23 @@ def read_bgspprc(code: int, out: str) -> Row:
     if r is None or not r.get("ng_status") or not r.get("solve_ms"):
         return {"status": "UNPARSED"}
     # A capped solve exits 0 and may well say `elementary` of the path it has.
-    if ": warning: the label cap cut" in out or ": warning: the memory limit stopped" in out:
+    if ": the result is not exact" in out:
         return {"status": "CAPPED", "rounds": r["ng_rounds"]}
-    if r["ng_status"] != "elementary":
-        status = "NO_PATH" if r["ng_status"] == "no-path" else "CYCLIC"
-        return {"status": status, "rounds": r["ng_rounds"]}
-    return {
-        "status": "OK",
-        "cost": f"{float(r['cost']):.3f}",
-        "time_s": f"{float(r['ms']) / 1000:.6f}",
-        "solve_s": f"{float(r['solve_ms']) / 1000:.6f}",
-        "rounds": r["ng_rounds"],
+    if r["ng_status"] == "no-path":
+        return {"status": "NO_PATH", "rounds": r["ng_rounds"]}
+    if "with a cycle on the best path" in out:
+        return {"status": "CYCLIC", "rounds": r["ng_rounds"]}
+    tour = re.search(r"^path ([\d ]+)$", path, re.MULTILINE)
+    if r["ng_status"] != "elementary" or "# elementary: yes  exact: yes\n" not in path or not tour:
+        return {"status": "UNPARSED"}
+    times = {
+        c: f"{float(r[ms]) / 1000:.6f}" for c, ms in (("time_s", "ms"), ("solve_s", "solve_ms"))
     }
+    return proven(instance, r["cost"], tour[1], {**times, "rounds": r["ng_rounds"]})
 
 
 def read_pathwyse(code: int, out: str, instance: Sppg) -> Row:
-    """A row's cells from PathWyse 1.1.0's output, its tour walked."""
+    """A row's cells from PathWyse 1.1.0's output."""
     if code != 0:
         return {"status": failure(code)}
 
@@ -153,28 +171,23 @@ def read_pathwyse(code: int, out: str, instance: Sppg) -> Row:
         m = re.search(rf"^\s*{label}\s*:\s*(\S.*?)\s*$", out, re.MULTILINE)
         return m[1] if m else ""
 
-    solution, ended = value("Solution Status"), value("PWBucket Status")
-    if not solution or not ended:
-        return {"status": "UNPARSED"}
-    if solution != "Optimal" or ended != "Optimization complete":
-        return {"status": "BOUND" if solution == "Super optimal" else "NO_PATH"}
+    solution = value("Solution Status")
+    if solution == "Super optimal":
+        return {"status": "BOUND"}
     cost, timer, solve = value("Obj"), value("Setup and solve time"), value("PWBucket Time")
     tour = value("Tour")
-    if not (cost and timer and solve and tour):
+    ended = value("PWBucket Status") == "Optimization complete"
+    if solution != "Optimal" or not (ended and cost and timer and solve and tour):
         return {"status": "UNPARSED"}
-    try:
-        walked = walk(instance, [int(v) for v in tour.split()])
-    except ValueError as e:
-        raise rc.JobError(f"PathWyse's optimal tour {tour}: {e}") from e
-    if abs(walked - float(cost)) > cm.PC_TOLERANCE:
-        raise rc.JobError(f"PathWyse's optimal tour {tour} costs {walked}, not {cost}")
-    return {
-        "status": "OK",
-        "cost": f"{float(cost):.3f}",
-        "time_s": timer,
-        "solve_s": solve,
-        "tour": tour,
-    }
+    return proven(instance, cost, tour, {"time_s": timer, "solve_s": solve})
+
+
+def kib(size: str) -> int:
+    """A systemd memory size, as 64G, in KiB."""
+    m = re.fullmatch(r"(\d+)([MGT])", size)
+    if m is None:
+        raise rc.JobError(f"--memory {size}: give a size as 64G, or none")
+    return int(m[1]) << 10 * " MGT".index(m[2])
 
 
 def no_result(status: str) -> bool:
@@ -232,7 +245,8 @@ class PrizeRun(rc.Run):
     def solver_command(self, arm: rc.Arm, name: str) -> list[str]:
         if arm.solver == "bgspprc":
             path = self.data / "sppg" / f"{name}.sppg"
-            return [str(self.solver(arm.build)), "--csv", *arm.args, str(path)]
+            solver = [str(self.solver(arm.build)), "--csv", "--write-path", "."]
+            return [*solver, *arm.args, str(path)]
         binary = self.out / "builds" / arm.build / "bin" / "pathwyse"
         return [str(binary), str(self.data / "pathwyse" / name)]
 
@@ -257,16 +271,24 @@ class PrizeRun(rc.Run):
             done = subprocess.run(
                 command, cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
             )
+            written = Path(tmp, f"{name}.path")
+            path = written.read_text() if written.exists() else ""
             wall, _, peak = (measured.read_text() if measured.exists() else "").partition(" ")
         log = self.out / "log" / f"{job}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as f:
             f.write(f"$ {' '.join(command)}\n{done.stdout}(exit {done.returncode})\n")
+        pw = parse_pathwyse((self.data / "pathwyse" / name).read_text(), name)
+        instance = read_sppg(sppg_text(to_sppg(pw)))
         if arm.solver == "bgspprc":
-            row = read_bgspprc(done.returncode, done.stdout)
+            row = read_bgspprc(done.returncode, done.stdout, path, instance)
         else:
-            pw = parse_pathwyse((self.data / "pathwyse" / name).read_text(), name)
-            row = read_pathwyse(done.returncode, done.stdout, read_sppg(sppg_text(to_sppg(pw))))
+            row = read_pathwyse(done.returncode, done.stdout, instance)
+        # The kernel's kill at the limit comes near it, one from outside at any
+        # size, or with no limit.
+        limited = self.memory != "none" and int(peak or 0) >= kib(self.memory) / 2
+        if row["status"] == "MEMORY" and not limited:
+            raise rc.JobError(f"{arm.name} {name}: killed, not at the memory limit: see {log}")
         if no_result(row["status"]):
             raise rc.JobError(f"{arm.name} {name}: {row['status']} is no result: see {log}")
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -325,6 +347,10 @@ class PrizeRun(rc.Run):
             runs = [r[name] for r in reps if name in r]
             if len(runs) != (len(reps) if warm[name]["status"] == "OK" else 1):
                 raise rc.JobError(f"{arm.name} {name}: the main pass is not complete")
+            # One wrong answer is the row's, whatever the other runs say.
+            if wrong := [r for r in (warm[name], *runs) if r["status"] == "WRONG"]:
+                rows.append(wrong[0])
+                continue
             if warm[name]["status"] == "OK":
                 rows.append(merge_row(f"{arm.name} {name}", warm[name], runs))
                 continue
@@ -398,8 +424,8 @@ def checks(run: PrizeRun) -> None:
     optimum = cm.pc_references(run.data / "PC_results.csv")[EASY]
     for arm in ARMS:
         row = run.solve_one("checks", arm, EASY, SECONDS)
-        only = "tour" if arm.solver == "bgspprc" else "rounds"  # the other solver's
-        empty = [c for c in COLUMNS if c != only and not row.get(c)]
+        ours = arm.solver == "bgspprc"
+        empty = [c for c in COLUMNS if (ours or c != "rounds") and not row.get(c)]
         if row["status"] != "OK" or empty:
             raise rc.JobError(f"{arm.name} {EASY}: {row['status']}, nothing in {empty}")
         if abs(float(row["cost"]) - optimum) > cm.PC_TOLERANCE:
