@@ -319,6 +319,11 @@ class Fake:
 
 @pytest.fixture
 def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
+    # The jobs refuse a run without a peak memory, which takes GNU time, as the
+    # Linux machine the timed runs go to has it; elsewhere (macOS) they fail on
+    # what the host lacks, not on the driver.
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the prize-collecting jobs run on Linux only")
     f = Fake(tmp_path)
     monkeypatch.setenv("PATH", str(f.path), prepend=":")
     monkeypatch.setattr(rc, "wait_for_idle", lambda max_busy: None)
