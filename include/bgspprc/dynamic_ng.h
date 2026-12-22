@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -166,14 +169,27 @@ enum class DynamicNgStatus : std::uint8_t {
 struct DynamicNgOptions {
     int max_rounds = 0;               // > 0: at most this many solves; else no limit
     double time_limit_seconds = 0.0;  // > 0: no new round after this long; else no limit
+    /// Solve each round at theta just above the cheapest elementary path known
+    /// so far (#337), never above the solver's own theta. That path comes from
+    /// a Heuristic1 solve before the first round, over ng sets filled up to
+    /// their capacity, and from each round: an elementary path it returned, or
+    /// its best path with the repeated vertices cut out, repriced. A round that
+    /// proves nothing is cheaper ends the loop with that path (Elementary).
+    /// Same optimum, fewer labels a round where the completion bounds prune at
+    /// theta: a sequential solve reads them only with
+    /// Solver::Options::completion_prune. It gives up every path costing more
+    /// than that bound, so with max_paths other than 1 fewer paths come back,
+    /// the best among them. Stage::Exact only; at another stage it does nothing.
+    bool elementary_cutoff = false;
 };
 
 template <typename Path>
 struct DynamicNgResult {
-    std::vector<Path> paths;  // the last solve's
+    std::vector<Path> paths;  // the last solve's, or the elementary path that bounded it
     DynamicNgStatus status = DynamicNgStatus::NoPath;
-    int rounds = 0;         // solves run
+    int rounds = 0;         // solves run, elementary_cutoff's heuristic one aside
     int entries_added = 0;  // entries the rounds added to the sets
+    double theta = 0.0;     // the cutoff the last solve ran at
 };
 
 /// Replaces the pack's ng resource (growable_ng_t) with one over `sets` on
@@ -190,6 +206,158 @@ void set_ng_sets(Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>
     solver.template resource<R>() = R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets);
     solver.resources_changed();
 }
+
+namespace detail {
+
+/// Each set, then every other vertex up to the capacity: the strongest sets
+/// an ng resource takes. When the capacity covers the view, all its paths are
+/// elementary.
+inline std::vector<std::vector<int>> fill_ng_sets(std::vector<std::vector<int>> sets,
+                                                  int n_vertices, int capacity) {
+    const auto cap = static_cast<std::size_t>(std::min(n_vertices, capacity));
+    std::vector<char> in(static_cast<std::size_t>(n_vertices));
+    for (auto& set : sets) {
+        std::ranges::fill(in, 0);
+        for (const int v : set) {
+            if (v >= 0 && v < n_vertices) {
+                in[static_cast<std::size_t>(v)] = 1;
+            }
+        }
+        for (int v = 0; v < n_vertices && set.size() < cap; ++v) {
+            if (in[static_cast<std::size_t>(v)] == 0) {
+                set.push_back(v);
+            }
+        }
+    }
+    return sets;
+}
+
+/// The path with one visit kept of each vertex between its ends, the first or
+/// the last, repriced by cost_of(); nullopt when an arc it then needs is
+/// missing or the walk is infeasible (a cut may break a window without the
+/// triangle inequality). Of parallel arcs over a cut it takes the one of least
+/// base cost, which need not be the cheapest at the reduced costs: the walk is
+/// a bound either way.
+template <typename Pack, Executor Exec>
+std::optional<typename Solver<Pack, Exec>::Path> cut_cycles(
+    const Solver<Pack, Exec>& solver, const typename Solver<Pack, Exec>::Path& path,
+    bool keep_first) {
+    const ProblemView& pv = solver.view();
+    const std::size_t last = path.arcs.size();  // vertices[last] is the path's end
+    if (last == 0 || path.vertices.size() != last + 1) {
+        return std::nullopt;
+    }
+    std::vector<char> seen(static_cast<std::size_t>(pv.n_vertices), 0);
+    std::vector<std::size_t> keep;  // positions between the ends
+    for (std::size_t k = 1; k < last; ++k) {
+        const std::size_t i = keep_first ? k : last - k;
+        char& on = seen[static_cast<std::size_t>(path.vertices[i])];
+        if (on == 0) {
+            on = 1;
+            keep.push_back(i);
+        }
+    }
+    if (!keep_first) {
+        std::ranges::reverse(keep);
+    }
+    keep.push_back(last);
+
+    typename Solver<Pack, Exec>::Path out{};
+    out.vertices.push_back(path.vertices[0]);
+    std::size_t prev = 0;
+    for (const std::size_t i : keep) {
+        int arc = path.arcs[i - 1];
+        if (i != prev + 1) {
+            arc = -1;
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                if (pv.arc_from[a] == path.vertices[prev] && pv.arc_to[a] == path.vertices[i] &&
+                    (arc < 0 || pv.arc_base_cost[a] < pv.arc_base_cost[arc])) {
+                    arc = a;
+                }
+            }
+            if (arc < 0) {
+                return std::nullopt;
+            }
+        }
+        out.arcs.push_back(arc);
+        out.vertices.push_back(path.vertices[i]);
+        prev = i;
+    }
+    const auto cost = solver.cost_of(out.arcs);
+    if (!cost) {
+        return std::nullopt;
+    }
+    out.reduced_cost = cost->reduced_cost;
+    out.original_cost = cost->original_cost;
+    return out;
+}
+
+/// The cheapest elementary path solve_dynamic_ng has seen below theta
+/// (DynamicNgOptions::elementary_cutoff), and the cutoff it gives.
+template <typename Pack, Executor Exec>
+class ElementaryBound {
+public:
+    using Path = Solver<Pack, Exec>::Path;
+
+    explicit ElementaryBound(double theta) : theta_(theta) {}
+
+    /// Takes what a solve returned, cheapest first.
+    void offer(const Solver<Pack, Exec>& solver, const std::vector<Path>& paths) {
+        const auto it =
+            std::ranges::find_if(paths, [](const Path& p) { return is_elementary(p.vertices); });
+        if (it != paths.end()) {
+            take(*it);
+        }
+        // A cut path may use bucket arcs the caller's filter leaves out.
+        if (!paths.empty() && it != paths.begin() && !solver.bucket_arc_filter()) {
+            for (const bool keep_first : {true, false}) {
+                if (auto cut = cut_cycles(solver, paths[0], keep_first)) {
+                    take(*cut);
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] const std::optional<Path>& path() const { return path_; }
+
+    /// Just above the path's cost, by more than the rounding two directions'
+    /// sums differ by, so that a solve returns a path of that cost.
+    [[nodiscard]] double cutoff() const {
+        if (!path_) {
+            return theta_;
+        }
+        const double c = path_->reduced_cost;
+        return std::min(theta_, c + 1e-9 * std::max(1.0, std::abs(c)));
+    }
+
+private:
+    void take(const Path& p) {
+        if (p.reduced_cost < (path_ ? path_->reduced_cost : theta_)) {
+            path_ = p;
+        }
+    }
+
+    double theta_;
+    std::optional<Path> path_;
+};
+
+/// One solve at `theta`, the solver's own put back after it, a throw included.
+template <typename Pack, Executor Exec>
+std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& solver,
+                                                           double theta) {
+    const double own = solver.theta();
+    solver.set_theta(theta);
+    try {
+        auto paths = solver.solve();
+        solver.set_theta(own);
+        return paths;
+    } catch (...) {
+        solver.set_theta(own);
+        throw;
+    }
+}
+
+}  // namespace detail
 
 /// Solve with growing ng sets (#310). Puts `sets` in the pack's ng resource
 /// (set_ng_sets), then solves, at the stage the solver is at, until the best
@@ -208,6 +376,13 @@ void set_ng_sets(Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>
 /// (Solver::exact_complete()); otherwise the best cost is a lower bound on
 /// the elementary optimum, if that solve was exact, and no bound if not.
 /// Every round runs at the stage the solver was at, which it is left at.
+///
+/// With DynamicNgOptions::elementary_cutoff the rounds run at a lower theta,
+/// DynamicNgResult::theta the last one's, which is what exact_complete() then
+/// speaks for; the solver keeps its own theta. Elimination or fixing at a gap
+/// above it labels again first, as after any such solve (Solver::set_theta()).
+/// After a throw from the heuristic solve the pack still holds the filled sets:
+/// set_ng_sets() puts the caller's back.
 template <typename Pack, Executor Exec>
 DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     Solver<Pack, Exec>& solver, std::vector<std::vector<int>>& sets,
@@ -223,13 +398,31 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     if (std::cmp_less(sets.size(), solver.view().n_vertices)) {
         sets.resize(static_cast<std::size_t>(solver.view().n_vertices));
     }
+
+    const bool cutoff = opts.elementary_cutoff && stage == Stage::Exact;
+    detail::ElementaryBound<Pack, Exec> bound(solver.theta());
+    if (cutoff) {
+        set_ng_sets(solver, detail::fill_ng_sets(sets, solver.view().n_vertices, kCapacity));
+        solver.set_stage(Stage::Heuristic1);
+        bound.offer(solver, solver.solve());
+    }
     set_ng_sets(solver, sets);
 
     DynamicNgResult<typename Solver<Pack, Exec>::Path> res;
     for (;;) {
         solver.set_stage(stage);
-        res.paths = solver.solve();
+        res.theta = bound.cutoff();
+        res.paths = bound.path() ? detail::solve_below(solver, res.theta) : solver.solve();
         ++res.rounds;
+        // The ng optimum is a lower bound: one that is no less than the
+        // elementary path at hand proves that path optimal.
+        if (bound.path() && (res.paths.empty() ||
+                             (solver.exact_complete() && !is_elementary(res.paths[0].vertices) &&
+                              res.paths[0].reduced_cost >= bound.path()->reduced_cost))) {
+            res.paths.assign(1, *bound.path());
+            res.status = DynamicNgStatus::Elementary;
+            break;
+        }
         if (res.paths.empty()) {
             res.status = DynamicNgStatus::NoPath;
             break;
@@ -256,6 +449,9 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
                 opts.time_limit_seconds) {
             res.status = DynamicNgStatus::TimeLimit;
             break;
+        }
+        if (cutoff) {
+            bound.offer(solver, res.paths);
         }
         sets = std::move(grown);
         res.entries_added += g.added;

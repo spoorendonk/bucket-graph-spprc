@@ -191,6 +191,19 @@ run_test "--dynamic-ng --dynamic-ng-seconds 60 → elementary (#310)" \
   expect_exit_and_output 0 "status=elementary" \
   "$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-seconds 60 "$FIXTURES/cycle.sppg"
 
+check_dynamic_ng_cutoff() {
+  local out
+  out=$("$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-cutoff "$FIXTURES/cycle.sppg" 2>&1) || return 1
+  echo "$out" | grep -q "cost=-20.000" &&
+    echo "$out" | grep -q "dynamic_ng: .*status=elementary"
+}
+run_test "--dynamic-ng-cutoff cycle.sppg → the elementary optimum (#337)" \
+  check_dynamic_ng_cutoff
+
+run_test "--dynamic-ng-cutoff without --dynamic-ng → exit 1" \
+  expect_exit_and_output 1 "bounds --dynamic-ng" \
+  "$SOLVER" --ng 1 --dynamic-ng-cutoff "$FIXTURES/cycle.sppg"
+
 run_test "--dynamic-ng --ng 0 → exit 1" \
   expect_exit_and_output 1 "drop --ng 0" "$SOLVER" --ng 0 --dynamic-ng "$FIXTURES/cycle.sppg"
 

@@ -354,6 +354,17 @@ statuses leave a cycle on the best path, whose cost is then a lower bound:
 `DynamicNgOptions`. The CLI's `--dynamic-ng` runs it, with
 `--dynamic-ng-rounds` and `--dynamic-ng-seconds` for the limits.
 
+With `elementary_cutoff` (`DynamicNgOptions`, off by default) each round solves
+at a cutoff just above the cheapest elementary path known: from a heuristic
+solve before the first round, over the sets filled to their capacity, and from
+the rounds, whose cyclic best path is repriced with its repeated visits cut
+out. The optimum is the same and the rounds make fewer labels, where
+`Solver::Options::completion_prune` (or parallel bidirectional labelling)
+prunes by the cutoff. It gives up every path costing more than the known one,
+so with `max_paths` other than 1 the solve returns fewer paths. `res.theta` is
+the last round's cutoff; the solver gets its own `theta` back. The CLI's
+`--dynamic-ng-cutoff` turns on both options.
+
 ## Rank-1 cuts
 
 - **Denominators.** An `R1Cut`'s multipliers are k/d in (0, 1) over one

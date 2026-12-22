@@ -158,6 +158,7 @@ struct Options {
     bool dynamic_ng = false;
     int dynamic_ng_rounds = 0;        // > 0: at most this many solves
     double dynamic_ng_seconds = 0.0;  // > 0: no new round after this long
+    bool dynamic_ng_cutoff = false;   // rounds at an elementary path's cost (#337)
 
     /// The gap of --fix or --eliminate (run_main refuses two); none: neither.
     [[nodiscard]] std::optional<double> gap() const { return fix ? fix : eliminate; }
@@ -575,7 +576,8 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
             std::vector<std::vector<int>> sets = *ng_sets;
             auto grown = solve_dynamic_ng(solver, sets,
                                           {.max_rounds = opts.dynamic_ng_rounds,
-                                           .time_limit_seconds = opts.dynamic_ng_seconds});
+                                           .time_limit_seconds = opts.dynamic_ng_seconds,
+                                           .elementary_cutoff = opts.dynamic_ng_cutoff});
             paths = std::move(grown.paths);
             r.dynamic_ng = {.on = true,
                             .rounds = grown.rounds,
@@ -1597,6 +1599,12 @@ Options:
   --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
   --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
                   (default: no limit)
+  --dynamic-ng-cutoff  Solve each --dynamic-ng round at a theta just above
+                  the cheapest elementary path known, from a heuristic solve
+                  first and from the rounds: the same optimum from fewer
+                  labels, but no path costing more than that one, which
+                  --max-paths other than 1 may miss. Turns on
+                  --completion-prune (default: off)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
@@ -1844,6 +1852,9 @@ static int run_main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--dynamic-ng") == 0) {
             opts.dynamic_ng = true;
+        } else if (std::strcmp(argv[i], "--dynamic-ng-cutoff") == 0) {
+            opts.dynamic_ng_cutoff = true;
+            opts.completion_prune = true;  // what the cutoff prunes by
         } else if (std::strcmp(argv[i], "--dynamic-ng-rounds") == 0 && i + 1 < argc) {
             if (!parse_number(argv[++i], opts.dynamic_ng_rounds) || opts.dynamic_ng_rounds <= 0) {
                 std::println(stderr, "Invalid dynamic-ng-rounds: {} (expected a positive integer)",
@@ -2082,6 +2093,10 @@ static int run_main(int argc, char** argv) {
     if ((opts.dynamic_ng_rounds > 0 || opts.dynamic_ng_seconds > 0) && !opts.dynamic_ng) {
         std::println(stderr,
                      "--dynamic-ng-rounds and --dynamic-ng-seconds limit --dynamic-ng: give it");
+        return 1;
+    }
+    if (opts.dynamic_ng_cutoff && !opts.dynamic_ng) {
+        std::println(stderr, "--dynamic-ng-cutoff bounds --dynamic-ng's rounds: give it");
         return 1;
     }
     if (opts.dynamic_ng && opts.stage != Stage::Exact) {

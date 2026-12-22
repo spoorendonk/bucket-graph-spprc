@@ -338,20 +338,123 @@ TEST_CASE("solve_dynamic_ng: no path below theta is NoPath") {
     CHECK(res.rounds == 1);
 }
 
+TEST_CASE("fill_ng_sets: every vertex up to the capacity, the set's own first (#337)") {
+    CHECK(detail::fill_ng_sets({{2}, {}, {0, 1}}, 3, 31) == Sets{{2, 0, 1}, {0, 1, 2}, {0, 1, 2}});
+    CHECK(detail::fill_ng_sets({{3}, {}, {2, 1, 0}}, 4, 2) == Sets{{3, 0}, {0, 1}, {2, 1, 0}});
+}
+
+TEST_CASE("cut_cycles: one visit of each vertex, repriced, or none (#337)") {
+    using S = Solver<DynPack<NgPathResource>>;
+    // 0 1 2 3 1 4: the last visits need 0 -> 2, which is missing, then takes
+    // too long, then is there twice.
+    for (const int variant : {0, 1, 2}) {
+        CAPTURE(variant);
+        Graph g = cycle_graph();
+        if (variant == 1) {
+            g.add(0, 2, -5, 9);
+        } else if (variant == 2) {
+            g.add(0, 2, 3, 1);
+            g.add(0, 2, -5, 1);
+        }
+        g.finish(10.0);
+        const ProblemView& pv = g.pv;
+        const Sets sets(5);
+        S s(pv,
+            make_resource_pack(
+                NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+            {.theta = 1e9});
+        const S::Path lap{.vertices = {0, 1, 2, 3, 1, 4},
+                          .arcs = {0, 1, 2, 3, 4},
+                          .reduced_cost = -30.0,
+                          .original_cost = -30.0};
+        const auto first = detail::cut_cycles(s, lap, true);
+        REQUIRE(first.has_value());
+        if (!first) {
+            continue;  // for clang-tidy, which does not see REQUIRE end the test
+        }
+        CHECK(first->vertices == std::vector<int>{0, 1, 2, 3, 4});
+        CHECK(first->arcs == std::vector<int>{0, 1, 2, 6});
+        CHECK(first->reduced_cost == approx(-20.0));
+        CHECK(first->original_cost == approx(-20.0));
+        const auto last = detail::cut_cycles(s, lap, false);
+        REQUIRE(last.has_value() == (variant == 2));
+        if (last) {
+            CHECK(last->vertices == std::vector<int>{0, 2, 3, 1, 4});
+            CHECK(last->arcs == std::vector<int>{8, 2, 3, 4});
+            CHECK(last->reduced_cost == approx(-25.0));
+        }
+    }
+}
+
+TEST_CASE("solve_dynamic_ng: elementary_cutoff solves at the bound, theta put back (#337)") {
+    using S = Solver<DynPack<NgPathResource>>;
+    const Graph g = cycle_graph();
+    const ProblemView& pv = g.pv;
+    for (const bool bidir : {false, true}) {
+        for (const Stage stage : {Stage::Exact, Stage::Heuristic2}) {
+            CAPTURE(bidir, static_cast<int>(stage));
+            Sets sets(5);
+            S s(pv,
+                make_resource_pack(
+                    NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+                {.bidirectional = bidir, .theta = 5.0, .completion_prune = true});
+            s.set_stage(stage);
+            const auto res = solve_dynamic_ng(s, sets, {.elementary_cutoff = true});
+            CHECK(res.status == DynamicNgStatus::Elementary);
+            REQUIRE(!res.paths.empty());
+            CHECK(res.paths[0].reduced_cost == approx(-20.0));
+            CHECK(res.paths[0].vertices == std::vector<int>{0, 1, 2, 3, 4});
+            // The heuristic solve finds the optimum here; only Exact runs it.
+            CHECK(res.theta == approx(stage == Stage::Exact ? -20.0 : 5.0));
+            CHECK(s.theta() == 5.0);
+            CHECK(s.exact_complete() == (stage == Stage::Exact));
+            CHECK(s.current_stage() == stage);
+        }
+    }
+}
+
+/// `cutoff`: with elementary_cutoff and the completion prune it prunes by, at
+/// max_paths 0 and 1, and elimination and fixing after the loop at a gap above
+/// the last round's theta.
 template <typename R>
-static void check_random_elementary(bool bidir) {
+static void check_random_elementary(bool bidir, bool cutoff = false) {
     int cyclic_first = 0;
     int solved = 0;
+    int bounded = 0;
     for (unsigned seed = 1; seed <= 80; ++seed) {
         CAPTURE(seed, bidir);
         std::mt19937 rng(seed);
         const Graph g = random_graph(rng);
         const Sets sets = random_sets(rng, g.n);
         const double want = brute_force_elementary(g);
-        const auto res = solve_dynamic<R>(g, sets, bidir);
+        const ProblemView& pv = g.pv;
+        Solver<DynPack<R>> s(
+            pv, make_resource_pack(R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+            {.bidirectional = bidir,
+             .max_paths = cutoff && seed % 2 == 0 ? 1 : 0,
+             .theta = 1e9,
+             .completion_prune = cutoff});
+        s.set_stage(Stage::Exact);
+        Sets grown = sets;
+        const auto res = solve_dynamic_ng(s, grown, {.elementary_cutoff = cutoff});
+        CHECK(s.current_stage() == Stage::Exact);
+        CHECK(s.theta() == 1e9);
+        CHECK(s.exact_complete());
         if (want == INF) {
             CHECK(res.status == DynamicNgStatus::NoPath);
             continue;
+        }
+        if (cutoff) {
+            CHECK(res.theta >= want);
+            if (res.theta < 1e9) {
+                ++bounded;
+            }
+            s.eliminate_arcs(want + 3.0);
+            s.fix_buckets(want + 3.0);
+            s.set_stage(Stage::Exact);
+            const auto again = s.solve();
+            REQUIRE(!again.empty());
+            CHECK(again[0].reduced_cost == approx(want));
         }
         ++solved;
         CHECK(res.status == DynamicNgStatus::Elementary);
@@ -371,6 +474,7 @@ static void check_random_elementary(bool bidir) {
     // The instances are meant to have cyclic ng optima: most of them do.
     CHECK(solved >= 60);
     CHECK(cyclic_first >= 20);
+    CHECK((!cutoff || bounded >= 60));
 }
 
 TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgPathResource mono") {
@@ -387,4 +491,11 @@ TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgSetResource mono")
 
 TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgSetResource bidir") {
     check_random_elementary<NgSetResource<1>>(true);
+}
+
+TEST_CASE("solve_dynamic_ng: brute-force elementary optima under elementary_cutoff (#337)") {
+    for (const bool bidir : {false, true}) {
+        check_random_elementary<NgPathResource>(bidir, true);
+        check_random_elementary<NgSetResource<1>>(bidir, true);
+    }
 }

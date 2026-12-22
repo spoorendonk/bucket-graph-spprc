@@ -275,6 +275,9 @@ public:
         bg_.set_bucket_arc_filter(filter);
         invalidate_proof();
     }
+    [[nodiscard]] const std::optional<BucketArcFilter>& bucket_arc_filter() const {
+        return bg_.bucket_arc_filter();
+    }
 
     /// The reduced-cost cutoff of the next solve() (#228): it returns the
     /// paths costing below `theta`, and its prunes drop only labels that

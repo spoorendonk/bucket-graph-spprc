@@ -39,6 +39,12 @@ Options:
   --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
   --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
                   (default: no limit)
+  --dynamic-ng-cutoff  Solve each --dynamic-ng round at a theta just above
+                  the cheapest elementary path known, from a heuristic solve
+                  first and from the rounds: the same optimum from fewer
+                  labels, but no path costing more than that one, which
+                  --max-paths other than 1 may miss. Turns on
+                  --completion-prune (default: off)
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
