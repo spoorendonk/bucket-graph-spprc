@@ -65,10 +65,10 @@ is in the other's, so a path may repeat the cycle without end, and each lap
 makes it cheaper. The elementary problem, which visits each at most once, does
 have an optimum. So has the ng-relaxation with sets ranked by distance
 (`--ng-metric distance`), and bgspprc finds that relaxation's optimum at ng 8
-and 24 once `--max-scc-labels` is raised from 500,000 to 20 million. In the
-runs below bgspprc's label cap cut its solve, PWBucket crashed (SIGFPE) and
-PWDefault timed out; whether the cycle is what stopped PathWyse was not
-checked. The row stays in the table, unsolved for all three alike.
+and 24 with its default label cap. In the runs below bgspprc's label cap cut
+its solve, PWBucket crashed (SIGFPE) and PWDefault timed out; whether the
+cycle is what stopped PathWyse was not checked. The row stays in the table,
+unsolved for all three alike.
 
 <!-- compute_means: pathwyse11 -->
 | set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |
