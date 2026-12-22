@@ -5068,14 +5068,16 @@ TEST_CASE("An arc consuming nothing leads no bucket up backward (#344)") {
 }
 
 TEST_CASE("Label-based elimination finds partners across a rounded bucket edge (#344)") {
-    // The only path loads 0.3, then 0.2, of 0.5. Backward, 0.5 - 0.2 is a hair
-    // under or over 0.3, 3 steps of 0.1 likewise, so the two labels that join
-    // lie on either side of a bucket edge. Elimination looked for the partner
-    // from the arc's arrival bucket on, missed it and took the arc out.
+    // The only path loads 3 * 0.1, then 0.2, of 0.5. In doubles 3 * 0.1 is an
+    // ulp over 0.5 - 0.2, and the lower edge of the fourth bucket: the forward
+    // label lies in that bucket, the backward one it joins in the third.
+    // Elimination looked for the partner from the arc's arrival bucket on,
+    // missed it and took the arc out.
     const std::array<int, 2> from = {0, 1};
     const std::array<int, 2> to = {1, 2};
     const std::array<double, 2> cost = {-1.0, -1.0};
-    const std::array<double, 2> d = {0.3, 0.2};
+    const std::array<double, 2> d = {3 * 0.1, 0.2};
+    REQUIRE(d[0] > 0.5 - d[1]);  // not so for the literal 0.3
     const std::array<double, 3> lb = {0.0, 0.0, 0.0};
     const std::array<double, 3> ub = {0.5, 0.5, 0.5};
     const std::array<const double*, 1> arc_res = {d.data()};
