@@ -370,6 +370,16 @@ only if it lies at or above.
   bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
   elimination or fixing at a larger gap needs labels at that gap first
   (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
+- **Path bounds** (#302). `path_bounds()` returns the values above: per vertex
+  $p$ and, towards the sink, its counterpart from the backward side, as steps
+  over the buckets; per arc the least $p + \bar c_a + \mathrm{fw}(b')$ over its
+  bucket arcs, bidirectionally the larger of the two directions' least. So an
+  arc's value is over $g$ exactly when elimination at $g$ leaves it no bucket
+  arc in some direction. `label_path_bounds(gap)` instead labels both
+  directions with no midpoint, pruned by completion bound at $\theta$ = gap,
+  and takes the labels' own costs and loads and, per arc, the cheapest join
+  across it. Those are the least costs over ng-paths, which the completion
+  bounds cannot be: they ignore the ng sets and round loads to buckets.
 - **Closed buckets.** Labelling keeps out of a bucket only once it is closed
   to its direction. Fixing is proven at one solve's costs and kept at later
   ones, where a label may dominate one of a path that cost $g$ or less. The

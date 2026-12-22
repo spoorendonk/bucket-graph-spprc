@@ -43,6 +43,7 @@
 #include "label.h"
 #include "ng_reach.h"
 #include "parallel_sort.h"
+#include "path_bounds.h"
 #include "problem_view.h"
 #include "resource.h"
 #include "scc.h"
@@ -1273,11 +1274,7 @@ public:
     /// elimination or its reset it first brings back the arcs and buckets (#186).
     std::vector<Path> solve() {
         try {
-            if (!grid_whole_) {
-                build();
-            } else if (!arcs_whole_) {
-                reset_elimination();
-            }
+            make_whole();
             return opts_.bidirectional ? solve_bidirectional() : solve_mono();
         } catch (...) {
             abandon_solve();
@@ -1430,6 +1427,102 @@ public:
         opts_.theta = gap;
         bounds_only_ = true;
         solve();
+    }
+
+    /// The bounds elimination and fixing work with, as the last solve() or
+    /// labelling left them (#302): nothing is labelled. std::nullopt when
+    /// elimination would do nothing at any gap: after a heuristic or capped
+    /// solve or one that threw, and after build(), reset_elimination() or
+    /// update_arc_costs(), until the next exact solve.
+    ///
+    /// They are bounds, not least costs: where the solve has no labels (past
+    /// the midpoint, or towards the sink outside bidir) they are completion
+    /// bounds, which ignore every resource but the main ones and take loads
+    /// by bucket. label_path_bounds() gives the least costs. through[a] is
+    /// over theta + EPS exactly when eliminate_arcs(theta) leaves arc a no
+    /// bucket arc in some direction.
+    ///
+    /// Throws std::invalid_argument for a pack whose min_domination_cost() is
+    /// negative: a label may then be dominated by a costlier one, so the
+    /// labels left bound no part of a path.
+    [[nodiscard]] std::optional<PathBounds> path_bounds() const {
+        check_labels_bound_paths();
+        if (!completion_ready_) {
+            return std::nullopt;
+        }
+        PathBounds out;
+        out.n_main = n_main_;
+        out.valid_below = bounds_theta_;
+        std::vector<PathBounds::Step> prefixes;
+        std::vector<PathBounds::Step> suffixes;
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            prefixes.clear();
+            suffixes.clear();
+            const auto [start, end] = vertex_bucket_range(v);
+            for (int bi = start; bi < end; ++bi) {
+                auto& prefix = prefixes.emplace_back();
+                auto& suffix = suffixes.emplace_back();
+                prefix.cost = fw_prefix_bound(bi);
+                suffix.cost = opts_.bidirectional ? bw_suffix_bound(bi) : fw_completion_[bi];
+                for (int r = 0; r < n_main_; ++r) {
+                    prefix.load[r] = buckets_[bi].lb[r];
+                    suffix.load[r] = bucket_top(bi, r);
+                }
+            }
+            detail::append_steps(prefixes, 1.0, out.prefixes);
+            detail::append_steps(suffixes, -1.0, out.suffixes);
+        }
+        out.through = least_arc_bounds(Direction::Forward);
+        if (opts_.bidirectional) {
+            // Each direction alone bounds every path, so the larger one does.
+            std::ranges::transform(out.through, least_arc_bounds(Direction::Backward),
+                                   out.through.begin(),
+                                   [](double fw, double bw) { return std::max(fw, bw); });
+        }
+        return out;
+    }
+
+    /// Labels both directions over the whole window, in Stage::Exact with
+    /// theta = gap, and returns the least costs themselves (#302): per vertex
+    /// steps at the labels' own loads, and per arc the cheapest forward and
+    /// backward label that join across it, or `gap` when none does for less.
+    /// They hold for paths below `gap` (PathBounds::valid_below); INF prunes
+    /// nothing and gives every least cost. std::nullopt when a label cap
+    /// (max_scc_labels, max_label_bytes) cut the labelling.
+    ///
+    /// It takes the time and memory of a forward and a backward solve without
+    /// a midpoint, and forward only also lays the backward arc tables, which
+    /// it drops again. A caller's bucket arc filter is not read for those.
+    /// Symmetric mode labels backward too, and ng_reachability is off here.
+    ///
+    /// Leaves behind what label_bounds(gap) does: no paths, stage, theta and
+    /// midpoint as they were, elimination and fixing covered up to `gap`, and
+    /// the statistics and exact_complete() of this labelling. Throws as
+    /// path_bounds() does, before labelling, and passes on what a solve()
+    /// would, with the same effect.
+    [[nodiscard]] std::optional<PathBounds> label_path_bounds(double gap) {
+        check_labels_bound_paths();
+        struct Restore {
+            BucketGraph& bg;
+            Stage stage;
+            double theta;
+            ~Restore() {
+                bg.opts_.theta = theta;
+                bg.opts_.stage = stage;
+                if (!bg.opts_.bidirectional) {
+                    bg.drop_backward();
+                }
+            }
+        } restore{*this, opts_.stage, opts_.theta};
+        opts_.stage = Stage::Exact;
+        opts_.theta = gap;
+        try {
+            make_whole();
+            return label_whole_window();
+        } catch (...) {
+            abandon_solve();
+            throw;
+        }
     }
 
     void reset_midpoint() { midpoint_initialized_ = false; }
@@ -2052,6 +2145,16 @@ private:
         arcs_whole_ = true;
     }
 
+    /// Before labelling: builds a grid that is not whole (#183, #190), or
+    /// brings back the arcs a throw left half changed (#186).
+    void make_whole() {
+        if (!grid_whole_) {
+            build();
+        } else if (!arcs_whole_) {
+            reset_elimination();
+        }
+    }
+
     /// The last solve's c_best, completions and labels no longer price paths
     /// as the next solve will: they prove nothing for elimination or fixing.
     void invalidate_proof() {
@@ -2129,11 +2232,12 @@ private:
     }
 
     /// Whether dir's passes have made its share of Options::max_label_bytes
-    /// in pool blocks (#230): half each in a bidirectional solve, so that a
-    /// direction run first cannot starve the other, all of it otherwise.
-    /// Only dir's own thread reads its pool and its base.
+    /// in pool blocks (#230): half each when both directions are labelled, so
+    /// that a direction run first cannot starve the other, all of it
+    /// otherwise. label_path_bounds() labels both in every mode, with
+    /// parallel_ set. Only dir's own thread reads its pool and its base.
     bool over_label_memory(Direction dir) {
-        const bool halves = opts_.bidirectional && !opts_.symmetric;
+        const bool halves = parallel_ || (opts_.bidirectional && !opts_.symmetric);
         const std::size_t share = halves ? opts_.max_label_bytes / 2 : opts_.max_label_bytes;
         const std::size_t base = dir_pool_base_[dir == Direction::Backward ? 1 : 0];
         return pool_for(dir).bytes() - base >= share;
@@ -5217,6 +5321,38 @@ private:
         return bound_exceeds(bw_suffix_bound(bi), ba.cost + bw_completion_[ba.to_bucket], theta);
     }
 
+    /// Per arc, the least value arc_bound_exceeds compares with theta over the
+    /// arc's bucket arcs in `dir`; INF where each exceeds any theta, or none
+    /// is left.
+    [[nodiscard]] std::vector<double> least_arc_bounds(Direction dir) const {
+        const bool fw = dir == Direction::Forward;
+        const auto& completion = fw ? fw_completion_ : bw_completion_;
+        std::vector<double> least(static_cast<std::size_t>(pv_.n_arcs), INF);
+        for (int bi = 0; bi < n_buckets(); ++bi) {
+            const double here = fw ? fw_prefix_bound(bi) : bw_suffix_bound(bi);
+            if (here >= INF) {
+                continue;
+            }
+            for (const BucketArc& ba : bucket_arcs(bi, dir)) {
+                const double rest = ba.cost + completion[ba.to_bucket];
+                if (rest < INF) {
+                    least[ba.arc_id] = std::min(least[ba.arc_id], here + rest);
+                }
+            }
+        }
+        return least;
+    }
+
+    /// Throws for a pack whose labels bound no part of a path (path_bounds()).
+    void check_labels_bound_paths() const {
+        if constexpr (Pack::size > 0) {
+            if (pack_.min_domination_cost() < 0.0) {
+                throw std::invalid_argument(
+                    "BucketGraph: path bounds need a pack with min_domination_cost() >= 0");
+            }
+        }
+    }
+
     /// True when the last solve left a label at both ends of every path using
     /// an arc from bi into arr_bi in direction dir: the arc crosses the
     /// midpoint. Only then can label-based elimination rule the arc out.
@@ -6404,6 +6540,39 @@ private:
         partners_theta_ = INF;
     }
 
+    /// At a solve's start, whatever the mode: no forward labels, c_best or
+    /// proof from the last one, counters at 0 and no cap hit.
+    void reset_solve_state() {
+        dominance_checks_ = 0;
+        non_dominated_labels_ = 0;
+        join_dominated_labels_ = 0;
+        path_candidates_ = 0;
+        total_enum_labels_ = 0;
+        enum_sink_labels_ = 0;
+        fw_counters_.reset();
+        bw_counters_.reset();
+        reset_label_storage(fw_labels_);
+        reset_c_best();
+        if constexpr (Pack::size > 0) {
+            min_dom_cost_ = pack_.min_domination_cost();
+        }
+        enum_complete_ = true;
+        label_cap_hit_ = false;
+        memory_cap_hit_ = false;
+        solved_stage_ = opts_.stage;
+        solved_ = true;
+    }
+
+    /// After labelling: the solve's counters from the directions'. Forward
+    /// only leaves the backward ones at 0.
+    void sum_dir_counters() {
+        dominance_checks_ = fw_counters_.dominance_checks + bw_counters_.dominance_checks;
+        non_dominated_labels_ =
+            fw_counters_.non_dominated_labels + bw_counters_.non_dominated_labels;
+        total_enum_labels_ = fw_counters_.total_enum_labels + bw_counters_.total_enum_labels;
+        enum_sink_labels_ = fw_counters_.enum_sink_labels + bw_counters_.enum_sink_labels;
+    }
+
     Label<Pack>* create_initial_label(Direction dir) {
         // Compute vertex and q values on stack first for bucket-local allocation
         int vertex;
@@ -6457,12 +6626,6 @@ private:
         refresh_arc_costs();
         prepare_ng_reachability();
 
-        dominance_checks_ = 0;
-        non_dominated_labels_ = 0;
-        join_dominated_labels_ = 0;
-        path_candidates_ = 0;
-        fw_counters_.reset();
-        bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb, opts_.grow_label_blocks);
         // What a bidirectional solve before a build() over changed
@@ -6471,19 +6634,7 @@ private:
         bw_completion_.clear();
         bw_labels_pruned_ = 0;
         reset_release_state(false);
-        reset_label_storage(fw_labels_);
-        reset_c_best();
-        if constexpr (Pack::size > 0) {
-            min_dom_cost_ = pack_.min_domination_cost();
-        }
-
-        total_enum_labels_ = 0;
-        enum_complete_ = true;
-        enum_sink_labels_ = 0;
-        label_cap_hit_ = false;
-        memory_cap_hit_ = false;
-        solved_stage_ = opts_.stage;
-        solved_ = true;
+        reset_solve_state();
         const bool bounds_first = opts_.stage == Stage::Enumerate || completion_prune_active();
         if (bounds_first) {
             compute_completion_bounds(Direction::Forward);
@@ -6528,11 +6679,7 @@ private:
         }
         timings_.forward_labeling = Clock_::now() - t_fw_start;
 
-        // Aggregate per-direction counters
-        dominance_checks_ = fw_counters_.dominance_checks;
-        non_dominated_labels_ = fw_counters_.non_dominated_labels;
-        total_enum_labels_ = fw_counters_.total_enum_labels;
-        enum_sink_labels_ = fw_counters_.enum_sink_labels;
+        sum_dir_counters();
 
         // Completion bounds for arc elimination and bucket fixing (BG2021 §4),
         // unless the solve took them first: they read the arcs and the costs,
@@ -6695,30 +6842,11 @@ private:
         refresh_arc_costs();
         prepare_ng_reachability();
 
-        dominance_checks_ = 0;
-        non_dominated_labels_ = 0;
-        join_dominated_labels_ = 0;
-        path_candidates_ = 0;
-        fw_counters_.reset();
-        bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb, opts_.grow_label_blocks);
         bw_pool_.resize(nb, opts_.grow_label_blocks);
-        reset_label_storage(fw_labels_);
         reset_label_storage(bw_labels_);
-        reset_c_best();
-        if constexpr (Pack::size > 0) {
-            min_dom_cost_ = pack_.min_domination_cost();
-        }
-
-        // label_count reset handled by fw_counters_.reset() / bw_counters_.reset()
-        total_enum_labels_ = 0;
-        enum_complete_ = true;
-        enum_sink_labels_ = 0;
-        label_cap_hit_ = false;
-        memory_cap_hit_ = false;
-        solved_stage_ = opts_.stage;
-        solved_ = true;
+        reset_solve_state();
 
         // Decide whether to run parallel bidir labeling.
         // Requires: non-sequential executor, parallel_bidir enabled, not symmetric.
@@ -6867,12 +6995,7 @@ private:
             timings_.forward_labeling = Clock_::now() - t_fw_start;
         }
 
-        // Aggregate per-direction counters
-        dominance_checks_ = fw_counters_.dominance_checks + bw_counters_.dominance_checks;
-        non_dominated_labels_ =
-            fw_counters_.non_dominated_labels + bw_counters_.non_dominated_labels;
-        total_enum_labels_ = fw_counters_.total_enum_labels + bw_counters_.total_enum_labels;
-        enum_sink_labels_ = fw_counters_.enum_sink_labels + bw_counters_.enum_sink_labels;
+        sum_dir_counters();
 
         // Completion bounds for arc elimination and bucket fixing (BG2021 §4).
         auto t_comp_start = Clock_::now();
@@ -6944,6 +7067,204 @@ private:
         timings_.path_extraction = Clock_::now() - t_path_start;
 
         return result;
+    }
+
+    // ── Labelling for path bounds (#302) ──
+
+    /// label_path_bounds() once stage and theta are set and the grid is whole.
+    /// It labels as parallel bidir does, each direction with a pool of its own
+    /// and pruned by completion bound alone, but with neither limit at a
+    /// midpoint and without warm labels.
+    std::optional<PathBounds> label_whole_window() {
+        timings_.reset();
+        const auto t_setup_start = Clock_::now();
+        if (!opts_.bidirectional) {
+            // Unfiltered (#288): a suffix the caller's lists refuse only
+            // lowers a bound, and the backward lists need not be there.
+            build_bucket_arcs(Direction::Backward);
+            compute_sccs(Direction::Backward);
+        }
+        refresh_arc_costs();
+        ng_reach_on_ = false;  // its backward limits are made only for bidir
+
+        const int nb = n_buckets();
+        pool_.resize(nb, opts_.grow_label_blocks);
+        bw_pool_.resize(nb, opts_.grow_label_blocks);
+        reset_label_storage(bw_labels_);
+        reset_solve_state();
+        bw_labels_pruned_ = 0;
+        reset_release_state(true);
+        compute_completion_bounds_both();
+        bounds_theta_ = opts_.theta;
+        partners_theta_ = opts_.theta;
+        // Both c_best vectors come out complete at every load, so elimination
+        // and fixing may split the window anywhere.
+        labelled_mid_ = opts_.bidirectional ? get_midpoint() : INF;
+        label_limit_ = {INF, -INF};
+        scc_labels_ = {};
+
+        // A start label the pack refuses leaves its direction without labels:
+        // then there is no path.
+        if (auto* src = create_initial_label(Direction::Forward)) {
+            push_entry(fw_labels_, src->bucket, src);
+        }
+        parallel_ = true;
+        if (auto* snk = create_initial_label(Direction::Backward)) {
+            push_entry(bw_labels_, snk->bucket, snk);
+        }
+        start_label_memory(Direction::Backward);
+        start_label_memory(Direction::Forward);
+        const auto t_label_start = Clock_::now();
+        timings_.setup = t_label_start - t_setup_start;
+        const bool at_once = !std::is_same_v<Exec, SequentialExecutor> && opts_.parallel_bidir;
+        label_both(at_once);
+        if (at_once) {
+            timings_.parallel_labeling = Clock_::now() - t_label_start;
+        }
+        parallel_ = false;
+        sum_dir_counters();
+        completion_ready_ = exact_complete();
+
+        std::optional<PathBounds> out;
+        if (completion_ready_) {
+            out = bounds_from_labels();
+        }
+        if (opts_.symmetric) {
+            // As after a solve there: no backward labels, and the mirrored
+            // forward bounds in bw_c_best.
+            bw_labels_.clear();
+            bw_pool_.resize(0);
+            populate_symmetric_bw_c_best();
+        }
+        save_bw_c_best_bound();
+        return out;
+    }
+
+    /// Forward only: gives up what label_path_bounds() laid and labelled
+    /// backward.
+    void drop_backward() {
+        bw_labels_.clear();
+        bw_pool_.resize(0);
+        bw_completion_.clear();
+        bw_bucket_arcs_.release();
+        bw_jump_arcs_.release();
+        bw_scc_buckets_.clear();
+        bw_scc_topo_order_.clear();
+        bw_bucket_scc_id_.clear();
+        bw_scc_vertices_.clear();
+    }
+
+    /// The least costs label_whole_window()'s labels give.
+    PathBounds bounds_from_labels() {
+        PathBounds out;
+        out.n_main = n_main_;
+        out.valid_below = opts_.theta;
+        out.from_labels = true;
+        std::vector<PathBounds::Step> points;
+        for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+            const bool fw = dir == Direction::Forward;
+            const BucketLabels& bl = fw ? fw_labels_ : bw_labels_;
+            for (int v = 0; v < pv_.n_vertices; ++v) {
+                points.clear();
+                const auto [start, end] = vertex_bucket_range(v);
+                for (int bi = start; bi < end; ++bi) {
+                    for (const auto* L : bl.at(bi).labels) {
+                        auto& p = points.emplace_back();
+                        p.cost = L->cost;
+                        for (int r = 0; r < n_main_; ++r) {
+                            p.load[r] = L->q[r];
+                        }
+                    }
+                }
+                detail::append_steps(points, fw ? 1.0 : -1.0, fw ? out.prefixes : out.suffixes);
+            }
+        }
+        out.through.resize(static_cast<std::size_t>(pv_.n_arcs));
+        executor_.parallel_for(0, pv_.n_arcs, [&](int a) { out.through[a] = least_join(a); });
+        return out;
+    }
+
+    /// The least cost of a forward label at arc a's tail joined across a with
+    /// a backward label at its head, or theta when none costs less. The tests
+    /// are the join's (collect_concat_candidates), but on every forward label,
+    /// extended ones too, and on backward labels in symmetric mode as well.
+    [[nodiscard]] double least_join(int a) const {
+        const int i = pv_.arc_from[a];
+        const int j = pv_.arc_to[a];
+        double best = opts_.theta;
+        if (never_labelled(a)) {
+            return best;
+        }
+        const double arc_cost = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
+        // The least any backward label at j adds, as the join bounds it.
+        const double least_rest = arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_;
+        const int bw_start = vertex_bucket_start_[j];
+        const std::array<int, 2> bw_nb = vertex_n_buckets_[j];
+        const auto [fw_start, fw_end] = vertex_bucket_range(i);
+        for (int fbi = fw_start; fbi < fw_end; ++fbi) {
+            const BucketColumn& fw_col = fw_labels_.at(fbi);
+            for (std::size_t fi = 0; fi < fw_col.labels.size(); ++fi) {
+                if (fw_col.costs[fi] + least_rest >= best) {
+                    break;  // sorted
+                }
+                const Label<Pack>* fw = fw_col.labels[fi];
+                if (fw->dominated || (i == pv_.source && !never_left(fw, i))) {
+                    continue;
+                }
+                std::array<double, 2> q{};
+                std::array<int, 2> k_lo{};
+                for (int r = 0; r < n_main_; ++r) {
+                    q[r] = std::max(fw->q[r] + pv_.arc_resource[r][a], pv_.vertex_lb[r][j]);
+                    k_lo[r] = bucket_axis_offset(j, r, q[r] - join_pad(j, r, q[r]));
+                }
+                std::pair<typename Pack::StatesTuple, double> across{fw->resource_states, 0.0};
+                if constexpr (Pack::size > 0) {
+                    across = pack_.extend_along_arc(Direction::Forward, fw->resource_states, a);
+                    if (across.second >= INF) {
+                        continue;
+                    }
+                }
+                for (int k0 = k_lo[0]; k0 < bw_nb[0]; ++k0) {
+                    for (int k1 = k_lo[1]; k1 < bw_nb[1]; ++k1) {
+                        best = least_join_in(bw_labels_.at(bw_start + (k0 * bw_nb[1]) + k1), j, q,
+                                             fw->cost + arc_cost, across, best);
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /// The least of `best` and the joins of a forward label with the backward
+    /// labels of one bucket of j. `cost` is the label's and its arc's into j,
+    /// q its loads there, and `across` what extend_along_arc gave: the states
+    /// and a cost that min_dom_cost_ bounds only together with the
+    /// concatenation cost, so the break leaves it out (#335).
+    [[nodiscard]] double least_join_in(const BucketColumn& col, int j,
+                                       const std::array<double, 2>& q, double cost,
+                                       const std::pair<typename Pack::StatesTuple, double>& across,
+                                       double best) const {
+        for (std::size_t k = 0; k < col.labels.size(); ++k) {
+            const Label<Pack>* bw = col.labels[k];
+            double total = cost + col.costs[k];
+            if (total + min_dom_cost_ >= best) {
+                break;  // sorted
+            }
+            bool fits = !bw->dominated && (j != pv_.sink || never_left(bw, j));
+            for (int r = 0; r < n_main_; ++r) {
+                fits = fits && bw->q[r] >= q[r] - EPS;
+            }
+            if (!fits) {
+                continue;
+            }
+            if constexpr (Pack::size > 0) {
+                total +=
+                    across.second + pack_.concatenation_cost(Symmetry::Asymmetric, j, across.first,
+                                                             bw->resource_states);
+            }
+            best = std::min(best, total);
+        }
+        return best;
     }
 
     // ── Candidate collection and path realization ──

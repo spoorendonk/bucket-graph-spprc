@@ -172,6 +172,67 @@ orientations may come back.
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.
 
+## Path bounds
+
+A caller that fixes variables itself can read lower bounds on path costs, per
+vertex and per arc (#302). Two calls return a `PathBounds`:
+
+- `solver.path_bounds()` labels nothing. It gives the bounds elimination and
+  fixing work with, as the last exact solve left them. They are not least
+  costs: past the midpoint, and towards the sink in a forward-only solve, they
+  ignore every resource but the main ones and take loads by bucket.
+- `solver.label_path_bounds(gap)` labels both directions over the whole window,
+  in every mode, and gives the least costs themselves. It costs the time and
+  memory of a forward and a backward solve without a midpoint, needs no solve
+  before it, and returns no paths. `INF` prunes nothing; a smaller `gap` prunes
+  every label that cannot be on a path below it.
+
+```cpp
+if (const auto b = solver.label_path_bounds(gap)) {
+    for (int a = 0; a < problem.n_arcs; ++a) {
+        if (b->through[a] >= gap) {
+            // no path below gap takes arc a
+        }
+    }
+    const std::array q{load};              // one entry per main resource
+    const double to_v = b->prefix(v, q);   // source to v, arriving with at most q
+    const double from_v = b->suffix(v, q); // v to the sink, leaving with q
+}
+```
+
+What the values hold for:
+
+- **Paths below `valid_below`**, the cutoff the labels were pruned at (`INF`
+  when none were): such a path's part up to `v` costs at least `prefix(v, q)`
+  at the loads `q` it has at `v`, its part from `v` on at least `suffix(v, q)`,
+  and the whole path at least `through[a]` for each of its arcs. A value of
+  `valid_below` or more says only that no such path is there. A path within
+  rounding of `valid_below` may be missed.
+- **The arcs and buckets left.** What was eliminated or fixed before is not in
+  the values, as with `exact_complete()`; `reset_elimination()` brings it back.
+  A bucket arc filter counts as in a solve, but `label_path_bounds()` does not
+  read its backward lists in forward-only mode, which only lowers a value.
+- **The costs at the call.** The result is a copy, and does not follow a later
+  `update_arc_costs()`.
+- **Whole-number loads, to be exact.** With loads that are inexact in binary,
+  the join accepts halves up to `EPS` apart where a window is checked strictly,
+  so which paths count as feasible within rounding can differ (#348).
+
+`prefix(v, q) + suffix(v, q)` bounds every path through `v` at load `q`, but
+the halves need not fit together in the other resources, and a resource that
+charges where two halves meet (rank-1 cuts) is in `through` only.
+`prefixes.at(v)` and `suffixes.at(v)` list the steps of the bound over the
+loads.
+
+Both calls return an empty `std::optional` when the labels prove nothing.
+`path_bounds()` does so until the next exact solve or labelling after
+`update_arc_costs()`, `build()`, `reset_elimination()`, a heuristic or capped
+solve, or one that threw; `label_path_bounds()` when a label cap cut it. Both
+throw `std::invalid_argument` for a pack whose `min_domination_cost()` is
+negative, which no built-in resource's is. After `label_path_bounds(gap)` the
+per-solve statistics describe that labelling, and elimination and fixing up to
+`gap` need no further one.
+
 ## Changed consumptions and windows
 
 The solver borrows the `ProblemView`, so one solver can price the same
@@ -475,6 +536,9 @@ listed here.
   reduced_cost` and `double original_cost`.
 - `WalkCost`, what `cost_of` returns for a feasible walk: `double
   reduced_cost` and `double original_cost`.
+
+```{doxygenstruct} bgspprc::PathBounds
+```
 
 ```{doxygenenum} bgspprc::Stage
 ```

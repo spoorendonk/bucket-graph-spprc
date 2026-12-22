@@ -78,6 +78,7 @@ DOXYGEN_OUT = Path(os.environ.get("BGSPPRC_DOXYGEN_OUT") or ROOT / "build" / "do
 # bucket.h, scc.h, ...) are left out.
 CPP_HEADERS = [
     "include/bgspprc/solver.h",
+    "include/bgspprc/path_bounds.h",
     "include/bgspprc/problem_view.h",
     "include/bgspprc/types.h",
     "include/bgspprc/resource.h",

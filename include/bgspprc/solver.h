@@ -2,6 +2,7 @@
 
 #include "bucket_graph.h"
 #include "executor.h"
+#include "path_bounds.h"
 #include "problem_view.h"
 #include "resource.h"
 #include "types.h"
@@ -396,6 +397,22 @@ public:
     int fix_buckets(double theta) {
         cover_gap(theta, false);
         return bg_.fix_buckets(theta);
+    }
+
+    /// The bounds elimination and fixing work with, as the last solve or
+    /// labelling left them, without labelling (BucketGraph::path_bounds,
+    /// #302); std::nullopt when they prove nothing.
+    [[nodiscard]] std::optional<PathBounds> path_bounds() const { return bg_.path_bounds(); }
+
+    /// Labels both directions over the whole window at `gap` and returns the
+    /// least costs per vertex and arc (BucketGraph::label_path_bounds, #302).
+    /// Needs no solve before it. The per-solve statistics then describe that
+    /// labelling, and the reduced costs passed to update_arc_costs() must
+    /// still be alive. exact_complete() stays the last solve's.
+    [[nodiscard]] std::optional<PathBounds> label_path_bounds(double gap) {
+        // It replaces what cover_gap labelled, at a gap that may be smaller.
+        labelled_gap_ = NEG_INF;
+        return bg_.label_path_bounds(gap);
     }
 
     /// Number of fixed buckets.

@@ -22,6 +22,7 @@ on:
       - "README.md"
       - "CMakeLists.txt"
       - "include/bgspprc/solver.h"
+      - "include/bgspprc/path_bounds.h"
       - "include/bgspprc/problem_view.h"
       - "include/bgspprc/types.h"
       - "include/bgspprc/resource.h"
