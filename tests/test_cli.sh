@@ -1153,7 +1153,7 @@ run_test "--balance-midpoint → optimal, the same labels on any threads" check_
 # labels created there, 1.4M at the best fixed midpoint tried, 1.2M balanced.
 check_balance_lopsided() {
   local out
-  out=$("$SOLVER" --stats --threads 2 --balance-midpoint "$FIXTURES/R209_25_snap436.graph" 2>/dev/null) ||
+  out=$("$SOLVER" --stats --threads 2 --balance-midpoint "$FIXTURES/midpoint/R209_25_snap436.graph" 2>/dev/null) ||
     return 1
   grep -q "cost=-725.778 " <<<"$out" && [[ $(stat_of n_labels_created <<<"$out") -lt 2000000 ]]
 }

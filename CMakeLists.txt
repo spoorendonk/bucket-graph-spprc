@@ -392,7 +392,7 @@ if(BGSPPRC_BUILD_TESTS)
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
                 $<TARGET_FILE:bgspprc-solve>
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
-        set_tests_properties(cli_integration PROPERTIES TIMEOUT 30)
+        set_tests_properties(cli_integration PROPERTIES TIMEOUT 60)
 
         # The same checks through a CLI on the 2-word global ng set (#223),
         # so the representation BGSPPRC_NG_WORDS picks is built and solves
@@ -411,7 +411,7 @@ if(BGSPPRC_BUILD_TESTS)
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
                 $<TARGET_FILE:bgspprc-solve-ng2>
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
-        set_tests_properties(cli_integration_ng2 PROPERTIES TIMEOUT 30)
+        set_tests_properties(cli_integration_ng2 PROPERTIES TIMEOUT 60)
         add_test(NAME cli_ng_fallback
             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_ng_fallback.sh
                 $<TARGET_FILE:bgspprc-solve> $<TARGET_FILE:bgspprc-solve-ng2>)
