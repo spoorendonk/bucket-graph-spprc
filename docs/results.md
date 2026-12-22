@@ -59,15 +59,16 @@ One instance is unsolved for every solver at both ng, G-n262-k25-316, because
 its ng-relaxation with these sets has no finite optimum. Twelve of its nodes
 have zero demand: they are depots that the CVRP file G-n262-k25 lists among
 the customers. Two of them, 254 and 258, are close together, and the cycle
-254 → 258 → 254 has reduced cost -3001 and uses no capacity. Neither is in the
-other's ng set at ng 8 or 24, so a path may repeat the cycle without end, and
-each lap makes it cheaper. The elementary problem, which visits each at most
-once, does have an optimum, and so has the ng-relaxation with sets ranked by
-distance (`--ng-metric distance`): bgspprc finds it at ng 8 and 24 once
-`--max-scc-labels` is raised from 500,000 to 20 million. In the runs below
-bgspprc's label cap cut its solve, PWBucket crashed (SIGFPE) and PWDefault
-timed out; whether the cycle is what stopped PathWyse was not checked. The row
-stays in the table, unsolved for all three alike.
+254 → 258 → 254 has reduced cost -3001 and uses no capacity. The sets rank
+neighbours by reduced cost, not distance, and at ng 8 and 24 neither of the two
+is in the other's, so a path may repeat the cycle without end, and each lap
+makes it cheaper. The elementary problem, which visits each at most once, does
+have an optimum. So has the ng-relaxation with sets ranked by distance
+(`--ng-metric distance`), and bgspprc finds that relaxation's optimum at ng 8
+and 24 once `--max-scc-labels` is raised from 500,000 to 20 million. In the
+runs below bgspprc's label cap cut its solve, PWBucket crashed (SIGFPE) and
+PWDefault timed out; whether the cycle is what stopped PathWyse was not
+checked. The row stays in the table, unsolved for all three alike.
 
 <!-- compute_means: pathwyse11 -->
 | set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |
