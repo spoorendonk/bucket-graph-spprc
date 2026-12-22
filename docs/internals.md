@@ -57,6 +57,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
+| [c_best over the SCC](#labeling) | off; every bucket of the SCC's vertices is walked | `--scc-c-best`; `Options::scc_c_best` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -201,6 +202,12 @@ labels, and a bucket with a few leaves most of its block empty.
   $b'' \preceq b(L)$ dominates. The labeling and the best cost are the same;
   fewer joins are tried, another path of the best cost may be returned, and
   other paths may drop out.
+- **c_best over the SCC** (`scc_c_best`, opt-in, #339): once an SCC is
+  labelled, $c_{\text{best}}$ of its buckets is set from their labels and from
+  the neighbouring lower buckets (backward: higher). By default that step walks
+  every bucket of the SCC's vertices. On a fine grid nearly every bucket is its
+  own SCC, so the walks cost the square of the buckets per vertex; the option
+  visits the SCC's own buckets only. The bounds, labels and paths are the same.
 
 ## Bidirectional labeling and concatenation
 

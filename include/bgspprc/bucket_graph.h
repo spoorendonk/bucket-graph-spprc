@@ -718,6 +718,12 @@ public:
         // update_arc_costs(): with this on, not even by the first solve
         // after a build(), which no longer refreshes. Off by default.
         bool arc_costs_at_build = false;
+        // After each SCC, updates c_best and the vertex minimum from the SCC's
+        // own buckets rather than from every bucket of its vertices (#339),
+        // which on a fine grid, where nearly every bucket is its own SCC,
+        // costs the square of the buckets per vertex. Same bounds, labels,
+        // checks and paths. Off by default.
+        bool scc_c_best = false;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -4845,6 +4851,11 @@ private:
             }
         }
 
+        if (opts_.scc_c_best) {
+            propagate_scc_c_best(scc_bs, dir);
+            return;
+        }
+
         // Second pass: propagate — only vertices in this SCC
         auto& scc_verts = (dir == Direction::Forward) ? fw_scc_vertices_ : bw_scc_vertices_;
         auto& bucket_scc = (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
@@ -4898,6 +4909,40 @@ private:
                 }
                 vertex_min_bw_c_best_[v] = vmin;
             }
+        }
+    }
+
+    /// update_c_best's second pass with Options::scc_c_best (#339): reads the
+    /// SCC's own buckets and their neighbours, not every bucket of its
+    /// vertices. An SCC lists its buckets in index order, which within a
+    /// vertex is the order of the full walk. A bucket's c_best is INF from
+    /// reset_c_best() until its own SCC sets it for good, so the running
+    /// vertex minimum equals the minimum over all the vertex's buckets.
+    void propagate_scc_c_best(const std::vector<int>& scc_bs, Direction dir) {
+        const bool fw = dir == Direction::Forward;
+        std::vector<double>& best = fw ? c_best_ : bw_c_best_;
+        std::vector<double>& vertex_min = fw ? vertex_min_c_best_ : vertex_min_bw_c_best_;
+        const int step = fw ? -1 : 1;  // to the neighbour labelled no later
+        const auto update = [&](int bi) {
+            const int v = buckets_[bi].vertex;
+            const auto& nb = vertex_n_buckets_[v];
+            const int offset = bi - vertex_bucket_start_[v];
+            const int k0 = offset / nb[1];
+            const int k1 = offset % nb[1];
+            double c = best[bi];
+            if (k0 + step >= 0 && k0 + step < nb[0]) {
+                c = std::min(c, best[bi + step * nb[1]]);
+            }
+            if (k1 + step >= 0 && k1 + step < nb[1]) {
+                c = std::min(c, best[bi + step]);
+            }
+            best[bi] = c;
+            vertex_min[v] = std::min(vertex_min[v], c);
+        };
+        if (fw) {
+            std::ranges::for_each(scc_bs, update);
+        } else {
+            std::ranges::for_each(scc_bs | std::views::reverse, update);
         }
     }
 

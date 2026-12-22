@@ -137,6 +137,9 @@ Options:
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
+  --scc-c-best    After each SCC, update the dominance bounds of its own
+                  buckets only (default: walk every bucket of its vertices,
+                  slow with many buckets a vertex); same results
   --fix G         After the solve, fix buckets at gap G, then solve again at
                   the same costs and theta, and print the times, the fixed
                   buckets (count and share, and those closed to forward and

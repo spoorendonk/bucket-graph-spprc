@@ -8328,6 +8328,107 @@ TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#
     }
 }
 
+TEST_CASE("scc_c_best: same bounds, counts and results, solve after solve (#339)") {
+    // Updating c_best and the vertex minima from the SCC's own buckets must
+    // match the walk over the whole vertex: every bucket's bound, the label
+    // and check counts, the paths, elimination and fixing. The second solve's
+    // costs are higher, so a vertex minimum left from the first would be too
+    // low, and sequential bidir would keep fw labels its prune past the
+    // midpoint drops; the third solves after elimination. The coarse steps
+    // put several buckets in one SCC (checked below).
+    using Pack = ResourcePack<NgPathResource>;
+    int multi_bucket_runs = 0;
+    int cost_sensitive = 0;
+    struct Run {
+        std::vector<double> c_best;  // fw then bw
+        std::vector<std::vector<int>> paths;
+        std::vector<double> path_costs;
+        int64_t created = 0;
+        int64_t kept = 0;
+        int64_t checks = 0;
+        int64_t eliminated = 0;
+        int fixed = 0;
+        bool operator==(const Run&) const = default;
+    };
+    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
+        for (int n_main : {1, 2}) {
+            for (int seed = 0; seed < 20; ++seed) {
+                RandomTwInstance inst(seed, n_main, 14);
+                const int n = inst.pv.n_vertices;
+                std::vector<std::vector<int>> neighbors(n);
+                for (int v = 0; v < n; ++v) {
+                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+                }
+                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                  neighbors);
+                const std::vector<double> reduced = ng_reduced_costs(inst, seed);
+                // The base costs, without the duals: far higher, near theta.
+                const std::vector<double>& reduced2 = inst.cost_v;
+                for (double step : {0.5, 6.0}) {
+                    CAPTURE(bidir);
+                    CAPTURE(n_main);
+                    CAPTURE(seed);
+                    CAPTURE(step);
+                    bool multi_bucket = false;
+                    auto solve = [&](bool scc_c_best) {
+                        BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
+                                                   {.bucket_steps = {step, n_main == 2 ? 2.0 : 0.0},
+                                                    .theta = 0.0,
+                                                    .bidirectional = bidir,
+                                                    .stage = Stage::Exact,
+                                                    .scc_c_best = scc_c_best},
+                                                   exec);
+                        bg.build();
+                        multi_bucket = std::ssize(bg.scc_order(Direction::Forward)) <
+                                       static_cast<std::ptrdiff_t>(bg.n_buckets());
+                        std::vector<Run> runs;
+                        const auto record = [&] {
+                            Run r;
+                            for (const auto& p : bg.solve()) {
+                                r.paths.push_back(p.arcs);
+                                r.path_costs.push_back(p.reduced_cost);
+                            }
+                            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                                r.c_best.push_back(bg.c_best(bi));
+                                r.c_best.push_back(bg.bw_c_best(bi));
+                            }
+                            r.created = bg.labels_created();
+                            r.kept = bg.non_dominated_labels();
+                            r.checks = bg.dominance_checks();
+                            bg.eliminate_arcs(5.0);
+                            bg.fix_buckets(5.0);
+                            r.eliminated = bg.eliminated_bucket_arcs();
+                            r.fixed = bg.n_fixed_buckets();
+                            runs.push_back(std::move(r));
+                        };
+                        bg.update_arc_costs(reduced.data());
+                        record();
+                        bg.reset_elimination();
+                        bg.update_arc_costs(reduced2.data());
+                        record();
+                        record();
+                        return runs;
+                    };
+                    const std::vector<Run> off = solve(false);
+                    const std::vector<Run> on = solve(true);
+                    REQUIRE(on.size() == off.size());
+                    for (std::size_t i = 0; i < off.size(); ++i) {
+                        CAPTURE(i);
+                        CHECK(on[i] == off[i]);
+                    }
+                    multi_bucket_runs += static_cast<int>(multi_bucket);
+                    cost_sensitive += static_cast<int>(off[0].created != off[1].created);
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, false);
+    run(SequentialExecutor{}, true);
+    run(StdThreadExecutor{}, true);  // parallel bidir
+    CHECK(multi_bucket_runs > 0);
+    CHECK(cost_sensitive > 0);
+}
+
 TEST_CASE("Symmetric mode returns no empty depot path under a positive theta (#263)") {
     // Depot 0 (source == sink) and vertex 1: the one tour is 0→1→0 at 28.
     // The start label at the depot costs 0, and was returned as a path []

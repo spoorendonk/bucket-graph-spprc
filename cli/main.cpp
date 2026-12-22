@@ -137,6 +137,8 @@ struct Options {
     bool concurrent_setup = false;
     // Bucket arcs laid at the current costs, no first refresh (#258).
     bool arc_costs_at_build = false;
+    // c_best updated from an SCC's own buckets, not its whole vertices (#339).
+    bool scc_c_best = false;
     // After the solve, fix buckets (--fix) or eliminate bucket arcs
     // (--eliminate) at this gap, or both at the same one, then solve again
     // (#264); none: the step does not run.
@@ -290,6 +292,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .grow_label_blocks = opts.grow_label_blocks,
         .concurrent_setup = opts.concurrent_setup,
         .arc_costs_at_build = opts.arc_costs_at_build,
+        .scc_c_best = opts.scc_c_best,
     };
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
@@ -1602,6 +1605,9 @@ Options:
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
+  --scc-c-best    After each SCC, update the dominance bounds of its own
+                  buckets only (default: walk every bucket of its vertices,
+                  slow with many buckets a vertex); same results
   --fix G         After the solve, fix buckets at gap G, then solve again at
                   the same costs and theta, and print the times, the fixed
                   buckets (count and share, and those closed to forward and
@@ -1831,6 +1837,8 @@ static int run_main(int argc, char** argv) {
             opts.concurrent_setup = true;
         } else if (std::strcmp(argv[i], "--arc-costs-at-build") == 0) {
             opts.arc_costs_at_build = true;
+        } else if (std::strcmp(argv[i], "--scc-c-best") == 0) {
+            opts.scc_c_best = true;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {

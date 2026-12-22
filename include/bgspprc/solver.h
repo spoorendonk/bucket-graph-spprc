@@ -179,6 +179,11 @@ public:
         /// made to them in place after a build is seen only through
         /// update_arc_costs(), not by the next solve.
         bool arc_costs_at_build = false;
+        /// Updates the bounds dominance and the join prune by from each SCC's
+        /// own buckets rather than from every bucket of its vertices (#339;
+        /// BucketGraph::Options::scc_c_best): less work on a grid with many
+        /// buckets per vertex. Off by default. The same labels and paths.
+        bool scc_c_best = false;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -699,6 +704,7 @@ private:
             .grow_label_blocks = o.grow_label_blocks,
             .concurrent_setup = o.concurrent_setup,
             .arc_costs_at_build = o.arc_costs_at_build,
+            .scc_c_best = o.scc_c_best,
         };
     }
 

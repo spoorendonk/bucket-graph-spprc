@@ -605,6 +605,21 @@ check_join_dominance() {
 }
 run_test "--join-dominance → optimal, dominated labels out of the join" check_join_dominance
 
+# --scc-c-best (#339): the same optimum and counts, on the default grid and a
+# fine one.
+check_scc_c_best() {
+  local on off step
+  for step in "" 1; do
+    on=$(acyclic_stats ${step:+--steps "$step,0"} --scc-c-best) || return 1
+    off=$(acyclic_stats ${step:+--steps "$step,0"}) || return 1
+    grep -q "cost=-135225.000" <<<"$on" &&
+      same_stat n_labels_created "$on" "$off" &&
+      same_stat n_non_dominated "$on" "$off" &&
+      same_stat n_dominance_checks "$on" "$off" || return 1
+  done
+}
+run_test "--scc-c-best → optimal, the same counts" check_scc_c_best
+
 # --completion-prune (#318): the same optimum, fewer labels kept with theta 1%
 # above it, in each mode that labels one direction at a time.
 prune_stats() {
