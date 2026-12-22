@@ -170,6 +170,7 @@ Built-in resources:
 | `test_benchmarks.cpp` | Solver vs benchmark instances, checks optimal values |
 | `test_dynamic_ng.cpp` | Growing ng sets (#310): cycle helpers, and `solve_dynamic_ng` against a brute-force elementary optimum on random digraphs, both ng resources, mono and bidir |
 | `test_ng_reach.cpp` | Reach in ng dominance (#338): the limits worked out by hand, and solves with and without the option on random graphs without the triangle inequality, both ng resources, sets up to 69 |
+| `test_path_bounds.cpp` | `NgOracle` (`ng_oracle.h`, #302), the exact DP over ng-paths of a small graph with whole-number loads, against a list of every walk, and exact solves against it; its random graphs are `ng_graph.h`, shared with `test_ng_reach.cpp` |
 | `test_instance_io.cpp` | CLI parser tests: `.sppcc`, `.vrp`, `.graph`, `.sppg` (read, write, errors) |
 | `test_pricing_io.cpp` | `JsonReader`, the pricing `.json` reader's errors, and its problems with rank-1 cuts against a brute force (#281) |
 | `test_fuzz.cpp` | Randomized instances and solve sequences against a brute-force oracle (#262); its own executable with a `main` (`--seeds A:B`, `--replay FILE`), ctest runs 300 seeds; see [dev/development.md](dev/development.md#randomized-harness) |
