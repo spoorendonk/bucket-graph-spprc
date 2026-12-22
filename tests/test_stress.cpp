@@ -8331,16 +8331,19 @@ TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#
 TEST_CASE("scc_c_best: same bounds, counts and results, solve after solve (#339)") {
     // Updating c_best and the vertex minima from the SCC's own buckets must
     // match the walk over the whole vertex: every bucket's bound, the label
-    // and check counts, the paths, elimination and fixing. The second solve's
-    // costs are higher, so a vertex minimum left from the first would be too
-    // low, and sequential bidir would keep fw labels its prune past the
-    // midpoint drops; the third solves after elimination. The coarse steps
-    // put several buckets in one SCC (checked below).
+    // and check counts, the paths, elimination and fixing, in every mode and
+    // stage. The second solve's costs are higher, so a vertex minimum left
+    // from the first would be too low, and sequential bidir would keep fw
+    // labels its prune past the midpoint drops; the third solves after
+    // elimination, the fourth on a grid rebuilt with per-vertex steps. The
+    // coarse steps put several buckets of one vertex in one SCC (checked
+    // below), so their order in it matters.
     using Pack = ResourcePack<NgPathResource>;
-    int multi_bucket_runs = 0;
+    enum class Mode : std::uint8_t { Mono, Bidir, Symmetric };
+    int same_vertex_runs = 0;
     int cost_sensitive = 0;
     struct Run {
-        std::vector<double> c_best;  // fw then bw
+        std::vector<double> c_best;  // each bucket's fw and bw
         std::vector<std::vector<int>> paths;
         std::vector<double> path_costs;
         int64_t created = 0;
@@ -8350,82 +8353,138 @@ TEST_CASE("scc_c_best: same bounds, counts and results, solve after solve (#339)
         int fixed = 0;
         bool operator==(const Run&) const = default;
     };
-    auto run = [&]<typename Exec>(Exec exec, bool bidir) {
-        for (int n_main : {1, 2}) {
-            for (int seed = 0; seed < 20; ++seed) {
-                RandomTwInstance inst(seed, n_main, 14);
-                const int n = inst.pv.n_vertices;
-                std::vector<std::vector<int>> neighbors(n);
-                for (int v = 0; v < n; ++v) {
-                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
-                }
-                NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
-                                  neighbors);
-                const std::vector<double> reduced = ng_reduced_costs(inst, seed);
-                // The base costs, without the duals: far higher, near theta.
-                const std::vector<double>& reduced2 = inst.cost_v;
-                for (double step : {0.5, 6.0}) {
-                    CAPTURE(bidir);
-                    CAPTURE(n_main);
-                    CAPTURE(seed);
-                    CAPTURE(step);
-                    bool multi_bucket = false;
-                    auto solve = [&](bool scc_c_best) {
-                        BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
-                                                   {.bucket_steps = {step, n_main == 2 ? 2.0 : 0.0},
-                                                    .theta = 0.0,
-                                                    .bidirectional = bidir,
-                                                    .stage = Stage::Exact,
-                                                    .scc_c_best = scc_c_best},
-                                                   exec);
-                        bg.build();
-                        multi_bucket = std::ssize(bg.scc_order(Direction::Forward)) <
-                                       static_cast<std::ptrdiff_t>(bg.n_buckets());
-                        std::vector<Run> runs;
-                        const auto record = [&] {
-                            Run r;
-                            for (const auto& p : bg.solve()) {
-                                r.paths.push_back(p.arcs);
-                                r.path_costs.push_back(p.reduced_cost);
-                            }
-                            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
-                                r.c_best.push_back(bg.c_best(bi));
-                                r.c_best.push_back(bg.bw_c_best(bi));
-                            }
-                            r.created = bg.labels_created();
-                            r.kept = bg.non_dominated_labels();
-                            r.checks = bg.dominance_checks();
-                            bg.eliminate_arcs(5.0);
-                            bg.fix_buckets(5.0);
-                            r.eliminated = bg.eliminated_bucket_arcs();
-                            r.fixed = bg.n_fixed_buckets();
-                            runs.push_back(std::move(r));
-                        };
-                        bg.update_arc_costs(reduced.data());
-                        record();
-                        bg.reset_elimination();
-                        bg.update_arc_costs(reduced2.data());
-                        record();
-                        record();
-                        return runs;
-                    };
-                    const std::vector<Run> off = solve(false);
-                    const std::vector<Run> on = solve(true);
-                    REQUIRE(on.size() == off.size());
-                    for (std::size_t i = 0; i < off.size(); ++i) {
-                        CAPTURE(i);
-                        CHECK(on[i] == off[i]);
-                    }
-                    multi_bucket_runs += static_cast<int>(multi_bucket);
-                    cost_sensitive += static_cast<int>(off[0].created != off[1].created);
-                }
+    // Whether some fw SCC holds two buckets of one vertex.
+    const auto shares_vertex = [](const auto& bg) {
+        const auto scc = bg.bucket_scc_ids(Direction::Forward);
+        std::set<std::pair<int, int>> seen;
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            if (!seen.emplace(scc[bi], bg.bucket(bi).vertex).second) {
+                return true;
             }
         }
+        return false;
     };
-    run(SequentialExecutor{}, false);
-    run(SequentialExecutor{}, true);
-    run(StdThreadExecutor{}, true);  // parallel bidir
-    CHECK(multi_bucket_runs > 0);
+    auto run = [&]<typename Exec>(Exec exec, Mode mode, Stage stage, int n_main, int seed) {
+        CAPTURE(static_cast<int>(mode));
+        CAPTURE(static_cast<int>(stage));
+        CAPTURE(n_main);
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, n_main, 14);
+        const int n = inst.pv.n_vertices;
+        ProblemView pv = inst.pv;
+        std::vector<int> to_v = inst.to_v;
+        if (mode == Mode::Symmetric) {
+            // One depot, equal windows and symmetric loads; the times and
+            // costs are symmetric already.
+            std::ranges::fill(inst.lb0, 0.0);
+            std::ranges::fill(inst.ub0, 60.0);
+            std::vector<double> dem(n, 0.0);
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                dem[to_v[a]] = inst.load_v[a];
+            }
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
+            }
+            std::ranges::replace(to_v, n - 1, 0);
+            pv.sink = 0;
+            pv.arc_to = to_v.data();
+        }
+        std::vector<std::vector<int>> neighbors(n);
+        for (int v = 0; v < n; ++v) {
+            neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+        }
+        const NgPathResource ng(n, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors);
+        // Each arc takes half of each end's dual: symmetric.
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::vector<double> dual(n, 0.0);
+        for (int v = 1; v < n - 1; ++v) {
+            dual[v] = U(rng) * 15;
+        }
+        std::vector<double> reduced = inst.cost_v;
+        for (int a = 0; a < pv.n_arcs; ++a) {
+            reduced[a] -= (dual[inst.from_v[a]] + dual[to_v[a]]) / 2;
+        }
+        // The base costs, without the duals: far higher, near theta.
+        const std::vector<double>& reduced2 = inst.cost_v;
+        std::vector<std::array<double, 2>> vertex_steps(n);
+        for (int v = 0; v < n; ++v) {
+            vertex_steps[v] = {1.0 + v % 4, n_main == 2 ? 1.0 + v % 3 : 0.0};
+        }
+        if (mode == Mode::Symmetric) {
+            std::ranges::fill(vertex_steps, std::array{3.0, n_main == 2 ? 1.0 : 0.0});
+        }
+        for (double step : {0.5, 6.0}) {
+            CAPTURE(step);
+            bool same_vertex = false;
+            auto solve = [&](bool scc_c_best) {
+                BucketGraph<Pack, Exec> bg(pv, Pack(ng),
+                                           {.bucket_steps = {step, n_main == 2 ? 2.0 : 0.0},
+                                            .max_paths = 50,
+                                            .theta = 0.0,
+                                            .bidirectional = mode != Mode::Mono,
+                                            .symmetric = mode == Mode::Symmetric,
+                                            .stage = stage,
+                                            .max_enum_labels = 5000,
+                                            .scc_c_best = scc_c_best},
+                                           exec);
+                bg.build();
+                same_vertex = shares_vertex(bg);
+                std::vector<Run> runs;
+                const auto record = [&] {
+                    Run r;
+                    for (const auto& p : bg.solve()) {
+                        r.paths.push_back(p.arcs);
+                        r.path_costs.push_back(p.reduced_cost);
+                    }
+                    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                        r.c_best.push_back(bg.c_best(bi));
+                        r.c_best.push_back(bg.bw_c_best(bi));
+                    }
+                    r.created = bg.labels_created();
+                    r.kept = bg.non_dominated_labels();
+                    r.checks = bg.dominance_checks();
+                    if (stage == Stage::Exact) {
+                        bg.eliminate_arcs(5.0);
+                        bg.fix_buckets(5.0);
+                    }
+                    r.eliminated = bg.eliminated_bucket_arcs();
+                    r.fixed = bg.n_fixed_buckets();
+                    runs.push_back(std::move(r));
+                };
+                bg.update_arc_costs(reduced.data());
+                record();
+                bg.reset_elimination();
+                bg.update_arc_costs(reduced2.data());
+                record();
+                record();
+                bg.set_vertex_bucket_steps(vertex_steps);
+                bg.build();
+                record();
+                return runs;
+            };
+            const std::vector<Run> off = solve(false);
+            const std::vector<Run> on = solve(true);
+            REQUIRE(on.size() == off.size());
+            for (std::size_t i = 0; i < off.size(); ++i) {
+                CAPTURE(i);
+                CHECK(on[i] == off[i]);
+            }
+            same_vertex_runs += static_cast<int>(same_vertex);
+            cost_sensitive += static_cast<int>(off[0].created != off[1].created);
+        }
+    };
+    for (Stage stage : {Stage::Exact, Stage::Heuristic1, Stage::Heuristic2, Stage::Enumerate}) {
+        for (int n_main : {1, 2}) {
+            for (int seed = 0; seed < (stage == Stage::Exact ? 20 : 5); ++seed) {
+                for (Mode mode : {Mode::Mono, Mode::Bidir, Mode::Symmetric}) {
+                    run(SequentialExecutor{}, mode, stage, n_main, seed);
+                }
+                run(StdThreadExecutor{}, Mode::Bidir, stage, n_main, seed);  // parallel bidir
+            }
+        }
+    }
+    CHECK(same_vertex_runs > 0);
     CHECK(cost_sensitive > 0);
 }
 
