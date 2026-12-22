@@ -95,7 +95,8 @@ public:
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
         /// every solve; the default 0.5 is the middle of the range (#224).
         /// 0, the default up to v0.2.0, starts it in the middle and moves it
-        /// between exact solves to balance the forward and backward labels.
+        /// between exact solves to balance the forward and backward labels
+        /// (not with balance_midpoint).
         /// Mono ignores it (the CLI refuses --mid-frac with --mono instead),
         /// as does a problem labelled forward only (see bidirectional), and
         /// symmetric mode always takes the middle. Anything else, or a
@@ -106,8 +107,8 @@ public:
         /// directions advance towards each other in steps, the one with less
         /// work first, so neither takes a whole label explosion alone. Same
         /// best cost; mid_frac then sets only the heuristic stages' and
-        /// enumeration's midpoint. No effect in mono or symmetric mode. Off
-        /// by default.
+        /// enumeration's midpoint, which with 0 a balanced solve does not
+        /// move. No effect in mono or symmetric mode. Off by default.
         bool balance_midpoint = false;
         /// Main resource 0's step a hair under the least consumption of an
         /// arc off the source and sink (#221): the bucket graph then has no

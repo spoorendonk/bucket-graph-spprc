@@ -157,7 +157,8 @@ orientations may come back.
   by default) lets the solve choose the midpoint while it labels, with the
   same best cost; `labelled_midpoint()` tells which it took. It then prunes by
   completion bound on one thread too, as `completion_prune` below does, and
-  takes warm labels only from the first fifth of the resource's range.
+  replays warm paths only up to the first fifth of the resource's range.
+  With `mid_frac` 0 it does not move the midpoint of the other stages.
 - With a cutoff close to the optimum, `Options::completion_prune` (#318, off by
   default) can save an exact solve many labels: it drops each label that cannot
   reach a path below `theta`. Parallel bidirectional labelling always does so;

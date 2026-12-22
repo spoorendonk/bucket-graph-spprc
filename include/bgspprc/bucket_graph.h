@@ -622,8 +622,9 @@ public:
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
         // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
         // the middle and moves it between exact solves (adjust_midpoint,
-        // asymmetric only). Mono ignores it; symmetric mode always takes the
-        // middle and refuses any value but 0 and 0.5.
+        // asymmetric and without balance_midpoint only). Mono ignores it;
+        // symmetric mode always takes the middle and refuses any value but
+        // 0 and 0.5.
         double mid_frac = 0.5;
         // A bidirectional Stage::Exact solve chooses its own midpoint while
         // it labels (#328): each direction labels its end of q[0]'s range,
@@ -633,10 +634,11 @@ public:
         // explosion the other end of the range does not have. Same best
         // cost; the midpoint, and so the labels, depend only on the problem,
         // not on the threads. mid_frac then sets only the other stages'
-        // midpoint. A one-thread solve drops labels by completion bound as a
-        // parallel one does (completion_prune). Warm labels are injected
-        // only up to the forward direction's first end. No effect in mono or
-        // symmetric mode. Off by default.
+        // midpoint, and with 0 a balanced solve does not move that one. A
+        // one-thread solve drops labels by completion bound as a parallel
+        // one does (completion_prune). Warm paths are replayed only up to
+        // the forward direction's first end. No effect in mono or symmetric
+        // mode. Off by default.
         bool balance_midpoint = false;
         // Main resource 0's step a hair under the least consumption of an arc
         // with neither end at the source or the sink (#221): every bucket arc
@@ -8035,11 +8037,11 @@ private:
             warm_parents_.emplace_back(parent, node.arc);
             try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
             // Only a node at or below this solve's midpoint (in a balanced
-            // solve, below the forward direction's first limit) becomes a
-            // parent, and labelling goes that far or further, so every warm
-            // parent in a bucket is one labelling extends: warm_extended
-            // skips no join that an uncapped solve covers no other way, even
-            // after the midpoint moved since the labels were saved.
+            // solve, the forward direction's first limit) becomes a parent,
+            // and labelling goes that far or further, so every warm parent in
+            // a bucket is one labelling extends: warm_extended skips no join
+            // that an uncapped solve covers no other way, even after the
+            // midpoint moved since the labels were saved.
             if (!past_mid(L, Direction::Forward, mid)) {
                 reached[i] = L;
             }

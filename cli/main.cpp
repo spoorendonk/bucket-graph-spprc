@@ -1331,7 +1331,8 @@ static void print_result(const Result& r, const Options& opts) {
         if (opts.max_built_paths > 0) {
             std::println("  n_path_candidates={}", r.n_path_candidates);
         }
-        if (opts.balance_midpoint) {
+        // Infinite when the engine solved forward only (#271).
+        if (opts.balance_midpoint && std::isfinite(r.midpoint)) {
             std::println("  midpoint={}", r.midpoint);
         }
     }
@@ -1644,14 +1645,16 @@ Options:
                   equal-cost paths are returned may then vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
-                  in the middle and move it between exact solves, the
-                  default up to v0.2.0; F > 0 not with --mono
+                  in the middle and move it between exact solves (not
+                  with --balance-midpoint), the default up to v0.2.0;
+                  F > 0 not with --mono
   --balance-midpoint  In an exact bidirectional solve, choose the midpoint
                   while labelling: fw and bw advance towards each other in
                   steps, the one with less work first, until they meet
                   (default: off); same best cost (--stats: midpoint).
                   --mid-frac then sets only the midpoint of a heuristic
-                  --stage and of enumeration. Not with --mono or --symmetric
+                  --stage and of enumeration, and 0 no longer moves it.
+                  Not with --mono or --symmetric
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join
