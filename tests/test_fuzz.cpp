@@ -86,6 +86,7 @@ enum Opt : uint8_t {
     kNoJumpArcs,
     kMaxPaths,
     kMaxBuiltPaths,
+    kPruneToBuiltPaths,
     kMaxSccLabels,
     kMaxEnumLabels,
     kMaxLabelBytes,
@@ -145,6 +146,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "no_jump_arcs", .values = {0, 1}},
         {.name = "max_paths", .values = {0, 1, 3}},
         {.name = "max_built_paths", .values = {0, 1, 3}},
+        {.name = "prune_to_built_paths", .values = {0, 1}},
         {.name = "max_scc_labels", .values = {500000, 3, 30}},
         {.name = "max_enum_labels", .values = {5000000, 10, 100}},
         {.name = "max_label_bytes", .values = {0, 2048, 32768}},
@@ -1098,6 +1100,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.parallel_bidir = sc.on(kParallelBidir);
     o.max_paths = static_cast<int>(sc.opt(kMaxPaths));
     o.max_built_paths = static_cast<int>(sc.opt(kMaxBuiltPaths));
+    o.prune_to_built_paths = sc.on(kPruneToBuiltPaths);
     o.max_enum_labels = static_cast<int>(sc.opt(kMaxEnumLabels));
     o.max_scc_labels = static_cast<int>(sc.opt(kMaxSccLabels));
     o.max_label_bytes = static_cast<std::size_t>(sc.opt(kMaxLabelBytes));
@@ -1269,6 +1272,7 @@ private:
         to.parallel_bidir = from.parallel_bidir;
         to.max_paths = from.max_paths;
         to.max_built_paths = from.max_built_paths;
+        to.prune_to_built_paths = from.prune_to_built_paths;
         to.theta = from.theta;
         to.max_enum_labels = from.max_enum_labels;
         to.max_scc_labels = from.max_scc_labels;

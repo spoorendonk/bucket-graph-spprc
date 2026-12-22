@@ -65,6 +65,14 @@ Options:
                   makes jump arcs, so this changes its elimination and the
                   second solve, never the first solve nor --fix alone
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
+  --max-built-paths N  Build and return only the N cheapest of the paths
+                  --max-paths keeps, so give --max-paths 0 or more than N
+                  (default: 0, all); without --prune-to-built-paths the
+                  join and the sort still run over every path found
+                  (--stats: n_path_candidates). Not with --enumerate
+  --prune-to-built-paths  Prune the join and the sort to --max-built-paths N
+                  too (default: off): same cost at each rank, but which of
+                  equal-cost paths are returned may differ
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
@@ -74,9 +82,9 @@ Options:
                   cuts returns the paths found so far, is not exact, and a
                   "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
-                  each by its own); not with --max-paths 0, --mono or one
-                  thread; which of equal-cost paths are returned may then
-                  vary
+                  each by its own); not with --max-paths 0 (unless with
+                  --prune-to-built-paths), --mono or one thread; which of
+                  equal-cost paths are returned may then vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the

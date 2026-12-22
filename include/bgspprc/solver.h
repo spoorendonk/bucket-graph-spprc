@@ -49,16 +49,26 @@ public:
         /// Most paths a solve returns; 0 = unlimited.
         int max_paths = 0;
         /// Most paths a solve builds and returns, from all those it found in
-        /// cost order; 0 = all (#324). Unlike max_paths it does not prune the
-        /// search's join, so the paths returned are the K cheapest of those
-        /// returned without it, in the same order, and only the time spent
-        /// building the rest is saved; max_paths may return other paths. With
-        /// both set the smaller holds. A tour and its reverse in symmetric
+        /// cost order; 0 = all (#324). Alone it does not prune the search's
+        /// join, so the paths returned are the K cheapest of those returned
+        /// without it, in the same order, and only the time spent building
+        /// the rest is saved. max_paths and prune_to_built_paths do prune the
+        /// join, and may return other paths of the same costs. With max_paths
+        /// set too the smaller holds. A tour and its reverse in symmetric
         /// mode count once. Ignored by enumeration (enumerate() or
         /// Stage::Enumerate), whose paths are all wanted. Off by default; a
         /// negative value throws std::invalid_argument. The initial count:
         /// set_max_built_paths() changes it between solves (#327).
         int max_built_paths = 0;
+        /// With max_built_paths = K, also prunes the join and the sort to the
+        /// K cheapest paths, as max_paths = K does (#332;
+        /// BucketGraph::Options::prune_to_built_paths), so a caller that keeps
+        /// few of many does not pay for gathering and sorting them all. Same
+        /// labelling, path count and cost at each rank; which of equal-cost
+        /// paths come back, and their order, may differ. Unlike max_paths it
+        /// leaves enumeration alone, and set_max_built_paths() changes K. No
+        /// effect without max_built_paths. Off by default.
+        bool prune_to_built_paths = false;
         /// Only paths of reduced cost below theta are returned. The initial
         /// cutoff: set_theta() moves it between solves (#228).
         double theta = -1e-6;
@@ -74,7 +84,8 @@ public:
         /// exact_complete() false. The grid, the bucket label vectors and
         /// the join come on top: see BucketGraph::Options::max_label_bytes.
         std::size_t max_label_bytes = 0;
-        /// With max_paths set, the join's arc chunks prune by one shared
+        /// With max_paths set (or max_built_paths and
+        /// prune_to_built_paths), the join's arc chunks prune by one shared
         /// bound rather than each by its own (#210); which of equal-cost
         /// paths are returned may then differ from run to run. No effect in
         /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
@@ -401,6 +412,10 @@ public:
     /// Forward labels join_dominance kept out of the last solve's join (#321).
     [[nodiscard]] int64_t join_dominated_labels() const { return bg_.join_dominated_labels(); }
 
+    /// Candidate paths the last solve gathered to sort and build from (#332;
+    /// BucketGraph::path_candidates()).
+    [[nodiscard]] int64_t path_candidates() const { return bg_.path_candidates(); }
+
     /// Labels of d dominated after they were extended, in the last solve (#221).
     [[nodiscard]] int64_t dominated_after_extension(Direction d) const {
         return bg_.dominated_after_extension(d);
@@ -662,6 +677,7 @@ private:
             .xi = o.xi,
             .max_paths = o.max_paths,
             .max_built_paths = o.max_built_paths,
+            .prune_to_built_paths = o.prune_to_built_paths,
             .theta = o.theta,
             .bidirectional = o.bidirectional,
             .symmetric = o.symmetric,

@@ -548,15 +548,28 @@ public:
         // Paths a solve builds, from the candidates sorted by reduced cost
         // (#324): with K > 0 only the K cheapest are realized (their arc
         // lists walked and allocated) and returned, 0 = all of them. Unlike
-        // max_paths it changes neither the labelling nor the join nor the
-        // sort, so the result is the first K paths of the one without it,
-        // where max_paths prunes the join and may return other ones. Where a
+        // max_paths it changes neither the labelling nor, without
+        // prune_to_built_paths, the join nor the sort, so the result is then
+        // the first K paths of the one without it, where max_paths prunes
+        // the join and may return other ones. Where a
         // path may be among the candidates more than once (symmetric mode, a
         // multi-jump front) it counts distinct paths, as max_paths does; with
         // both set the smaller holds. Ignored in Stage::Enumerate, whose
         // paths are all wanted. A negative value throws std::invalid_argument.
         // set_max_built_paths() changes it between solves (#327).
         int max_built_paths = 0;
+        // With max_built_paths = K, also prunes the join and the sort to K
+        // (#332), as max_paths = K does, but never in Stage::Enumerate: a join
+        // chunk keeps its K cheapest joins (2K in symmetric mode) and prunes
+        // by the costliest of them, and only the cheapest candidates are
+        // sorted, K of them or as many as K distinct paths take. Same
+        // labelling, path count and cost at each rank, but
+        // which of equal-cost paths come back, and their order, may differ
+        // from the first K of the full result. With max_paths set too the
+        // smaller prunes. On a 2D grid with a multi-jump front the join still
+        // keeps every join. path_candidates() counts what was kept. No effect
+        // without max_built_paths. Off by default.
+        bool prune_to_built_paths = false;
         double theta = -1e-6;
         // Ignored, in symmetric mode too, on a view where an arc a label can
         // take consumes a negative amount of the first main resource: that
@@ -596,12 +609,13 @@ public:
         // label_cap_hit(), so it is not exact. It counts no grid, no bucket
         // label vectors and no join.
         std::size_t max_label_bytes = 0;
-        // With max_paths set, the join's arc chunks prune by one shared bound,
-        // the least of their max_paths-th cheapest joins, rather than each by
-        // its own (#210). Same best cost and path count; which of equal-cost
-        // joins are kept may differ from run to run. No effect in mono mode,
-        // in Stage::Enumerate, with a one-thread executor, or on a 2D grid
-        // with a multi-jump front (where the join keeps every join).
+        // With max_paths set (or max_built_paths and prune_to_built_paths),
+        // the join's arc chunks prune by one shared bound, the least of their
+        // K-th cheapest joins, rather than each by its own (#210). Same best
+        // cost and path count; which of equal-cost joins are kept may differ
+        // from run to run. No effect in mono mode, in Stage::Enumerate, with
+        // a one-thread executor, or on a 2D grid with a multi-jump front
+        // (where the join keeps every join).
         bool shared_join_bound = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
@@ -1238,7 +1252,8 @@ public:
     void set_stage(Stage s) { opts_.stage = s; }
     void set_theta(double t) { opts_.theta = t; }
     /// Options::max_built_paths of the next solve(), 0 = all (#327). It only
-    /// decides how many of the paths found are built, so the grid, the labels
+    /// decides how many of the paths found are built (and, with
+    /// prune_to_built_paths, how many the join keeps), so the grid, the labels
     /// and what the last solve proved all stay. A negative value throws
     /// std::invalid_argument and leaves the count as it was.
     void set_max_built_paths(int k) {
@@ -1805,6 +1820,12 @@ public:
     /// join (#321); 0 where it has no effect. Its dominance checks are not in
     /// dominance_checks(), which steers the A+ refinement.
     int64_t join_dominated_labels() const { return join_dominated_labels_; }
+
+    /// Candidate paths under theta the last solve gathered to sort and build
+    /// from: the joins it kept, which max_paths and prune_to_built_paths cut
+    /// down (#332), and the forward labels at the sink. A path may be among
+    /// them more than once (symmetric mode, a multi-jump front).
+    int64_t path_candidates() const { return path_candidates_; }
 
     /// Bring back all eliminated arcs and fixed buckets. Elimination and
     /// fixing do nothing until the next solve(); exact_complete() stays as it
@@ -6186,6 +6207,7 @@ private:
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
         join_dominated_labels_ = 0;
+        path_candidates_ = 0;
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
@@ -6335,6 +6357,7 @@ private:
         dominance_checks_ = 0;
         non_dominated_labels_ = 0;
         join_dominated_labels_ = 0;
+        path_candidates_ = 0;
         fw_counters_.reset();
         bw_counters_.reset();
         int nb = static_cast<int>(buckets_.size());
@@ -6706,8 +6729,8 @@ private:
         std::vector<std::vector<PathCandidate>> chunk_candidates(n_chunks);
         std::vector<std::size_t> chunk_dropped(n_chunks, 0);
 
-        // With max_paths = K and each path joined once (no multi-jump front,
-        // which needs every copy for select_distinct), select_and_realize
+        // With path_limit() = K and each path joined once (no multi-jump
+        // front, which needs every copy for select_distinct), select_and_realize
         // returns only the K cheapest joins: a chunk keeps those in a
         // max-heap, not every join under theta, which ran to tens of GB at
         // ng24 on spprclib instances (#197). Outside Enumerate, the heap's
@@ -6718,12 +6741,12 @@ private:
         // distinct tours, and one join past it still means more than K.
         const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
                                  multi_jump_front_[1].load(std::memory_order_relaxed);
-        const std::size_t keep = (opts_.max_paths > 0 && !multi_front)
-                                     ? max_path_copies() * static_cast<std::size_t>(opts_.max_paths)
-                                     : 0;
+        const int limit = path_limit();
+        const std::size_t keep =
+            (limit > 0 && !multi_front) ? max_path_copies() * static_cast<std::size_t>(limit) : 0;
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
         // Opt-in (#210): the chunks also prune by the least of their heaps'
-        // worst costs. A chunk whose heap is full at cost B holds max_paths
+        // worst costs. A chunk whose heap is full at cost B holds `keep`
         // joins costing B or less, so a join costing B or more is not needed
         // beyond them, whichever chunk finds it; only ties at B may come out
         // differently.
@@ -7101,10 +7124,11 @@ private:
     }
 
     /// left_out: candidates under theta the collection did not keep, each
-    /// costing no less than the max_paths cheapest kept
+    /// costing no less than the path_limit() cheapest kept
     /// (collect_concat_candidates); they count toward cutting Enumerate.
     std::vector<Path> select_and_realize(std::vector<PathCandidate>& candidates,
                                          std::size_t left_out = 0) {
+        path_candidates_ = static_cast<int64_t>(candidates.size());
         auto cmp = [](const PathCandidate& a, const PathCandidate& b) {
             return a.reduced_cost < b.reduced_cost;
         };
@@ -7117,9 +7141,9 @@ private:
         }
 
         int limit = static_cast<int>(candidates.size());
-        if (opts_.max_paths > 0 &&
-            candidates.size() + left_out > static_cast<std::size_t>(opts_.max_paths)) {
-            limit = opts_.max_paths;
+        if (const int most = path_limit();
+            most > 0 && candidates.size() + left_out > static_cast<std::size_t>(most)) {
+            limit = most;
             std::partial_sort(candidates.begin(), candidates.begin() + limit, candidates.end(),
                               cmp);
             candidates.resize(limit);
@@ -7148,6 +7172,17 @@ private:
     [[nodiscard]] std::size_t built_paths_cap() const {
         return opts_.stage == Stage::Enumerate ? 0
                                                : static_cast<std::size_t>(opts_.max_built_paths);
+    }
+
+    /// The K the join and the sort are pruned to, 0 = none: max_paths, or
+    /// with prune_to_built_paths the smaller of it and max_built_paths (#332),
+    /// which Stage::Enumerate ignores.
+    [[nodiscard]] int path_limit() const {
+        const int built = opts_.prune_to_built_paths ? static_cast<int>(built_paths_cap()) : 0;
+        if (built == 0) {
+            return opts_.max_paths;
+        }
+        return opts_.max_paths > 0 ? std::min(opts_.max_paths, built) : built;
     }
 
     /// select_and_realize when one path may be among the candidates more
@@ -7182,7 +7217,7 @@ private:
         if (left_out > 0 && opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
-        // With max_paths set, sort only a prefix in cost order, as
+        // With a path_limit(), sort only a prefix in cost order, as
         // select_and_realize does, and widen it when repeats leave it short.
         const std::size_t n = candidates.size();
         std::size_t sorted = 0;
@@ -7199,8 +7234,8 @@ private:
             }
             sorted = k;
         };
-        sort_to(opts_.max_paths > 0 ? max_path_copies() * static_cast<std::size_t>(opts_.max_paths)
-                                    : n);
+        const int limit = path_limit();
+        sort_to(limit > 0 ? max_path_copies() * static_cast<std::size_t>(limit) : n);
         auto hash_of = [](const std::vector<int>& arcs) {
             std::size_t h = arcs.size();
             for (int a : arcs) {
@@ -7749,6 +7784,7 @@ private:
     // Bidirectional midpoint, adaptive with mid_frac 0
     int bw_labels_pruned_ = 0;
     int64_t join_dominated_labels_ = 0;  // join_dominated_labels()
+    int64_t path_candidates_ = 0;        // path_candidates()
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
     std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()

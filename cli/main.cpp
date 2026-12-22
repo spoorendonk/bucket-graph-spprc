@@ -98,6 +98,7 @@ struct Options {
     bool no_jump_arcs = false;       // disable jump arcs (for ablation studies)
     double theta = NAN;              // NAN = use Solver default (-1e-6)
     int max_paths = 1;               // 0 = all, 1 = best only, N = top N
+    int max_built_paths = 0;         // > 0: build only the first N paths found (#324)
     int max_scc_labels = 0;          // > 0: label cap per SCC, else the Solver default
     int max_label_mib = 0;           // > 0: label pool cap in MiB (#230), else none
     std::optional<double> mid_frac;  // --mid-frac F; none: the Solver default
@@ -114,6 +115,8 @@ struct Options {
     bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;          // the first step is the file's bucket width (kPricing)
     bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
+    // The join and the sort prune to max_built_paths (#332).
+    bool prune_to_built_paths = false;
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
@@ -230,7 +233,8 @@ struct Result {
     int64_t label_pool_bytes = 0;    // the label pools' blocks (#235)
     int64_t n_dominance_checks = 0;
     int64_t n_non_dominated = 0;
-    int64_t n_join_dominated = 0;  // kept out of the join by --join-dominance (#321)
+    int64_t n_join_dominated = 0;   // kept out of the join by --join-dominance (#321)
+    int64_t n_path_candidates = 0;  // gathered to sort and build from (#332)
     // Per-direction counters (fw / bw). bw is 0 for mono.
     int64_t n_dom_fw = 0;
     int64_t n_dom_bw = 0;
@@ -273,6 +277,8 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .no_jump_arcs = opts.no_jump_arcs,
         .parallel_bidir = opts.parallel_bidir,
         .max_paths = opts.max_paths,
+        .max_built_paths = opts.max_built_paths,
+        .prune_to_built_paths = opts.prune_to_built_paths,
         .shared_join_bound = opts.shared_join_bound,
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
@@ -326,6 +332,7 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_dominance_checks = solver.dominance_checks();
     r.n_non_dominated = solver.non_dominated_labels();
     r.n_join_dominated = solver.join_dominated_labels();
+    r.n_path_candidates = solver.path_candidates();
     r.n_dom_fw = solver.dominance_checks(Direction::Forward);
     r.n_dom_bw = solver.dominance_checks(Direction::Backward);
     r.n_nondom_fw = solver.non_dominated_labels(Direction::Forward);
@@ -1243,6 +1250,9 @@ static void print_result(const Result& r, const Options& opts) {
         if (opts.join_dominance) {
             std::println("  n_join_dominated={}", r.n_join_dominated);
         }
+        if (opts.max_built_paths > 0) {
+            std::println("  n_path_candidates={}", r.n_path_candidates);
+        }
     }
     if (r.gap.on) {
         print_gap(r, opts);
@@ -1520,6 +1530,14 @@ Options:
                   makes jump arcs, so this changes its elimination and the
                   second solve, never the first solve nor --fix alone
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
+  --max-built-paths N  Build and return only the N cheapest of the paths
+                  --max-paths keeps, so give --max-paths 0 or more than N
+                  (default: 0, all); without --prune-to-built-paths the
+                  join and the sort still run over every path found
+                  (--stats: n_path_candidates). Not with --enumerate
+  --prune-to-built-paths  Prune the join and the sort to --max-built-paths N
+                  too (default: off): same cost at each rank, but which of
+                  equal-cost paths are returned may differ
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
@@ -1529,9 +1547,9 @@ Options:
                   cuts returns the paths found so far, is not exact, and a
                   "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
-                  each by its own); not with --max-paths 0, --mono or one
-                  thread; which of equal-cost paths are returned may then
-                  vary
+                  each by its own); not with --max-paths 0 (unless with
+                  --prune-to-built-paths), --mono or one thread; which of
+                  equal-cost paths are returned may then vary
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the
@@ -1774,6 +1792,15 @@ static int run_main(int argc, char** argv) {
                              argv[i]);
                 return 1;
             }
+        } else if (std::strcmp(argv[i], "--max-built-paths") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.max_built_paths) || opts.max_built_paths < 0) {
+                std::println(stderr,
+                             "Invalid max-built-paths: {} (expected a non-negative integer)",
+                             argv[i]);
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--prune-to-built-paths") == 0) {
+            opts.prune_to_built_paths = true;
         } else if (std::strcmp(argv[i], "--shared-join-bound") == 0) {
             opts.shared_join_bound = true;
         } else if (std::strcmp(argv[i], "--eager-dominance") == 0) {
@@ -1933,6 +1960,14 @@ static int run_main(int argc, char** argv) {
     }
     if (opts.enumerate && opts.max_paths != 0) {
         std::println(stderr, "--enumerate lists every path below the gap: give --max-paths 0");
+        return 1;
+    }
+    if (opts.enumerate && opts.max_built_paths != 0) {
+        std::println(stderr, "--enumerate ignores --max-built-paths: leave it out");
+        return 1;
+    }
+    if (opts.prune_to_built_paths && opts.max_built_paths == 0) {
+        std::println(stderr, "--prune-to-built-paths needs --max-built-paths N");
         return 1;
     }
 

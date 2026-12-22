@@ -4379,6 +4379,20 @@ TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
                 built.update_arc_costs(reduced2.data());
                 built.set_theta(gap);
                 check_first_paths(built.solve(), ref_paths, static_cast<std::size_t>(kx));
+
+                // Pruned to kx (#332), ties may come in another order. With a
+                // multi-jump front the join keeps every copy and only the sort
+                // is a prefix; on the other seeds the join is pruned too.
+                built_opts.prune_to_built_paths = true;
+                BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, built_opts);
+                eliminate(pruned);
+                pruned.update_arc_costs(reduced2.data());
+                pruned.set_theta(gap);
+                const auto few = pruned.solve();
+                REQUIRE(few.size() == std::min<std::size_t>(kx, ref_paths.size()));
+                for (std::size_t i = 0; i < few.size(); ++i) {
+                    CHECK(few[i].reduced_cost == approx(ref_paths[i].reduced_cost));
+                }
             }
             for (int kx = 1; kx <= k_max; ++kx) {
                 CAPTURE(kx);
@@ -4859,6 +4873,161 @@ TEST_CASE("set_max_built_paths refuses a negative count and keeps the old one (#
     solver.set_max_built_paths(1);
     CHECK_THROWS_AS(solver.set_max_built_paths(-1), std::invalid_argument);
     CHECK(solver.solve().size() == 1);
+}
+
+TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths (#332)") {
+    // With it max_built_paths = K returns what max_paths = K does: the K
+    // cheapest costs of the full result, from fewer candidates, at the same
+    // label counts. The smaller of the two limits prunes, and without it
+    // max_built_paths leaves the candidates alone. K changes on one graph
+    // through set_max_built_paths. One thread, so equal costs come in one order.
+    using BG = BucketGraph<EmptyPack>;
+    int fewer = 0;  // solves whose join it cut down
+    for (const bool bidir : {false, true}) {
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 20; ++seed) {
+                CAPTURE(bidir, n_main, seed);
+                RandomTwInstance inst(seed, n_main);
+                const BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                                       .theta = 1e9,
+                                       .bidirectional = bidir};
+                auto solve_with = [&](int max_paths, int built, bool prune) {
+                    auto o = opts;
+                    o.max_paths = max_paths;
+                    o.max_built_paths = built;
+                    o.prune_to_built_paths = prune;
+                    BG bg(inst.pv, EmptyPack{}, o);
+                    bg.build();
+                    auto paths = bg.solve();
+                    return std::pair{std::move(paths), bg.path_candidates()};
+                };
+                BG full(inst.pv, EmptyPack{}, opts);
+                full.build();
+                const auto all = full.solve();
+                REQUIRE(full.exact_complete());
+                CHECK(std::cmp_equal(full.path_candidates(), all.size()));
+                const int n = static_cast<int>(all.size());
+
+                auto pruned_opts = opts;
+                pruned_opts.prune_to_built_paths = true;
+                BG pruned(inst.pv, EmptyPack{}, pruned_opts);
+                pruned.build();
+                Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                                         {.bucket_steps = opts.bucket_steps,
+                                          .bidirectional = bidir,
+                                          .prune_to_built_paths = true,
+                                          .theta = 1e9});
+                solver.set_stage(Stage::Exact);
+                solver.build();
+                for (const int k : {3, 1, n + 3, 2, 0}) {
+                    CAPTURE(k);
+                    const auto [want, want_candidates] = solve_with(k, 0, false);
+                    pruned.set_max_built_paths(k);
+                    const auto got = pruned.solve();
+                    check_first_paths(got, want, want.size());
+                    CHECK(pruned.path_candidates() == want_candidates);
+                    REQUIRE(std::cmp_equal(got.size(), k == 0 ? n : std::min(k, n)));
+                    for (std::size_t i = 0; i < got.size(); ++i) {
+                        CHECK(got[i].reduced_cost == approx(all[i].reduced_cost));
+                    }
+                    CHECK(pruned.exact_complete());
+                    CHECK(pruned.non_dominated_labels() == full.non_dominated_labels());
+                    CHECK(pruned.dominance_checks() == full.dominance_checks());
+                    fewer += pruned.path_candidates() < full.path_candidates() ? 1 : 0;
+
+                    solver.set_max_built_paths(k);
+                    check_first_paths(solver.solve(), want, want.size());
+                    CHECK(solver.path_candidates() == want_candidates);
+
+                    if (k > 0) {
+                        CHECK(solve_with(0, k, false).second == full.path_candidates());
+                        CHECK(solve_with(k, k + 2, true).second == want_candidates);
+                        CHECK(solve_with(k + 2, k, true).second == want_candidates);
+                        CHECK(solve_with(k + 2, k, false).second ==
+                              solve_with(k + 2, 0, false).second);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(fewer > 0);
+}
+
+TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join chunks (#332)") {
+    // Four chunks on any host, each with a heap of its own, with the shared
+    // bound and without.
+    ThreadPool pool(4);
+    using BG = BucketGraph<EmptyPack, ThreadPoolExecutor>;
+    int cut = 0;  // solves it cut short, so the case under test was reached
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 20; ++seed) {
+            RandomTwInstance inst(seed, n_main);
+            BG::Options opts{.bucket_steps = {2.0, n_main == 2 ? 2.0 : 0.0},
+                             .theta = 1e9,
+                             .bidirectional = true};
+            BG full(inst.pv, EmptyPack{}, opts, ThreadPoolExecutor(pool));
+            full.build();
+            const auto all = full.solve();
+            opts.prune_to_built_paths = true;
+            for (const bool shared : {false, true}) {
+                opts.shared_join_bound = shared;
+                for (const int k : {1, 3}) {
+                    CAPTURE(n_main, seed, shared, k);
+                    opts.max_built_paths = k;
+                    BG bg(inst.pv, EmptyPack{}, opts, ThreadPoolExecutor(pool));
+                    bg.build();
+                    const auto got = bg.solve();
+                    REQUIRE(got.size() == std::min<std::size_t>(k, all.size()));
+                    for (std::size_t i = 0; i < got.size(); ++i) {
+                        CHECK(got[i].reduced_cost == approx(all[i].reduced_cost));
+                    }
+                    cut += got.size() < all.size() ? 1 : 0;
+                }
+            }
+        }
+    }
+    CHECK(cut > 0);
+}
+
+TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
+    using BG = BucketGraph<EmptyPack>;
+    int several = 0;  // enumerations of two paths or more
+    for (const bool bidir : {false, true}) {
+        for (int seed = 0; seed < 30; ++seed) {
+            CAPTURE(bidir, seed);
+            RandomTwInstance inst(seed, 1);
+            BG::Options opts{.bucket_steps = {2.0, 0.0},
+                             .theta = 5.0,
+                             .bidirectional = bidir,
+                             .stage = Stage::Enumerate};
+            BG full(inst.pv, EmptyPack{}, opts);
+            full.build();
+            const auto all = full.solve();
+            REQUIRE(full.enumeration_complete());
+            several += all.size() > 1 ? 1 : 0;
+
+            opts.max_built_paths = 1;
+            opts.prune_to_built_paths = true;
+            BG bg(inst.pv, EmptyPack{}, opts);
+            bg.build();
+            check_first_paths(bg.solve(), all, all.size());
+            CHECK(bg.enumeration_complete());
+            CHECK(bg.path_candidates() == full.path_candidates());
+
+            Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                                     {.bucket_steps = {2.0, 0.0},
+                                      .bidirectional = bidir,
+                                      .max_built_paths = 1,
+                                      .prune_to_built_paths = true,
+                                      .theta = 5.0});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            CHECK(solver.solve().size() <= 1);
+            CHECK(solver.enumerate(5.0).size() == all.size());
+            CHECK(solver.enumeration_complete());
+        }
+    }
+    CHECK(several > 0);
 }
 
 namespace {
@@ -8480,21 +8649,36 @@ TEST_CASE("Symmetric mode returns each tour once, in canonical orientation (#268
 
     // max_built_paths counts tours, not candidates (#324): each tour is
     // among them once per orientation, and k tours come back, not k/2.
-    // Enumeration ignores it.
+    // Enumeration ignores it. Pruned to it (#332), the join keeps 2k
+    // candidates, both orientations of k tours: with only k, the two of one
+    // tour would crowd out the next.
     for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
         for (const int k : {1, 2, 3, 4}) {
-            CAPTURE(static_cast<int>(stage));
-            CAPTURE(k);
-            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
-                                      {.bucket_steps = {1.0, 1.0},
-                                       .max_built_paths = k,
-                                       .symmetric = true,
-                                       .stage = stage});
-            bg.build();
-            const std::size_t expected =
-                stage == Stage::Enumerate ? tours.size() : std::min<std::size_t>(k, tours.size());
-            check_paths(bg.solve(), expected, false);
-            CHECK(bg.exact_complete());
+            int64_t all_candidates = 0;
+            for (const bool prune : {false, true}) {
+                CAPTURE(static_cast<int>(stage));
+                CAPTURE(k);
+                CAPTURE(prune);
+                BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                          {.bucket_steps = {1.0, 1.0},
+                                           .max_built_paths = k,
+                                           .prune_to_built_paths = prune,
+                                           .symmetric = true,
+                                           .stage = stage});
+                bg.build();
+                const std::size_t expected = stage == Stage::Enumerate
+                                                 ? tours.size()
+                                                 : std::min<std::size_t>(k, tours.size());
+                check_paths(bg.solve(), expected, false);
+                CHECK(bg.exact_complete());
+                if (!prune) {
+                    all_candidates = bg.path_candidates();
+                } else if (stage == Stage::Enumerate) {
+                    CHECK(bg.path_candidates() == all_candidates);
+                } else if (k == 1) {
+                    CHECK(bg.path_candidates() < all_candidates);
+                }
+            }
         }
     }
 }

@@ -622,6 +622,28 @@ check_completion_prune() {
 }
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
 
+# --prune-to-built-paths (#332): as many paths and the same best cost as
+# --max-built-paths alone, from fewer candidates; refused without it, and
+# --enumerate refuses a count.
+built_stats() {
+  "$SOLVER" --ng 8 --threads 1 --max-paths 0 --stats "$@" \
+    "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
+}
+check_built_paths() {
+  local on off
+  on=$(built_stats --max-built-paths 5 --prune-to-built-paths) || return 1
+  off=$(built_stats --max-built-paths 5) || return 1
+  grep -q "cost=-135225.000  paths=5" <<<"$on" &&
+    grep -q "cost=-135225.000  paths=5" <<<"$off" &&
+    same_stat n_labels_created "$on" "$off" &&
+    [[ $(stat_of n_path_candidates <<<"$on") -lt $(stat_of n_path_candidates <<<"$off") ]] &&
+    ! built_stats --prune-to-built-paths >/dev/null &&
+    ! built_stats --max-built-paths -1 >/dev/null &&
+    ! built_stats --eliminate 100 --enumerate --max-built-paths 5 >/dev/null &&
+    ! built_stats | grep -q n_path_candidates
+}
+run_test "--prune-to-built-paths → same paths count, fewer candidates" check_built_paths
+
 check_release() {
   local on off dflt_dom last_on last_off
   on=$(acyclic_stats --no-release-parents --release-dominated) || return 1
