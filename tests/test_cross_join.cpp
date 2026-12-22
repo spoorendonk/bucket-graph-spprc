@@ -517,6 +517,8 @@ TEST_CASE("cross_join: labels a cap left are joined below the midpoint too (#333
                 const Solved on = solve(in, pack, o);
                 cut += on.exact ? 0 : 1;
                 CHECK(each_once(on.tours));
+                // At most: the cap may leave only one orientation's labels.
+                CHECK(on.joins <= joins_of(on.tours));
                 CHECK(std::ranges::all_of(on.tours, [&](const auto& t) {
                     const auto it = all.find(t.first);
                     return it != all.end() && std::abs(it->second.cost - t.second.cost) < 1e-6;
