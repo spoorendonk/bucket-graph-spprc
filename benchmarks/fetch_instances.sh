@@ -11,13 +11,12 @@ set -euo pipefail
 #   roberti/               .vrp files, optimal.csv, optimal-ng{8,16,24}.csv, solutions/
 #
 # solutions/ holds a .sol file per table value, <instance>.elementary.sol or
-# <instance>.ng<k>.sol, but not for every one: the dataset's README lists the
-# values without a path. A copy whose recorded ref is the pinned one is kept;
-# any other is downloaded again.
+# <instance>.ng<k>.sol, but not for every one: the dataset's docs/paths.md
+# names the values without a path. A copy whose recorded ref is the pinned one
+# is kept; any other is downloaded again.
 # Requires: curl, tar
 
-# A commit until the dataset's first tag (spoorendonk/rcspp-dataset#1).
-REF=891ef2d85200d53c0b662648cd2aa9b3cbbd848e
+REF=v0.1.0
 URL="https://github.com/spoorendonk/rcspp-dataset/archive/$REF.tar.gz"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -50,14 +49,14 @@ present() {
 }
 
 if present; then
-    echo "rcspp-dataset ${REF:0:7}: already present, skipping"
+    echo "rcspp-dataset $REF: already present, skipping"
 else
-    echo "rcspp-dataset ${REF:0:7}: downloading..."
+    echo "rcspp-dataset $REF: downloading..."
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
     curl -sfL "$URL" -o "$TMP/dataset.tar.gz"
     tar xzf "$TMP/dataset.tar.gz" -C "$TMP"
-    SRC="$TMP/rcspp-dataset-$REF"
+    SRC="$TMP/rcspp-dataset-${REF#v}" # the archive drops the v of a tag
     # A copy of another ref goes first, so nothing it had and this one has not
     # stays behind. Each set's directory is copied whole, solutions/ included.
     rm -f "$STAMP"
@@ -69,7 +68,7 @@ else
     echo "$REF" >"$STAMP"
     rm -rf "$TMP"
     trap - EXIT
-    echo "rcspp-dataset ${REF:0:7}: done"
+    echo "rcspp-dataset $REF: done"
 fi
 
 echo "All instances in $DATA_DIR"

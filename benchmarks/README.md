@@ -55,11 +55,11 @@ benchmarks/
 ## Instance sources
 
 The first three sets, their reference optima and a path for each (`.sol`
-files, but for the few values the dataset's README lists) come from
-[rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset), at the commit
-`fetch_instances.sh` pins (`REF`; a tag once the dataset has one). The script
-records it in `instances/.rcspp-dataset-ref` and downloads again when it
-differs. New reference values go to the dataset, not into a copy here:
+files, but for the values the dataset's `docs/paths.md` names) come from
+[rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset), at the tag
+`fetch_instances.sh` pins (`REF`). The script records it in
+`instances/.rcspp-dataset-ref` and downloads again when it differs. New
+reference values go to the dataset, not into a copy here:
 `gen_optimal_ng.py` reports where the consensus of `bgspprc.csv` differs from
 its tables.
 
