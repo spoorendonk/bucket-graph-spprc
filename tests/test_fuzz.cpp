@@ -93,6 +93,7 @@ enum Opt : uint8_t {
     kMaxLabelBytes,
     kSharedJoinBound,
     kSideJoinBound,
+    kArrivalPrune,
     kMidFrac,
     kAcyclicSteps,
     kEagerDominance,
@@ -159,6 +160,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "max_label_bytes", .values = {0, 2048, 32768}},
         {.name = "shared_join_bound", .values = {0, 1}},
         {.name = "side_join_bound", .values = {0, 1}},
+        {.name = "arrival_prune", .values = {0, 1}},
         {.name = "mid_frac", .values = {0.5, 0, 0.3, 0.7}},
         {.name = "acyclic_steps", .values = {0, 1}},
         {.name = "eager_dominance", .values = {-1, 0, 1}},
@@ -1141,6 +1143,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.max_label_bytes = static_cast<std::size_t>(sc.opt(kMaxLabelBytes));
     o.shared_join_bound = sc.on(kSharedJoinBound);
     o.side_join_bound = sc.on(kSideJoinBound);
+    o.arrival_prune = sc.on(kArrivalPrune);
     o.mid_frac = sc.opt(kMidFrac);
     o.acyclic_steps = sc.on(kAcyclicSteps);
     if (o.acyclic_steps) {
@@ -1319,6 +1322,7 @@ private:
         to.max_label_bytes = from.max_label_bytes;
         to.shared_join_bound = from.shared_join_bound;
         to.side_join_bound = from.side_join_bound;
+        to.arrival_prune = from.arrival_prune;
         to.mid_frac = from.mid_frac;
         to.acyclic_steps = from.acyclic_steps;
         to.eager_dominance = from.eager_dominance;

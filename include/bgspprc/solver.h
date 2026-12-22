@@ -97,6 +97,11 @@ public:
         /// (#336); same paths. For a pack resource that refuses most joins,
         /// see BucketGraph::Options::side_join_bound.
         bool side_join_bound = false;
+        /// Drop a forward label past the midpoint by the backward labels it
+        /// could join at the load it arrives with, not by the cheapest at
+        /// the vertex (#351): fewer labels, same best cost. Sequential
+        /// bidirectional solves only; see BucketGraph::Options::arrival_prune.
+        bool arrival_prune = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
         /// every solve; the default 0.5 is the middle of the range (#224).
@@ -743,6 +748,7 @@ private:
             .max_label_bytes = o.max_label_bytes,
             .shared_join_bound = o.shared_join_bound,
             .side_join_bound = o.side_join_bound,
+            .arrival_prune = o.arrival_prune,
             .mid_frac = o.mid_frac,
             .balance_midpoint = o.balance_midpoint,
             .acyclic_steps = o.acyclic_steps,

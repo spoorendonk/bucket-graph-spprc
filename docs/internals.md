@@ -51,6 +51,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Side join bound](#bidirectional-labeling-and-concatenation) | off | `--side-join-bound`; `Options::side_join_bound` |
+| [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
@@ -273,6 +274,16 @@ label $L_b$ at $w$, so every path is joined exactly once.
 \end{algorithmic}
 \end{algorithm}
 ```
+
+When the two directions run one after the other (not symmetric mode), the
+backward one goes first, and a forward label $L_f$ with $q_0 > \mu$ is dropped
+as it is made unless, for some arc $a = (v, w)$,
+$c(L_f) + \bar c_a + c_{\text{best}} + m < \theta$, with $c_{\text{best}}$ the cost
+of the cheapest backward label at $w$. With the arrival prune on,
+$c_{\text{best}}$ is taken only over the buckets of $w$ that can hold a label
+with $q'_f \le q_b$, as BG2021's test at the arrival bucket does, and an arc
+that arrives past $w$'s window does not count. That keeps fewer labels, and
+drops none the join would have used. It is off by default.
 
 With the fraction 0, after an exact solve $\mu$ moves 5% of the way toward
 the end of the side that made more than 1.2 times the other side's labels.

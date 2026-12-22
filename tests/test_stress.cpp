@@ -5466,6 +5466,110 @@ TEST_CASE("Solver passes side_join_bound on (#336)") {
     CHECK(pairs[1] < pairs[0]);
 }
 
+TEST_CASE("arrival_prune keeps fewer labels and the same paths (#351)") {
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        int64_t off = 0;
+        int64_t on = 0;
+        for (int seed = 0; seed < 40; ++seed) {
+            const RandomTwInstance inst(seed, n_main, 12);
+            for (const double theta : {-2.0, 5.0}) {
+                for (const double step : {1.0, 6.0}) {
+                    for (const bool scc_c_best : {false, true}) {
+                        CAPTURE(n_main, seed, theta, step, scc_c_best);
+                        BucketGraph<EmptyPack>::Options opts{.bucket_steps = {step, 2.0},
+                                                             .theta = theta,
+                                                             .bidirectional = true,
+                                                             .stage = Stage::Exact};
+                        opts.scc_c_best = scc_c_best;
+                        BucketGraph<EmptyPack> vertex_wide(inst.pv, EmptyPack{}, opts);
+                        opts.arrival_prune = true;
+                        BucketGraph<EmptyPack> arrival(inst.pv, EmptyPack{}, opts);
+                        vertex_wide.build();
+                        arrival.build();
+                        const auto want = vertex_wide.solve();
+                        const auto got = arrival.solve();
+                        check_first_paths(got, want, want.size());
+                        CHECK(arrival.non_dominated_labels() <= vertex_wide.non_dominated_labels());
+                        off += vertex_wide.non_dominated_labels();
+                        on += arrival.non_dominated_labels();
+
+                        // Elimination and fixing on what it left lose no path.
+                        arrival.eliminate_arcs_label_based(theta);
+                        arrival.fix_buckets(theta);
+                        const auto again = arrival.solve();
+                        REQUIRE(again.empty() == want.empty());
+                        if (!want.empty()) {
+                            CHECK(again[0].reduced_cost == approx(want[0].reduced_cost));
+                        }
+                    }
+                }
+            }
+        }
+        CAPTURE(n_main, off, on);
+        CHECK(on < off);
+    }
+}
+
+TEST_CASE("arrival_prune looks a rounding error under the bucket edge (#351)") {
+    // 1's label, at 0.1 past the midpoint 0.07, arrives at 2 with 0.1 + 0.2 =
+    // 0.30000000000000004, in the bucket from 0.3. Its one partner is at
+    // 0.7 - 0.4 = 0.29999999999999993, in the bucket below, and the join
+    // takes the pair within its tolerance.
+    int from[] = {0, 1, 2};
+    int to[] = {1, 2, 3};
+    double cost[] = {-1.0, -1.0, -1.0};
+    double time_d[] = {0.1, 0.2, 0.4};
+    double tw_lb[] = {0.0, 0.0, 0.0, 0.0};
+    double tw_ub[] = {0.7, 0.7, 0.7, 0.7};
+    const double* arc_res[] = {time_d};
+    const double* v_lb[] = {tw_lb};
+    const double* v_ub[] = {tw_ub};
+    ProblemView pv;
+    pv.n_vertices = 4;
+    pv.source = 0;
+    pv.sink = 3;
+    pv.n_arcs = 3;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res;
+    pv.vertex_lb = v_lb;
+    pv.vertex_ub = v_ub;
+    pv.n_main_resources = 1;
+    REQUIRE(0.1 + 0.2 > 0.3);
+    REQUIRE(0.7 - 0.4 < 0.3);
+
+    for (const bool arrival_prune : {false, true}) {
+        CAPTURE(arrival_prune);
+        BucketGraph<EmptyPack>::Options opts{
+            .bucket_steps = {0.3, 0.0}, .theta = 0.0, .bidirectional = true, .stage = Stage::Exact};
+        opts.mid_frac = 0.1;
+        opts.arrival_prune = arrival_prune;
+        BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
+        bg.build();
+        const auto paths = bg.solve();
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].reduced_cost == approx(-3.0));
+    }
+}
+
+TEST_CASE("Solver passes arrival_prune on (#351)") {
+    std::array<int64_t, 2> labels{};
+    std::array<double, 2> best{};
+    const RandomTwInstance inst(3, 1, 14);
+    for (const bool on : {false, true}) {
+        Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                                 {.bucket_steps = {1.0, 0.0}, .theta = -2.0, .arrival_prune = on});
+        solver.set_stage(Stage::Exact);
+        solver.build();
+        best[on] = best_reduced_cost(solver.solve());
+        labels[on] = solver.non_dominated_labels();
+    }
+    CHECK(best[0] == best[1]);
+    CHECK(labels[1] < labels[0]);
+}
+
 TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
     using BG = BucketGraph<EmptyPack>;
     int several = 0;  // enumerations of two paths or more

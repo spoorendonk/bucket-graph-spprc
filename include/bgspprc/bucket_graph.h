@@ -629,6 +629,18 @@ public:
         // extension of the fw label. No effect in mono mode or with a pack
         // without such a resource.
         bool side_join_bound = false;
+        // Sequential bidir keeps a fw label past the midpoint only if the
+        // cheapest bw label it could join, across some arc, stays under theta.
+        // That label is taken over the arc head's whole vertex; with this on,
+        // over the buckets that can hold a partner at the load the label
+        // arrives with (#351), so fewer such labels are kept. Same paths in
+        // Stage::Exact but for pack resources with a negative domination
+        // cost, whose suboptimal paths may differ; same best cost. A heuristic
+        // stage may return others, and with mid_frac 0 the midpoint, which
+        // follows the label counts, may move otherwise. No effect in mono or
+        // symmetric mode, in Stage::Enumerate, or in a solve that labels both
+        // directions at once (parallel bidir, balance_midpoint).
+        bool arrival_prune = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
         // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
@@ -6023,6 +6035,8 @@ private:
     /// the cheapest bw label in a bucket can form a sub-θ path, return true.
     /// This is a relaxation (may keep labels the full scan would prune) but
     /// never incorrectly prunes — matches the paper's Algorithm 2 bound.
+    /// With arrival_prune (#351) the bound at an arc's head is taken over the
+    /// buckets that can hold a partner, not over the whole vertex.
     bool has_compatible_opposite(const Label<Pack>* L, double theta) const {
         int v = L->vertex;
         if (v == pv_.source || v == pv_.sink) {
@@ -6033,8 +6047,32 @@ private:
             double arc_cost = reduced_costs_ ? reduced_costs_[arc_id] : pv_.arc_base_cost[arc_id];
             double base = L->cost + arc_cost;
             int j = pv_.arc_to[arc_id];
-            return base + vertex_min_bw_c_best_[j] + min_dom_cost_ < theta;
+            if (base + vertex_min_bw_c_best_[j] + min_dom_cost_ >= theta) {
+                return false;
+            }
+            return !opts_.arrival_prune ||
+                   base + arrival_bw_c_best(L, arc_id) + min_dom_cost_ < theta;
         });
+    }
+
+    /// The least cost of a bw label the join would test against L across
+    /// arc_id, or less; INF when L arrives past the head's window. One read:
+    /// bw_c_best_ covers the buckets above its own on both axes, so its value
+    /// where the join's scan starts (k_lo in collect_concat_candidates, with
+    /// the same pad) bounds every bucket of that scan. Needs the bw labelling
+    /// done, and bw_c_best_ as it left it.
+    double arrival_bw_c_best(const Label<Pack>* L, int arc_id) const {
+        const int j = pv_.arc_to[arc_id];
+        std::array<int, 2> k = {0, 0};
+        for (int r = 0; r < n_main_; ++r) {
+            const double q = std::max(L->q[r] + pv_.arc_resource[r][arc_id], pv_.vertex_lb[r][j]);
+            const double least = q - join_pad(j, r, q);
+            if (least > pv_.vertex_ub[r][j]) {
+                return INF;
+            }
+            k[r] = bucket_axis_offset(j, r, least);
+        }
+        return bw_c_best_[vertex_bucket_start_[j] + k[0] * vertex_n_buckets_[j][1] + k[1]];
     }
 
     /// Compute the arrival bucket index for a bucket arc or jump arc.

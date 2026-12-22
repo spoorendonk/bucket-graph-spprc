@@ -97,6 +97,10 @@ Options:
   --side-join-bound  Have the join skip a backward bucket none of whose labels
                   the resources outside the grid let a forward label join;
                   same paths, faster where such a resource refuses most joins
+  --arrival-prune  Keep a forward label past the midpoint only if a backward
+                  label with room for its load, not just any at the next
+                  vertex, could complete it under the cutoff; same best cost,
+                  fewer labels; only with --no-parallel-bidir or one thread
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
