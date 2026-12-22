@@ -78,6 +78,7 @@ enum Opt : uint8_t {
     kTerminalArcs,  // arcs into the source and out of the sink
     kUnreachable,   // no arc into the sink
     kTies,          // costs from a small range, so many paths tie
+    kZeroCons,      // arcs consuming no main resource 0 (#344); not symmetric
     // Solver options.
     kPack,
     kExec,
@@ -143,6 +144,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "terminal_arcs", .values = {0, 1}},
         {.name = "unreachable", .values = {0, 1}},
         {.name = "ties", .values = {0, 1}},
+        {.name = "zero_cons", .values = {0, 1}},
         {.name = "pack", .values = {kFullPack, kPlainPack, kNgSetPack, kSymPack, kEmptyPack}},
         {.name = "exec", .values = {kSequential, kStdThread, kPool}},
         {.name = "bidirectional", .values = {1, 0}},
@@ -288,6 +290,7 @@ Opts draw_opts(Rng& rng) {
         o[kCc] = 0;
         o[kPd] = 0;
         o[kTerminalArcs] = 0;
+        o[kZeroCons] = 0;
         o[kAcyclicSteps] = 0;
         o[kMidFrac] = rng.coin(0.5) ? 0 : 1;  // 0.5 or 0
         if (o[kNegCons] == kNegFirst) {
@@ -310,8 +313,8 @@ void add_arc(Instance& g, int u, int v, int rev, double cost) {
     g.cost.push_back(cost);
 }
 
-/// Draws g's consumptions; `base` holds a positive one per arc, a symmetric
-/// pair's alike. Resource 0: every cycle consumes, so walks stay finite.
+/// Draws g's consumptions; `base` holds one per arc, positive around every
+/// cycle, a symmetric pair's alike. Resource 0: every cycle consumes, so walks stay finite.
 /// Negative consumptions (`neg_first`) come from a potential:
 /// base + π(head) − π(tail). Symmetric ones cannot, both arcs of a pair
 /// consuming alike: there ng sets full of customers keep the walks finite
@@ -344,6 +347,18 @@ void draw_consumptions(Rng& rng, bool sym, bool neg_first, bool neg_second,
             const int rv = g.rev[ua];
             const int least = neg_second && r == 1 && r < g.n_main ? -3 : 0;
             c[ua] = rv >= 0 && rv < a ? c[static_cast<std::size_t>(rv)] : rng.uniform(least, 3);
+        }
+    }
+}
+
+/// Takes half of the consumptions in `base` to zero (kZeroCons), on arcs from
+/// a lower to a higher vertex only: every cycle has another arc, so it still
+/// consumes and walks stay finite.
+void draw_zero_consumptions(Rng& rng, const Instance& g, std::vector<double>& base) {
+    for (int a = 0; a < g.n_arcs(); ++a) {
+        const auto ua = static_cast<std::size_t>(a);
+        if (g.from[ua] < g.to[ua] && rng.coin(0.5)) {
+            base[ua] = 0.0;
         }
     }
 }
@@ -459,6 +474,9 @@ Instance draw_instance(Rng& rng, const Scenario& sc) {
         g.nondisposable[static_cast<std::size_t>(r)] = rng.coin(0.15) ? 1 : 0;
     }
 
+    if (sc.on(kZeroCons)) {
+        draw_zero_consumptions(rng, g, base);
+    }
     const auto neg = static_cast<int>(sc.opt(kNegCons));
     const bool sym_neg_first = sym && neg == kNegFirst;
     draw_consumptions(rng, sym, neg == kNegFirst, neg == kNegSecond, base, g);
@@ -575,6 +593,9 @@ Instance changed_instance(const Scenario& sc, uint64_t seed) {
             g.cost[ua] = second ? g.cost[static_cast<std::size_t>(rv)]
                                 : rng.uniform(0, sc.on(kTies) ? 3 : 20);
         }
+    }
+    if (sc.on(kZeroCons)) {
+        draw_zero_consumptions(rng, g, base);
     }
     draw_consumptions(rng, sym, neg_first && rng.coin(0.7), neg_second, base, g);
     draw_windows(rng, sc, rng.uniform(6, 14), g);

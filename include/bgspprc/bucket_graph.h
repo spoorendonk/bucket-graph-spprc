@@ -1666,18 +1666,19 @@ public:
     /// when such an arc's consumption is not positive.
     ///
     /// Why it is acyclic: a bucket arc from bucket b along (v, w) targets the
-    /// bucket of w holding lb(b) + d forward and ub(b) − d backward (a window
-    /// only moves it further). With a step under d, that bucket's lb is above
-    /// lb(b) forward and its ub below ub(b) backward; the edges within a
-    /// vertex go to its next bucket, the same way. So (lb0, lb1) rises
-    /// lexicographically along every forward edge of the SCC graph and
-    /// (ub0, ub1) falls along every backward one (lb1 alone may fall where
-    /// two vertices' grids are offset). An arc at the source or the sink is
-    /// on no cycle: outside symmetric mode, which acyclic_steps refuses, no
-    /// bucket arc enters the source or leaves the sink (#124, #125). A step
-    /// of d itself is not enough: the backward
-    /// arc is built from ub(b), which no label of b reaches, and the last
-    /// bucket of a vertex is closed, so either can target the same layer.
+    /// bucket of w holding lb(b) + d forward and top(b) − d backward (a window
+    /// only moves it further), top(b) ≤ ub(b) being the most a label of b has
+    /// (bucket_top). With a step under d, that bucket's lb is above lb(b)
+    /// forward and its ub below ub(b) backward; the edges within a vertex go
+    /// to its next bucket, the same way. So (lb0, lb1) rises lexicographically
+    /// along every forward edge of the SCC graph and (ub0, ub1) falls along
+    /// every backward one (lb1 alone may fall where two vertices' grids are
+    /// offset). An arc at the source or the sink is on no cycle: outside
+    /// symmetric mode, which acyclic_steps refuses, no bucket arc enters the
+    /// source or leaves the sink (#124, #125). A step of d itself is not
+    /// enough: a vertex's last bucket is closed, so over a window of a
+    /// multiple of d an arc of d into its upper bound forward, or out of it
+    /// backward, stays in the last layer.
     [[nodiscard]] std::optional<double> acyclic_step() const {
         double d_min = INF;
         bool any = false;
@@ -2739,10 +2740,41 @@ private:
         return k;
     }
 
+    /// How far main resource r of a label at vertex may be from q and still
+    /// pass a join's test against it (EPS), with room for that test's own
+    /// rounding. A range of buckets to look for partners in is widened by it.
+    double join_pad(int vertex, int r, double q) const {
+        return 2.0 * EPS + 1e-12 * (std::abs(pv_.vertex_lb[r][vertex]) +
+                                    std::abs(pv_.vertex_ub[r][vertex]) + std::abs(q));
+    }
+
     std::pair<int, int> vertex_bucket_range(int vertex) const {
         int start = vertex_bucket_start_[vertex];
         int count = vertex_n_buckets_[vertex][0] * vertex_n_buckets_[vertex][1];
         return {start, start + count};
+    }
+
+    /// The largest main resource r a label in bucket bi can have: what the
+    /// backward direction takes a bucket by, as the forward one takes it by
+    /// lb. A bucket is [lb, ub), so that is the double below ub, except where
+    /// the vertex's own upper bound lands (its last bucket, closed). Taken
+    /// from ub itself, an arc consuming nothing led one bucket up, and with
+    /// the jumps down the whole backward graph was one SCC (#344).
+    double bucket_top(int bi, int r) const {
+        const Bucket& b = buckets_[bi];
+        const double ub_v = pv_.vertex_ub[r][b.vertex];
+        if (b.ub[r] >= ub_v) {
+            // Closed, unless rounding left one more bucket starting at ub_v.
+            const int nb1 = vertex_n_buckets_[b.vertex][1];
+            const int offset = bi - vertex_bucket_start_[b.vertex];
+            const int k = r == 0 ? offset / nb1 : offset % nb1;
+            if (bucket_axis_offset(b.vertex, r, ub_v) <= k) {
+                return ub_v;
+            }
+        }
+        // Not under lb, where the step is lost against the window's bounds
+        // and a bucket holds no more than its lb.
+        return std::max(b.lb[r], std::nextafter(b.ub[r], NEG_INF));
     }
 
     // ── Bucket arc generation ──
@@ -2782,6 +2814,12 @@ private:
             if (depot_is_empty_path() && v == pv_.source) {
                 return;
             }
+            // The label of b that gets furthest backward: an extension of any
+            // other lands in the target's bucket or in one its jumps reach.
+            std::array<double, 2> top{};
+            for (int r = 0; r < n_main_ && dir == Direction::Backward; ++r) {
+                top[r] = bucket_top(bi, r);
+            }
             for (int a : arcs_by_vertex(v)) {
                 if (off_path(a)) {
                     continue;
@@ -2798,11 +2836,18 @@ private:
                             break;
                         }
                     } else {
-                        q_target[r] = std::min(b.ub[r] - d, pv_.vertex_ub[r][other_v]);
-                        if (q_target[r] < pv_.vertex_lb[r][other_v]) {
+                        // Whether the arc fits is read from ub, not the top: a
+                        // backward load a rounding error under the forward one
+                        // still joins it (is_theta_compatible's EPS), and its
+                        // path keeps its arcs here though the label is cut, so
+                        // the completion bounds cover it.
+                        const double lb_o = pv_.vertex_lb[r][other_v];
+                        const double ub_o = pv_.vertex_ub[r][other_v];
+                        if (std::min(b.ub[r] - d, ub_o) < lb_o) {
                             feasible = false;
                             break;
                         }
+                        q_target[r] = std::max(std::min(top[r] - d, ub_o), lb_o);
                     }
                 }
                 if (feasible) {
@@ -2904,8 +2949,8 @@ private:
     /// Jump arcs are SAME-VERTEX arcs: when a bucket arc for arc a is eliminated
     /// from bucket b, create a jump arc from b to a higher (fw) / lower (bw)
     /// same-vertex bucket b' that still has the bucket arc for a.
-    /// During extension, the label's resource is boosted to b'.lb (fw) / b'.ub
-    /// (bw).
+    /// During extension, the label's resource is boosted to b'.lb (fw) / the
+    /// largest a label of b' has (bw, bucket_top).
     void obtain_jump_arcs(Direction dir) {
         auto& multi_front = multi_jump_front_[dir == Direction::Forward ? 0 : 1];
         multi_front.store(false, std::memory_order_relaxed);
@@ -3141,17 +3186,12 @@ private:
         const int nb = static_cast<int>(buckets_.size());
         eliminate_and_repair(dir, [&] {
             executor_.parallel_for(0, nb, [&](int bi) {
-                const Bucket& b = buckets_[bi];
-                const int v = b.vertex;
-                const int nb1 = vertex_n_buckets_[v][1];
-                const bool last =
-                    (bi - vertex_bucket_start_[v]) / nb1 == vertex_n_buckets_[v][0] - 1;
+                const double lb = buckets_[bi].lb[0];
+                const double top = bucket_top(bi, 0);
                 table.erase_if(bi, [&](const BucketArc& ba) {
                     const int a = ba.arc_id;
                     for (int k = intervals.begin[a]; k < intervals.begin[a + 1]; ++k) {
-                        const double lo = intervals.lo[k];
-                        if ((lo < b.ub[0] || (last && lo <= b.ub[0])) &&
-                            intervals.hi[k] >= b.lb[0]) {
+                        if (intervals.lo[k] <= top && intervals.hi[k] >= lb) {
                             return false;
                         }
                     }
@@ -3393,8 +3433,7 @@ private:
     }
 
     /// Extend a label along a JumpArc with resource boost (paper section 4.1).
-    Label<Pack>* extend_label(const Label<Pack>* parent, const JumpArc& arc, Direction dir,
-                              const Bucket& jump_bucket) {
+    Label<Pack>* extend_label(const Label<Pack>* parent, const JumpArc& arc, Direction dir) {
         int new_v = arc.to_vertex;
 
         // Cost — from inlined fields, no pointer chasing
@@ -3407,13 +3446,13 @@ private:
             double d = arc.resource[r];
             double q_base = parent->q[r];
             if (dir == Direction::Forward) {
-                q_base = std::max(q_base, jump_bucket.lb[r]);
+                q_base = std::max(q_base, buckets_[arc.jump_bucket].lb[r]);
                 new_q[r] = std::max(q_base + d, pv_.vertex_lb[r][new_v]);
                 if (new_q[r] > pv_.vertex_ub[r][new_v]) {
                     return nullptr;
                 }
             } else {
-                q_base = std::min(q_base, jump_bucket.ub[r]);
+                q_base = std::min(q_base, bucket_top(arc.jump_bucket, r));
                 new_q[r] = std::min(q_base - d, pv_.vertex_ub[r][new_v]);
                 if (new_q[r] < pv_.vertex_lb[r][new_v]) {
                     return nullptr;
@@ -4802,7 +4841,7 @@ private:
 
                     // Jump arcs (paper §4.1): extend with resource boost
                     // Boost: fw → max(q, lb of jump bucket)
-                    //        bw → min(q, ub of jump bucket)
+                    //        bw → min(q, bucket_top of jump bucket)
                     const auto jarcs = std::as_const(jump_arc_table(dir)).arcs(bi);
 
                     // Gate: use batch path when enough arcs to amortize overhead
@@ -4871,7 +4910,7 @@ private:
                             if (warm_jumps && warm_extended(label, ja.arc_id)) {
                                 continue;
                             }
-                            auto* L = extend_label(label, ja, dir, buckets_[ja.jump_bucket]);
+                            auto* L = extend_label(label, ja, dir);
                             if (!pre_filter(L)) {
                                 continue;
                             }
@@ -4912,7 +4951,7 @@ private:
 
                         for (const auto& ja : jarcs) {
                             if (!warm_jumps || !warm_extended(label, ja.arc_id)) {
-                                try_insert(extend_label(label, ja, dir, buckets_[ja.jump_bucket]));
+                                try_insert(extend_label(label, ja, dir));
                             }
                         }
                     }
@@ -5855,6 +5894,10 @@ private:
     /// Compute the arrival bucket index for a bucket arc or jump arc.
     /// For forward: q_arr = max(src_lb + arc_resource, vertex_lb of head)
     ///   then find which backward bucket at head contains q_arr.
+    /// Backward it mirrors that from ub. Either way q_arr is moved by join_pad
+    /// towards the opposite labels first: one that fits may be a rounding
+    /// error past the bucket edge q_arr lies on (0.1 + 0.2 against 0.7 − 0.4),
+    /// and an arc was eliminated though its best path joined there (#344).
     /// Returns -1 if infeasible.
     /// Takes the arc's head and main resource consumption (consumption[r]).
     int compute_arrival_bucket(int src_bi, int to_vertex, std::span<const double, 2> consumption,
@@ -5878,6 +5921,8 @@ private:
                     return -1;
                 }
             }
+            const double pad = join_pad(head_v, r, q_arr[r]);
+            q_arr[r] += dir == Direction::Forward ? -pad : pad;
         }
         return vertex_bucket_index(head_v, q_arr);
     }
@@ -7179,9 +7224,7 @@ private:
                             fw_after_arc = std::max(fw_after_arc, lb_j);
                             q_thr_forward[r] = fw_after_arc;
                             q_thr_mirror[r] = lb_j + ub_j - fw_after_arc;
-                            const double pad =
-                                2.0 * EPS +
-                                1e-12 * (std::abs(lb_j) + std::abs(ub_j) + std::abs(fw_after_arc));
+                            const double pad = join_pad(j, r, fw_after_arc);
                             if (opts_.symmetric) {
                                 k_hi[r] = bucket_axis_offset(j, r, q_thr_mirror[r] + pad);
                             } else {
@@ -7997,7 +8040,7 @@ private:
         }
         for (const auto& ja : std::as_const(fw_jump_arcs_).arcs(parent->bucket)) {
             if (ja.arc_id == a) {
-                if (auto* L = extend_label(parent, ja, dir, buckets_[ja.jump_bucket])) {
+                if (auto* L = extend_label(parent, ja, dir)) {
                     return L;
                 }
             }

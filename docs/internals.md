@@ -98,8 +98,8 @@ main resource 0 over the arcs with neither end at the source or the sink.
 Every bucket arc then leads to a later bucket, each SCC is one bucket swept
 once (once a step with a balanced midpoint), and no label is dominated after
 its extension. A step of exactly
-$d_{\min}$ is not enough: the backward bucket arc starts from the bucket's
-open upper bound, and a vertex's last bucket is closed. The option needs
+$d_{\min}$ is not enough: a vertex's last bucket is closed, so an arc from
+its upper bound can lead to another vertex's last bucket. The option needs
 $\Delta_0$ left at 0 and no symmetric mode, and refuses an arc off the
 source and sink that consumes nothing; a small $d_{\min}$ makes many
 buckets.

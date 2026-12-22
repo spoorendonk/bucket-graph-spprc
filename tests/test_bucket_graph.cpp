@@ -4924,3 +4924,183 @@ TEST_CASE("ArcTable lays out, trims and drops its slots (#237)") {
     CHECK(table.n_buckets() == 0);
     CHECK(table.slots().empty());
 }
+
+namespace {
+// Depot 0, sink 4 and three customers with every arc between them; the arcs
+// between 1 and 2 consume nothing. All windows are [0, cap].
+struct ZeroConsumptionGraph {
+    std::vector<int> from, to;
+    std::vector<double> cost;
+    std::array<std::vector<double>, 2> d;
+    std::array<double, 5> lb{};
+    std::array<std::array<double, 5>, 2> ub{};
+    std::array<const double*, 2> arc_res{};
+    std::array<const double*, 2> v_lb{};
+    std::array<const double*, 2> v_ub{};
+    ProblemView pv;
+
+    ZeroConsumptionGraph(int n_main, double unit, double cap) {
+        for (int u = 0; u < 4; ++u) {
+            for (int v = 1; v < 5; ++v) {
+                if (u == v || (u == 0 && v == 4)) {
+                    continue;
+                }
+                from.push_back(u);
+                to.push_back(v);
+                cost.push_back(((u * 3 + v * 5) % 7) - 4.0);
+                const bool none = (u == 1 && v == 2) || (u == 2 && v == 1);
+                d[0].push_back(none ? 0.0 : unit * (1 + v % 3));
+                d[1].push_back(none ? 0.0 : unit * (1 + (u + v) % 2));
+            }
+        }
+        for (std::size_t r = 0; r < 2; ++r) {
+            ub[r].fill(cap);
+            arc_res[r] = d[r].data();
+            v_lb[r] = lb.data();
+            v_ub[r] = ub[r].data();
+        }
+        pv.n_vertices = 5;
+        pv.source = 0;
+        pv.sink = 4;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = n_main;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = n_main;
+    }
+};
+}  // namespace
+
+TEST_CASE("An arc consuming nothing leads no bucket up backward (#344)") {
+    struct Grid {
+        int n_main;
+        double unit;
+        double cap;
+        double step;
+    };
+    // Whole loads, steps inexact in binary, a last bucket cut short by the
+    // window, and two main resources. The windows of loads in tenths have room
+    // for their sums' rounding, or some paths are refused for it (#348).
+    for (const Grid& t : {Grid{.n_main = 1, .unit = 1.0, .cap = 12.0, .step = 1.0},
+                          Grid{.n_main = 1, .unit = 0.1, .cap = 3.0 + 1e-9, .step = 0.3},
+                          Grid{.n_main = 1, .unit = 1.0, .cap = 10.0, .step = 3.0},
+                          Grid{.n_main = 2, .unit = 1.0, .cap = 6.0, .step = 1.0},
+                          Grid{.n_main = 2, .unit = 0.1, .cap = 0.7 + 1e-9, .step = 0.1}}) {
+        CAPTURE(t.n_main);
+        CAPTURE(t.cap);
+        CAPTURE(t.step);
+        const ZeroConsumptionGraph g(t.n_main, t.unit, t.cap);
+        BucketGraph<EmptyPack> bg(
+            g.pv, EmptyPack{},
+            {.bucket_steps = {t.step, t.step}, .theta = 1e9, .bidirectional = true});
+        bg.build();
+        const int n = bg.n_buckets();
+
+        // Backward moves: the bucket arcs, and the jumps down at a vertex.
+        std::vector<std::vector<int>> succ(static_cast<std::size_t>(n));
+        int up = 0;
+        int missed = 0;
+        for (int bi = 0; bi < n; ++bi) {
+            const Bucket& b = bg.bucket(bi);
+            auto& out = succ[static_cast<std::size_t>(bi)];
+            for (const auto& ba : bg.bucket_arcs(bi, Direction::Backward)) {
+                const Bucket& to = bg.bucket(ba.to_bucket);
+                out.push_back(ba.to_bucket);
+                for (int r = 0; r < t.n_main; ++r) {
+                    // The largest load in b: its ub only in a last bucket.
+                    const double top = b.ub[r] >= t.cap ? t.cap : std::nextafter(b.ub[r], 0.0);
+                    const double q = std::max(
+                        top - g.d[static_cast<std::size_t>(r)][static_cast<std::size_t>(ba.arc_id)],
+                        0.0);
+                    up += to.ub[r] > b.ub[r] ? 1 : 0;
+                    missed += to.lb[r] <= q && q <= to.ub[r] ? 0 : 1;
+                }
+            }
+            for (int bj = 0; bj < bi; ++bj) {
+                const Bucket& c = bg.bucket(bj);
+                if (c.vertex == b.vertex && c.lb[0] <= b.lb[0] && c.lb[1] <= b.lb[1]) {
+                    out.push_back(bj);
+                }
+            }
+        }
+        CHECK(up == 0);
+        CHECK(missed == 0);
+
+        // So a cycle stays at one load.
+        std::vector<int> comp;
+        const int n_scc = detail::tarjan_scc(
+            n,
+            [&](int v, int k) {
+                const auto& out = succ[static_cast<std::size_t>(v)];
+                return k < static_cast<int>(out.size()) ? out[static_cast<std::size_t>(k)] : -1;
+            },
+            comp);
+        std::vector<int> first(static_cast<std::size_t>(n_scc), -1);
+        int mixed = 0;
+        for (int bi = 0; bi < n; ++bi) {
+            int& f = first[static_cast<std::size_t>(comp[static_cast<std::size_t>(bi)])];
+            f = f < 0 ? bi : f;
+            mixed += bg.bucket(f).ub == bg.bucket(bi).ub ? 0 : 1;
+        }
+        CHECK(mixed == 0);
+
+        // Same best cost as forward only in whole loads, also from jump arcs
+        // once elimination took bucket arcs out.
+        const ZeroConsumptionGraph whole(t.n_main, 1.0, std::round(t.cap / t.unit));
+        BucketGraph<EmptyPack> mono(
+            whole.pv, EmptyPack{},
+            {.bucket_steps = {1.0, 1.0}, .theta = 1e9, .bidirectional = false});
+        mono.build();
+        const auto best = mono.solve();
+        REQUIRE(!best.empty());
+        for (int round = 0; round < 3; ++round) {
+            const auto paths = bg.solve();
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].reduced_cost == approx(best[0].reduced_cost));
+            bg.eliminate_arcs(best[0].reduced_cost + 1.5);
+        }
+        CHECK(bg.eliminated_bucket_arcs() > 0);
+    }
+}
+
+TEST_CASE("Label-based elimination finds partners across a rounded bucket edge (#344)") {
+    // The only path loads 0.3, then 0.2, of 0.5. Backward, 0.5 - 0.2 is a hair
+    // under or over 0.3, 3 steps of 0.1 likewise, so the two labels that join
+    // lie on either side of a bucket edge. Elimination looked for the partner
+    // from the arc's arrival bucket on, missed it and took the arc out.
+    const std::array<int, 2> from = {0, 1};
+    const std::array<int, 2> to = {1, 2};
+    const std::array<double, 2> cost = {-1.0, -1.0};
+    const std::array<double, 2> d = {0.3, 0.2};
+    const std::array<double, 3> lb = {0.0, 0.0, 0.0};
+    const std::array<double, 3> ub = {0.5, 0.5, 0.5};
+    const std::array<const double*, 1> arc_res = {d.data()};
+    const std::array<const double*, 1> v_lb = {lb.data()};
+    const std::array<const double*, 1> v_ub = {ub.data()};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = 2;
+    pv.arc_from = from.data();
+    pv.arc_to = to.data();
+    pv.arc_base_cost = cost.data();
+    pv.n_resources = 1;
+    pv.arc_resource = arc_res.data();
+    pv.vertex_lb = v_lb.data();
+    pv.vertex_ub = v_ub.data();
+    pv.n_main_resources = 1;
+
+    BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                              {.bucket_steps = {0.1, 1.0}, .theta = 1e9, .bidirectional = true});
+    bg.build();
+    REQUIRE(bg.solve().size() == 1);
+    bg.eliminate_arcs_label_based(0.0);  // the path costs -2
+    const auto paths = bg.solve();
+    REQUIRE(paths.size() == 1);
+    CHECK(paths[0].reduced_cost == approx(-2.0));
+}
