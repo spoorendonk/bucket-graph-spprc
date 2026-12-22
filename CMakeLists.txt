@@ -256,7 +256,7 @@ if(BGSPPRC_BUILD_CLI)
 
     # Parity CLI with SIMD code paths disabled, used by benchmarks to isolate
     # the SIMD contribution (the *_base modes in run_benchmarks.sh).
-    add_executable(bgspprc-solve-nosimd cli/main.cpp)
+    add_executable(bgspprc-solve-nosimd cli/main_nosimd.cpp)
     add_dependencies(bgspprc-solve-nosimd bgspprc_version)
     target_link_libraries(bgspprc-solve-nosimd PRIVATE bgspprc)
     target_include_directories(bgspprc-solve-nosimd PRIVATE
@@ -397,7 +397,7 @@ if(BGSPPRC_BUILD_TESTS)
         # The same checks through a CLI on the 2-word global ng set (#223),
         # so the representation BGSPPRC_NG_WORDS picks is built and solves
         # alike whatever the option is set to here.
-        add_executable(bgspprc-solve-ng2 cli/main.cpp)
+        add_executable(bgspprc-solve-ng2 cli/main_ng2.cpp)
         add_dependencies(bgspprc-solve-ng2 bgspprc_version)
         target_link_libraries(bgspprc-solve-ng2 PRIVATE bgspprc)
         target_include_directories(bgspprc-solve-ng2 PRIVATE
@@ -419,7 +419,7 @@ if(BGSPPRC_BUILD_TESTS)
 
         # A CLI that reads pricing files with rank-1 cuts (#281), whatever
         # BGSPPRC_R1C_WORDS is set to here.
-        add_executable(bgspprc-solve-r1c cli/main.cpp)
+        add_executable(bgspprc-solve-r1c cli/main_r1c.cpp)
         add_dependencies(bgspprc-solve-r1c bgspprc_version)
         target_link_libraries(bgspprc-solve-r1c PRIVATE bgspprc)
         target_include_directories(bgspprc-solve-r1c PRIVATE
@@ -572,8 +572,8 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
         tests/test_thread_start.cpp tests/test_fuzz.cpp docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
-        list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp tests/test_instance_io.cpp
-            tests/test_pricing_io.cpp)
+        list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp cli/main_nosimd.cpp cli/main_ng2.cpp
+            cli/main_r1c.cpp tests/test_instance_io.cpp tests/test_pricing_io.cpp)
     endif()
     if(BGSPPRC_BUILD_EXAMPLES)
         list(APPEND BGSPPRC_LINT_UNITS

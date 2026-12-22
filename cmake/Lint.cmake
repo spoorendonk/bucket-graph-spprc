@@ -9,6 +9,14 @@
 #                       push reaches (headers through a stub unit, via the
 #                       ninja dependency log) and caches the passes.
 #
+# clang-tidy runs a source once per target that compiles it, one after another.
+# So the CLI's four builds are four sources (#354): cli/main.cpp and, for the
+# other three, a cli/main_<build>.cpp that only includes it, since each build's
+# defines reach code the others do not. They are then four tests that run side
+# by side, where one test over all four took 10 min. pre-push knows a unit by
+# the path in its test's name, so four tests of one source would not do. The
+# tests' sources, two targets each, are quick enough as they are.
+#
 # The library is header-only, so the units below are what reach its headers;
 # `.clang-tidy`'s HeaderFilterRegex reports on `include/bgspprc/` and `cli/`
 # and keeps out FetchContent's sources under the build tree.
