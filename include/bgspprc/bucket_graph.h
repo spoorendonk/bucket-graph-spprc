@@ -6862,11 +6862,12 @@ private:
     /// solve (past_mid). Elimination: below the midpoint bw_suffix_bound() takes the
     /// completion bound, never above their cost, and labels_cover_arc() asks
     /// for backward buckets at or above it. Fixing: a path whose backward
-    /// load at a bucket is below the midpoint has its forward one there or in
-    /// an earlier bucket, below the midpoint too, where c_best and the suffix
-    /// completion bound it. They dominate no label at or above the midpoint,
-    /// as that has the greater q[0]. Exact only: Heuristic1 keeps one label a
-    /// bucket, which may be one of them.
+    /// load at a vertex is dropped has its forward one below the midpoint too,
+    /// in that bucket, an earlier one, or the next when they lie within EPS of
+    /// the edge between, and there c_best and the suffix completion bound it.
+    /// They dominate no label at or above the midpoint, as that has the
+    /// greater q[0]. Exact only: Heuristic1 keeps one label a bucket, which
+    /// may be one of them.
     [[nodiscard]] bool drop_below_midpoint_active() const {
         return opts_.drop_below_midpoint && opts_.stage == Stage::Exact && opts_.bidirectional &&
                !opts_.symmetric && opts_.mid_frac > 0.0 && !opts_.balance_midpoint;

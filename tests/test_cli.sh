@@ -194,8 +194,8 @@ run_test "--dynamic-ng --dynamic-ng-seconds 60 → elementary (#310)" \
 check_dynamic_ng_cutoff() {
   local out
   out=$("$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-cutoff "$FIXTURES/cycle.sppg" 2>&1) || return 1
-  echo "$out" | grep -q "cost=-20.000" &&
-    echo "$out" | grep -q "dynamic_ng: .*status=elementary"
+  grep -q "cost=-20.000" <<<"$out" &&
+    grep -q "dynamic_ng: .*status=elementary" <<<"$out"
 }
 run_test "--dynamic-ng-cutoff cycle.sppg → the elementary optimum (#337)" \
   check_dynamic_ng_cutoff
@@ -689,9 +689,10 @@ built_stats() {
     "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
 }
 check_built_paths() {
-  local on off
+  local on off plain
   on=$(built_stats --max-built-paths 5 --prune-to-built-paths) || return 1
   off=$(built_stats --max-built-paths 5) || return 1
+  plain=$(built_stats) || return 1
   grep -q "cost=-135225.000  paths=5" <<<"$on" &&
     grep -q "cost=-135225.000  paths=5" <<<"$off" &&
     same_stat n_labels_created "$on" "$off" &&
@@ -699,7 +700,7 @@ check_built_paths() {
     ! built_stats --prune-to-built-paths >/dev/null &&
     ! built_stats --max-built-paths -1 >/dev/null &&
     ! built_stats --eliminate 100 --enumerate --max-built-paths 5 >/dev/null &&
-    ! built_stats | grep -q n_path_candidates
+    ! grep -q n_path_candidates <<<"$plain"
 }
 run_test "--prune-to-built-paths → same paths count, fewer candidates" check_built_paths
 
@@ -830,7 +831,7 @@ check_write_ng_cap() {
   "$SOLVER" --write-ng "$TMP" --ng 31 "$TMP/big.vrp" >/dev/null 2>&1 || return 1
   "$SOLVER" --write-ng "$TMP" --ng 36 "$TMP/big.vrp" >/dev/null 2>&1 || return 1
   local want=31
-  if "$SOLVER" --version | grep -q "ng set"; then
+  if grep -q "ng set" <<<"$("$SOLVER" --version)"; then
     want=36
     ! cmp -s "$TMP/big.ng31.csv" "$TMP/big.ng36.csv" || return 1
   else
