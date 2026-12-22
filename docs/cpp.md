@@ -152,6 +152,12 @@ orientations may come back.
   cost. A change of cutoff keeps what the last solve proved; `set_theta()`
   refuses a NaN with `std::invalid_argument` (`Options::theta` and the gaps
   are not checked).
+- When one direction of an exact bidirectional solve makes most of the labels
+  (`non_dominated_labels(Direction)`), `Options::balance_midpoint` (#328, off
+  by default) lets the solve choose the midpoint while it labels, with the
+  same best cost; `labelled_midpoint()` tells which it took. It then prunes by
+  completion bound on one thread too, as `completion_prune` below does, and
+  takes warm labels only from the first fifth of the resource's range.
 - With a cutoff close to the optimum, `Options::completion_prune` (#318, off by
   default) can save an exact solve many labels: it drops each label that cannot
   reach a path below `theta`. Parallel bidirectional labelling always does so;

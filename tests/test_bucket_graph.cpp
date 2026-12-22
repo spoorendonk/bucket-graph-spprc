@@ -4526,6 +4526,25 @@ TEST_CASE("A solve whose resource throws proves nothing until one completes (#18
         CHECK(check_throwing_solves(fuse, stage, parallel) > 0);
     }
 
+    // At any step of a balanced solve (#328): the next starts the limits and
+    // the labels counted per SCC over.
+    auto balanced = [&]<typename Exec>(std::type_identity<Exec> /*exec*/) {
+        return [&] {
+            using BG = BucketGraph<FusePack, Exec>;
+            auto bg = std::make_unique<BG>(g.pv, pack,
+                                           typename BG::Options{.bucket_steps = {5.0, 1.0},
+                                                                .theta = 1e9,
+                                                                .bidirectional = true,
+                                                                .balance_midpoint = true});
+            bg->build();
+            return bg;
+        };
+    };
+    CHECK(check_throwing_solves(fuse, Stage::Exact,
+                                balanced(std::type_identity<SequentialExecutor>{})) > 0);
+    CHECK(check_throwing_solves(fuse, Stage::Exact,
+                                balanced(std::type_identity<StdThreadExecutor>{})) > 0);
+
     SymmetricGraph sg;
     auto symmetric = [&] {
         auto bg = std::make_unique<BucketGraph<FusePack>>(

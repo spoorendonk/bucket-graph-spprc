@@ -3493,6 +3493,161 @@ TEST_CASE("A fixed mid_frac keeps the mono best and its midpoint over solves (#2
     CHECK(default_moved);
 }
 
+// A balanced exact solve moves the midpoint while it labels (#328): the same
+// best path, the same counts on one thread and two, and a midpoint that
+// elimination and fixing can go on from.
+TEST_CASE("balance_midpoint: the mono best at a midpoint the solve chose (#328)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    int moved = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 40; ++seed) {
+            CAPTURE(n_main);
+            CAPTURE(seed);
+            RandomTwInstance inst(seed, n_main);
+            const int n = inst.pv.n_vertices;
+            std::vector<std::vector<int>> neighbors(n);
+            for (int v = 0; v < n; ++v) {
+                neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+            }
+            const NgPathResource ng(n, inst.pv.n_arcs, inst.from_v.data(), inst.to_v.data(),
+                                    neighbors);
+            const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+            BucketGraph<Pack> mono_bg(inst.pv, Pack(ng), {.bucket_steps = steps, .theta = 1e9});
+            mono_bg.build();
+            const double mono = best_reduced_cost(mono_bg.solve());
+            const double min_lb = std::ranges::min(inst.lb0);
+            const double max_ub = std::ranges::max(inst.ub0);
+
+            struct Run {
+                double mid = INF;
+                std::array<int64_t, 3> counts{};
+                bool operator==(const Run&) const = default;
+            };
+            auto run = [&]<typename Exec>(Exec exec) {
+                BucketGraph<Pack, Exec> bg(inst.pv, Pack(ng),
+                                           {.bucket_steps = steps,
+                                            .theta = 1e9,
+                                            .bidirectional = true,
+                                            .mid_frac = 0.0,
+                                            .balance_midpoint = true},
+                                           std::move(exec));
+                bg.build();
+                auto check_best = [&](const auto& paths) {
+                    check_cost_of_paths(bg, paths, false);
+                    const double best = best_reduced_cost(paths);
+                    if (mono >= INF) {
+                        CHECK(best >= INF);
+                    } else {
+                        CHECK(best == approx(mono));
+                    }
+                };
+                check_best(bg.solve());
+                CHECK(bg.exact_complete());
+                const Run out{.mid = bg.labelled_midpoint(),
+                              .counts = {bg.labels_created(), bg.dominance_checks(),
+                                         bg.non_dominated_labels()}};
+                // Between the two first ends, whatever mid_frac says, and
+                // midpoint(), the other stages', stays where it was.
+                CHECK(out.mid >= min_lb + (0.19 * (max_ub - min_lb)));
+                CHECK(out.mid <= min_lb + (0.81 * (max_ub - min_lb)));
+                CHECK(bg.midpoint() == (min_lb + max_ub) / 2.0);
+                if (mono < INF) {
+                    const double gap = mono + 0.5;
+                    if (seed % 2 == 1) {
+                        bg.eliminate_arcs_label_based(gap);
+                    } else {
+                        bg.eliminate_arcs(gap);
+                    }
+                    bg.fix_buckets(gap);
+                    check_best(bg.solve());
+                    bg.save_warm_labels();
+                    check_best(bg.solve());
+                }
+                return out;
+            };
+            const Run one = run(SequentialExecutor{});
+            ThreadPool pool(2);
+            CHECK(run(ThreadPoolExecutor(pool)) == one);
+            found += mono < INF ? 1 : 0;
+            moved += one.mid != (min_lb + max_ub) / 2.0 ? 1 : 0;
+        }
+    }
+    CHECK(found > 0);
+    CHECK(moved > 0);
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.balance_midpoint);
+    CHECK_FALSE(Solver<Pack>::Options{}.balance_midpoint);
+}
+
+// Only a bidirectional, asymmetric, exact solve is balanced (#328).
+TEST_CASE("balance_midpoint: no effect in other stages, mono and symmetric mode (#328)") {
+    for (int seed = 0; seed < 20; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        RandomTwInstance depot(seed, 1);
+        std::ranges::replace(depot.to_v, depot.pv.n_vertices - 1, 0);
+        depot.pv.sink = 0;
+        auto run = [](const ProblemView& pv, bool balance, bool bidir, bool symmetric,
+                      Stage stage) {
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
+                                      {.bucket_steps = {2.0, 0.0},
+                                       .theta = 0.0,
+                                       .bidirectional = bidir,
+                                       .symmetric = symmetric,
+                                       .stage = stage,
+                                       .balance_midpoint = balance});
+            bg.build();
+            const auto paths = bg.solve();
+            return std::tuple(paths.size(), best_reduced_cost(paths), bg.labels_created(),
+                              bg.dominance_checks(), bg.labelled_midpoint());
+        };
+        for (Stage stage : {Stage::Heuristic1, Stage::Heuristic2, Stage::Enumerate}) {
+            CAPTURE(static_cast<int>(stage));
+            CHECK(run(inst.pv, true, true, false, stage) ==
+                  run(inst.pv, false, true, false, stage));
+        }
+        CHECK(run(inst.pv, true, false, false, Stage::Exact) ==
+              run(inst.pv, false, false, false, Stage::Exact));
+        CHECK(run(depot.pv, true, true, true, Stage::Exact) ==
+              run(depot.pv, false, true, true, Stage::Exact));
+    }
+}
+
+// max_scc_labels holds over all the steps of a balanced solve, not over each
+// (#328). With one bucket a vertex and open windows the customers are one SCC
+// a direction. At a cap of 1 that SCC extends the labels of one bucket, a
+// single one from the terminal, and no later step may start on another: a
+// direction makes at most one label per customer from the terminal's and one
+// per other vertex from that bucket's.
+TEST_CASE("balance_midpoint: a label cap holds over the whole solve (#328)") {
+    for (int seed = 0; seed < 60; ++seed) {
+        CAPTURE(seed);
+        RandomTwInstance inst(seed, 1);
+        std::ranges::fill(inst.lb0, 0.0);
+        std::ranges::fill(inst.ub0, 60.0);
+        const int64_t most = int64_t{2} * inst.pv.n_vertices;
+        auto run = [&](int cap) {
+            BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{},
+                                      {.bucket_steps = {60.0, 0.0},
+                                       .theta = 1e9,
+                                       .bidirectional = true,
+                                       .max_scc_labels = cap,
+                                       .balance_midpoint = true});
+            bg.build();
+            check_cost_of_paths(bg, bg.solve(), false);
+            CHECK(bg.label_cap_hit() == (cap == 1));
+            CHECK(bg.exact_complete() == (cap != 1));
+            return std::array{bg.non_dominated_labels(Direction::Forward),
+                              bg.non_dominated_labels(Direction::Backward)};
+        };
+        const auto all = run(1000000);
+        CHECK(all[0] + all[1] > 2 * most);
+        const auto kept = run(1);
+        CHECK(kept[0] <= most);
+        CHECK(kept[1] <= most);
+    }
+}
+
 TEST_CASE("mid_frac outside (0, 1) is refused (#209)") {
     RandomTwInstance inst(1, 1);
     for (double bad : {-0.5, 1.0, 1.5, std::numeric_limits<double>::quiet_NaN(), INF}) {

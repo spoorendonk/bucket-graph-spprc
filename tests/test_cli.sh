@@ -1130,6 +1130,38 @@ run_test "--mid-frac 0.6 with --mono → exit 1" \
 run_test "--mid-frac 0 --mono → optimal" \
   check_threads "ThreadPool  threads=2  bidir=off" --threads 2 --mono --mid-frac 0
 
+# ── Balanced midpoint (#328) ──
+
+# The same optimum on one thread, two and sequential bidir, from the same
+# labels at the same midpoint.
+check_balance_threads() {
+  local ref="" args out
+  for args in "--threads 1" "--threads 2" "--threads 2 --no-parallel-bidir"; do
+    # shellcheck disable=SC2086  # several options in one string
+    out=$("$SOLVER" --stats --ng 8 --balance-midpoint $args \
+      "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null) || return 1
+    grep -q "cost=-135225.000  paths=1" <<<"$out" || return 1
+    out=$(grep -o -E '(midpoint|n_labels_created|n_dominance_checks|n_non_dominated)=[0-9.]+' <<<"$out")
+    grep -q "midpoint=" <<<"$out" || return 1
+    [[ -z $ref || $out == "$ref" ]] || return 1
+    ref=$out
+  done
+}
+run_test "--balance-midpoint → optimal, the same labels on any threads" check_balance_threads
+
+# A pricing call whose forward labels explode under a fixed middle: 4.7M
+# labels created there, 1.4M at the best fixed midpoint tried, 1.2M balanced.
+check_balance_lopsided() {
+  local out
+  out=$("$SOLVER" --stats --threads 2 --balance-midpoint "$FIXTURES/R209_25_snap436.graph" 2>/dev/null) ||
+    return 1
+  grep -q "cost=-725.778 " <<<"$out" && [[ $(stat_of n_labels_created <<<"$out") -lt 2000000 ]]
+}
+run_test "--balance-midpoint → no label explosion on R209_25" check_balance_lopsided
+
+run_test "--balance-midpoint with --mono → exit 1" \
+  expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --balance-midpoint "$FIXTURES/tiny.sppg"
+
 # The old bw stopping rule is gone (#224).
 run_test "--bw-mid-offset → exit 1" \
   expect_exit_and_output 1 "Unknown option" "$SOLVER" --bw-mid-offset "$FIXTURES/tiny.sppg"

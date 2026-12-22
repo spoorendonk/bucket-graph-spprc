@@ -625,10 +625,24 @@ public:
         // asymmetric only). Mono ignores it; symmetric mode always takes the
         // middle and refuses any value but 0 and 0.5.
         double mid_frac = 0.5;
+        // A bidirectional Stage::Exact solve chooses its own midpoint while
+        // it labels (#328): each direction labels its end of q[0]'s range,
+        // then they advance towards each other by 1/kMidpointSlabs of it a
+        // step, the one whose last step made less work first, until they
+        // meet. One direction then no longer takes the whole of a label
+        // explosion the other end of the range does not have. Same best
+        // cost; the midpoint, and so the labels, depend only on the problem,
+        // not on the threads. mid_frac then sets only the other stages'
+        // midpoint. A one-thread solve drops labels by completion bound as a
+        // parallel one does (completion_prune). Warm labels are injected
+        // only up to the forward direction's first end. No effect in mono or
+        // symmetric mode. Off by default.
+        bool balance_midpoint = false;
         // Main resource 0's step a hair under the least consumption of an arc
         // with neither end at the source or the sink (#221): every bucket arc
         // then leads to a later bucket, the bucket graph has no cyclic SCC,
-        // and labelling is label-setting, each bucket swept once
+        // and labelling is label-setting, each bucket swept once, or once a
+        // step of a balance_midpoint solve
         // (acyclic_step()). Needs bucket_steps[0] left at 0 and no symmetric
         // mode, and throws std::invalid_argument where such an arc consumes
         // none, even one on no cycle.
@@ -748,6 +762,11 @@ public:
     // Labels one SCC may hold in Stage::Enumerate, which ignores
     // max_scc_labels: without dominance it needs more.
     static constexpr int kEnumSccLabelCap = 2000000;
+
+    // balance_midpoint (#328): the steps q[0]'s range is cut into, and how
+    // many of them each direction labels before the first comparison.
+    static constexpr int kMidpointSlabs = 20;
+    static constexpr int kMidpointFirstSlabs = 4;
 
     // The least capacity, in entries, that shrink_label_columns trims (#234).
     // At 8, B-n45-k6-54 (ng 8) keeps 53% of its column bytes and M-n200-k16
@@ -950,6 +969,10 @@ private:
         }
         std::ranges::replace(least, INF, 0.0);
         return least;
+    }
+
+    [[nodiscard]] double label_limit(Direction dir) const {
+        return label_limit_[dir == Direction::Backward ? 1 : 0];
     }
 
     /// Whether labeling leaves `label` unextended at the bidir midpoint.
@@ -1399,6 +1422,9 @@ public:
 
     void reset_midpoint() { midpoint_initialized_ = false; }
     double midpoint() const { return midpoint_.load(std::memory_order_relaxed); }
+    /// The midpoint the last bidirectional solve labelled with: midpoint()
+    /// as it was then, or the one balance_midpoint chose.
+    [[nodiscard]] double labelled_midpoint() const noexcept { return labelled_mid_; }
 
     /// Phase timing breakdown from the last solve() call.
     const SolveTimings& solve_timings() const { return timings_; }
@@ -4622,7 +4648,7 @@ private:
     /// extend: not extended, not dominated, on its side of the midpoint.
     bool has_unextended_label(const std::vector<int>& scc_bs, Direction dir,
                               const BucketLabels& bl) const {
-        const double mid = midpoint_.load(std::memory_order_relaxed);
+        const double mid = label_limit(dir);
         for (int bi : scc_bs) {
             if (closed_to(dir).test(bi)) {
                 continue;
@@ -4646,9 +4672,14 @@ private:
         const bool enumerating = (opts_.stage == Stage::Enumerate);
         // Enumeration needs more labels per SCC since dominance is disabled.
         const int scc_cap = enumerating ? kEnumSccLabelCap : opts_.max_scc_labels;
-        int label_count = 0;
+        // Labels of this SCC's earlier passes in a balanced solve, so that
+        // scc_cap holds over all of them.
+        auto& earlier = scc_labels_[dir == Direction::Backward ? 1 : 0];
+        int label_count = earlier.empty() ? 0 : earlier[scc_id];
         bool over_memory = false;  // Options::max_label_bytes stopped this SCC
         auto& dc = counters_for(dir);
+        // The bidir cutoff: labels past it are left unextended.
+        const double mid = label_limit(dir);
 
         // Check all label caps; the enumeration caps mark enumeration
         // incomplete on hit. scc_cap marks the solve cut (and enumeration
@@ -4718,10 +4749,6 @@ private:
                         break;
                     }
 
-                    // Midpoint cutoff for bidirectional. Read atomic midpoint once
-                    // per label (relaxed load has no barrier overhead). Reused by
-                    // pre_filter lambda below.
-                    double mid = midpoint_.load(std::memory_order_relaxed);
                     if (past_mid(label, dir, mid)) {
                         continue;
                     }
@@ -4894,6 +4921,9 @@ private:
             if (at_label_cap()) {
                 break;
             }
+        }
+        if (!earlier.empty()) {
+            earlier[scc_id] = label_count;
         }
         // The cap counts labels inserted downstream too, so it truncated the
         // solve only if it left a label here that the passes would extend.
@@ -6419,6 +6449,8 @@ private:
 
         // Mono solve: set midpoint to INF so forward labels are never skipped.
         midpoint_.store(INF, std::memory_order_relaxed);
+        label_limit_ = {INF, -INF};
+        scc_labels_ = {};
 
         // Inject warm labels from previous solve
         if (!warm_labels_.empty()) {
@@ -6508,6 +6540,91 @@ private:
         }
     }
 
+    /// Whether this solve chooses its midpoint while it labels
+    /// (balance_midpoint, #328). Exact only: the heuristic stages' dominance
+    /// and Enumerate's lack of it say little about where the labels grow.
+    [[nodiscard]] bool balance_midpoint_active() const {
+        return opts_.balance_midpoint && opts_.stage == Stage::Exact && opts_.bidirectional &&
+               !opts_.symmetric;
+    }
+
+    /// Where balance_midpoint's k-th step from the low end of q[0]'s range ends.
+    [[nodiscard]] double slab_end(int k) const {
+        return resource_min_lb_ + (resource_max_ub_ - resource_min_lb_) * k / kMidpointSlabs;
+    }
+
+    /// One pass over every SCC of `dir`, extending the labels within its
+    /// limit that no earlier pass extended.
+    void label_direction(Direction dir) {
+        auto t = Clock_::now();
+        const bool fw = dir == Direction::Forward;
+        const auto& buckets = fw ? fw_scc_buckets_ : bw_scc_buckets_;
+        for (int scc : fw ? fw_scc_topo_order_ : bw_scc_topo_order_) {
+            process_scc(scc, dir, buckets, fw ? fw_labels_ : bw_labels_);
+        }
+        (fw ? timings_.forward_labeling : timings_.backward_labeling) += Clock_::now() - t;
+    }
+
+    /// label_direction() for both, at once when `at_once`.
+    void label_both(bool at_once) {
+        const auto bw = [this] { label_direction(Direction::Backward); };
+        const auto fw = [this] { label_direction(Direction::Forward); };
+        if (at_once) {
+            executor_.parallel_invoke(bw, fw);
+        } else {
+            bw();
+            fw();
+        }
+    }
+
+    /// Labels both directions up to a midpoint chosen on the way
+    /// (balance_midpoint, #328): both label their first steps, then advance a
+    /// step at a time until their limits meet. The direction whose last step
+    /// made less work goes next; both go at once when their work is within
+    /// kBothFactor and two steps are left. A direction a cap stopped makes
+    /// little work whatever lies ahead, so after a cap both go on alike.
+    ///
+    /// Exact: at the end each direction has extended every label within the
+    /// final midpoint that was not dominated, as a solve fixed there does. The
+    /// steps only order the work, and they go with the range: q[0] never
+    /// falls along a path (#271), so a later step makes no label within an
+    /// earlier limit. The same holds backward, with bw_mid_offset_.
+    void label_balanced(bool at_once) {
+        constexpr double kBothFactor = 2.0;
+        const auto work = [](const DirCounters& c) {
+            return static_cast<double>(c.label_count) + static_cast<double>(c.dominance_checks);
+        };
+        int fw_end = kMidpointFirstSlabs;
+        int bw_end = kMidpointSlabs - kMidpointFirstSlabs;
+        label_both(at_once);
+        double fw_total = work(fw_counters_);
+        double bw_total = work(bw_counters_);
+        double fw_step = fw_total;
+        double bw_step = bw_total;
+        while (fw_end < bw_end) {
+            const bool alike = fw_step <= kBothFactor * bw_step && bw_step <= kBothFactor * fw_step;
+            const bool both =
+                bw_end - fw_end >= 2 && (alike || label_cap_hit_.load(std::memory_order_relaxed));
+            const bool fw = both || fw_step <= bw_step;
+            const bool bw = both || !fw;
+            fw_end += fw ? 1 : 0;
+            bw_end -= bw ? 1 : 0;
+            label_limit_ = {slab_end(fw_end), slab_end(bw_end)};
+            if (both) {
+                label_both(at_once);
+            } else {
+                label_direction(fw ? Direction::Forward : Direction::Backward);
+            }
+            if (fw) {
+                fw_step = work(fw_counters_) - std::exchange(fw_total, work(fw_counters_));
+            }
+            if (bw) {
+                bw_step = work(bw_counters_) - std::exchange(bw_total, work(bw_counters_));
+            }
+        }
+        labelled_mid_ = slab_end(fw_end);
+    }
+
     std::vector<Path> solve_bidirectional() {
         timings_.reset();
         // Setup runs up to the first labelling pass, and in sequential bidir
@@ -6545,9 +6662,14 @@ private:
         // Requires: non-sequential executor, parallel_bidir enabled, not symmetric.
         constexpr bool is_parallel_exec = !std::is_same_v<Exec, SequentialExecutor>;
         const bool run_parallel = is_parallel_exec && opts_.parallel_bidir && !opts_.symmetric;
-        reset_release_state(run_parallel);
+        // A balanced solve labels both directions in turns, so on one thread
+        // too it takes the parallel path: a pool each, and pruning by
+        // completion bound, as neither can read the other's labels.
+        const bool balanced = balance_midpoint_active();
+        const bool interleaved = run_parallel || balanced;
+        reset_release_state(interleaved);
 
-        const bool sequential_prune = !run_parallel && completion_prune_active();
+        const bool sequential_prune = !interleaved && completion_prune_active();
         if (opts_.stage == Stage::Enumerate || sequential_prune) {
             compute_completion_bounds_both();
         }
@@ -6564,20 +6686,29 @@ private:
         // For parallel mode, pre-compute structural completion bounds
         // so process_scc can use them for pruning in lieu of
         // has_compatible_opposite()
-        if (run_parallel && opts_.stage != Stage::Enumerate) {
+        if (interleaved && opts_.stage != Stage::Enumerate) {
             compute_completion_bounds_both();
         }
         // All of these prune labels by cost + completion against theta (#116).
-        if (run_parallel || opts_.stage == Stage::Enumerate || sequential_prune) {
+        if (interleaved || opts_.stage == Stage::Enumerate || sequential_prune) {
             bounds_theta_ = opts_.theta;
         }
 
         // Ensure midpoint_ and resource bounds are initialized; the midpoint
-        // stays fixed until adjust_midpoint() after labelling.
+        // stays fixed until adjust_midpoint() after labelling. A balanced
+        // solve sets labelled_mid_ once its directions meet.
         labelled_mid_ = get_midpoint();
+        label_limit_ = {labelled_mid_, labelled_mid_};
+        scc_labels_ = {};
+        if (balanced) {
+            scc_labels_[0].assign(fw_scc_buckets_.size(), 0);
+            scc_labels_[1].assign(bw_scc_buckets_.size(), 0);
+            label_limit_ = {slab_end(kMidpointFirstSlabs),
+                            slab_end(kMidpointSlabs - kMidpointFirstSlabs)};
+        }
 
-        if (run_parallel) {
-            // ── Parallel bidirectional labeling ──
+        if (interleaved) {
+            // ── Parallel (or balanced) bidirectional labeling ──
             // Create initial labels before spawning threads (pool_for needs
             // parallel_ = false during seed creation on main thread for fw,
             // but bw seed goes to bw_pool_ when parallel_ is true).
@@ -6606,35 +6737,24 @@ private:
             auto t_parallel_start = Clock_::now();
             timings_.setup += t_parallel_start - setup_from;
 
-            // Run forward and backward labeling via the executor. The midpoint
-            // is fixed for the duration of the solve — adjusting µ mid-run
-            // would leave one side's SCC traversal past the region the other
-            // side is trying to newly cover, dropping concatenation paths.
-            // Between-solve balancing is handled by adjust_midpoint().
+            // Run forward and backward labeling via the executor. Without
+            // balance_midpoint the midpoint is fixed for the duration of the
+            // solve, and adjust_midpoint() balances between solves; with it,
+            // label_balanced() moves the two limits, never past each other.
             // Each side's compact_labels then dispatches a nested parallel_for:
             // StdThreadExecutor fans it out, ThreadPoolExecutor runs it inline,
             // so there compaction uses at most these 2 threads (#136).
-            SolveTimings::Duration bw_duration{};
-            executor_.parallel_invoke(
-                [this, &bw_duration]() {
-                    auto t_bw = Clock_::now();
-                    start_label_memory(Direction::Backward);
-                    for (int scc : bw_scc_topo_order_) {
-                        process_scc(scc, Direction::Backward, bw_scc_buckets_, bw_labels_);
-                    }
-                    bw_duration = Clock_::now() - t_bw;
-                },
-                [this]() {
-                    auto t_fw_start = Clock_::now();
-                    start_label_memory(Direction::Forward);
-                    for (int scc : fw_scc_topo_order_) {
-                        process_scc(scc, Direction::Forward, fw_scc_buckets_, fw_labels_);
-                    }
-                    timings_.forward_labeling = Clock_::now() - t_fw_start;
-                });
-            timings_.backward_labeling = bw_duration;
+            start_label_memory(Direction::Backward);
+            start_label_memory(Direction::Forward);
+            if (balanced) {
+                label_balanced(run_parallel);
+            } else {
+                label_both(true);
+            }
 
-            timings_.parallel_labeling = Clock_::now() - t_parallel_start;
+            if (run_parallel) {
+                timings_.parallel_labeling = Clock_::now() - t_parallel_start;
+            }
             parallel_ = false;
         } else if (!opts_.symmetric) {
             // ── Sequential backward-first labeling ──
@@ -6661,7 +6781,7 @@ private:
         }
 
         // Forward labeling (common to sequential-bidir and symmetric paths)
-        if (!run_parallel) {
+        if (!interleaved) {
             auto* src = create_initial_label(Direction::Forward);
             if (!src) {
                 return {};  // infeasible source state
@@ -6740,7 +6860,7 @@ private:
 
         // A solve the memory cap cut stopped each direction at its share,
         // so its label counts say nothing about the balance (#230).
-        if (opts_.stage == Stage::Exact && !opts_.symmetric &&
+        if (opts_.stage == Stage::Exact && !opts_.symmetric && !balanced &&
             !memory_cap_hit_.load(std::memory_order_relaxed)) {
             adjust_midpoint();
         }
@@ -7897,7 +8017,7 @@ private:
             return;
         }
         holding_releases_ = true;
-        const double mid = midpoint_.load(std::memory_order_relaxed);
+        const double mid = label_limit(Direction::Forward);
         int label_count = 0;  // local counter for try_insert_label
         // The label each node reached, null when it was dropped or is past
         // the midpoint, so that its subtree is not extended.
@@ -7914,11 +8034,12 @@ private:
             }
             warm_parents_.emplace_back(parent, node.arc);
             try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
-            // Only a node at or below this solve's midpoint becomes a parent,
-            // and labelling uses the same midpoint, so every warm parent in
-            // a bucket is one labelling extends: warm_extended skips no join
-            // that an uncapped solve covers no other way, even after the
-            // midpoint moved since the labels were saved.
+            // Only a node at or below this solve's midpoint (in a balanced
+            // solve, below the forward direction's first limit) becomes a
+            // parent, and labelling goes that far or further, so every warm
+            // parent in a bucket is one labelling extends: warm_extended
+            // skips no join that an uncapped solve covers no other way, even
+            // after the midpoint moved since the labels were saved.
             if (!past_mid(L, Direction::Forward, mid)) {
                 reached[i] = L;
             }
@@ -7953,6 +8074,12 @@ private:
     int64_t path_candidates_ = 0;        // path_candidates()
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
+    // How far each direction ([0] forward, [1] backward) labels now: the
+    // midpoint, or in a balanced solve the end of its current step. Written
+    // only between the directions' passes.
+    std::array<double, 2> label_limit_{INF, -INF};
+    // Balanced solves only, else empty: labels made in each SCC so far.
+    std::array<std::vector<int>, 2> scc_labels_;
     std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()
     double labelled_mid_ = INF;          // midpoint the last bidir solve labelled with
 

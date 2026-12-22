@@ -165,7 +165,7 @@ sed '/"denominator": 5/s/"memory": \[6, /"memory": [/' "$DIR/sym_arc.json" >"$TM
 expect_cost -24.750 "$TMP/memory.json"
 expect_error "has arc 12 in its memory and not its arc back" \
   "$SOLVE" --symmetric "$TMP/memory.json"
-for other in "--mono" "--acyclic-steps" "--mid-frac 0.4" "--eliminate 1 --eliminate-label-based"; do
+for other in "--mono" "--acyclic-steps" "--balance-midpoint" "--mid-frac 0.4" "--eliminate 1 --eliminate-label-based"; do
   # shellcheck disable=SC2086
   expect_error "--symmetric joins forward labels" \
     "$SOLVE" --symmetric $other "$DIR/sym_arc.json"

@@ -54,6 +54,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
+| [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
@@ -95,7 +96,8 @@ and a label can be dominated after it was extended. *Acyclic steps* (off by
 default) set $\Delta_0$ a hair under $d_{\min}$, the least consumption of
 main resource 0 over the arcs with neither end at the source or the sink.
 Every bucket arc then leads to a later bucket, each SCC is one bucket swept
-once, and no label is dominated after its extension. A step of exactly
+once (once a step with a balanced midpoint), and no label is dominated after
+its extension. A step of exactly
 $d_{\min}$ is not enough: the backward bucket arc starts from the bucket's
 open upper bound, and a vertex's last bucket is closed. The option needs
 $\Delta_0$ left at 0 and no symmetric mode, and refuses an arc off the
@@ -226,6 +228,14 @@ $\mu$ is fixed at a fraction of the resource's range, the middle (0.5) by
 default; with the fraction 0 it starts in the middle and, outside symmetric
 mode, moves between exact solves to shorten the direction that held more
 labels. Symmetric mode, whose join needs the middle, always takes it.
+With `balance_midpoint` (opt-in, #328) an exact solve chooses $\mu$ while it
+labels, since any fixed one can leave one direction a label explosion the
+other would not have: the range is cut into 20 steps, each direction labels
+its 4 outer ones, and then the one whose last step made less work (labels
+inserted and dominance checks) takes the next step, until they meet. While
+two steps or more are left, both take one when their work is within a factor
+of 2, or once a label or memory cap has cut the solve. The choice reads
+counts, not times, so it is the same on any number of threads.
 A forward label's resource at $v$ counts the arc into $v$ and a backward
 label's does not, so at one $\mu$ the backward search would extend suffixes
 one arc further. So the two stop alike (#220; the only rule since #224): a

@@ -57,8 +57,9 @@ Options:
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --acyclic-steps  First step just under the least first-resource use of an
                   arc off the depot, so no bucket cycle forms and each
-                  bucket is swept once (default: off); the second step is
-                  --steps 0,S2's or the xi rule's; not with a first step or
+                  bucket is swept once, or with --balance-midpoint once a
+                  step of it (default: off); the second step is --steps
+                  0,S2's or the xi rule's; not with a first step or
                   --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
                   keeps the arcs they would stand in for. Only --eliminate
@@ -91,6 +92,12 @@ Options:
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the
                   default up to v0.2.0; F > 0 not with --mono
+  --balance-midpoint  In an exact bidirectional solve, choose the midpoint
+                  while labelling: fw and bw advance towards each other in
+                  steps, the one with less work first, until they meet
+                  (default: off); same best cost (--stats: midpoint).
+                  --mid-frac then sets only the midpoint of a heuristic
+                  --stage and of enumeration. Not with --mono or --symmetric
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join

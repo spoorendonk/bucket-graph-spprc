@@ -117,6 +117,8 @@ struct Options {
     bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
     // The join and the sort prune to max_built_paths (#332).
     bool prune_to_built_paths = false;
+    // An exact bidir solve chooses its midpoint (#328).
+    bool balance_midpoint = false;
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
@@ -242,6 +244,7 @@ struct Result {
     int64_t n_non_dominated = 0;
     int64_t n_join_dominated = 0;   // kept out of the join by --join-dominance (#321)
     int64_t n_path_candidates = 0;  // gathered to sort and build from (#332)
+    double midpoint = 0.0;          // the one the solve labelled with (#328)
     // Per-direction counters (fw / bw). bw is 0 for mono.
     int64_t n_dom_fw = 0;
     int64_t n_dom_bw = 0;
@@ -304,6 +307,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     if (opts.mid_frac) {
         so.mid_frac = *opts.mid_frac;
     }
+    so.balance_midpoint = opts.balance_midpoint;
     if (!std::isnan(opts.theta)) {
         so.theta = opts.theta;
     }
@@ -343,6 +347,7 @@ void collect_stats(const Solver<P, Exec>& solver, Result& r) {
     r.n_non_dominated = solver.non_dominated_labels();
     r.n_join_dominated = solver.join_dominated_labels();
     r.n_path_candidates = solver.path_candidates();
+    r.midpoint = solver.labelled_midpoint();
     r.n_dom_fw = solver.dominance_checks(Direction::Forward);
     r.n_dom_bw = solver.dominance_checks(Direction::Backward);
     r.n_nondom_fw = solver.non_dominated_labels(Direction::Forward);
@@ -1326,6 +1331,9 @@ static void print_result(const Result& r, const Options& opts) {
         if (opts.max_built_paths > 0) {
             std::println("  n_path_candidates={}", r.n_path_candidates);
         }
+        if (opts.balance_midpoint) {
+            std::println("  midpoint={}", r.midpoint);
+        }
     }
     if (r.gap.on) {
         print_gap(r, opts);
@@ -1603,8 +1611,9 @@ Options:
   --auto-steps    Use per-vertex auto-computed steps (overrides --steps)
   --acyclic-steps  First step just under the least first-resource use of an
                   arc off the depot, so no bucket cycle forms and each
-                  bucket is swept once (default: off); the second step is
-                  --steps 0,S2's or the xi rule's; not with a first step or
+                  bucket is swept once, or with --balance-midpoint once a
+                  step of it (default: off); the second step is --steps
+                  0,S2's or the xi rule's; not with a first step or
                   --auto-steps
   --no-jump-arcs  Disable jump arcs (for ablation studies); elimination then
                   keeps the arcs they would stand in for. Only --eliminate
@@ -1637,6 +1646,12 @@ Options:
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves, the
                   default up to v0.2.0; F > 0 not with --mono
+  --balance-midpoint  In an exact bidirectional solve, choose the midpoint
+                  while labelling: fw and bw advance towards each other in
+                  steps, the one with less work first, until they meet
+                  (default: off); same best cost (--stats: midpoint).
+                  --mid-frac then sets only the midpoint of a heuristic
+                  --stage and of enumeration. Not with --mono or --symmetric
   --eager-dominance  Check a new label against every bucket of its vertex,
                   not only its own, and take out the labels it dominates
                   there, so labels past the midpoint reach the join
@@ -1920,6 +1935,8 @@ static int run_main(int argc, char** argv) {
             opts.grow_label_blocks = false;
         } else if (std::strcmp(argv[i], "--join-dominance") == 0) {
             opts.join_dominance = true;
+        } else if (std::strcmp(argv[i], "--balance-midpoint") == 0) {
+            opts.balance_midpoint = true;
         } else if (std::strcmp(argv[i], "--completion-prune") == 0) {
             opts.completion_prune = true;
         } else if (std::strcmp(argv[i], "--ng-reachability") == 0) {
@@ -2018,14 +2035,19 @@ static int run_main(int argc, char** argv) {
         return 1;
     }
 
+    if (opts.balance_midpoint && !opts.bidir) {
+        std::println(stderr, "--balance-midpoint chooses the bidir midpoint: drop --mono");
+        return 1;
+    }
+
     if (opts.symmetric) {
         const double mid = opts.mid_frac.value_or(0.5);
         if (!opts.bidir || opts.acyclic_steps || opts.eliminate_label_based ||
-            (mid != 0.0 && mid != 0.5)) {
+            opts.balance_midpoint || (mid != 0.0 && mid != 0.5)) {
             std::println(stderr,
                          "--symmetric joins forward labels at the middle: drop --mono, "
-                         "--acyclic-steps, --eliminate-label-based and a --mid-frac other than 0 "
-                         "and 0.5");
+                         "--acyclic-steps, --eliminate-label-based, --balance-midpoint and a "
+                         "--mid-frac other than 0 and 0.5");
             return 1;
         }
     }

@@ -94,6 +94,7 @@ enum Opt : uint8_t {
     kMidFrac,
     kAcyclicSteps,
     kEagerDominance,
+    kBalanceMidpoint,
     kJoinDominance,
     kCompletionPrune,
     kNgReachability,
@@ -157,6 +158,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "mid_frac", .values = {0.5, 0, 0.3, 0.7}},
         {.name = "acyclic_steps", .values = {0, 1}},
         {.name = "eager_dominance", .values = {-1, 0, 1}},
+        {.name = "balance_midpoint", .values = {0, 1}},
         {.name = "join_dominance", .values = {0, 1}},
         {.name = "completion_prune", .values = {0, 1}},
         {.name = "ng_reachability", .values = {0, 1}},
@@ -1119,6 +1121,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     if (const double e = sc.opt(kEagerDominance); e >= 0) {
         o.eager_dominance = e > 0;
     }
+    o.balance_midpoint = sc.on(kBalanceMidpoint);
     o.join_dominance = sc.on(kJoinDominance);
     o.completion_prune = sc.on(kCompletionPrune);
     o.ng_reachability = sc.on(kNgReachability);
@@ -1290,6 +1293,7 @@ private:
         to.mid_frac = from.mid_frac;
         to.acyclic_steps = from.acyclic_steps;
         to.eager_dominance = from.eager_dominance;
+        to.balance_midpoint = from.balance_midpoint;
         to.join_dominance = from.join_dominance;
         to.completion_prune = from.completion_prune;
         to.ng_reachability = from.ng_reachability;

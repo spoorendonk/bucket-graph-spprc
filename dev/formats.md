@@ -124,10 +124,11 @@ modes then keep every route the bucket arcs allow, but a bucket met in part
 keeps the whole arc, and when the step does not divide the capacity the
 mirrored buckets are not the backward ones: the two are different relaxations
 and their optima may differ.
-Refused with it: `--mono`, `--acyclic-steps`, `--eliminate-label-based`, a
-`--mid-frac` other than 0 and 0.5, and the other formats: the `.sppcc`, `.vrp`
-and `.graph` readers charge an arc its head's demand, so it has no arc back
-alike, and a `.sppg`, whose arcs may be symmetric, is not read for this mode.
+Refused with it: `--mono`, `--acyclic-steps`, `--eliminate-label-based`,
+`--balance-midpoint`, a `--mid-frac` other than 0 and 0.5, and the other
+formats: the `.sppcc`, `.vrp` and `.graph` readers charge an arc its head's
+demand, so it has no arc back alike, and a `.sppg`, whose arcs may be
+symmetric, is not read for this mode.
 
 ## Malformed files
 

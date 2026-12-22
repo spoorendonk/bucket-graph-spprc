@@ -101,10 +101,19 @@ public:
         /// symmetric mode always takes the middle. Anything else, or a
         /// value but 0 and 0.5 in symmetric mode, throws std::invalid_argument.
         double mid_frac = 0.5;
+        /// An exact bidirectional solve chooses its own midpoint while it
+        /// labels (#328; BucketGraph::Options::balance_midpoint): the two
+        /// directions advance towards each other in steps, the one with less
+        /// work first, so neither takes a whole label explosion alone. Same
+        /// best cost; mid_frac then sets only the heuristic stages' and
+        /// enumeration's midpoint. No effect in mono or symmetric mode. Off
+        /// by default.
+        bool balance_midpoint = false;
         /// Main resource 0's step a hair under the least consumption of an
         /// arc off the source and sink (#221): the bucket graph then has no
-        /// cycle, so labelling sweeps each bucket once and no label is
-        /// dominated after it was extended. Off by default. Needs
+        /// cycle, so labelling sweeps each bucket once (once a step with
+        /// balance_midpoint) and no label is dominated after it was
+        /// extended. Off by default. Needs
         /// bucket_steps[0] left at 0 and no symmetric mode, and throws
         /// std::invalid_argument where such an arc consumes none; see
         /// BucketGraph::acyclic_step(). Per-vertex steps replace it.
@@ -461,6 +470,9 @@ public:
     /// Midpoint control for bidirectional labeling (adaptive with mid_frac 0).
     void reset_midpoint() { bg_.reset_midpoint(); }
     [[nodiscard]] double midpoint() const { return bg_.midpoint(); }
+    /// The midpoint the last bidirectional solve labelled with, also one
+    /// balance_midpoint chose.
+    [[nodiscard]] double labelled_midpoint() const noexcept { return bg_.labelled_midpoint(); }
 
     /// Access a resource in the pack (for runtime reconfiguration). Call
     /// update_arc_costs() or resources_changed() after reconfiguring it, so
@@ -705,6 +717,7 @@ private:
             .max_label_bytes = o.max_label_bytes,
             .shared_join_bound = o.shared_join_bound,
             .mid_frac = o.mid_frac,
+            .balance_midpoint = o.balance_midpoint,
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
             .join_dominance = o.join_dominance,
