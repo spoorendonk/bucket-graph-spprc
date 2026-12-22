@@ -76,7 +76,9 @@ Options:
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
-                  not exact, and a warning on stderr says so
+                  not exact, and a warning on stderr says so. A second one
+                  says when no cap would do: the best path repeats a
+                  negative cycle that consumes no resource
   --max-label-mib N  Stop labelling once the label pools hold N MiB (default:
                   no cap); the grid and the join come on top. A solve it
                   cuts returns the paths found so far, is not exact, and a

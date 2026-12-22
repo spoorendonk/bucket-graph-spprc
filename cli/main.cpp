@@ -227,6 +227,7 @@ struct Result {
     std::vector<int> file_path;   // best_path as the instance file numbers it (--write-path)
     bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
     bool memory_cap_hit = false;  // --max-label-mib did it
+    bool unbounded = false;       // a cap hit, and the best path can lap a cycle for ever (#345)
     bool forced_mono = false;     // a negative consumption turned bidir off (#271)
 
     // Solve statistics (populated when --stats or --csv is set)
@@ -459,6 +460,68 @@ static void run_gap(Solver<Pack, Exec>& solver, Result& r, const Options& opts, 
     }
 }
 
+/// Whether a path shows that no label cap is large enough (#345): it does a
+/// cycle twice running on arcs that consume no resource, and still more laps of
+/// it are feasible and cheaper. The solver's walk pricing decides that, under
+/// the ng sets and rank-1 cuts of the solve. An ng memory is the same after
+/// every lap, and a cut's sum mod d <= 8 after every d laps at the most, so
+/// kLaps, a multiple of each d, brings the state back and can be added without
+/// end. Linear in the path. A cycle that takes one arc twice is not seen.
+template <typename Pack, Executor Exec>
+static bool laps_for_free(const Solver<Pack, Exec>& solver, const std::vector<int>& arcs) {
+    constexpr std::ptrdiff_t kLaps = 840;  // lcm(2, ..., 8)
+    const ProblemView& pv = solver.view();
+    const auto free_arc = [&](int a) {
+        for (int k = 0; k < pv.n_resources; ++k) {
+            if (pv.arc_resource[k][a] != 0.0) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto cheaper_with_laps = [&](std::ptrdiff_t end, std::ptrdiff_t period) {
+        const auto lap_end = arcs.begin() + end;
+        const std::vector<int> lap(lap_end - period, lap_end);
+        double lap_cost = 0.0;
+        for (const int a : lap) {
+            lap_cost += pv.arc_base_cost[a];
+        }
+        if (lap_cost >= 0.0) {
+            return false;
+        }
+        std::vector<int> longer(arcs.begin(), lap_end);
+        for (std::ptrdiff_t k = 0; k < kLaps; ++k) {
+            longer.insert(longer.end(), lap.begin(), lap.end());
+        }
+        longer.insert(longer.end(), lap_end, arcs.end());
+        const auto now = solver.cost_of(arcs);
+        const auto then = solver.cost_of(longer);
+        return now && then && then->reduced_cost < now->reduced_cost;
+    };
+
+    // The arcs just walked are two laps of one cycle once each of the last
+    // `period` of them was last taken `period` arcs before.
+    std::vector<std::ptrdiff_t> last(static_cast<std::size_t>(pv.n_arcs), -1);
+    std::ptrdiff_t period = 0;
+    std::ptrdiff_t run = 0;
+    for (std::ptrdiff_t i = 0; i < std::ssize(arcs); ++i) {
+        const int a = arcs[i];
+        const std::ptrdiff_t gap = last[a] < 0 ? 0 : i - last[a];
+        last[a] = i;
+        if (gap == 0 || !free_arc(a)) {
+            period = 0;
+            run = 0;
+            continue;
+        }
+        run = gap == period ? run + 1 : 1;
+        period = gap;
+        if (run == period && cheaper_with_laps(i + 1, period)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ── Per-type runners ──
 
 template <typename Pack, Executor Exec>
@@ -527,6 +590,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     if (!paths.empty()) {
         r.cost = paths[0].reduced_cost;
         r.best_path = paths[0].vertices;
+        r.unbounded = r.label_cap_hit && laps_for_free(solver, paths[0].arcs);
     }
     if constexpr (kPricing) {
         r.error = reprice(solver, paths);
@@ -1401,6 +1465,14 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                          "(--max-scc-labels sets the cap)",
                          path);
         }
+        if (r.unbounded) {
+            std::println(stderr,
+                         "{}: warning: the relaxation looks unbounded: the best path repeats a "
+                         "cycle of negative cost that consumes no resource, so a larger cap will "
+                         "not help (try --ng K with --dynamic-ng, a larger K, or for .sppcc and "
+                         ".vrp --ng-metric distance)",
+                         path);
+        }
     }
     if (r.forced_mono) {
         flush_stdout();  // after the result, as above
@@ -1547,7 +1619,9 @@ Options:
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
-                  not exact, and a warning on stderr says so
+                  not exact, and a warning on stderr says so. A second one
+                  says when no cap would do: the best path repeats a
+                  negative cycle that consumes no resource
   --max-label-mib N  Stop labelling once the label pools hold N MiB (default:
                   no cap); the grid and the join come on top. A solve it
                   cuts returns the paths found so far, is not exact, and a

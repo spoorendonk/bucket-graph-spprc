@@ -841,13 +841,14 @@ expect_cap_warning() {
   [ "$warnings" -eq 1 ] &&
     grep -qF "$file: warning: the label cap" "$TMP/err" &&
     grep -q "not exact" "$TMP/err" &&
+    ! grep -q "unbounded" "$TMP/err" &&
     ! grep -q "cost=" "$TMP/err" &&
     ! grep -q "warning" "$TMP/out"
 }
 
 expect_no_cap_warning() {
   "$SOLVER" "$@" >"$TMP/out" 2>"$TMP/err" || return 1
-  ! grep -qE "label cap|memory limit" "$TMP/out" "$TMP/err"
+  ! grep -qE "label cap|memory limit|unbounded" "$TMP/out" "$TMP/err"
 }
 
 # Each format, with and without ng-path, has its own solve in the CLI. One
@@ -881,6 +882,60 @@ check_capped_empty() {
   grep -q "cost=10.000  paths=1" "$TMP/out"
 }
 run_test "capped, no path found where one exists → warning" check_capped_empty
+
+# ── A relaxation without a finite optimum (#345) ──
+
+# The cycle 1→2→1 costs -3 a lap and consumes nothing, so no cap is large
+# enough; at --ng 1 both have 3 as their neighbour, not each other. Where arc
+# 1→2 consumes some of the second resource, a side one here, that bounds the
+# laps at 100, and the cap is only too small.
+write_laps() {
+  cat <<EOF
+p sppg 1 5 6 2 1
+t 0 4
+k d d
+domain general
+w 0 0 10 0 100
+w 1 0 10 0 100
+w 2 0 10 0 100
+w 3 0 10 0 100
+w 4 0 10 0 100
+a 0 1 1 1 0
+a 1 2 -2 0 $1
+a 2 1 -1 0 0
+a 2 3 -3 1 0
+a 1 3 -3 1 0
+a 3 4 1 1 0
+EOF
+}
+write_laps 0 >"$TMP/laps.sppg"
+write_laps 1 >"$TMP/laps_bounded.sppg"
+expect_unbounded() {
+  "$SOLVER" --max-scc-labels 200 "$@" "$TMP/laps.sppg" >"$TMP/out" 2>"$TMP/err" || return 1
+  [ "$(grep -c "warning" "$TMP/err")" -eq 2 ] &&
+    grep -qF "laps.sppg: warning: the label cap" "$TMP/err" &&
+    grep -qF "laps.sppg: warning: the relaxation looks unbounded" "$TMP/err" &&
+    ! grep -q "cost=" "$TMP/err" &&
+    ! grep -q "warning" "$TMP/out"
+}
+for ng in 0 1; do
+  for mode in --mono --no-parallel-bidir --parallel; do
+    run_test "free negative cycle --ng $ng $mode → looks unbounded" \
+      expect_unbounded --ng "$ng" "$mode"
+  done
+done
+check_laps_bounded() {
+  "$SOLVER" --max-scc-labels 60 --mono "$TMP/laps_bounded.sppg" >"$TMP/out" 2>"$TMP/err" &&
+    grep -q "warning: the label cap" "$TMP/err" && ! grep -q "unbounded" "$TMP/err" &&
+    expect_no_cap_warning --mono "$TMP/laps_bounded.sppg"
+}
+run_test "negative cycle a resource bounds → only the cap's warning" check_laps_bounded
+# What the warning says to try: from the sets of --ng 1 to 0→1→2→3→4.
+check_laps_dynamic() {
+  expect_no_cap_warning --max-scc-labels 200 --ng 1 --dynamic-ng "$TMP/laps.sppg" &&
+    grep -q "cost=-3.000  paths=1" "$TMP/out"
+}
+run_test "free negative cycle --dynamic-ng → solved" check_laps_dynamic
 
 # A failed write to stdout must not be lost: not by the flush at exit (#180),
 # nor by the one before the warning. macOS has no /dev/full.
