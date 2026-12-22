@@ -1681,6 +1681,9 @@ public:
         return opts_.cross_join && opts_.symmetric && opts_.bidirectional &&
                opts_.stage == Stage::Exact && !bounds_only_;
     }
+    /// Whether the last labelling did (cross_join_active() as it began), so
+    /// that elimination and fixing do nothing after it.
+    [[nodiscard]] bool joined_across_midpoint() const noexcept { return crossing_; }
 
     void reset_midpoint() { midpoint_initialized_ = false; }
     double midpoint() const { return midpoint_.load(std::memory_order_relaxed); }

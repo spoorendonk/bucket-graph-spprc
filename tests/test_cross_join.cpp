@@ -3,9 +3,10 @@
 // A symmetric exact solve leaves out the forward label past the midpoint and
 // joins the label below it across the arc instead. Labelling and the join
 // must agree on which arcs those are: an arc neither takes loses a tour, and
-// one both take returns it twice. With dominance off nothing hides either, so
-// there the tours returned are compared, as a set and one by one, with those
-// of a solve without the option and with a brute force's.
+// one both take joins it twice. With dominance off nothing hides the first, so
+// there the tours returned are compared with those of a solve without the
+// option and with a brute force's. The second never shows in them, as the
+// engine drops a repeat, so there the joins are counted too.
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -289,8 +291,19 @@ BucketGraph<Pack>::Options symmetric_options(bool cross) {
     return o;
 }
 
+/// The joins that make each tour once: one per orientation, so a single one
+/// for a tour that reads the same both ways, as a single customer's does.
+int64_t joins_of(const Tours& tours) {
+    int64_t joins = 0;
+    for (const auto& [v, t] : tours) {
+        joins += std::ranges::equal(v, v | std::views::reverse) ? 1 : 2;
+    }
+    return joins;
+}
+
 struct Solved {
     Tours tours;
+    int64_t joins = 0;  // before repeats are dropped; all of them with max_paths 0
     int64_t created = 0;
     bool exact = false;
     bool active = false;
@@ -315,6 +328,7 @@ Solved solve(const Instance& in, const Pack& pack,
     bg.build();
     Solved out;
     out.tours = tours_of(bg.solve());
+    out.joins = bg.path_candidates();
     out.created = bg.labels_created();
     out.exact = bg.exact_complete();
     out.active = bg.cross_join_active();
@@ -352,6 +366,8 @@ TEST_CASE("cross_join: the tours without it and of a brute force, each once (#33
                     CHECK(each_once(off.tours));
                     CHECK(each_once(on.tours));
                     CHECK(same_tours(on.tours, off.tours));
+                    CHECK(on.joins == off.joins);
+                    CHECK(on.joins == joins_of(on.tours));
                     if (full_ng) {
                         CHECK(same_tours(on.tours, brute_force(in)));
                     }
@@ -620,6 +636,36 @@ TEST_CASE("cross_join: elimination and fixing do nothing after a solve (#333)") 
         could += after(false, Stage::Exact) > 0 ? 1 : 0;
         after(true, Stage::Exact);
         after(true, Stage::Heuristic1);
+    }
+    CHECK(could > 20);
+}
+
+// An enumeration joins as without the option, so elimination after it labels
+// at a larger gap as ever, though the stage in force is Stage::Exact again.
+TEST_CASE("cross_join: elimination after an enumeration is as without it (#333)") {
+    int could = 0;
+    for (int seed = 0; seed < 40; ++seed) {
+        CAPTURE(seed);
+        const Instance in = random_instance(seed, 1, true);
+        const View view(in);
+        const NgPack pack(in.ng_resource());
+        auto gone = [&](bool cross) {
+            Solver<NgPack>::Options o;
+            o.symmetric = true;
+            o.theta = 1e9;
+            o.cross_join = cross;
+            Solver<NgPack> solver(view.pv, pack, o);
+            solver.build();
+            solver.set_stage(Stage::Exact);
+            const double opt = best(tours_of(solver.solve()));
+            (void)solver.enumerate(opt + 1.0);
+            CHECK(solver.exact_complete());
+            solver.eliminate_arcs(opt + 20.0);
+            return solver.eliminated_bucket_arcs();
+        };
+        const int64_t without = gone(false);
+        CHECK(gone(true) == without);
+        could += without > 0 ? 1 : 0;
     }
     CHECK(could > 20);
 }

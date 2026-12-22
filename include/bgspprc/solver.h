@@ -706,10 +706,10 @@ private:
     /// Label at `gap` when the last solve was exact but its bounds do not
     /// cover the gap, so elimination and fixing there keep every path below it.
     /// Not after an exact solve with cross_join: elimination would leave a
-    /// graph the next one refuses, so there it does nothing. bg_'s stage is
-    /// still that solve's: set_stage() reaches it only at the next one.
+    /// graph the next one refuses, so there it does nothing. That asks the
+    /// last labelling, not the stage in force, which enumerate() puts back.
     void cover_gap(double gap, bool label_based) {
-        if (bg_.cross_join_active()) {
+        if (bg_.joined_across_midpoint()) {
             return;
         }
         if (exact_complete_ && gap > labelled_gap_ && !bg_.bounds_cover_gap(gap, label_based)) {
