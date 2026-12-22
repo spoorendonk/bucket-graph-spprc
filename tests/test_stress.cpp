@@ -16,6 +16,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -4446,6 +4447,98 @@ TEST_CASE("Completion bounds stay lower bounds in a negative bucket cycle (#115)
         run(SequentialExecutor{}, bidir);
         run(StdThreadExecutor{}, bidir);
     }
+}
+
+namespace {
+
+/// Refuses each arc whose id is 0 mod `refuse` (0: none) and logs the calls.
+/// The state is a number of the label's own, so the log tells labels apart.
+struct CallLogResource {
+    struct Log {
+        int labels = 0;
+        std::map<std::pair<int, int>, int> forward;  // (label, arc) -> calls
+        std::map<std::pair<int, int>, int> joined;   // (fw label, vertex) -> bw labels
+    };
+    using State = int;
+    Log* log;
+    int refuse;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return ++log->labels; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction dir, State s,
+                                                            int arc_id) const {
+        if (dir == Direction::Forward) {
+            ++log->forward[{s, arc_id}];
+        }
+        return {s, refuse > 0 && arc_id % refuse == 0 ? INF : 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State /*s*/,
+                                                            int /*vertex*/) const {
+        return {++log->labels, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int vertex, State s_fw,
+                                            State /*s_bw*/) const {
+        ++log->joined[{s_fw, vertex}];
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+
+}  // namespace
+
+TEST_CASE("The join extends a fw label along an arc once, not per bw label (#335)") {
+    using Pack = ResourcePack<CallLogResource>;
+    using BG = BucketGraph<Pack>;
+    std::size_t shared = 0;  // fw labels joined with several bw labels across an arc
+    for (int seed = 0; seed < 24; ++seed) {
+        for (int n_main : {1, 2}) {
+            const RandomTwInstance inst(seed, n_main);
+            for (int refuse : {0, 3}) {
+                CAPTURE(seed, n_main, refuse);
+                auto solve = [&](bool bidir, Stage stage, CallLogResource::Log& log) {
+                    BG bg(inst.pv, Pack{CallLogResource{.log = &log, .refuse = refuse}},
+                          {.bucket_steps = {5.0, 3.0},
+                           .theta = 1e9,
+                           .bidirectional = bidir,
+                           .stage = stage});
+                    bg.build();
+                    return bg.solve();
+                };
+                CallLogResource::Log log;
+                const auto bidir = solve(true, Stage::Exact, log);
+                int most = 0;
+                for (const auto& [label_arc, calls] : log.forward) {
+                    most = std::max(most, calls);
+                }
+                CHECK(most == 1);
+                shared += static_cast<std::size_t>(std::ranges::count_if(
+                    log.joined, [](const auto& entry) { return entry.second > 1; }));
+
+                // A refused arc ends the scan for that arc alone.
+                CallLogResource::Log mono_log;
+                const auto mono = solve(false, Stage::Exact, mono_log);
+                REQUIRE(mono.empty() == bidir.empty());
+                if (!mono.empty()) {
+                    CHECK(best_reduced_cost(bidir) == approx(best_reduced_cost(mono)));
+                }
+                auto arcs_of = [](const auto& paths) {
+                    std::set<std::vector<int>> arcs;
+                    for (const auto& p : paths) {
+                        arcs.insert(p.arcs);
+                    }
+                    return arcs;
+                };
+                CallLogResource::Log enum_log;
+                CHECK(arcs_of(solve(true, Stage::Enumerate, enum_log)) ==
+                      arcs_of(solve(false, Stage::Enumerate, enum_log)));
+            }
+        }
+    }
+    CHECK(shared > 0);
 }
 
 TEST_CASE("Bidir max_paths keeps the cheapest joins, not every one (#197)") {

@@ -6881,6 +6881,16 @@ private:
                         // read again at each bw bucket.
                         double break_thr = bound - fw_arc - min_dom_cost_;
 
+                        // fw's states across a, the same for every bw label:
+                        // extended once, at the first pair that passes the
+                        // filters (#335), since often none does. Its cost is
+                        // not in break_thr: min_dom_cost_ bounds it and the
+                        // concatenation cost together, neither one alone.
+                        std::optional<std::pair<typename Pack::StatesTuple, double>> fw_ext;
+
+                        // Set when no bw label still to visit can join fw.
+                        bool rest_skipped = false;
+
                         // Unified emission path for any (bw, bw_cost) pair that has
                         // already passed feasibility. Keeps the SIMD per-lane loop
                         // and the scalar tail from drifting.
@@ -6891,9 +6901,13 @@ private:
                             double total_cost = fw_arc + bw_cost;
                             double total_real_cost = fw->real_cost + bw->real_cost + arc_real_cost;
                             if constexpr (Pack::size > 0) {
-                                auto [ext_states, ext_cost] = pack_.extend_along_arc(
-                                    Direction::Forward, fw->resource_states, a);
+                                if (!fw_ext) {
+                                    fw_ext.emplace(pack_.extend_along_arc(Direction::Forward,
+                                                                          fw->resource_states, a));
+                                }
+                                const auto& [ext_states, ext_cost] = *fw_ext;
                                 if (ext_cost >= INF) {
+                                    rest_skipped = true;
                                     return;
                                 }
                                 total_cost += ext_cost;
@@ -6912,10 +6926,10 @@ private:
                         // Buckets in increasing index, so bw_c_best_suffix
                         // bounds every bucket still to visit: once it fails
                         // the bw_c_best skip below, so does each of them.
-                        bool rest_skipped = false;
                         for (int k0 = k_lo[0]; k0 <= k_hi[0] && !rest_skipped; ++k0) {
                             const int row = bw_start + k0 * bw_nb[1];
-                            for (int bbi = row + k_lo[1]; bbi <= row + k_hi[1]; ++bbi) {
+                            for (int bbi = row + k_lo[1]; bbi <= row + k_hi[1] && !rest_skipped;
+                                 ++bbi) {
                                 if (share) {
                                     break_thr = cur_bound() - fw_arc - min_dom_cost_;
                                 }
@@ -6950,7 +6964,7 @@ private:
                                 const simd_d q1_thr_fw(q_thr_forward[1] - EPS);
                                 const simd_d q1_thr_mr(q_thr_mirror[1] + EPS);
 
-                                for (; li + W <= n_bw; li += W) {
+                                for (; li + W <= n_bw && !rest_skipped; li += W) {
                                     // Prefetch label pointers for this chunk.
                                     for (std::size_t pf = 0; pf < W; ++pf) {
                                         BGSPPRC_PREFETCH_R(bw_labels[li + pf]);
@@ -7003,7 +7017,7 @@ private:
                                 }
 #endif
 
-                                for (; li < n_bw; ++li) {
+                                for (; li < n_bw && !rest_skipped; ++li) {
                                     // Prefetch next bw label while processing current one
                                     if (li + 1 < n_bw) {
                                         BGSPPRC_PREFETCH_R(bw_labels[li + 1]);
