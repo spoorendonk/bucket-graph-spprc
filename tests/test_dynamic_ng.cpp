@@ -452,8 +452,11 @@ struct FuseResource {
     [[nodiscard]] State init_state(Direction /*dir*/) const { return 0; }
     [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
                                                             int /*arc_id*/) const {
-        if (*left > 0 && --*left == 0) {
-            throw std::bad_alloc();
+        if (*left > 0) {
+            --*left;
+            if (*left == 0) {
+                throw std::bad_alloc();
+            }
         }
         return {s, 0.0};
     }
@@ -512,6 +515,17 @@ TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage and ng sets the caller'
     CHECK(grown > 0);
 }
 
+template <typename Paths>
+static std::vector<double> sorted_costs(const Paths& paths) {
+    std::vector<double> costs;
+    costs.reserve(paths.size());
+    for (const auto& p : paths) {
+        costs.push_back(p.reduced_cost);
+    }
+    std::ranges::sort(costs);
+    return costs;
+}
+
 /// `cutoff`: with elementary_cutoff and the completion prune it prunes by, at
 /// max_paths 0 and 1, and elimination and fixing after the loop at a gap above
 /// the last round's theta.
@@ -520,6 +534,7 @@ static void check_random_elementary(bool bidir, bool cutoff = false) {
     int cyclic_first = 0;
     int solved = 0;
     int bounded = 0;
+    int above = 0;  // paths above the optimum and below the gap
     for (unsigned seed = 1; seed <= 80; ++seed) {
         CAPTURE(seed, bidir);
         std::mt19937 rng(seed);
@@ -554,6 +569,18 @@ static void check_random_elementary(bool bidir, bool cutoff = false) {
             const auto again = s.solve();
             REQUIRE(!again.empty());
             CHECK(again[0].reduced_cost == approx(want));
+            if (seed % 2 == 1) {
+                // All ng paths below the gap, not just the best, against a
+                // solver that ran no loop: elimination and fixing on bounds
+                // of the last round's theta would lose some.
+                Solver<DynPack<R>> fresh(
+                    pv,
+                    make_resource_pack(R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, grown)),
+                    {.bidirectional = bidir, .theta = 1e9});
+                const auto kept = sorted_costs(s.enumerate(want + 3.0));
+                CHECK(kept == sorted_costs(fresh.enumerate(want + 3.0)));
+                above += static_cast<int>(kept.size()) - 1;
+            }
         }
         ++solved;
         CHECK(res.status == DynamicNgStatus::Elementary);
@@ -574,6 +601,7 @@ static void check_random_elementary(bool bidir, bool cutoff = false) {
     CHECK(solved >= 60);
     CHECK(cyclic_first >= 20);
     CHECK((!cutoff || bounded >= 60));
+    CHECK((!cutoff || above >= 40));
 }
 
 TEST_CASE("solve_dynamic_ng: brute-force elementary optima, NgPathResource mono") {
