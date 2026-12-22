@@ -133,6 +133,16 @@ reduced cost within 1e-9 relative (rounding apart); for a tour over an arc
 without one, symmetric data is not what the solver was given, and both
 orientations may come back.
 
+`Options::cross_join` (#333, off by default) makes an exact symmetric solve
+create fewer labels, by joining across the arc that crosses the midpoint. The
+best cost is the same, but with `max_paths` other than 1 the other paths
+returned differ and are usually worse, so in column generation compare the
+number of rounds too. For now it is only for solves without elimination or
+fixing, which do nothing after one; a `std::invalid_argument` refuses it
+outside symmetric mode, with `join_dominance`, `balance_midpoint` or
+`save_warm_labels()`, and on a graph with eliminated arcs, fixed buckets or a
+bucket arc filter.
+
 ## Cost changes
 
 - After changing reduced costs, even in place, call

@@ -193,10 +193,36 @@ for other in "--mono" "--acyclic-steps" "--balance-midpoint" "--mid-frac 0.4" "-
 done
 expect_error "--symmetric takes only .json" "$SOLVE" --symmetric "$3/tiny.sppcc"
 
+# --cross-join (#333) finds the same optima from fewer labels.
+labels() {
+  "$SOLVE" --symmetric --stats "$@" 2>&1 | sed -n 's/.*n_labels_created=\([0-9]*\).*/\1/p'
+}
+for mode in "" "--no-parallel" "--mid-frac 0" "--steps 1,1" "--file-step" "--max-paths 1"; do
+  # shellcheck disable=SC2086 # a mode is a list of options, maybe empty
+  {
+    expect_cost -64.250 "$DIR/sym_vertex.json" $mode --symmetric --cross-join
+    expect_cost -24.750 "$DIR/sym_arc.json" $mode --symmetric --cross-join
+    expect_cost -82.250 "$TMP/no_cuts_vertex.json" $mode --symmetric --cross-join
+    expect_cost -30.750 "$TMP/no_cuts_arc.json" $mode --symmetric --cross-join
+  }
+done
+for name in vertex arc; do
+  off=$(labels "$DIR/sym_$name.json")
+  on=$(labels --cross-join "$DIR/sym_$name.json")
+  [[ -n $off && -n $on && $on -lt $off ]] || fail "sym_$name: labels '$off' without, '$on' with"
+done
+expect_error "--cross-join joins across" "$SOLVE" --cross-join "$DIR/sym_arc.json"
+for other in "--bucket-arcs" "--fix 1" "--eliminate 1" "--join-dominance"; do
+  # shellcheck disable=SC2086
+  expect_error "--cross-join joins across" \
+    "$SOLVE" --symmetric --cross-join $other "$DIR/sym_arc.json"
+done
+
 # A build without widths, the default, knows neither the files nor the option.
 if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then
   expect_error "unknown extension" "$DEFAULT" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --write-routes" "$DEFAULT" --write-routes "$TMP" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --symmetric" "$DEFAULT" --symmetric "$DIR/sym_arc.json"
+  expect_error "Unknown option: --cross-join" "$DEFAULT" --cross-join "$DIR/sym_arc.json"
 fi
 echo "PASS"

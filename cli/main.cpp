@@ -115,6 +115,7 @@ struct Options {
     bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;          // the first step is the file's bucket width (kPricing)
     bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
+    bool cross_join = false;         // join across the midpoint, with symmetric (kPricing, #333)
     // The join and the sort prune to max_built_paths (#332).
     bool prune_to_built_paths = false;
     // An exact bidir solve chooses its midpoint (#328).
@@ -305,6 +306,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .acyclic_steps = opts.acyclic_steps,
         .eager_dominance = opts.eager_dominance,
         .join_dominance = opts.join_dominance,
+        .cross_join = opts.cross_join,
         .completion_prune = opts.completion_prune,
         .drop_below_midpoint = opts.drop_below_midpoint,
         .ng_reachability = opts.ng_reachability,
@@ -1819,7 +1821,12 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   Not with --mono, --acyclic-steps, --eliminate-label-based
                   or a --mid-frac other than 0 and 0.5
   --arrival-join-bound  With --symmetric, have the join pass over a label at
-                  once where no label it could join is cheap enough; same paths)";
+                  once where no label it could join is cheap enough; same paths
+  --cross-join    With --symmetric, an exact solve makes no label past the
+                  midpoint and joins the one below it across the arc (default:
+                  off). Fewer labels, same best cost; with --max-paths other
+                  than 1 the other routes differ and are usually worse. Not
+                  with --bucket-arcs, --fix, --eliminate or --join-dominance)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2062,6 +2069,8 @@ static int run_main(int argc, char** argv) {
             opts.symmetric = true;
         } else if (kPricing && std::strcmp(argv[i], "--arrival-join-bound") == 0) {
             opts.arrival_join_bound = true;
+        } else if (kPricing && std::strcmp(argv[i], "--cross-join") == 0) {
+            opts.cross_join = true;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
@@ -2110,6 +2119,14 @@ static int run_main(int argc, char** argv) {
                          "--mid-frac other than 0 and 0.5");
             return 1;
         }
+    }
+
+    if (opts.cross_join &&
+        (!opts.symmetric || opts.bucket_arcs || opts.gap() || opts.join_dominance)) {
+        std::println(stderr,
+                     "--cross-join joins across the midpoint of a --symmetric solve: give that, "
+                     "and drop --bucket-arcs, --fix, --eliminate and --join-dominance");
+        return 1;
     }
 
     if (opts.eliminate_label_based && !opts.eliminate) {

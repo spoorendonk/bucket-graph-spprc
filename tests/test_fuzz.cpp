@@ -100,6 +100,7 @@ enum Opt : uint8_t {
     kEagerDominance,
     kBalanceMidpoint,
     kJoinDominance,
+    kCrossJoin,  // symmetric only (#333)
     kCompletionPrune,
     kDropBelowMidpoint,
     kNgReachability,
@@ -169,6 +170,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "eager_dominance", .values = {-1, 0, 1}},
         {.name = "balance_midpoint", .values = {0, 1}},
         {.name = "join_dominance", .values = {0, 1}},
+        {.name = "cross_join", .values = {0, 1}},
         {.name = "completion_prune", .values = {0, 1}},
         {.name = "drop_below_midpoint", .values = {0, 1}},
         {.name = "ng_reachability", .values = {0, 1}},
@@ -301,6 +303,10 @@ Opts draw_opts(Rng& rng) {
         o[kZeroCons] = 0;
         o[kAcyclicSteps] = 0;
         o[kMidFrac] = rng.coin(0.5) ? 0 : 1;  // 0.5 or 0
+        if (o[kCrossJoin] != 0) {             // refused with either
+            o[kJoinDominance] = 0;
+            o[kBalanceMidpoint] = 0;
+        }
         if (o[kNegCons] == kNegFirst) {
             // An edge consuming a negative amount both ways is a cycle that
             // does: only full ng sets keep the walks finite (draw_instance).
@@ -310,6 +316,7 @@ Opts draw_opts(Rng& rng) {
     } else {
         const std::array<int, 4> packs = {kFullPack, kPlainPack, kNgSetPack, kEmptyPack};
         o[kPack] = packs[static_cast<std::size_t>(rng.uniform(0, 3))];
+        o[kCrossJoin] = 0;
     }
     return o;
 }
@@ -1159,6 +1166,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     }
     o.balance_midpoint = sc.on(kBalanceMidpoint);
     o.join_dominance = sc.on(kJoinDominance);
+    o.cross_join = sc.on(kCrossJoin);
     o.completion_prune = sc.on(kCompletionPrune);
     o.drop_below_midpoint = sc.on(kDropBelowMidpoint);
     o.ng_reachability = sc.on(kNgReachability);
@@ -1175,9 +1183,14 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
 
 /// Whether the solver may refuse the scenario's options with
 /// std::invalid_argument: acyclic_steps where an arc off the source and sink
-/// consumes no main resource 0 (BucketGraph::acyclic_step()).
+/// consumes no main resource 0 (BucketGraph::acyclic_step()), and cross_join
+/// outside symmetric mode or with join_dominance or balance_midpoint, which
+/// the generator never draws but shrinking reaches.
 bool refusal_expected(const Scenario& sc) {
     const Instance& g = sc.inst;
+    if (sc.on(kCrossJoin) && (!sc.on(kSym) || sc.on(kJoinDominance) || sc.on(kBalanceMidpoint))) {
+        return true;
+    }
     if (!sc.on(kAcyclicSteps)) {
         return false;
     }
@@ -1270,7 +1283,7 @@ public:
         theta_ = o.theta;
         if (refusal_expected(sc_)) {
             return Failure{.kind = "refusal",
-                           .message = "acyclic_steps accepted an arc consuming nothing"};
+                           .message = "the constructor took options it should refuse"};
         }
         if (const bool both = expect_bidirectional(sym); solver->bidirectional() != both) {
             return Failure{
@@ -1335,6 +1348,7 @@ private:
         to.eager_dominance = from.eager_dominance;
         to.balance_midpoint = from.balance_midpoint;
         to.join_dominance = from.join_dominance;
+        to.cross_join = from.cross_join;
         to.completion_prune = from.completion_prune;
         to.drop_below_midpoint = from.drop_below_midpoint;
         to.ng_reachability = from.ng_reachability;
@@ -1380,10 +1394,11 @@ private:
 
     /// Elimination or fixing at `gap` keeps every path below it, if the
     /// last solve was exact or an enumeration cut only to max_paths, which
-    /// made every label (else it does nothing).
+    /// made every label (else it does nothing). After an exact solve with
+    /// cross_join it does nothing either.
     void protect_below(double gap, bool was_complete) {
         ++stats().eliminations;
-        if (!was_complete && !cut_to_max_paths_) {
+        if (crossed_ || (!was_complete && !cut_to_max_paths_)) {
             return;
         }
         for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
@@ -1391,6 +1406,16 @@ private:
                 protected_[static_cast<std::size_t>(w)] = 0;
             }
         }
+    }
+
+    template <typename F>
+    static std::optional<Failure> expect_refused(std::string_view what, F&& call) {
+        try {
+            std::forward<F>(call)();
+        } catch (const std::invalid_argument&) {
+            return std::nullopt;
+        }
+        return Failure{.kind = "refusal", .message = std::format("{} did not throw", what)};
     }
 
     /// A rebuild brings eliminated arcs and fixed buckets back, and drops the
@@ -1458,7 +1483,24 @@ private:
                         .kind = "theta",
                         .message = std::format("solver theta {}, set {}", solver.theta(), theta_)};
                 }
+                const bool cross =
+                    sc_.on(kCrossJoin) && stage == Stage::Exact && solver.bidirectional();
+                if (cross &&
+                    (solver.eliminated_bucket_arcs() > 0 || solver.n_fixed_buckets() > 0)) {
+                    if (auto f = expect_refused("an exact solve with cross_join of a graph with "
+                                                "eliminated arcs or fixed buckets",
+                                                [&] { (void)solver.solve(); })) {
+                        return f;
+                    }
+                    if (solver.exact_complete()) {
+                        return Failure{.kind = "status",
+                                       .message = "exact_complete after a refused solve"};
+                    }
+                    solver.reset_elimination();
+                    std::ranges::fill(protected_, 1);
+                }
                 auto paths = solver.solve();
+                crossed_ = cross;
                 return check(solver, paths, stage, theta_, sym);
             }
             case kDuals:
@@ -1508,9 +1550,14 @@ private:
             case kEnumerate: {
                 const double gap = value(s);
                 auto paths = solver.enumerate(gap);
+                crossed_ = false;
                 return check(solver, paths, Stage::Enumerate, gap, sym);
             }
             case kSaveWarm:
+                if (sc_.on(kCrossJoin)) {
+                    return expect_refused("save_warm_labels with cross_join",
+                                          [&] { solver.save_warm_labels(s.rel); });
+                }
                 solver.save_warm_labels(s.rel);
                 return std::nullopt;
             case kBuild:
@@ -1704,6 +1751,8 @@ private:
     // The last solve was an enumeration whose result max_paths cut: elimination
     // and fixing may still run on its labels, though exact_complete() is false.
     bool cut_to_max_paths_ = false;
+    // The last solve joined across the midpoint (cross_join).
+    bool crossed_ = false;
     int step_ = 0;
     double theta_ = 0.0;  // the cutoff the options and kTheta steps set
 };
@@ -2285,7 +2334,9 @@ private:
         };
         constexpr auto kSymV = static_cast<double>(kSymPack);
         constexpr auto kEmptyV = static_cast<double>(kEmptyPack);
-        const auto sym_only = [&](int o, int v) { return o == kPack && value(o, v) == kSymV; };
+        const auto sym_only = [&](int o, int v) {
+            return (o == kPack && value(o, v) == kSymV) || (o == kCrossJoin && value(o, v) != 0);
+        };
         const auto asym_only = [&](int o, int v) {
             return (o == kPack && value(o, v) != kSymV && value(o, v) != kEmptyV) ||
                    ((o == kNSide || o == kCc || o == kPd || o == kTerminalArcs ||
@@ -2299,7 +2350,12 @@ private:
             return (sym(o1, v1) && asym_only(o2, v2)) || (asym(o1, v1) && sym_only(o2, v2)) ||
                    (sym_only(o1, v1) && asym_only(o2, v2));
         };
-        return !clash(i, a, j, b) && !clash(j, b, i, a);
+        const auto refused = [&](int o1, int v1, int o2, int v2) {
+            return o1 == kCrossJoin && (o2 == kJoinDominance || o2 == kBalanceMidpoint) &&
+                   value(o1, v1) != 0 && value(o2, v2) != 0;
+        };
+        return !clash(i, a, j, b) && !clash(j, b, i, a) && !refused(i, a, j, b) &&
+               !refused(j, b, i, a);
     }
 
     std::set<std::array<int, 4>> seen_;

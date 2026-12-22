@@ -701,6 +701,22 @@ public:
         // Stage::Enumerate or the heuristic stages, whose looser dominance could cost the join a
         // path it finds now. Off by default.
         bool join_dominance = false;
+        // Joins across the arc that crosses the midpoint (#333): a symmetric
+        // Stage::Exact solve does not make the forward label past it, which
+        // only the join would read, and joins the label below it across that
+        // arc instead. Fewer labels, same best cost. With max_paths other
+        // than 1 the other paths returned differ, and are usually worse:
+        // without it a tour is split at another arc in each orientation, so
+        // it has two chances that both its halves survive dominance.
+        // Refused with std::invalid_argument, for now: outside symmetric
+        // mode, with join_dominance or balance_midpoint, warm labels
+        // (save_warm_labels()), and, by a Stage::Exact solve(), a graph with
+        // eliminated arcs, fixed buckets or a bucket arc filter. After such
+        // a solve elimination and fixing do nothing, though it is
+        // exact_complete(), and path_bounds() returns none. No effect in the
+        // other stages, in label_bounds() and label_path_bounds(), or on a
+        // view labelled forward only (#271). Off by default.
+        bool cross_join = false;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
         // completion bounds before labelling rather than after, and drops
@@ -896,6 +912,13 @@ private:
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
         check_max_built_paths(opts_.max_built_paths);
+        if (opts_.cross_join && !opts_.symmetric) {
+            throw std::invalid_argument("BucketGraph: cross_join needs symmetric mode");
+        }
+        if (opts_.cross_join && (opts_.join_dominance || opts_.balance_midpoint)) {
+            throw std::invalid_argument(
+                "BucketGraph: cross_join does not go with join_dominance or balance_midpoint");
+        }
         // Symmetric depot tours come back to the depot, so the depot's arcs
         // lie on cycles, and the arc into it usually consumes nothing.
         if (opts_.acyclic_steps && opts_.symmetric) {
@@ -1055,6 +1078,58 @@ private:
         return dir == Direction::Forward
                    ? over_window(label->q[0], mid)
                    : under_window(label->q[0] - bw_mid_offset_[label->vertex], mid);
+    }
+
+    /// Whether arc a takes a forward label past the midpoint, in a solve that
+    /// joins across it (crossing_). Labelling makes no label for such an arc and the
+    /// join takes the label across it, so both must ask here: an answer they
+    /// disagree on loses a path or joins it twice. So it reads the plain
+    /// landing value, whatever a jump arc would raise it to.
+    [[nodiscard]] bool crosses(const Label<Pack>* label, int a) const {
+        const int j = pv_.arc_to[a];
+        return std::max(label->q[0] + pv_.arc_resource[0][a], pv_.vertex_lb[0][j]) >
+               cross_limit_[j];
+    }
+
+    /// Sets cross_limit_ for a midpoint of mid. The join needs the crossing
+    /// arc's other half: a label at its head j with a raw q[0] of at most
+    /// lb + ub - land, give or take EPS, for a landing value `land`.
+    ///
+    /// - Past mid + join_pad, that is under the midpoint, so labelling made
+    ///   the partner. Past mid alone it need not have: with loads inexact in
+    ///   binary both halves of a tour may land a rounding error past the
+    ///   middle, and each would wait for the other. A label landing within
+    ///   the pad is made and extended up to EPS past mid (past_mid), and
+    ///   beyond that joined one arc on.
+    /// - That needs lb + ub <= 2 mid at j, which windows alike at every
+    ///   vertex meet. Where it fails, no arc into j crosses.
+    /// - Nor does an arc into the depot: its label is the finished tour.
+    void set_cross_limits(double mid) {
+        cross_limit_.assign(pv_.n_vertices, INF);
+        for (int j = 0; j < pv_.n_vertices; ++j) {
+            if (j != pv_.sink && pv_.vertex_lb[0][j] + pv_.vertex_ub[0][j] <= 2.0 * mid) {
+                cross_limit_[j] = mid + join_pad(j, 0, mid);
+            }
+        }
+    }
+
+    /// A lower bound, for the join, on q[0] of the labels at a's tail that a
+    /// solve that joins across the midpoint joins across a when no cap cut it:
+    /// those it left unextended, past the midpoint, and those a takes past it.
+    [[nodiscard]] double least_cross_joined(int a) const {
+        const double at =
+            std::min(labelled_mid_, cross_limit_[pv_.arc_to[a]] - pv_.arc_resource[0][a]);
+        return at - join_pad(pv_.arc_from[a], 0, at);
+    }
+
+    /// Refuses what cross_join does not handle yet: jump arcs, and buckets
+    /// closed to labels.
+    void check_cross_join_graph() const {
+        if (fixed_.n_fixed() > 0 || eliminated_bucket_arcs() > 0 || bucket_arc_filter_) {
+            throw std::invalid_argument(
+                "BucketGraph: cross_join does not solve a graph with eliminated arcs, fixed "
+                "buckets or a bucket arc filter: call reset_elimination(), or drop the filter");
+        }
     }
 
 public:
@@ -1335,9 +1410,15 @@ public:
     /// Without a whole grid (no build() through yet, #190, or one that threw
     /// while replacing the grid, #183) it builds first, and after a throw in
     /// elimination or its reset it first brings back the arcs and buckets (#186).
+    /// With Options::cross_join a Stage::Exact solve of a graph with
+    /// eliminated arcs, fixed buckets or a bucket arc filter throws
+    /// std::invalid_argument.
     std::vector<Path> solve() {
         try {
             make_whole();
+            if (cross_join_active()) {
+                check_cross_join_graph();
+            }
             return opts_.bidirectional ? solve_bidirectional() : solve_mono();
         } catch (...) {
             abandon_solve();
@@ -1463,7 +1544,9 @@ public:
     /// completion prunes (parallel bidir, Enumerate, Options::completion_prune) drop labels from
     /// c_best, and the bw post-pass prune drops the partners label-based elimination reads.
     /// Elimination and fixing at such a gap do nothing; run the solve with theta at the gap first
-    /// (label_bounds; Solver does).
+    /// (label_bounds; Solver does). False as well after a solve that joined
+    /// across the midpoint (Options::cross_join), whose c_best has no label
+    /// past it.
     bool bounds_cover_gap(double gap, bool label_based = false) const {
         return completion_ready_ &&
                gap <= (label_based ? std::min(bounds_theta_, partners_theta_) : bounds_theta_);
@@ -1473,6 +1556,9 @@ public:
     /// that gap, then stop: no concatenation, no paths, and the midpoint is
     /// left where pricing put it. Stage and theta are restored; the solve
     /// statistics and exact_complete() describe this labelling afterwards.
+    /// Options::cross_join, which spares labels only the join reads, does
+    /// not apply to it; elimination on these bounds then leaves a graph that
+    /// option's next Stage::Exact solve refuses.
     void label_bounds(double gap) {
         // Restores even when solve() throws, or every later solve would stop
         // before its paths.
@@ -1588,6 +1674,14 @@ public:
         }
     }
 
+    /// Whether a solve() of the stage in force joins across the midpoint
+    /// (Options::cross_join): Stage::Exact, unless the view is labelled
+    /// forward only.
+    [[nodiscard]] bool cross_join_active() const noexcept {
+        return opts_.cross_join && opts_.symmetric && opts_.bidirectional &&
+               opts_.stage == Stage::Exact && !bounds_only_;
+    }
+
     void reset_midpoint() { midpoint_initialized_ = false; }
     double midpoint() const { return midpoint_.load(std::memory_order_relaxed); }
     /// The midpoint the last bidirectional solve labelled with: midpoint()
@@ -1603,8 +1697,12 @@ public:
     /// Keeps the top `fraction` of non-dominated labels by cost, from the
     /// last labelling: after label_bounds(), that one's. A build() since
     /// drops the labels (#236), and then none are saved: save before a
-    /// rebuild to warm-start the solve after it.
+    /// rebuild to warm-start the solve after it. Throws std::invalid_argument
+    /// with Options::cross_join.
     void save_warm_labels(double fraction = 0.7) {
+        if (opts_.cross_join) {
+            throw std::invalid_argument("BucketGraph: cross_join takes no warm labels");
+        }
         warm_labels_.clear();
         collect_warm_labels(fw_labels_, fraction);
     }
@@ -4899,6 +4997,7 @@ private:
         auto& dc = counters_for(dir);
         // The bidir cutoff: labels past it are left unextended.
         const double mid = label_limit(dir);
+        const bool cross = crossing_;  // forward only: symmetric mode
 
         // Check all label caps; the enumeration caps mark enumeration
         // incomplete on hit. scc_cap marks the solve cut (and enumeration
@@ -5040,6 +5139,12 @@ private:
                     const bool warm = dir == Direction::Forward && is_warm_parent(label);
                     const bool warm_jumps =
                         warm && !multi_jump_front_[0].load(std::memory_order_relaxed);
+                    // Arcs that get no label here: those, and with cross_join
+                    // the ones the join takes this label across.
+                    auto left_out = [&](int arc_id, bool warm_arcs) {
+                        return (warm_arcs && warm_extended(label, arc_id)) ||
+                               (cross && crosses(label, arc_id));
+                    };
 
                     // Pre-filter lambda shared by both paths: applies midpoint and
                     // completion-bound pruning on a freshly extended label, and
@@ -5073,7 +5178,7 @@ private:
                         int batch_n = 0;
 
                         for (const auto& ba : arcs) {
-                            if (warm && warm_extended(label, ba.arc_id)) {
+                            if (left_out(ba.arc_id, warm)) {
                                 continue;
                             }
                             auto* L = extend_label(label, ba, dir);
@@ -5089,7 +5194,7 @@ private:
                         }
 
                         for (const auto& ja : jarcs) {
-                            if (warm_jumps && warm_extended(label, ja.arc_id)) {
+                            if (left_out(ja.arc_id, warm_jumps)) {
                                 continue;
                             }
                             auto* L = extend_label(label, ja, dir);
@@ -5126,13 +5231,13 @@ private:
                         };
 
                         for (const auto& ba : arcs) {
-                            if (!warm || !warm_extended(label, ba.arc_id)) {
+                            if (!left_out(ba.arc_id, warm)) {
                                 try_insert(extend_label(label, ba, dir));
                             }
                         }
 
                         for (const auto& ja : jarcs) {
-                            if (!warm_jumps || !warm_extended(label, ja.arc_id)) {
+                            if (!left_out(ja.arc_id, warm_jumps)) {
                                 try_insert(extend_label(label, ja, dir));
                             }
                         }
@@ -6657,6 +6762,7 @@ private:
         memory_cap_hit_ = false;
         solved_stage_ = opts_.stage;
         solved_ = true;
+        crossing_ = false;
     }
 
     /// After labelling: the solve's counters from the directions'. Forward
@@ -7005,6 +7111,10 @@ private:
         // solve sets labelled_mid_ once its directions meet.
         labelled_mid_ = get_midpoint();
         label_limit_ = {labelled_mid_, labelled_mid_};
+        crossing_ = cross_join_active();
+        if (crossing_) {
+            set_cross_limits(labelled_mid_);
+        }
         scc_labels_ = {};
         if (balanced) {
             scc_labels_[0].assign(fw_scc_buckets_.size(), 0);
@@ -7121,8 +7231,9 @@ private:
             // are taken again only to leave that path as it was.
             compute_completion_bounds_both();
         }
-        // c_best of a heuristic or capped solve misses labels it dropped.
-        completion_ready_ = exact_complete();
+        // c_best of a heuristic or capped solve misses labels it dropped, and
+        // of one with cross_join those past the midpoint, which it never made.
+        completion_ready_ = exact_complete() && !crossing_;
 
         // Fixing and elimination need bw_c_best over every bw label, before
         // the prune below drops some by fw c_best (#111).
@@ -7534,6 +7645,11 @@ private:
         // label cap stopped the labeling. A path whose fw labels all stay at or
         // below the midpoint, or first pass it at the sink, is a fw sink label
         // instead.
+        // With cross_join, an extended label is joined too, across the arcs
+        // that cross the midpoint: it has no child there (crosses()). An
+        // unextended one, past_mid() yet within the pad or left by a cap, is
+        // joined across every arc. So a chain still has one join: at its
+        // first crossing arc or its unextended end, whichever it has.
         // Parallelized over arc chunks via executor. Each thread accumulates
         // into a stack-local vector, then moves it into a per-chunk slot at
         // the end. This avoids false sharing on shared vector headers during
@@ -7582,6 +7698,8 @@ private:
         // bw_c_best_ holds the mirror bucket's, which on a 2D grid does not
         // cover a raw label high on one axis only (#270).
         const std::vector<double>& join_c_best = opts_.symmetric ? c_best_ : bw_c_best_;
+        const bool cross = crossing_;
+        const bool capped = label_cap_hit_.load(std::memory_order_relaxed);
         // The least of it from each bucket to its vertex's last (#207).
         std::vector<double> bw_c_best_suffix(buckets_.size());
         for (int v = 0; v < pv_.n_vertices; ++v) {
@@ -7659,6 +7777,10 @@ private:
                 auto [fw_start, fw_end] = vertex_bucket_range(i);
                 const int bw_start = vertex_bucket_start_[j];
                 const std::array<int, 2> bw_nb = vertex_n_buckets_[j];
+                if (cross && !capped) {
+                    fw_start +=
+                        bucket_axis_offset(i, 0, least_cross_joined(a)) * vertex_n_buckets_[i][1];
+                }
 
                 for (int fbi = fw_start; fbi < fw_end; ++fbi) {
                     // Per-fw-bucket c_best skip
@@ -7677,9 +7799,10 @@ private:
                         }
                         const auto* fw = fw_col.labels[fi];
                         // An extended fw went on along a: the path is joined
-                        // further on, or is a sink label.
-                        if (fw->dominated || fw->extended || warm_extended(fw, a) ||
-                            (from_source && !never_left(fw, pv_.source))) {
+                        // further on, or is a sink label. Not so where
+                        // cross_join has a join take it across.
+                        if (fw->dominated || (fw->extended && !(cross && crosses(fw, a))) ||
+                            warm_extended(fw, a) || (from_source && !never_left(fw, pv_.source))) {
                             continue;
                         }
 
@@ -8723,6 +8846,14 @@ private:
     std::array<std::vector<int>, 2> scc_labels_;
     std::vector<double> bw_mid_offset_;  // per vertex, see least_consumption_in()
     double labelled_mid_ = INF;          // midpoint the last bidir solve labelled with
+    // Per head, the landing value past which an arc crosses the midpoint, INF
+    // where none does (set_cross_limits, #333). Set by each solve
+    // that joins across it.
+    std::vector<double> cross_limit_;
+    // The labelling under way, or the last one, joins across the midpoint: a
+    // solve() that is cross_join_active(), never label_path_bounds(), which
+    // is Stage::Exact too but labels every load.
+    bool crossing_ = false;
 
     // Cached resource bounds for post-solve midpoint adjustment.
     double resource_min_lb_ = 0.0;

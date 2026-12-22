@@ -152,6 +152,16 @@ public:
         /// best cost; among equal-cost optima another path may come back, and
         /// the paths beside the best one may be fewer. Off by default.
         bool join_dominance = false;
+        /// An exact symmetric solve joins across the arc that crosses the
+        /// midpoint rather than make the label past it (#333;
+        /// BucketGraph::Options::cross_join): fewer labels, same best cost.
+        /// With max_paths other than 1 the other paths returned differ and
+        /// are usually worse. Needs symmetric mode, and refuses
+        /// join_dominance, balance_midpoint, save_warm_labels() and an exact
+        /// solve of a graph with eliminated arcs, fixed buckets or a bucket
+        /// arc filter (std::invalid_argument). Elimination and fixing do
+        /// nothing after an exact solve with it. Off by default.
+        bool cross_join = false;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each
         /// label that cannot reach a path below theta, as a parallel
@@ -695,7 +705,13 @@ private:
 
     /// Label at `gap` when the last solve was exact but its bounds do not
     /// cover the gap, so elimination and fixing there keep every path below it.
+    /// Not after an exact solve with cross_join: elimination would leave a
+    /// graph the next one refuses, so there it does nothing. bg_'s stage is
+    /// still that solve's: set_stage() reaches it only at the next one.
     void cover_gap(double gap, bool label_based) {
+        if (bg_.cross_join_active()) {
+            return;
+        }
         if (exact_complete_ && gap > labelled_gap_ && !bg_.bounds_cover_gap(gap, label_based)) {
             labelled_gap_ = NEG_INF;  // a throw takes an earlier labelling's bounds with it
             bg_.label_bounds(gap);
@@ -766,6 +782,7 @@ private:
             .acyclic_steps = o.acyclic_steps,
             .eager_dominance = o.eager_dominance,
             .join_dominance = o.join_dominance,
+            .cross_join = o.cross_join,
             .completion_prune = o.completion_prune,
             .drop_below_midpoint = o.drop_below_midpoint,
             .ng_reachability = o.ng_reachability,
