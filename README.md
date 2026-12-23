@@ -80,8 +80,8 @@ reduced cost, its ng-relaxation has no finite optimum for any solver to find. A 
 negative cost uses no capacity, and a path may repeat it without end.
 <!-- compute_means: end -->
 
-Setup: 44 of the 45 spprclib and 31 Roberti instances, 120 s each (a label-capped or crashed solve
-counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
+Setup: the 45 spprclib and 31 Roberti instances, less any that a note under the table names,
+120 s each (a label-capped or crashed solve counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
 [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d) (`para_bidir_vec`,
 default settings) and PathWyse 1.1.0's two algorithms, both on **two threads** and on the same
 pure ng-relaxation with the same ng sets; ratio above 1: bgspprc faster, q1–q3 the spread of

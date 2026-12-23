@@ -4,7 +4,7 @@
   Solomon RCSPP (`.graph`), from
   [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset); 120 s
   per instance. The PathWyse table runs spprclib and Roberti at ng = 8 and
-  24, the former less one instance ([below](#pathwyse)), the pull labelling
+  24, less any instance that a note under it names, the pull labelling
   table rcspp at ng = 8, 16 and 24. Every Roberti row
   here predates [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303):
   it is on unrounded distances, where the files' `EUC_2D` and bgspprc now
@@ -56,8 +56,9 @@ as unsolved at 120 s, like a timeout. A failure of the harness (a missing
 binary, an unparsed log) would leave the instance out for every solver, named
 on stderr.
 
-One spprclib instance, G-n262-k25-316, is not in the table, for any solver,
-because its ng-relaxation with these sets has no finite optimum. Twelve of its nodes
+The table leaves out the spprclib instance G-n262-k25-316 at each ng where no
+solver solved it, because its ng-relaxation with these sets has no finite
+optimum. Twelve of its nodes
 have zero demand: they are depots that the CVRP file G-n262-k25 lists among
 the customers. Two of them, 254 and 258, are close together, and the cycle
 254 → 258 → 254 has reduced cost -3001 and uses no capacity. The sets rank

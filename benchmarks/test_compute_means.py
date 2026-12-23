@@ -1062,9 +1062,22 @@ class TestUnboundedInstance:
         for table in (pathwyse11_table(*paths), pathwyse11_profile(*paths)):
             assert table.endswith(note)
         assert " 1/1 " in pathwyse11_table(*paths)
-        # Not reported as unsolved either; the row dump keeps it.
+        # Not reported as unsolved either.
         assert self.NAME not in capsys.readouterr().err
-        assert self.NAME in {r["instance"] for r in join_pathwyse11(*paths)}
+
+    def test_the_row_dump_keeps_it(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        bg, pw = self._pw11(tmp_path, (",,", "CAPPED"), "TIMEOUT,,", "ERROR(136),,")
+        args = ["pathwyse11", "--rows", "--bg11", str(bg), "--pw11", str(pw)]
+        monkeypatch.setattr(sys, "argv", ["compute_means.py", *args])
+        assert main() == 0
+        dumped = [ln.split(",")[:3] for ln in capsys.readouterr().out.splitlines()[1:]]
+        assert [self.NAME, "spprclib", "8"] in dumped
+        assert [self.NAME, "spprclib", "24"] in dumped
 
     def test_the_readme_table_has_the_footnote(self, tmp_path: Path) -> None:
         paths = self._pw11(tmp_path, (",,", "CAPPED"), "TIMEOUT,,", "ERROR(136),,")
@@ -1140,6 +1153,8 @@ class TestUnboundedInstance:
         assert f"|\n\n{self.NAME} is left out" in written
         # A footnote that is missing or reworded is stale.
         doc.write_text(written.replace("no finite optimum", "an optimum"))
+        assert check_files([doc], tables) == 1
+        doc.write_text(written.replace(pathwyse11_rows(*paths)[1], ""))
         assert check_files([doc], tables) == 1
 
 
