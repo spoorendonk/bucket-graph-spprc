@@ -96,7 +96,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   each arc that crosses, extended or not, and an unextended one across every arc.
   `c_best` then has no label past the midpoint, so nothing may read it there as
   proof: elimination falls back on the completion in any case
-  (`fw_prefix_bound`), and `bucket_bound_exceeds` does while `crossing_` (#355).
+  (`fw_prefix_bound`), and `bucket_bound_exceeds` in symmetric mode, where even
+  without the option no label is two arcs past the midpoint (#355, #358).
   The best cost hides a mistake here, and `select_distinct` drops a second
   join's path: test with dominance off, the paths against a brute force's and
   the joins (`path_candidates()`) against one per orientation of a tour
@@ -116,6 +117,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   vertex may round to either side of a bucket edge (#348). Fixing reads
   `c_best_bound_` and `bw_c_best_bound_`, which count a label across the edge
   too and are saved before the backward post-pass prune (`save_c_best_bounds`).
+  That holds in symmetric mode too, as `label_path_bounds()` labels backward
+  there (#358).
   A search for join partners by bucket widens its range by `join_pad`.
 - **A bucket is [lb, ub)**, closed only as its vertex's last: backward code
   takes its largest load from `bucket_top`, never from `ub` (#344), but for the

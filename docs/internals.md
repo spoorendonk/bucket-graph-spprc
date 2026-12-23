@@ -292,9 +292,8 @@ created 25% fewer labels with ng sets of 8 and 36 to 38% fewer with 24.
   one arc past the crossing, at a different place in each orientation, which
   gives it two chances that both its halves survive dominance.
 - $c_{\text{best}}$ has no label past $\mu$ after such a solve. Elimination
-  bounds the prefix there by the completion bound in any case; fixing, which
-  otherwise reads $c_{\text{best}}$, then does so too (#355). It may fix fewer
-  buckets past $\mu$, which such a solve does not enter.
+  and, in symmetric mode, fixing bound the prefix there by the completion bound
+  in any case (#355, #358).
 - Warm labels, `join_dominance` and `balance_midpoint` are refused.
 
 ```{pcode}
@@ -385,7 +384,10 @@ $\mathrm{bw}(b)$ is the same back to $s$. With $g$ the gap given to
 that no path through it costs $g$ or less [1, §4]. In bidirectional mode
 $c_{\text{best}}(b)$ bounds the cost from $s$ to $b$ only if $b$ lies at or
 below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
-only if it lies at or above.
+only if it lies at or above. Symmetric mode has no backward labels, only the
+mirror of $c_{\text{best}}$, so there fixing takes
+$\min\lbrace c_{\text{best}}(b), \mathrm{bw}(b) \rbrace$ for
+$c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
 
 ```{pcode}
 \begin{algorithm}

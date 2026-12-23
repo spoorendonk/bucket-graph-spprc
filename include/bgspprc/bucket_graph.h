@@ -2105,7 +2105,10 @@ public:
         return newly_fixed;
     }
 
-    /// Query whether a bucket is fixed: no path within the gap passes it.
+    /// Query whether a bucket is fixed: no path within the gap, at the costs
+    /// of the solve before fix_buckets(), has its load from the source in it.
+    /// A backward label of such a path may still lie there: labelling goes by
+    /// is_bucket_closed().
     bool is_bucket_fixed(int bi) const { return fixed_.test(bi); }
 
     /// Number of fixed buckets.
@@ -2220,12 +2223,16 @@ private:
         if (!opts_.bidirectional) {
             return bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
         }
-        // A solve that joined across the midpoint made no label past it, not
-        // even the one that keeps the bucket it lands in open here, and the
-        // mirror bucket's c_best misses its partner when the load lies on a
-        // bucket edge. So there the prefix is bounded as elimination bounds
-        // it, and the first test alone covers every path through the bucket.
-        const double prefix = crossing_ ? fw_prefix_bound(bi) : c_best_bound_[bi];
+        // A symmetric solve makes no label more than an arc past the midpoint,
+        // or none at all past it with cross_join, and the mirror bucket's
+        // c_best misses the partner when the load lies on a bucket edge. So
+        // there the prefix is bounded past the midpoint as elimination bounds
+        // it, and the first test alone covers every path through the bucket
+        // (#355, #358).
+        double prefix = c_best_bound_[bi];
+        if (opts_.symmetric) {
+            prefix = std::min(prefix, fw_prefix_bound(bi));
+        }
         return bound_exceeds(prefix, suffix_completion(bi), theta) &&
                bound_exceeds(bw_c_best_bound_[bi], prefix_completion(bi), theta) &&
                bound_exceeds(prefix, bw_c_best_bound_[bi], theta);
@@ -8392,15 +8399,19 @@ private:
     /// lies right on an edge, so they keep the tighter bounds. (After
     /// elimination a jump can raise one to an edge that is not whole; that has
     /// lost no path in 460,000 random instances with steps in tenths, but is
-    /// not proven.) So does symmetric mode: its midpoint never moves, and
-    /// c_best and the completion bound alone cover every label a path within
-    /// the gap needs there. (With cross_join c_best has none past the
-    /// midpoint: see bucket_bound_exceeds.)
+    /// not proven.) Symmetric mode has no bw labels to count, only the mirrored
+    /// c_best, but needs the fw ones counted too: label_path_bounds() labels
+    /// backward there, and a tour's bw load may lie in the bucket under the one
+    /// its fw label is in (#358). Past the midpoint bucket_bound_exceeds takes
+    /// the completion bound besides.
     void save_c_best_bounds() {
         c_best_bound_ = c_best_;
         bw_c_best_bound_ = bw_c_best_;
-        if (!opts_.symmetric && !whole_loads_) {
-            count_across_edges(Direction::Forward, fw_labels_, c_best_bound_);
+        if (whole_loads_) {
+            return;
+        }
+        count_across_edges(Direction::Forward, fw_labels_, c_best_bound_);
+        if (!opts_.symmetric) {
             count_across_edges(Direction::Backward, bw_labels_, bw_c_best_bound_);
         }
     }

@@ -8,6 +8,8 @@
 // option and with a brute force's. The second never shows in them, as the
 // engine drops a repeat, so there the joins are counted too.
 
+#include "approx.h"
+
 #include <algorithm>
 #include <array>
 #include <bgspprc/bucket_graph.h>
@@ -678,6 +680,19 @@ bool bounds_hold(const std::optional<PathBounds>& bounds, const Instance& in, co
     });
 }
 
+/// Lower the capacity of resource 0 to the best tour's load.
+void fill_with_best_tour(Instance& in) {
+    const Tours all = brute_force(in);
+    const auto it = std::ranges::min_element(all, {}, [](const auto& t) { return t.second.cost; });
+    double load = 0.0;
+    for (std::size_t i = 0; i + 1 < it->first.size(); ++i) {
+        const auto from = static_cast<std::size_t>(it->first[i]);
+        const auto to = static_cast<std::size_t>(it->first[i + 1]);
+        load += in.load[0][static_cast<std::size_t>(in.arc[from][to])];
+    }
+    in.cap[0] = load;
+}
+
 Tours within(const Tours& tours, double gap) {
     Tours out;
     std::ranges::copy_if(tours, std::inserter(out, out.end()),
@@ -690,8 +705,8 @@ Tours within(const Tours& tours, double gap) {
 // tour within the gap passes. A further solve with the option need not show
 // that, as its join never enters those buckets. So every tour of the brute
 // force is looked up, and an enumeration, which labels every load, has to find
-// each (#355). Without the option fixing does rule out such buckets, two arcs
-// and more past the midpoint, where neither has a label (#358).
+// each (#355). Without the option a solve has no label two arcs and more past
+// the midpoint either, so the same is asked there (#358).
 TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#355)") {
     int64_t fixed = 0;
     int64_t eliminated = 0;
@@ -728,16 +743,12 @@ TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#3
                 lost.buckets += of_tour.buckets;
                 lost.arcs += of_tour.arcs;
             }
-            if (o.cross_join) {
-                CHECK(lost.buckets == 0);
-            }
+            CHECK(lost.buckets == 0);
             CHECK(lost.arcs == 0);
             bg.set_theta(gap);
         }
         CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
-        if (o.cross_join) {
-            CHECK(bounds_hold(bg.label_path_bounds(opt + 0.5), in, within(all, opt + 0.5)));
-        }
+        CHECK(bounds_hold(bg.label_path_bounds(opt + 0.5), in, within(all, opt + 0.5)));
         bg.set_stage(Stage::Enumerate);
         CHECK(same_tours(tours_of(bg.solve()), within(all, opt + 0.5)));
         fixed += bg.n_fixed_buckets();
@@ -751,17 +762,7 @@ TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#3
             const bool tenths = seed % 3 == 0;
             Instance in = random_instance(seed, n_main, true, tenths);
             if (seed % 2 == 0) {
-                // The best tour fills resource 0.
-                const Tours all = brute_force(in);
-                const auto it =
-                    std::ranges::min_element(all, {}, [](const auto& t) { return t.second.cost; });
-                double load = 0.0;
-                for (std::size_t i = 0; i + 1 < it->first.size(); ++i) {
-                    const auto from = static_cast<std::size_t>(it->first[i]);
-                    const auto to = static_cast<std::size_t>(it->first[i + 1]);
-                    load += in.load[0][static_cast<std::size_t>(in.arc[from][to])];
-                }
-                in.cap[0] = load;
+                fill_with_best_tour(in);
                 ++full;
             }
             const Tours all = brute_force(in);
@@ -801,6 +802,66 @@ TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#3
     CHECK(fixed > 0);
     CHECK(eliminated > 0);
     CHECK(jumps > 0);
+}
+
+// Each edge of the ring costs -1 and consumes 2 of 10, so load 8 opens the
+// bucket [8, 9), whose mirror [1, 2) does not hold the 2 of the way back.
+TEST_CASE("symmetric fixing leaves the best tour its path bounds (#358)") {
+    Instance in(5, 1, {10.0, 0.0});
+    for (int i = 0; i < 5; ++i) {
+        in.add_edge(i, (i + 1) % 5, -1.0, 2.0);
+    }
+    in.fill_ng();
+    const View view(in);
+    for (const bool cross : {false, true}) {
+        CAPTURE(cross);
+        auto o = symmetric_options<NgPack>(cross);
+        o.bucket_steps = {1.0, 0.0};
+        BucketGraph<NgPack> bg(view.pv, NgPack(in.ng_resource()), o);
+        bg.build();
+        CHECK(best(tours_of(bg.solve())) == approx(-5.0));
+        CHECK(bg.fix_buckets(-4.5) > 0);
+        const auto bounds = bg.label_path_bounds(-4.5);
+        CHECK((bounds &&
+               std::ranges::all_of(bounds->through, [](double c) { return c == approx(-5.0); })));
+    }
+}
+
+// In tenths a tour's backward load may round into the bucket under the one its
+// forward load is in. label_path_bounds() labels backward too, so fixing must
+// leave that bucket open to it (#358).
+TEST_CASE("symmetric fixing keeps the path bounds of loads in tenths (#358)") {
+    int64_t fixed = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 150; ++seed) {
+            Instance in = random_instance(seed, n_main, true, true);
+            fill_with_best_tour(in);
+            const Tours all = brute_force(in);
+            const double opt = best(all);
+            const View view(in);
+            const NgPack pack(in.ng_resource());
+            for (const double step : {0.1, 0.2}) {
+                for (const double over : {0.5, 20.5}) {
+                    for (const bool cross : {false, true}) {
+                        CAPTURE(n_main);
+                        CAPTURE(seed);
+                        CAPTURE(step);
+                        CAPTURE(over);
+                        CAPTURE(cross);
+                        auto o = symmetric_options<NgPack>(cross);
+                        o.bucket_steps = {step, n_main == 2 ? step : 0.0};
+                        BucketGraph<NgPack> bg(view.pv, pack, o);
+                        bg.build();
+                        (void)bg.solve();
+                        fixed += bg.fix_buckets(opt + over);
+                        CHECK(bounds_hold(bg.label_path_bounds(opt + over), in,
+                                          within(all, opt + over)));
+                    }
+                }
+            }
+        }
+    }
+    CHECK(fixed > 0);
 }
 
 // An enumeration joins as without the option, so elimination after it labels
