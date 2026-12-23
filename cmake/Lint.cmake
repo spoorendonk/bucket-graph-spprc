@@ -5,9 +5,10 @@
 #                       git checkout to list them, so a source export has none.
 #   clang_tidy:<path>   clang-tidy on one translation unit, warnings as errors.
 #                       One test per unit, named by its path from the
-#                       repository root. pre-push runs them all, with the rest
-#                       of the suite; .githooks/tidy, by hand, only those a
-#                       change reaches.
+#                       repository root: the gate then tidies only the units a
+#                       push reaches (headers through a stub unit, via the
+#                       ninja dependency log) and caches the passes, with
+#                       .githooks/tidy.
 #
 # clang-tidy runs a source once per target that compiles it, one after another.
 # So the CLI's four builds are four sources (#354): cli/main.cpp and, for the

@@ -1,0 +1,1886 @@
+#!/bin/sh
+# managed-file: local-ci base=315706e7d1e0
+# The local CI of `pre-push`, which sources this file from beside itself once
+# its own checks pass (#1741): the project's `## Build & Test` blocks from
+# CLAUDE.md, run on the tip of each branch the push updates, and the gate
+# receipt of each pass. A quoted name below ("A precheck", "One admission",
+# ...) is a paragraph of the documentation of these hooks.
+#
+# Sourced, not run: one shell with the hook, so it reads what the hook parsed
+# (`refs`, `given`, `remote_name`, `admit_asked`, `prechecked`,
+# `precheck_only`, `CI_RERUN`, `SELF`, `host_file`) and its helpers (`err`,
+# `ask_host`, `is_sha`, `is_absent`, `heredoc_lost`, `refuse_moved`), and `exit`
+# ends the push's hook. Self-contained as the hook is: POSIX sh, git and
+# coreutils, with the host's build budget asked for room only where the host
+# has a helper file ("One admission").
+#
+# The same provenance line as the hooks, and yours to edit as they are; the gate
+# receipt's configuration hashes it.
+#
+# **The gate receipt** (#296). When every step passed, the hook records it as
+# `refs/gates/<sha>`, by which a merge queue's runner verifies the result of
+# the gate it ran (#377). It is a commit object, which every
+# remote takes a ref to: the pushed commit's tree, the pushed commit as its
+# parent, author and committer `pre-push gate`, and the message
+#
+#     gate receipt
+#
+#     tree <the tree gated>
+#     config <the configuration hash>
+#     base <the commit the push was compared with, or ->
+#     toolchain <this host's toolchain fingerprint, or ->
+#     smoke 1                   (a smoke gate's only, #465)
+#     rerun 1                   (a rerun's only, #1745)
+#     result pass               (or docs-pass for a docs gate, #1326)
+#
+# The distinct docs result keeps a docs gate's receipt from passing for a full one.
+#
+# The toolchain fingerprint (#380) is the one recorded in this host's profile
+# (`fingerprint = "..."` in the file `host_profile` finds, #367): a merge queue
+# lands on a receipt only from a host whose toolchain is the one it requires.
+#
+# The configuration hash is `git hash-object --stdin` of these lines, in this
+# order (a merge queue's runner writes the same):
+#
+#     hook <git hash-object --no-filters of the pre-push hook's file, as it ran>
+#     host <uname -n>
+#     localCi <git hash-object --no-filters of this file, as it ran (#1741)>
+#     localCiEnv <value>        (once per `hooks.localCiEnv` value, in git's order)
+#     gatePath <value>          (the gate profile's `path`, as written, #1723)
+#     gateEnv <NAME>=<value>    (once per `[gate.env]` line, as written, in its order)
+#
+# The last two only on a host with a `[gate]` table. What runs is in the tree:
+# the CLAUDE.md blocks, the committed hook and this file. The hash holds what
+# is not: the scripts that ran, the machine (its compilers and libraries), and
+# the settings that change what the gate checks. Not in it:
+# `hooks.localCiCpus`, which changes where the same checks run, and a warm
+# worktree, which a fresh one is no weaker than. A skipped CI (documentation only,
+# `hooks.localCi off`, neither a `build` nor a `test` block) or a failed step
+# writes none, nor does a gate run under a variable the environment set past
+# `hooks.localCiEnv` ("Variables it needs"): the hash records the configured
+# values, not what ran.
+
+#: What a block keeps of its caller's environment on a host with a gate profile
+#: (#1723), beside `CI_*`, `MANAGED_GATE_*` and what the host's helper file adds
+#: (`host_keep`: the marks by which the host finds what a gate started, #1348,
+#: and whose it is): who and where it runs, and the build admission's
+#: parallelism. Padded with spaces, for `case`.
+GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR MAKEFLAGS CMAKE_BUILD_PARALLEL_LEVEL CTEST_PARALLEL_LEVEL OMP_NUM_THREADS CCACHE_BASEDIR PATH '
+#: This hook's own upper-case variables and the shell's (`hook_owns`), which a
+#: gate profile may not set and a block keeps, unexported, whatever its caller
+#: exported (#1723). A fixed list, so that a name is the hook's whoever runs it;
+#: `tests/test_local_ci.py` holds it to every one the hook and this file set at
+#: their top level.
+HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG PY_PARSE IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
+
+# `host_file` and `ask_host` as `pre-push` has them, for one from before it had
+# (#2232): a hook this project edited is not refreshed with this file.
+case $(command -v ask_host) in
+ask_host) ;;
+*)
+	host_file=''
+	case ${XDG_CONFIG_HOME:-} in
+	/*) host_file=$XDG_CONFIG_HOME/managed-gate/host ;;
+	*) [ -z "${HOME:-}" ] || host_file=$HOME/.config/managed-gate/host ;;
+	esac
+	ask_host() {
+		[ -x "$host_file" ] && "$host_file" "$@" 2>/dev/null
+	}
+	;;
+esac
+
+# The blob id of commit `$1`'s CLAUDE.md; nothing when it has none. Where it is
+# a link, that of the file of the same commit it leads to (#2218): `git show`
+# prints the link's target, which holds no block, so nothing would run. Fails
+# when git finds no file there: a link that leads nowhere, out of the commit, to
+# itself or to a directory. git does not follow a target beginning `./`.
+claude_blob() {
+	found=$(printf '%s:CLAUDE.md\n' "$1" |
+		git cat-file --batch-check --follow-symlinks 2>/dev/null)
+	case $found in
+	"$1:CLAUDE.md missing") ;;
+	# What git says of a link it cannot follow, before a line of the link's own.
+	symlink\ * | dangling\ * | loop\ * | notdir\ *) return 1 ;;
+	*" blob "*) printf '%s\n' "${found%% *}" ;;
+	*) return 1 ;;
+	esac
+}
+
+# Commit `$1`'s CLAUDE.md, through `claude_blob`. Returns 2 when it has none, and
+# 1 when it cannot be read, which a caller refuses or gates, never skips.
+claude_text() {
+	blob=$(claude_blob "$1") || return 1
+	[ -n "$blob" ] || return 2
+	git cat-file blob "$blob" 2>/dev/null || return 1
+}
+
+# The `$1` block under `## Build & Test`, from the CLAUDE.md on stdin.
+extract_block() {
+	sed -n -e '/^## Build & Test/,/^## /{' \
+		-e "/^\`\`\`$1\$/,/^\`\`\`\$/{ /^\`\`\`/d; p; }" \
+		-e '}'
+}
+
+# quick.script reads Git's output with Python's universal newlines.
+has_quick_block() {
+	awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' | extract_block quick | grep -q '[^[:space:]]'
+}
+
+#: Seconds as `1h02m03s`, `2m03s` or `3s`, for awk.
+DURATION_AWK='function d(s) {
+	if (s >= 3600) return sprintf("%dh%02dm%02ds", s / 3600, s % 3600 / 60, s % 60)
+	if (s >= 60) return sprintf("%dm%02ds", s / 60, s % 60)
+	return s "s"
+}'
+
+duration() { awk -v s="$1" "$DURATION_AWK"' BEGIN { print d(s) }'; }
+
+now() { date +%s; }
+
+# The CPUs two `taskset -c` lists (`0,2-5`, `0-15:2`) share, as one such list;
+# nothing when they share none.
+cpu_lists_shared() {
+	printf '%s\n%s\n' "$1" "$2" | awk '
+	{
+		n = split($0, item, ",")
+		for (i = 1; i <= n; i++) {
+			lo = item[i]; hi = lo; step = 1
+			if (split(lo, s, ":") == 2) { lo = s[1]; step = s[2] }
+			if (split(lo, r, "-") == 2) { lo = r[1]; hi = r[2] } else hi = lo
+			if (lo !~ /^[0-9]+$/ || hi !~ /^[0-9]+$/ || step !~ /^[1-9][0-9]*$/) continue
+			for (c = lo + 0; c <= hi + 0; c += step) on[NR, c] = 1
+			if (hi + 0 > top) top = hi + 0
+		}
+	}
+	END {
+		out = ""
+		for (c = 0; c <= top; c++)
+			if ((1, c) in on && (2, c) in on) out = out (out == "" ? "" : ",") c
+		print out
+	}'
+}
+
+# Records step `$1`, begun at `$2`, in the timings file and on stderr, with
+# `$3` after the time when given.
+timed() {
+	took=$(($(now) - $2))
+	printf '%s %s\n' "$1" "$took" >>"$CI_TIMINGS"
+	err "=== Local CI: $1 took $(duration "$took")${3:-} ==="
+}
+
+# ccache's hits and misses so far, as `hits misses`; nothing without ccache or
+# with one too old for `--print-stats`. `$1`, when given, is a stats log
+# (`stats_log`), whose counters are those of the compiles that wrote it;
+# otherwise the counters are machine-wide, so a build beside this one blurs the
+# difference.
+ccache_counts() {
+	command -v ccache >/dev/null 2>&1 || return 0
+	if [ -n "${1:-}" ]; then
+		CCACHE_STATSLOG=$1 ccache --print-log-stats 2>/dev/null
+	else
+		ccache --print-stats 2>/dev/null
+	fi | awk '
+		$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { h += $2 }
+		$1 == "cache_miss" { m += $2 }
+		END { if (NR) print h + 0, m + 0 }'
+}
+
+# A stats log for the build step's compiles alone, `$1`, emptied, when ccache
+# can read one back (`--print-log-stats`) and no `stats_log` is set already, in
+# the hook's environment or the ccache config it reads (which this one would
+# divert; a config the block itself points ccache at is not seen); nothing
+# otherwise, and the build's share is then read off the machine-wide counters
+# (#613: on a queue's host, other sessions' builds in the same minutes made a
+# gate's 95 compiles count as 139).
+ccache_stats_log() {
+	command -v ccache >/dev/null 2>&1 || return 0
+	[ -z "$(ccache -k stats_log 2>/dev/null)" ] || return 0
+	rm -f "$1"
+	CCACHE_STATSLOG=$1 ccache --print-log-stats >/dev/null 2>&1 || return 0
+	printf '%s\n' "$1"
+}
+
+#: Each line of a git `--name-only` as the path it names: git quotes a path
+#: with a quote, a backslash, a tab or another control character in C's
+#: style, `core.quotePath=false` or not (#735), so that a path under such a
+#: name would match no pattern. One holding a newline, which no line
+#: can hold, is `/unknown`, what a push whose paths git cannot list changes.
+GIT_PATH_AWK='
+BEGIN { esc["a"] = 7; esc["b"] = 8; esc["t"] = 9; esc["v"] = 11; esc["f"] = 12; esc["r"] = 13 }
+!/^".*"$/ { print; next }
+{
+	s = substr($0, 2, length($0) - 2)
+	out = ""
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c != "\\") { out = out c; continue }
+		c = substr(s, ++i, 1)
+		if (c == "n") { print "/unknown"; next }
+		if (c ~ /[0-7]/) {
+			n = c + 0
+			for (k = 1; k < 3 && substr(s, i + 1, 1) ~ /[0-7]/; k++) n = n * 8 + substr(s, ++i, 1)
+			c = sprintf("%c", n)
+		} else if (c in esc) c = sprintf("%c", esc[c])
+		out = out c
+	}
+	print out
+}'
+
+# Why a push of documentation alone runs the local CI (#227): the first changed
+# path (CI_CHANGED) that a line of the `ci-code` block in CLAUDE.md `$1`
+# matches, or the first line grep cannot read, which gates rather than skips.
+# Nothing when no line matches.
+ci_code_match() {
+	printf '%s\n' "$1" | extract_block ci-code | sed 's/[[:space:]]*$//' |
+		while IFS= read -r pattern; do
+			[ -n "$pattern" ] || continue
+			# No blank line, which a push changing nothing leaves, for a line like `.*` to match.
+			if hits=$(printf '%s\n' "$CI_CHANGED" | grep -v '^$' | grep -E -- "$pattern" 2>/dev/null); then
+				matched=0
+			else
+				matched=$?
+			fi
+			if [ "$matched" = 0 ]; then
+				printf '%s matches the ci-code line %s\n' "$(printf '%s\n' "$hits" | head -n 1)" "$pattern"
+				break
+			elif [ "$matched" != 1 ]; then
+				printf 'the ci-code line %s is not an extended regex grep can read\n' "$pattern"
+				break
+			fi
+		done
+}
+
+# Directory `$1` with its symlinks resolved; nothing when it is not there.
+physical() { (cd "$1" 2>/dev/null && pwd -P); }
+
+#: The file in a CI directory naming the push that owns it: `<host> <pid>
+#: <pid namespace>` on its first line, the namespace empty where there is no
+#: `/proc`, and its start time on the second, empty where it cannot be read.
+CI_OWNER='.local-ci-owner'
+
+# This process's pid namespace, where Linux names one: a pid is only alive or
+# gone within it.
+pid_ns() { readlink /proc/self/ns/pid 2>/dev/null || :; }
+
+# When process `$1` started, so that a later process given its pid is told
+# from it (#198): in clock ticks since boot where Linux says
+# (`/proc/<pid>/stat`'s 22nd field, read after the command name, which may
+# hold blanks and parentheses), as `ps` says to the second where there is
+# no procfs (in UTC and the C locale, which every push shares), and nothing
+# when `/proc` is another pid namespace's, mounted where this one has none
+# (its `<pid>` is another process; so is `ps`'s, which reads it).
+start_time() {
+	if [ ! -d /proc/self ]; then
+		[ ! -d /proc/1 ] || return 0
+		TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -d ' \n'
+		return 0
+	fi
+	[ "$(readlink "/proc/$$/ns/pid" 2>/dev/null)" = "$(pid_ns)" ] || return 0
+	stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+	stat=${stat##*) }
+	# shellcheck disable=SC2086 # split into its fields on purpose
+	set -- $stat
+	[ $# -ge 20 ] || return 0
+	shift 19
+	printf '%s' "$1"
+}
+
+# This push's owner, as `CI_OWNER` holds it.
+owner_line() {
+	printf '%s %s %s\n%s\n' "$(uname -n 2>/dev/null)" "$$" "$(pid_ns)" "$(start_time $$)"
+}
+
+# Removes CI directory `$1` and git's record of its worktree. Not `git
+# worktree remove`, which is newer than the git these hooks promise to run on:
+# the directory, then the record, which the worktree's `.git` file names
+# (relative to the worktree when git writes relative paths, so resolved
+# before the worktree goes). The record only while it names this worktree
+# back: git reuses a record's name once the old one is pruned, and it may then
+# be a running push's. Not `git worktree prune`, which would also forget any
+# other worktree of this clone whose disk is not mounted right now.
+remove_ci_dir() {
+	admin=$(sed -n 's/^gitdir: //p' "$1/src/.git" 2>/dev/null)
+	case $admin in /*) ;; ?*) admin="$1/src/$admin" ;; esac
+	ours=''
+	case $admin in
+	*/worktrees/*)
+		if back=$(cat "$admin/gitdir" 2>/dev/null); then
+			case $back in /*) ;; *) back="$admin/$back" ;; esac
+			here=$(physical "$1/src")
+			if [ -n "$here" ] && [ "$(physical "${back%/.git}")" = "$here" ]; then
+				ours=$(physical "$admin")
+			fi
+		fi
+		;;
+	esac
+	rm -rf "$1"
+	[ -z "$ours" ] || rm -rf "$ours"
+}
+
+# Removes the CI directories under `$1` that a push killed outright left
+# behind (no trap runs on SIGKILL): those this user owns whose owner ran on
+# this host, in this pid namespace, and is gone. One with no owner file, or
+# whose owner runs elsewhere (another host, a container sharing the
+# directory), may belong to a push still running, and is left alone; so is
+# another user's, whose pid `kill -0` cannot tell from a gone one. A reused
+# pid is told by its start time where that can be read; elsewhere it keeps a
+# stale directory one push longer.
+prune_ci() {
+	for owner in "$1"/*/"$CI_OWNER"; do
+		! owner_gone "$owner" || remove_ci_dir "${owner%/*}"
+	done
+}
+
+#: How long a lock directory with no owner file, or a takeover token, is
+#: watched before it is taken as a killed push's: far longer than a push takes
+#: from making either to renaming its owner file in, a read, a `mktemp`, a
+#: write and a rename, then to letting the token go, a `mktemp` and a rename;
+#: each made with `make_dir`'s file.
+LOCK_GRACE=2
+
+#: The file in a lock directory, or a takeover token, that says which push
+#: made it: see `make_dir`.
+LOCK_MADE='.made'
+
+# Makes directory `$1`, failing when it is there, as `mkdir` is meant to but
+# is not trusted to: uutils coreutils' `mkdir` looks before it makes, so two
+# pushes making one directory together may both be told they made it (#482).
+# Of those, the one that creates `LOCK_MADE` in it made it, the other fails as
+# if it had been there: the shell opens a file under `set -C` with `O_EXCL`,
+# which the kernel decides. A push killed in between leaves the directory
+# without the file, which is taken over as any lock or token left alone is.
+make_dir() {
+	mkdir "$1" 2>/dev/null || return 1
+	(set -C && : >"$1/$LOCK_MADE") 2>/dev/null && return 0
+	# No file there: not another's, but one that could not be written, on a
+	# full disk say. Given back, as a `mkdir` that failed leaves nothing.
+	[ -e "$1/$LOCK_MADE" ] || rmdir "$1" 2>/dev/null
+	return 1
+}
+
+# Removes lock directory `$1` while it is empty but for `LOCK_MADE`; fails
+# otherwise, as `rmdir` does, though with that file gone. A push that `mkdir`
+# tells it made the lock in between takes it for its own, as it may: the
+# `rmdir` then fails. Not for a token, which `let_go` lets go.
+unmake_dir() {
+	rm -f "$1/$LOCK_MADE"
+	rmdir "$1" 2>/dev/null
+}
+
+# Lets token `$1` go, renamed aside whole before it is removed. A takeover
+# then finds nothing at its path, or a new token, never a part of this one
+# (it may hold the one it took over), and never this one without its
+# `LOCK_MADE`, which a push `mkdir` told it made the token would create and
+# take the token for its own (#482). Removed in place only where nothing can
+# be made beside it, on a full disk.
+let_go() {
+	if aside=$(mktemp -d "${1%/*}/.taken.XXXXXX" 2>/dev/null); then
+		mv "$1" "$aside" 2>/dev/null || :
+		rm -rf "$aside"
+	else
+		rm -rf "$1"
+	fi
+}
+
+# Whether directory `$1`, this user's, is the same one `LOCK_GRACE` seconds on.
+# What told it, its inode and path, is left in `alone`.
+left_alone() {
+	[ -d "$1" ] && [ -O "$1" ] || return 1
+	alone=$(ls -di "$1" 2>/dev/null) || return 1
+	sleep "$LOCK_GRACE"
+	[ "$(ls -di "$1" 2>/dev/null)" = "$alone" ]
+}
+
+# Whether lock directory `$1` was left by a push killed between making it and
+# writing its owner file: still the same directory, with no owner in it (no
+# file, or an empty one), `LOCK_GRACE` seconds on.
+owner_unwritten() {
+	[ ! -s "$1/$CI_OWNER" ] && left_alone "$1" && [ ! -s "$1/$CI_OWNER" ]
+}
+
+# Whether owner file `$1` names a push that is gone: one by this user, on this
+# host, in this pid namespace, whose pid is no longer alive, or is now another
+# process's, one started at another time (#198). What the file held is left in
+# `owner_text`, so that a takeover takes the owner judged (#216).
+owner_gone() {
+	owner_text=''
+	[ -f "$1" ] && [ -O "${1%/*}" ] || return 1
+	owner_host=''
+	owner_pid=''
+	owner_ns=''
+	owner_start=''
+	# Not opened, gone since the test above: its push has ended and taken it.
+	owner_text=$(cat "$1" 2>/dev/null) || return 1
+	# Run to its end, the group succeeds: it fails only where its
+	# here-document could not be written (#514): said, and nothing is judged gone.
+	{
+		IFS= read -r first || return 1
+		read -r second || second=''
+	} <<EOF || { heredoc_lost; return 1; }
+$owner_text
+EOF
+	# The same: `$first` ends in a newline, so the read fails only there.
+	read -r owner_host owner_pid owner_ns <<EOF || { heredoc_lost; return 1; }
+$first
+EOF
+	owner_start=$second
+	host=$(uname -n 2>/dev/null) || host=''
+	[ -n "$host" ] && [ "$owner_host" = "$host" ] && [ "$owner_ns" = "$(pid_ns)" ] || return 1
+	case $owner_pid in '' | *[!0-9]*) return 1 ;; esac
+	kill -0 "$owner_pid" 2>/dev/null || return 0
+	[ -n "$owner_start" ] || return 1
+	now_start=$(start_time "$owner_pid")
+	[ -n "$now_start" ] && [ "$now_start" != "$owner_start" ]
+}
+
+# Removes this push's CI directory, if one is up, or releases the warm
+# worktree's lock. Also on the way out of an interrupted push: dash runs an
+# EXIT trap on exit only, so a signal exits.
+cleanup=''
+unlock=''
+unlock_owner=''
+remove_ci() {
+	[ -z "${admit_mark:-}" ] || rm -f "$admit_mark"
+	if [ -n "$unlock" ]; then
+		# Only while it is still this push's: a push that took it over
+		# wrongly would otherwise lose it to a third (#216).
+		[ "$(cat "$unlock/$CI_OWNER" 2>/dev/null)" != "$unlock_owner" ] || rm -rf "$unlock"
+		unlock=''
+	fi
+	[ -n "$cleanup" ] || return 0
+	remove_ci_dir "$cleanup"
+	cleanup=''
+}
+trap remove_ci EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A worktree at `$1`, detached at commit `$2`. Quiet by capture: `--quiet` is
+# newer than the git these hooks promise to run on.
+add_worktree() {
+	if ! added=$(git worktree add --detach "$1" "$2" 2>&1); then
+		err "$added"
+		err "Push blocked: could not create the local CI worktree."
+		return 1
+	fi
+}
+
+# Why git records the worktree at `$1` as locked, from the record's own
+# `locked` file (`worktree list --porcelain` says so only from git 2.31);
+# fails when no record of `$1` is locked. `$1` may be gone, so it is matched
+# by its parent's physical path and its name.
+worktree_lock() {
+	common=$(physical "$(git rev-parse --git-common-dir 2>/dev/null)")
+	[ -n "$common" ] || return 1
+	want="$(physical "$(dirname "$1")")/$(basename "$1")"
+	for record in "$common"/worktrees/*; do
+		[ -f "$record/locked" ] && gitdir=$(cat "$record/gitdir" 2>/dev/null) || continue
+		# Relative to the record where `worktree.useRelativePaths` made it.
+		case $gitdir in /*) ;; *) gitdir="$record/$gitdir" ;; esac
+		tree=$(dirname "$gitdir")
+		[ "$(physical "$(dirname "$tree")")/$(basename "$tree")" = "$want" ] || continue
+		cat "$record/locked"
+		return
+	done
+	return 1
+}
+
+# Claims lock directory `$1` for owner line `$3` while its owner file still
+# holds `$2`: the owner judged gone, or nothing (no file, or an empty one).
+# Not by removing the lock and making it again: two pushes that judged it
+# gone together would each remove the other's (#216). Under a token, the
+# directory `.taking` in the lock, which one push at a time makes, and the
+# owner file replaced by a rename, so that it is never missing or half
+# written while the lock is held. Fails with 2 when this push's owner cannot
+# be written, and with 3 when the lock is gone: let go since it was judged.
+claim_lock() {
+	made=0
+	until make_dir "$1/.taking"; do
+		[ -d "$1" ] || return 3
+		if [ -d "$1/.taking" ]; then
+			take_token "$1/.taking" || return 1
+			break
+		fi
+		# None there: let go since, or it could not be made, on a full disk
+		# as the owner.
+		made=$((made + 1))
+		[ "$made" -lt 3 ] || return 2
+	done
+	claimed=1
+	if [ "$(cat "$1/$CI_OWNER" 2>/dev/null)" = "$2" ]; then
+		claimed=2
+		if claim=$(mktemp "$1/.owner.XXXXXX" 2>/dev/null); then
+			# Readable as a file written under the usual umask, for `lock_held`.
+			if { printf '%s\n' "$3" >"$claim" && chmod 644 "$claim" &&
+				mv -f "$claim" "$1/$CI_OWNER"; } 2>/dev/null; then
+				claimed=0
+			fi
+			rm -f "$claim"
+		fi
+	fi
+	let_go "$1/.taking"
+	return "$claimed"
+}
+
+# Takes over token `$1`, in a lock, that a killed push left. A token is held
+# for a read and a rename: one left alone for `LOCK_GRACE` is a killed
+# push's. It is taken over the way a token is taken, by making `.taking` in
+# it, which one push at a time does; not by removing it, which two pushes
+# that judged it together would each do, the later to the token the earlier
+# made after (#231). A push killed in a takeover leaves its own token in the
+# one it took, so the innermost is the one watched. Fails when another push
+# has it.
+take_token() {
+	token=$1
+	while [ -d "$token/.taking" ]; do token="$token/.taking"; done
+	left_alone "$token" && make_dir "$token/.taking" || return 1
+	# Still the one judged: not let go by a push that took it over since,
+	# and made again by another.
+	[ "$(ls -di "$token" 2>/dev/null)" = "$alone" ] && return 0
+	let_go "$token/.taking"
+	return 1
+}
+
+# The push holding the warm worktree at `$1`, as its lock's owner file says,
+# left in `held`: empty when it cannot be read.
+lock_owner() {
+	held=$(tr '\n' ' ' 2>/dev/null <"$1.lock/$CI_OWNER") || held=''
+	held=${held% }
+}
+
+# Says the warm worktree at `$1` is held by another push, naming its owner.
+lock_held() {
+	lock_owner "$1"
+	err "Push blocked: the warm local CI worktree $1 (hooks.localCiWorktree) is in use${held:+ by the push $held (host, pid, pid namespace, start time)}; push again when it ends, or remove $1.lock if no push holds it."
+}
+
+#: Set by `local_ci` for a run that may go on without the warm worktree, in a
+#: new one, when another push holds it (#666): `warm_worktree` then says
+#: nothing of it and sets `warm_busy`, for the caller to say; never set otherwise.
+warm_try=''
+warm_busy=''
+
+# Another push holds the warm worktree at `$1`, or took it while this push
+# did (`$2` is `moved`): a refusal, said, or, under `warm_try`, `warm_busy`
+# set to `held` or `moved`.
+warm_taken() {
+	if [ -n "$warm_try" ]; then
+		warm_busy=${2:-held}
+		return 0
+	fi
+	if [ "${2:-}" = moved ]; then
+		err "Push blocked: the warm local CI worktree $1 (hooks.localCiWorktree) changed hands while this push took it; push again."
+	else
+		lock_held "$1"
+	fi
+}
+
+# In this repository's git (stdin of nothing), the warm worktree at `$1`
+# (`hooks.localCiWorktree`, #183) made or reused, locked for this push and
+# reset to commit `$2` but for `_deps`; its lock directory, which holds the timings, is
+# `$1.lock`. Fails, having said why, when it cannot be had; held by another
+# push, under `warm_try`, it fails unsaid, with `warm_busy` set (`warm_taken`).
+warm_worktree() {
+	warm_busy=''
+	# The owner before the lock, so that a kill between the two finds the
+	# window narrow.
+	me=$(owner_line)
+	tries=0
+	while :; do
+		judged=''
+		if ! make_dir "$1.lock"; then
+			if owner_gone "$1.lock/$CI_OWNER"; then
+				judged=$owner_text
+			elif ! owner_unwritten "$1.lock"; then
+				warm_taken "$1"
+				return 1
+			fi
+		fi
+		claim_lock "$1.lock" "$judged" "$me"
+		taken=$?
+		# A lock let go while it was judged is taken again from the start.
+		tries=$((tries + 1))
+		[ "$taken" = 3 ] && [ "$tries" -lt 3 ] || break
+	done
+	case $taken in
+	0) ;;
+	2)
+		# A lock left without its owner is taken over after `LOCK_GRACE`,
+		# so a push that cannot say it holds the lock gives it back (#196).
+		unmake_dir "$1.lock" || :
+		err "Push blocked: could not write this push's owner into $1.lock, the warm local CI worktree's lock (hooks.localCiWorktree); a full disk?"
+		return 1
+		;;
+	3)
+		warm_taken "$1" moved
+		return 1
+		;;
+	*)
+		warm_taken "$1"
+		return 1
+		;;
+	esac
+	unlock="$1.lock"
+	unlock_owner=$me
+	if [ ! -e "$1/.git" ]; then
+		if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; then
+			err "Push blocked: $1, which hooks.localCiWorktree names, is not empty and is no worktree; remove it or name another place."
+			return 1
+		fi
+		rmdir "$1" 2>/dev/null || :
+		# `-f`: git may still record a worktree here whose directory was
+		# removed (to force a cold build, say), and refuses to add it again.
+		# A push killed in its `add` leaves that record locked as git's own
+		# `initializing`, which `-f` alone does not override, so that lock is
+		# taken off (#205). Any other lock was placed on purpose, and is left
+		# to whoever placed it (#214). The `add` runs in the C locale, so that
+		# the reason it leaves is in the word looked for.
+		if reason=$(worktree_lock "$1"); then
+			if [ "$reason" != initializing ]; then
+				err "Push blocked: git records the warm local CI worktree $1 (hooks.localCiWorktree) as locked${reason:+ (\"$reason\")}; \`git worktree unlock $1\` if it may be made again there, or name another place."
+				return 1
+			fi
+			git worktree unlock "$1" >/dev/null 2>&1 || :
+		fi
+		if ! added=$(export LC_ALL=C && git worktree add -f --detach "$1" "$2" 2>&1); then
+			err "$added"
+			err "Push blocked: could not create the warm local CI worktree $1."
+			return 1
+		fi
+		return
+	fi
+	ours=$(physical "$(git rev-parse --git-common-dir 2>/dev/null)")
+	theirs=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		physical "$(git rev-parse --git-common-dir 2>/dev/null)")
+	if [ -z "$ours" ] || [ "$ours" != "$theirs" ]; then
+		err "Push blocked: $1, which hooks.localCiWorktree names, is not a worktree of this repository; remove it or name another place."
+		return 1
+	fi
+	# The reset below deletes what git does not track, ignored files too, so
+	# never in a place someone works in (#1725): the main checkout, or a
+	# worktree with a branch checked out, which this hook's own never has.
+	admin=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git rev-parse --absolute-git-dir 2>/dev/null) || admin=''
+	in_use=''
+	if [ -z "$admin" ]; then
+		in_use='has no git directory that git can name'
+	elif [ "$(physical "$admin")" = "$ours" ]; then
+		in_use="is this repository's main checkout"
+	elif on_branch=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git symbolic-ref -q HEAD 2>/dev/null); then
+		in_use="has ${on_branch#refs/heads/} checked out"
+	fi
+	if [ -n "$in_use" ]; then
+		err "Push blocked: $1, which hooks.localCiWorktree names, $in_use, and the local CI deletes every untracked and ignored file there; name another place."
+		return 1
+	fi
+	# A push killed in its checkout leaves git's locks in the worktree's own
+	# git directory, or any in a submodule's under it, and every later
+	# checkout fails on them (#198). Holding the lock, this push is the only
+	# one at work here, so they are stale.
+	rm -f "$admin/index.lock" "$admin/HEAD.lock"
+	[ ! -d "$admin/modules" ] ||
+		find "$admin/modules" -type f -name '*.lock' -exec rm -f {} + 2>/dev/null || :
+	# Reset to the commit's own files, so that the gate says what it would in a
+	# new worktree (#1725): a build directory kept here held a dropped `-D`
+	# option in its `CMakeCache.txt`. But for `_deps`, what CMake's
+	# FetchContent downloaded, so that a gate needs no download host (#666;
+	# the owner's exception, #1753). Before 2.13.2, git deletes a `_deps` inside
+	# an untracked directory all the same, which costs a download.
+	if ! out=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git checkout -q --detach --force "$2" 2>&1 && git clean -ffdqx -e _deps 2>&1); then
+		err "$out"
+		err "Push blocked: could not reset the warm local CI worktree $1 to $(printf '%.12s' "$2") (its checkout, or the \`git clean\` after it); once what git names above is mended, or the worktree removed, push again."
+		return 1
+	fi
+}
+
+# The `test` step's jobs, in its subshell, where the build's admission says them
+# in `MANAGED_GATE_TEST_JOBS` (#655): `max_jobs` is there for the compile's memory, and
+# the tests need not sit under it. `OMP_NUM_THREADS`, which `$(nproc)` in the
+# block reads, and a set `CTEST_PARALLEL_LEVEL`, each set to them, up to the
+# CPUs this run may use; an unset one stays unset, and a `-j` the block names
+# itself is left as written. A wider or a narrower number either way: the build
+# step keeps the admission's, and so does `CMAKE_BUILD_PARALLEL_LEVEL`, for a
+# block that compiles too; one that compiles at `$(nproc)` compiles at these
+# jobs.
+test_step_jobs() {
+	case ${MANAGED_GATE_TEST_JOBS:-} in '' | *[!0-9]* | 0) return 0 ;; esac
+	ci_test_jobs=$MANAGED_GATE_TEST_JOBS
+	cpus_here=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null) || cpus_here=''
+	if [ -n "$cpus_here" ] && [ "$ci_test_jobs" -gt "$cpus_here" ]; then
+		ci_test_jobs=$cpus_here
+	fi
+	export OMP_NUM_THREADS="$ci_test_jobs"
+	if [ -n "${CTEST_PARALLEL_LEVEL:-}" ]; then
+		export CTEST_PARALLEL_LEVEL="$ci_test_jobs"
+	fi
+	err "=== Local CI: test at $ci_test_jobs jobs (test_jobs $MANAGED_GATE_TEST_JOBS) ==="
+}
+
+# Whether this run is inside a build's admission, by the host's helper file:
+# never by `MANAGED_GATE_BUILD` alone, which a daemon that outlives its build
+# still carries (#2235).
+in_admission() { ask_host admitted; }
+
+# Builds and tests commit `$1`; runs just the named step when given `$2`.
+local_ci() {
+	sha=$1
+	ci_steps=${2:-}
+	git_dir=$(git rev-parse --absolute-git-dir 2>/dev/null) || git_dir=''
+	if [ -z "$git_dir" ]; then
+		err "Push blocked: git could not locate this worktree's git directory for the local CI."
+		return 1
+	fi
+	top=$(git rev-parse --show-toplevel)
+	cache_home=''
+	case ${XDG_CACHE_HOME:-} in
+	/*) cache_home=$XDG_CACHE_HOME ;;
+	*) [ -z "${HOME:-}" ] || cache_home="$HOME/.cache" ;;
+	esac
+	# A warm worktree (#183), kept between pushes; expanded and placed as
+	# `hooks.localCiDir` is below.
+	warm=$(git config hooks.localCiWorktree 2>/dev/null) || warm=''
+	# A precheck outside an admission takes it only while no other push holds
+	# it ("A precheck", #666): its lock would refuse a push that the admission
+	# would have queued behind the one building there.
+	warm_try=''
+	[ "$ci_steps" != precheck ] || in_admission || warm_try=1
+	if [ -n "$warm" ]; then
+		src=$(git config --path hooks.localCiWorktree 2>/dev/null) || src=''
+		case $src in
+		/*) ;;
+		'')
+			err "Push blocked: git could not expand hooks.localCiWorktree ($warm) into a path; \`git config hooks.localCiWorktree\` names another place."
+			return 1
+			;;
+		*)
+			if [ -z "$cache_home" ]; then
+				err "Push blocked: hooks.localCiWorktree ($warm) is relative, and there is no cache directory (XDG_CACHE_HOME, HOME) to take it under; \`git config hooks.localCiWorktree\` takes an absolute path."
+				return 1
+			fi
+			src="$cache_home/$src"
+			;;
+		esac
+		src=${src%/}
+		if ! mkdir -p "$(dirname "$src")" 2>/dev/null; then
+			err "Push blocked: could not create the directory for $src, which hooks.localCiWorktree names."
+			return 1
+		fi
+		if warm_worktree "$src" "$sha"; then
+			work="$src.lock"
+		elif [ "$warm_busy" = moved ]; then
+			err "=== Local CI: the precheck in a new worktree: the warm one, $src (hooks.localCiWorktree), changed hands as this push took it ==="
+			warm=''
+		elif [ -n "$warm_busy" ]; then
+			lock_owner "$src"
+			err "=== Local CI: the precheck in a new worktree: the warm one, $src (hooks.localCiWorktree), is in use${held:+ by the push $held} ==="
+			warm=''
+		else
+			return 1
+		fi
+	fi
+	if [ -z "$warm" ]; then
+		# A place the clone chose is not second-guessed, but it is never under the
+		# checkout (#143): relative, it is taken under the cache directory. Read
+		# raw to know whether it is set, then with `--path`, which expands a
+		# leading `~` and fails when it cannot: the push then blocks rather than
+		# picking another place.
+		chosen=$(git config hooks.localCiDir 2>/dev/null) || chosen=''
+		ci_dir=''
+		if [ -n "$chosen" ]; then
+			ci_dir=$(git config --path hooks.localCiDir 2>/dev/null) || ci_dir=''
+			case $ci_dir in
+			/*) ;;
+			'')
+				err "Push blocked: git could not expand hooks.localCiDir ($chosen) into a path; \`git config hooks.localCiDir\` names another place."
+				return 1
+				;;
+			*)
+				if [ -z "$cache_home" ]; then
+					err "Push blocked: hooks.localCiDir ($chosen) is relative, and there is no cache directory (XDG_CACHE_HOME, HOME) to take it under; \`git config hooks.localCiDir\` takes an absolute path."
+					return 1
+				fi
+				ci_dir="$cache_home/$ci_dir"
+				;;
+			esac
+		elif [ -n "$cache_home" ]; then
+			ci_dir="$cache_home/local-ci"
+		fi
+		work=''
+		if [ -n "$ci_dir" ] && mkdir -p "$ci_dir" 2>/dev/null; then
+			prune_ci "$ci_dir"
+			work=$(mktemp -d "$ci_dir/$(basename "$top").XXXXXX" 2>/dev/null) || work=''
+		fi
+		# The default place may be missing or unwritable (`HOME=/` in a container).
+		if [ -z "$work" ] && [ -z "$chosen" ]; then
+			err "pre-push: no usable ${ci_dir:-cache directory} (HOME, XDG_CACHE_HOME), so the local CI runs under $git_dir, where a tool looking for its config in parent directories can reach this working copy; \`git config hooks.localCiDir\` names another place."
+			ci_dir=$git_dir
+			prune_ci "$ci_dir"
+			work=$(mktemp -d "$ci_dir/$(basename "$top").XXXXXX") || work=''
+		fi
+		cleanup=$work
+		src="$work/src"
+		if [ -z "$work" ]; then
+			if [ -n "$chosen" ]; then
+				err "Push blocked: could not create a directory for the local CI under $ci_dir, which hooks.localCiDir names; \`git config hooks.localCiDir\` names another place."
+			else
+				err "Push blocked: could not create a directory for the local CI under $ci_dir."
+			fi
+			return 1
+		fi
+		# Who owns it, so that the next push can tell it from a running one.
+		owner_line >"$work/$CI_OWNER" 2>/dev/null || :
+		add_worktree "$src" "$sha" || return 1
+	fi
+	# Submodules, which a new worktree leaves empty. By force, and cleaned as
+	# the warm worktree is: a push killed in their checkout leaves them half
+	# written, which a plain update refuses to overwrite (#198). A git lock
+	# file in the way is this clone's trouble, not the pushed commit's, and is
+	# said apart from a failed checkout: one a killed push left in the clone's
+	# config fails every first registration of a submodule after it (#205).
+	# In the C locale, where git says so in the words looked for: its two
+	# lock messages, not any `File exists`, which a path in the way of the
+	# checkout says too (#214).
+	if [ -f "$src/.gitmodules" ] && ! out=$(cd "$src" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		export LC_ALL=C &&
+		git submodule update --init --recursive --force --quiet 2>&1); then
+		err "$out"
+		case $out in
+		*"Unable to create '"*".lock': File exists"* | *'could not lock config file '*': File exists'*)
+			err "Push blocked: a git lock file stands in the way of the submodules in the local CI worktree: the \`.lock\` git names above, or, where git says it could not lock a file, that file's name with \`.lock\` added (\`config\` is held by \`config.lock\`). Remove the lock, never the file it locks, if no git is running in this clone."
+			;;
+		*) err "Push blocked: could not check out the submodules in the local CI worktree." ;;
+		esac
+		return 1
+	fi
+	# Said apart: a file that cannot be deleted is this host's trouble, and the
+	# queue drops an entry whose submodules cannot be checked out (#1725).
+	if [ -f "$src/.gitmodules" ] && ! out=$(cd "$src" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git submodule --quiet foreach --recursive git clean -ffdqx -e _deps 2>&1); then
+		err "$out"
+		err "Push blocked: could not clean the submodules in the local CI worktree $src; once what git names above is mended, or the worktree removed, push again."
+		return 1
+	fi
+	# This checkout's pinned tools, on PATH rather than linked in: a block that
+	# syncs an environment (`uv run`) would otherwise rewrite this checkout's
+	# `.venv` to point into a worktree about to be deleted.
+	# From a linked worktree the main checkout's come next, as in
+	# `pre-commit`: the worktree's own `.venv` may be missing, or hold only what
+	# `uv run` installed there.
+	tools=''
+	main_venv=''
+	if common=$(git rev-parse --git-common-dir 2>/dev/null) &&
+		common=$(CDPATH='' cd -- "$common" 2>/dev/null && pwd) &&
+		[ "${common%/.git}" != "$common" ] && [ -d "${common%/.git}/.venv/bin" ]; then
+		main_venv="${common%/.git}/.venv"
+		tools="$main_venv/bin:"
+	fi
+	[ ! -d "$top/.venv/bin" ] || tools="$top/.venv/bin:$tools"
+	# The interpreter a build binds to (#228): the first of those with a
+	# Python. CMake's FindPython prefers an active virtualenv or conda env to
+	# its hints and PATH, so one the caller happened to have active would
+	# otherwise win: those are unset and the venv is the hint. Not exported
+	# as VIRTUAL_ENV, which `uv pip` would install into from the worktree.
+	venv=''
+	if [ -x "$top/.venv/bin/python" ]; then
+		venv="$top/.venv"
+	elif [ -n "$main_venv" ] && [ -x "$main_venv/bin/python" ]; then
+		venv=$main_venv
+	fi
+	CI_TIMINGS="$work/timings"
+	: >"$CI_TIMINGS"
+	# The CPUs the local CI may use (`hooks.localCiCpus`, a `taskset -c` list),
+	# set on this process so every block inherits them: `nproc` in a block
+	# then counts them.
+	cpus=$(git config hooks.localCiCpus 2>/dev/null) || cpus=''
+	# Not the precheck's, which runs before the admission ("A precheck"): a pin
+	# of this process would carry into the build that admits the rest.
+	[ "$ci_steps" != precheck ] || cpus=''
+	pin=$cpus
+	pin_why='hooks.localCiCpus'
+	# Within an admission, the host has placed this run, on the CPUs of
+	# `hooks.localCiCpus` it may use and is charged for (#489): narrowed to
+	# them here, never widened past them; on its placement where they share none.
+	if [ -n "$cpus" ] && in_admission && command -v taskset >/dev/null 2>&1; then
+		placed=$(taskset -c -p $$ 2>/dev/null | sed -n 's/.*: *//p') || placed=''
+		if [ -n "$placed" ]; then
+			pin=$(cpu_lists_shared "$placed" "$cpus")
+			if [ -n "$pin" ]; then
+				pin_why="hooks.localCiCpus $cpus, within the admission's CPUs $placed"
+			else
+				pin=$placed
+				pin_why="the admission's; hooks.localCiCpus $cpus names none of them"
+			fi
+		fi
+	fi
+	if [ -n "$cpus" ]; then
+		if ! command -v taskset >/dev/null 2>&1; then
+			err "pre-push: hooks.localCiCpus is set, but taskset is not on PATH; the local CI runs on the CPUs it inherited."
+		elif ! taskset -p -c "$pin" $$ >/dev/null 2>&1; then
+			err "pre-push: taskset could not pin the local CI to CPUs $pin ($pin_why); it runs on the CPUs it inherited."
+		else
+			err "=== Local CI: on CPUs $pin ($pin_why) ==="
+			# GNU `nproc` reports `OMP_NUM_THREADS` in place of the CPUs, and a
+			# build wrapper sets it as its cap: the cap holds only up to the
+			# CPUs pinned. So does its `CTEST_PARALLEL_LEVEL` (#469).
+			pinned=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null) || pinned=''
+			if [ -n "$pinned" ] && [ "${OMP_NUM_THREADS:-0}" -gt "$pinned" ] 2>/dev/null; then
+				export OMP_NUM_THREADS="$pinned"
+			fi
+			if [ -n "$pinned" ] && [ "${CTEST_PARALLEL_LEVEL:-0}" -gt "$pinned" ] 2>/dev/null; then
+				export CTEST_PARALLEL_LEVEL="$pinned"
+			fi
+			# And a `cmake --build` naming no jobs runs one per CPU pinned, as
+			# in an admission, which sets `CMAKE_BUILD_PARALLEL_LEVEL` (#467).
+			if [ -n "$pinned" ]; then
+				case ${CMAKE_BUILD_PARALLEL_LEVEL:-} in
+				'' | *[!0-9]* | 0) export CMAKE_BUILD_PARALLEL_LEVEL="$pinned" ;;
+				*) [ "$CMAKE_BUILD_PARALLEL_LEVEL" -le "$pinned" ] || export CMAKE_BUILD_PARALLEL_LEVEL="$pinned" ;;
+				esac
+			fi
+		fi
+	fi
+
+	claude=$(claude_text "$sha")
+	ok=1
+	begun=$(now)
+	# The precheck has run before this, on its own ("A precheck").
+	if [ -z "$ci_steps" ]; then
+		ci_steps='clean build test'
+		# Said once per commit, not again by its precheck's run ("No lint step").
+		if printf '%s\n' "$claude" | extract_block lint | grep -q '[^[:space:]]'; then
+			err "=== Local CI: the \`lint\` block is not run here; clang-tidy runs at submit (.githooks/tidy) and in a scheduled job ==="
+		fi
+	fi
+	for step in $ci_steps; do
+		# A warm worktree was reset as it was taken (`warm_worktree`), and the
+		# block could delete the `_deps` that reset keeps.
+		if [ "$step" = clean ] && [ -n "$warm" ]; then
+			err "=== Local CI: clean skipped in the warm worktree $src (hooks.localCiWorktree), reset to the commit but for _deps ==="
+			continue
+		fi
+		block=$(printf '%s\n' "$claude" | extract_block "$step")
+		if [ -z "$block" ]; then
+			case $step in clean | precheck) continue ;; esac
+			# A project with nothing to build (the Python template's) runs its
+			# `test` block alone (#318).
+			if [ "$step" = build ]; then
+				err "=== Local CI: no \`build\` block, so the \`test\` block runs alone ==="
+				continue
+			fi
+			err "pre-push: CLAUDE.md has no \`$step\` block under ## Build & Test."
+			ok=0
+			break
+		fi
+		err "=== Local CI ($src at $(printf '%.12s' "$sha")): $step ==="
+		started=$(now)
+		cache_log=''
+		if [ "$step" = build ]; then
+			cache_log=$(ccache_stats_log "$work/ccache-stats")
+			# Read either way: a log no compile wrote to (a build whose compiles
+			# do not inherit its environment, or a ccache of its own that keeps
+			# no log) falls back to these.
+			cache_before=$(ccache_counts)
+		fi
+		# git exports GIT_DIR and friends into the hook, and a build's nested
+		# `git clone` (FetchContent) would then treat this repository as the
+		# one it is cloning into. `set -e`, so a block of one command per line
+		# fails on any of them, not only the last; `set +u`, so the block is
+		# not held to this hook's own strictness.
+		(
+			set -e
+			set +u
+			case $step in
+			test) test_step_jobs ;;
+			rerun)
+				# The tests the queue's gate failed on, one argument each ("A rerun").
+				test_step_jobs
+				set --
+				while IFS= read -r ci_rerun_id; do
+					[ -z "$ci_rerun_id" ] || set -- "$@" "$ci_rerun_id"
+				done <"$CI_RERUN"
+				;;
+			esac
+			# The same environment whoever pushes (#1723), before this hook's own.
+			gate_env_apply
+			nproc_on_path
+			PATH="$tools$PATH"
+			if [ -n "$venv" ]; then
+				Python_ROOT_DIR=$venv
+				Python3_ROOT_DIR=$venv
+				export Python_ROOT_DIR Python3_ROOT_DIR
+				unset VIRTUAL_ENV CONDA_PREFIX
+			fi
+			if [ -n "$cache_log" ]; then
+				CCACHE_STATSLOG=$cache_log
+				export CCACHE_STATSLOG
+			fi
+			# mypy's cache, which the reset would delete each time, beside the
+			# warm worktree (#1725): mypy checks each entry against its source.
+			# Only there, where the lock keeps two prechecks from sharing it,
+			# and for this step alone: a `test` block may test how mypy is run.
+			if [ "$step" = precheck ] && [ -n "$warm" ] && [ -z "${MYPY_CACHE_DIR:-}" ]; then
+				MYPY_CACHE_DIR="$src.mypy_cache"
+				export MYPY_CACHE_DIR
+			fi
+			cd "$src"
+			unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+			eval "$block"
+		) </dev/null
+		# Not `( ... ) || ok=0`: on the left of `||`, as in a condition, `set -e`
+		# is off for everything the subshell runs.
+		[ $? = 0 ] || ok=0
+		if [ "$step" = build ]; then
+			# The cache's share of the build: its own log's counters, or the
+			# machine-wide ones either side when the log holds no compile,
+			# said as the host's: a build with nothing to compile and one
+			# whose compiles did not inherit the log look the same here.
+			cache_own=''
+			[ -z "$cache_log" ] || cache_own=$(ccache_counts "$cache_log" | awk 'NF == 2 && $1 + $2 > 0')
+			if [ -n "$cache_own" ]; then
+				cache_counts="0 0 $cache_own"
+				cache_whose=''
+			else
+				cache_counts="$cache_before $(ccache_counts)"
+				cache_whose=' on the host'
+			fi
+			cache=$(printf '%s\n' "$cache_counts" | awk -v whose="$cache_whose" 'NF == 4 {
+				h = $3 - $1; m = $4 - $2
+				if (h + m > 0) printf "; ccache%s %d hits, %d misses (%.0f%% hits)", whose, h, m, 100 * h / (h + m) }')
+			timed build "$started" "$cache"
+		else
+			timed "$step" "$started"
+		fi
+		if [ "$ok" = 0 ]; then
+			if [ "$step" = precheck ]; then
+				err "=== Local CI: precheck failed, before any build ==="
+			else
+				err "The \`$step\` step failed."
+			fi
+			break
+		fi
+	done
+	# One line: each step's time, in the order the steps ran.
+	summary=$(awk "$DURATION_AWK"'
+		{ t[$1] += $2; if (!seen[$1]++) order[++n] = $1 }
+		END { for (i = 1; i <= n; i++) printf "%s %s %s", (i > 1 ? "," : ""), order[i], d(t[order[i]]) }' "$CI_TIMINGS")
+	# A precheck's said apart: a merge queue's stats take the last plain line
+	# for the gate's time, and a precheck alone for no gate run.
+	if [ "$ci_steps" = precheck ]; then
+		err "=== Local CI times (precheck):$summary; total $(duration $(($(now) - begun))) ==="
+	elif [ "${ci_steps##* }" = rerun ]; then
+		# Nor is a rerun's the gate's time ("A rerun").
+		err "=== Local CI times (rerun):$summary; total $(duration $(($(now) - begun))) ==="
+	else
+		err "=== Local CI times:$summary; total $(duration $(($(now) - begun))) ==="
+	fi
+	remove_ci
+	[ "$ok" = 1 ]
+}
+
+# Whether `$1` can name a variable for the local CI: upper case, so none is
+# one of this hook's lower-case variables, and neither git's (`GIT_*`, which
+# would point the hook's own git at another repository) nor one the hook sets
+# per branch (`CI_*`). Its other upper-case variables are set, so never
+# replaced. The letters are spelled out: a range collates by the locale, and
+# macOS's sh takes `[A-Z]` for lower case too under a UTF-8 one (#499).
+# A gate profile may not set those either (`hook_owns`, #1723).
+is_env_name() {
+	case $1 in '' | [0-9]* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* | GIT_* | CI_*) return 1 ;; esac
+}
+
+# The parallelism a run's environment sets for its blocks: the build admission
+# and `hooks.localCiCpus` change it, and it is not what a gate runs that its
+# receipt need record.
+is_jobs_name() {
+	case $1 in MAKEFLAGS | CMAKE_BUILD_PARALLEL_LEVEL | CTEST_PARALLEL_LEVEL | OMP_NUM_THREADS) return 0 ;; esac
+	return 1
+}
+
+# Exports each `NAME=VALUE` of hooks.localCiEnv whose variable the environment
+# leaves unset or empty: the last value of a name set more than once (git's
+# rule for a key set twice), a leading `~/` taken as `$HOME`. Sets
+# `ci_env_names` to the names it read, and `ci_env_over` to those the
+# environment set to another value, space-separated and padded with spaces:
+# never the parallelism (`is_jobs_name`), which the build admission and
+# `hooks.localCiCpus` change after the clone set it.
+load_ci_env() {
+	ci_env_names=' '
+	ci_env_over=' '
+	entries=$(git config --get-all hooks.localCiEnv 2>/dev/null) || return 0
+	# Last first, so the first of a name met is the one used.
+	entries=$(printf '%s\n' "$entries" | awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }')
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r entry; do
+		name=${entry%%=*}
+		if [ "$name" = "$entry" ] || ! is_env_name "$name"; then
+			err "pre-push: ignoring hooks.localCiEnv \`$entry\`, which is not NAME=VALUE with an upper-case NAME, neither GIT_* nor CI_*."
+			continue
+		fi
+		case $ci_env_names in
+		*" $name "*)
+			err "pre-push: hooks.localCiEnv sets $name more than once, and the last value is used; \`git config --replace-all hooks.localCiEnv '$name=<value>' '^$name='\` keeps one."
+			continue
+			;;
+		esac
+		ci_env_names="$ci_env_names$name "
+		value=${entry#*=}
+		case $value in "~/"*) [ -z "${HOME:-}" ] || value="$HOME/${value#"~/"}" ;; esac
+		eval "current=\${$name:-}"
+		# A name the gate profile gives already has its value (`load_gate_profile`).
+		case $gate_env_names in
+		*" $name "*)
+			[ "$current" = "$value" ] ||
+				gate_error="hooks.localCiEnv sets $name to another value than its [gate.env] line; keep one"
+			continue
+			;;
+		esac
+		# With a gate profile, the caller's value counts for nothing but the
+		# parallelism, which the admission sets (#1723).
+		if [ -n "$current" ] && { [ -z "$gate_on" ] || is_jobs_name "$name" || hook_owns "$name"; }; then
+			[ "$current" = "$value" ] || is_jobs_name "$name" || ci_env_over="$ci_env_over$name "
+			continue
+		fi
+		eval "$name=\$value"
+		export "$name"
+	done <<ENTRIES
+$entries
+ENTRIES
+	[ -n "$heredoc_read" ] || { heredoc_lost; exit 1; }
+}
+
+# Fails, saying why and how to fix it, when commit `$1` changes a path
+# (CI_CHANGED) that a line of its `ci-env` block matches while that line's
+# variable is unset or empty. A line that is not `NAME ERE` fails too. Sets
+# `ci_env_past` to what the commit's gate runs under that its receipt would
+# not record: `ci_env_over` (`load_ci_env`), and each name of the block the
+# environment sets and hooks.localCiEnv does not.
+check_ci_env() {
+	ci_env_past=$ci_env_over
+	lines=$(claude_text "$1" | extract_block ci-env)
+	[ -n "$lines" ] || return 0
+	env_ok=0
+	heredoc_read=''
+	while heredoc_read=1; read -r name pattern; do
+		[ -n "$name" ] || continue
+		# The same words as a bad pattern's below: a merge queue refuses the entry on them.
+		if ! is_env_name "$name" || [ -z "$pattern" ]; then
+			err "Push blocked: the ci-env line \`$name $pattern\` is not \`NAME ERE\`."
+			env_ok=1
+			continue
+		fi
+		# Whatever the variable and the change: a bad line lands from a host
+		# that has the variable, and blocks every push from one that has not.
+		if printf '' | grep -E -- "$pattern" >/dev/null 2>&1; [ $? -gt 1 ]; then
+			err "Push blocked: the ci-env line \`$name $pattern\` is not \`NAME ERE\`: grep cannot read its pattern as an extended regex."
+			env_ok=1
+			continue
+		fi
+		eval "current=\${$name:-}"
+		# With a gate profile, a block sees only what it and hooks.localCiEnv give,
+		# and what it keeps of the caller's (`gate_env_apply`, #1723).
+		if [ -n "$gate_on" ]; then
+			case $ci_env_names$gate_env_names in
+			*" $name "*) ;;
+			*) is_jobs_name "$name" || gate_keeps "$name" || current='' ;;
+			esac
+		fi
+		if [ -n "$current" ]; then
+			case $ci_env_names$gate_env_names$ci_env_past in
+			*" $name "*) ;;
+			*) is_jobs_name "$name" || ci_env_past="$ci_env_past$name " ;;
+			esac
+			continue
+		fi
+		if printf '%s\n' "$CI_CHANGED" | grep -qx '/unknown'; then
+			why='what the push changes is unknown'
+		elif hits=$(printf '%s\n' "$CI_CHANGED" | grep -E -- "$pattern"); then
+			why="it changes $(printf '%s\n' "$hits" | head -n 1)"
+		else
+			continue
+		fi
+		if [ -n "$gate_on" ] && ! gate_keeps "$name" && ! hook_owns "$name"; then
+			how="in this host's gate profile with \`$(ask_host profile-command) --env '$name=<value>'\`, or for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`"
+		else
+			how="for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`, or export it for this push"
+		fi
+		err "Push blocked: the local CI needs $name for $(printf '%.12s' "$1"): $why (CLAUDE.md's ci-env block). Set it $how."
+		env_ok=1
+	done <<LINES
+$lines
+LINES
+	[ -n "$heredoc_read" ] || { heredoc_lost; env_ok=1; }
+	return "$env_ok"
+}
+
+# The gate's configuration, the lines the header's "The gate receipt" names.
+# Fails when the hook's file or this one cannot be hashed.
+gate_config() {
+	self=$(git hash-object --no-filters -- "$SELF" 2>/dev/null) || return 1
+	local_ci=$(git hash-object --no-filters -- "$LOCAL_CI" 2>/dev/null) || return 1
+	printf 'hook %s\nhost %s\nlocalCi %s\n' "$self" "$(uname -n)" "$local_ci"
+	git config --get-all hooks.localCiEnv 2>/dev/null | sed 's/^/localCiEnv /'
+	# The gate profile's lines, as written (#1723); a profile that does not read
+	# gates nothing, so leaves no receipt to configure.
+	[ -z "$gate_error" ] || return 1
+	[ -z "$gate_on" ] || printf '%s\n' "$gate_lines" | awk '
+		$1 == "path" { print "gatePath " substr($0, 6) }
+		$1 == "env" { n = $2; v = substr($0, length(n) + 6); print "gateEnv " n "=" v }'
+}
+
+# This host's profile (#367), where its helper file says; fails with no helper,
+# and when there is no place to look.
+host_profile() { ask_host profile; }
+
+# This host's toolchain fingerprint, from its profile (#367, #380);
+# nothing when it has none or it cannot be read.
+gate_toolchain() {
+	profile=$(host_profile) || return 0
+	[ -r "$profile" ] || return 0
+	sed -n 's/^fingerprint = "\([0-9a-f][0-9a-f]*\)"$/\1/p' "$profile" 2>/dev/null | head -n 1
+}
+
+# The gate profile's lines (#1723), from the host profile on stdin: `on` when it
+# has a `[gate]` or `[gate.env]` table, `path <value>`, `env <NAME> <value>` in
+# the file's order, and `error <why>` for each line the grammar of "The host's
+# gate profile" does not take. The command that writes the profile reads it the
+# same way.
+GATE_PROFILE_AWK='
+function bad(why) { print "error line " NR ": " why }
+{ l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l) }
+l ~ /^\[/ {
+	sec = ""
+	if (l == "[gate]") sec = "gate"
+	else if (l == "[gate.env]") sec = "env"
+	else if (l ~ /^\[+[ \t]*"?gate"?[ \t]*[].]/) { sec = "bad"; bad("a table the gate profile does not take: " l) }
+	if (sec != "") on = 1
+	next
+}
+sec == "" || sec == "bad" || l == "" || l ~ /^#/ { next }
+{
+	if (!match(l, /^[A-Za-z_][A-Za-z0-9_]*/)) { bad("not NAME = \"VALUE\": " l); next }
+	key = substr(l, 1, RLENGTH); rest = substr(l, RLENGTH + 1)
+	if (rest !~ /^[ \t]*=[ \t]*"[^"\\\t]*"$/) { bad("not " key " = \"VALUE\" with no quote, backslash or tab in VALUE"); next }
+	v = rest; sub(/^[ \t]*=[ \t]*"/, "", v); sub(/"$/, "", v)
+	if (v == "") { bad(key " is empty"); next }
+	if (sec == "gate") {
+		if (key != "path") bad("[gate] takes only path, not " key)
+		else if (paths++) bad("path twice")
+		else print "path " v
+	} else if (seen[key]++) bad(key " twice")
+	else print "env " key " " v
+}
+END {
+	if (!on) exit
+	print "on"
+	if (!paths) print "error [gate] has no path"
+}'
+
+# Reads the host's gate profile (#1723): `gate_on` set when it has one,
+# `gate_path` its PATH, `gate_lines` its `path` and `env` lines (as
+# `GATE_PROFILE_AWK` prints them, for `gate_config`), `gate_env_names` the
+# names it gives (padded with spaces), each exported with its value whatever
+# the caller set, and `gate_error` why it does not read, for `gate_profile_ok`
+# to refuse the gate with. `host_keep` and `host_reserved` are the `case`
+# patterns of the names the helper file has a block keep of its caller's, and of
+# those the profile may not set: each ends in a space (`in_patterns`).
+host_keep=' '
+host_reserved=' '
+gate_on=''
+gate_path=''
+gate_lines=''
+gate_env_names=' '
+gate_error=''
+load_gate_profile() {
+	gate_file=$(host_profile) || return 0
+	[ -r "$gate_file" ] || return 0
+	parsed=$(awk "$GATE_PROFILE_AWK" <"$gate_file" 2>&1) || {
+		gate_on=1
+		gate_error="awk could not read it"
+		return 0
+	}
+	printf '%s\n' "$parsed" | grep -qx on || return 0
+	gate_on=1
+	host_keep="$(ask_host keep | tr '\n' ' ') "
+	host_reserved="$(ask_host reserved | tr '\n' ' ') "
+	gate_error=$(printf '%s\n' "$parsed" | sed -n 's/^error //p' | head -n 1)
+	[ -z "$gate_error" ] || return 0
+	gate_lines=$(printf '%s\n' "$parsed" | grep -E '^(path|env) ')
+	gate_path=$(printf '%s\n' "$gate_lines" | sed -n 's/^path //p')
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r line; do
+		case $line in "env "*) ;; *) continue ;; esac
+		name=${line#env }
+		value=${name#* }
+		name=${name%% *}
+		bad_name=''
+		is_env_name "$name" && ! gate_keeps "$name" && ! hook_owns "$name" || bad_name=1
+		case $name in PRE_PUSH_* | MANAGED_GATE_*) bad_name=1 ;; esac
+		! in_patterns "$name" "$host_reserved" || bad_name=1
+		if [ -n "$bad_name" ]; then
+			gate_error="[gate.env] cannot set $name: an upper-case NAME, neither GIT_*, CI_*, PRE_PUSH_*, MANAGED_GATE_*, one this host reserves (${host_reserved%"${host_reserved##*[! ]}"}), one a block keeps of its caller's nor one of this hook's own"
+			return 0
+		fi
+		gate_env_names="$gate_env_names$name "
+		case $value in "~/"*) [ -z "${HOME:-}" ] || value="$HOME/${value#"~/"}" ;; esac
+		eval "$name=\$value"
+		export "$name"
+	done <<LINES
+$gate_lines
+LINES
+	[ -n "$heredoc_read" ] || { heredoc_lost; exit 1; }
+}
+
+# Whether variable `$1` is this hook's own: one with a lower-case letter, or
+# one of `HOOK_VARS` (`SELF`, `GATES`, `IFS`, ...). Neither a gate profile nor,
+# on a host with one, hooks.localCiEnv replaces it, and a block's environment
+# keeps it unexported (#1723). The letters are spelled out, as `is_env_name`'s.
+hook_owns() {
+	case $1 in *[abcdefghijklmnopqrstuvwxyz]*) return 0 ;; esac
+	case $HOOK_VARS in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
+# Whether the name `$1` matches one of the `case` patterns `$2`, each followed by
+# a space. Taken off one by one: split by the shell, a pattern would be matched
+# against the files here first.
+in_patterns() {
+	patterns_left=$2
+	while [ -n "$patterns_left" ]; do
+		one_pattern=${patterns_left%% *}
+		patterns_left=${patterns_left#* }
+		# A pattern on purpose, so unquoted.
+		# shellcheck disable=SC2254
+		case $1 in $one_pattern) return 0 ;; esac
+	done
+	return 1
+}
+
+# Whether a block keeps variable `$1` of its caller's on a host with a gate
+# profile (`GATE_KEEP`).
+gate_keeps() {
+	case $1 in CI_* | MANAGED_GATE_*) return 0 ;; esac
+	case $GATE_KEEP in *" $1 "*) return 0 ;; esac
+	in_patterns "$1" "$host_keep"
+}
+
+# Refuses the gate, saying why and how to fix it, when the host's gate profile
+# does not read (`load_gate_profile`).
+gate_profile_ok() {
+	[ -n "$gate_error" ] || return 0
+	err "Push blocked: this host's gate profile ($gate_file) does not read: $gate_error. \`$(ask_host profile-command)\` writes its [gate] table."
+	return 1
+}
+
+# In a block's subshell, on a host with a gate profile (#1723): every variable
+# of the caller's unset but those `gate_keeps` keeps, those hooks.localCiEnv
+# and the profile give, and PATH the profile's.
+gate_env_apply() {
+	[ -n "$gate_on" ] || return 0
+	for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+		gate_keeps "$name" && continue
+		case $ci_env_names$gate_env_names in *" $name "*) continue ;; esac
+		# This hook's own variables (`hook_owns`), which a caller may have
+		# exported (`src`, `block`, `SELF`, ...), and its knobs stay for it,
+		# unexported, so a block's commands never see them.
+		# Held in the function's own positional parameters, which no caller's
+		# variable can name.
+		case $name in PRE_PUSH_*) set -- "$name" ;; *) set -- ;; esac
+		[ $# = 1 ] || ! hook_owns "$name" || set -- "$name"
+		if [ $# = 1 ]; then
+			eval "set -- \"\$1\" \"\${$1}\""
+			unset "$1" 2>/dev/null || :
+			eval "$1=\$2"
+		else
+			unset "$name" 2>/dev/null || :
+		fi
+	done
+	PATH=$gate_path
+	export PATH
+}
+
+# In a block's subshell, within an admission that made an `nproc` of its own
+# (`MANAGED_GATE_BUILD_NPROC`, its directory): first on PATH where the PATH the
+# block now has, a gate profile's say, holds none that reports `OMP_NUM_THREADS`,
+# the admission's jobs, as macOS holds none at all (#2210).
+nproc_on_path() {
+	[ -n "${MANAGED_GATE_BUILD_NPROC:-}" ] && [ -x "$MANAGED_GATE_BUILD_NPROC/nproc" ] || return 0
+	[ "$(env -u OMP_THREAD_LIMIT OMP_NUM_THREADS=7919 nproc 2>/dev/null)" = 7919 ] ||
+		PATH="$MANAGED_GATE_BUILD_NPROC:$PATH"
+	export PATH
+}
+
+# Records that the local CI passed on commit `$1`, compared with `$2`
+# (empty for none), under the configuration `$3` (`gate_config`, read before
+# the CI ran; empty when it could not be), on the toolchain `$4`
+# (`gate_toolchain`, empty for none), as `refs/gates/$1`. A narrow gate names
+# its kind (`smoke` or `docs`) in `$5`. A receipt that cannot be written is said, not a
+# refusal: the gate itself passed.
+gate_receipt() {
+	gate_smoke=''
+	gate_result=pass
+	case ${5:-} in
+	smoke) gate_smoke='smoke 1\n' ;;
+	docs) gate_result=docs-pass ;;
+	*rerun) gate_smoke='rerun 1\n' ;;
+	esac
+	if [ -z "$3" ] || ! tree=$(git rev-parse -q --verify "$1^{tree}") ||
+		! config=$(printf '%s\n' "$3" | git hash-object --stdin) ||
+		! receipt=$(printf 'gate receipt\n\ntree %s\nconfig %s\nbase %s\ntoolchain %s\n%bresult %s\n' \
+			"$tree" "$config" "${2:--}" "${4:--}" "$gate_smoke" "$gate_result" |
+			GIT_AUTHOR_NAME='pre-push gate' GIT_AUTHOR_EMAIL='gate@pre-push.invalid' \
+				GIT_COMMITTER_NAME='pre-push gate' GIT_COMMITTER_EMAIL='gate@pre-push.invalid' \
+				git commit-tree --no-gpg-sign "$tree" -p "$1") ||
+		! git update-ref "$GATES/$1" "$receipt"; then
+		err "pre-push: the local CI passed on $(printf '%.12s' "$1"), but its gate receipt ($GATES/$1) could not be written."
+	fi
+}
+
+# SHA-256 of stdin, in hex first: coreutils' tool, else the one macOS has.
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum
+	else
+		shasum -a 256
+	fi
+}
+
+# Whether every path of `$1`, one per line, is a hook as it was written, unedited,
+# at commit `$2` ("A smoke gate for stamped hooks"): its provenance line is the
+# first `# <key>: ` line with a `base=` field, whose first one is twelve hex
+# digits, the first of the SHA-256 of the file without the lines of that key. By
+# its shape, as the key is not one name (#2230, #2232). Not for no path, nor
+# where there is no tool to take the digest with.
+stamped_hooks_only() {
+	command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || return 1
+	hooks_seen=''
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r hook_path; do
+		[ -n "$hook_path" ] || continue
+		case $hook_path in .githooks/*) ;; *) return 1 ;; esac
+		hook_blob=$(git rev-parse -q --verify "$2:$hook_path" 2>/dev/null) || return 1
+		# The digits spelled out, as in `is_env_name`: macOS's tools may take
+		# `[a-f]` for `B` too (#499).
+		hook_stamp=$(git cat-file blob "$hook_blob" | awk '
+			$2 ~ /^[^:]+:$/ && index($0, "# " $2 " ") == 1 {
+				for (i = 3; i <= NF; i++)
+					if (index($i, "base=") == 1) {
+						if (length($i) == 17 && substr($i, 6) !~ /[^0123456789abcdef]/)
+							print $2 " " substr($i, 6)
+						exit
+					}
+			}')
+		[ -n "$hook_stamp" ] || return 1
+		hook_key="# ${hook_stamp% *} "
+		hook_base=${hook_stamp##* }
+		# The kept lines joined by newlines, a final one only where the file
+		# ends in one and keeps a line: `split("\n")` and `join` exactly, which
+		# no `sed` is at a file's end.
+		hook_nl=0
+		[ -n "$(git cat-file blob "$hook_blob" | tail -c 1)" ] || hook_nl=1
+		hook_digest=$(git cat-file blob "$hook_blob" | awk -v nl="$hook_nl" -v key="$hook_key" '
+			index($0, key) != 1 {
+				printf "%s%s", (kept++ ? "\n" : ""), $0
+			}
+			END { if (nl && kept) printf "\n" }' | sha256 | cut -c1-12)
+		[ "$hook_digest" = "$hook_base" ] || return 1
+		hooks_seen=1
+	done <<EOF
+$1
+EOF
+	[ -n "$heredoc_read" ] || return 1
+	[ -n "$hooks_seen" ]
+}
+
+# A Python's parse of the script on stdin, named `$1` in what it says: compiled, so
+# that nothing runs, and run with `-I -B`, so that nothing is written, not even the
+# bytecode of a module it imports (#2072).
+PY_PARSE='import sys, traceback
+try:
+    compile(sys.stdin.buffer.read(), sys.argv[1], "exec", dont_inherit=True)
+except (SyntaxError, ValueError) as e:
+    sys.exit("".join(traceback.format_exception_only(type(e), e)).rstrip())'
+
+# How the smoke gate checks the hook `$1` (`<commit>:<path>`), by the interpreter
+# its first line names (#2072): `hook_check` is `shell` (its `-n`), `python` (a
+# parse, `PY_PARSE`) or empty, where it names none of them or one this host cannot
+# run; `hook_interp` is that interpreter, and `hook_check_name` says how it checks.
+hook_checker() {
+	hook_check=''
+	hook_check_name=''
+	# Its first word, or the one after `env`; none for an `env` with options.
+	hook_interp=$(git cat-file blob "$1" 2>/dev/null | awk 'NR == 1 {
+		if (substr($0, 1, 2) != "#!") exit
+		line = substr($0, 3)
+		sub(/^[ \t]+/, "", line)
+		split(line, w, /[ \t]+/)
+		i = w[1] ~ /(^|\/)env$/ ? 2 : 1
+		if (w[i] !~ /^-/) print w[i]
+		exit
+	}')
+	case $hook_interp in
+	'') return 0 ;;
+	/*) [ -x "$hook_interp" ] || return 0 ;;
+	*/*) return 0 ;;
+	*) command -v "$hook_interp" >/dev/null 2>&1 || return 0 ;;
+	esac
+	case ${hook_interp##*/} in
+	sh | dash | bash | ksh | zsh)
+		hook_check=shell
+		hook_check_name="${hook_interp##*/} -n"
+		;;
+	python | python3 | python3.[0123456789]*)
+		# One that runs no `-I`, as a Python 2 does, cannot judge a Python 3 script,
+		# nor one older than `tidy` asks for (3.7), which would refuse its syntax.
+		"$hook_interp" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 7))' \
+			</dev/null >/dev/null 2>&1 || return 0
+		hook_check=python
+		hook_check_name="${hook_interp##*/}, compiled"
+		;;
+	esac
+}
+
+# Whether the smoke gate can check every hook of `$1`, one per line, at commit
+# `$2` (`hook_checker`); if not, `smoke_unchecked` names the first it cannot
+# (none where the list was lost, and the whole local CI runs).
+smoke_checkable() {
+	smoke_unchecked=''
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r hook_path; do
+		[ -n "$hook_path" ] || continue
+		hook_checker "$2:$hook_path"
+		if [ -z "$hook_check" ]; then
+			smoke_unchecked=$hook_path
+			return 1
+		fi
+	done <<EOF
+$1
+EOF
+	[ -n "$heredoc_read" ] || { heredoc_lost; return 1; }
+}
+
+# Checks the hook `$2` at commit `$1` as `hook_checker` said to, printing what the
+# check says.
+hook_parses() {
+	case $hook_check in
+	shell) git cat-file blob "$1:$2" | "$hook_interp" -n ;;
+	python) git cat-file blob "$1:$2" | "$hook_interp" -I -B -c "$PY_PARSE" "$2" ;;
+	# Checkable as the push was planned, and no longer.
+	*)
+		echo 'no interpreter here checks it by its first line'
+		return 1
+		;;
+	esac
+}
+
+# The smoke gate of commit `$1`, which changes only the hooks `$2` names, one
+# per line: each checked as the commit has it, by the interpreter its first line
+# names (`hook_checker`). Says what failed.
+smoke_gate() {
+	smoke_failed=''
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r hook_path; do
+		[ -n "$hook_path" ] || continue
+		hook_checker "$1:$hook_path"
+		if ! smoke_out=$(hook_parses "$1" "$hook_path" 2>&1); then
+			err "pre-push: $hook_path at $(printf '%.12s' "$1") does not parse (${hook_check_name:-unchecked}):"
+			err "$smoke_out"
+			smoke_failed=1
+		fi
+	done <<EOF
+$2
+EOF
+	[ -n "$heredoc_read" ] || { heredoc_lost; smoke_failed=1; }
+	[ -z "$smoke_failed" ]
+}
+
+# Whether `hooks.localCiCpus` is set and taskset can pin to it, into `admit_cpus`.
+admit_pins() {
+	admit_cpus=$(git config hooks.localCiCpus 2>/dev/null) || admit_cpus=''
+	[ -n "$admit_cpus" ] && command -v taskset >/dev/null 2>&1 &&
+		taskset -c "$admit_cpus" true >/dev/null 2>&1
+}
+
+
+# Runs this hook again under the host's build budget ("One admission"), which its
+# helper file asks for room, and exits as that run does; returns, having said
+# why, when the local CI is to run here unadmitted. `$@` is the hook's own
+# arguments.
+admit() {
+	if [ ! -x "$host_file" ]; then
+		err "pre-push: this host has no helper file (${host_file:-there is no home directory}), so the local CI runs without waiting for room in a build budget, and unbounded by [queue] gate_timeout and gate_quiet."
+		return 0
+	fi
+	if ! admit_mark=$(mktemp "$(git rev-parse --absolute-git-dir)/managed-gate.XXXXXX" 2>/dev/null); then
+		err "pre-push: could not make a file in the git directory to hear from the build budget through, so the local CI runs without it, unbounded by [queue] gate_timeout and gate_quiet."
+		return 0
+	fi
+	# Charged for the CPUs the local CI is to run on (`hooks.localCiCpus`): the
+	# budget counts the ones it may run on. Inside an admission it is told them
+	# instead, a pin there being the outer build's (#493).
+	if in_admission; then
+		set -- env MANAGED_GATE_BUILD_CPUS="$admit_cpus" "$host_file" admit "$SELF" "$@"
+	elif admit_pins; then
+		set -- taskset -c "$admit_cpus" "$host_file" admit "$SELF" "$@"
+	else
+		set -- "$host_file" admit "$SELF" "$@"
+	fi
+	# Marked a push's gate (#1724): the budget bounds it by the group's
+	# `[queue] gate_timeout` and `gate_quiet`, as the queue bounds its gates.
+	# A rerun's file too ("A rerun"): unset above, that run would run every step.
+	# The mark under the name `$SELF` reads it by, which one of another version may
+	# spell otherwise (`ask_host`, above).
+	admit_name=$(sed -n 's/^.*[$]{\([A-Z][A-Z_]*_HOOK_STARTED\):-}.*$/\1/p' "$SELF" 2>/dev/null | sed 1q)
+	printf '%s\n' "$given" | env "${admit_name:-MANAGED_GATE_HOOK_STARTED}=$admit_mark" \
+		MANAGED_GATE_PUSH_GATE=1 PRE_PUSH_RERUN="$CI_RERUN" "$@"
+	admit_code=$?
+	admit_ran=$(cat "$admit_mark" 2>/dev/null) || admit_ran=''
+	rm -f "$admit_mark"
+	admit_mark=''
+	# The budget exits 75 when it cannot place a gate off a benchmark reservation.
+	# Running the gate unadmitted would bypass the reservation.
+	if [ -n "$admit_ran" ] || [ "$admit_code" -eq 75 ] || [ "$admit_code" -ge 128 ]; then
+		[ "$admit_code" -ne 0 ] || refuse_moved
+		exit "$admit_code"
+	fi
+	err "pre-push: the host's build budget ended (exit $admit_code) without running the local CI, so it runs here without it, unbounded by [queue] gate_timeout and gate_quiet."
+}
+
+# What each branch update adds: `<sha> <path>` lines, `/unknown` for the path
+# when git cannot say. A new branch is compared with the trunk it would join.
+# And what it was compared with: `<sha> <base>` lines, `-` for none.
+pushed=''
+bases=''
+heredoc_read=''
+while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; do
+	[ -n "${remote_sha:-}" ] || continue
+	[ -z "${extra:-}" ] || continue
+	is_sha "$local_sha" && is_sha "$remote_sha" || continue
+	is_absent "$local_sha" && continue
+	[ "$local_sha" = "$remote_sha" ] && continue
+	case $remote_ref in
+	refs/heads/*) ;;
+	refs/queue/*)
+		[ "${PRE_PUSH_QUEUE_GATE:-0}" = 1 ] || continue
+		# The runner's precheck asks for a dry run of an entry, precheck only
+		# (#623); any other gate of a `quick` block's entry is the runner's own.
+		if [ -z "$precheck_only" ] && claude_text "$local_sha" | has_quick_block; then
+			err "=== Local CI: the quick block is the submit check; the runner gates it ==="
+			continue
+		fi
+		;;
+	*) continue ;;
+	esac
+	base=''
+	if is_absent "$remote_sha"; then
+		for trunk in $TRUNKS; do
+			if git rev-parse -q --verify "refs/remotes/$remote_name/$trunk^{commit}" >/dev/null 2>&1; then
+				base=$(git merge-base "refs/remotes/$remote_name/$trunk" "$local_sha" 2>/dev/null) || base=''
+				break
+			fi
+		done
+	else
+		base=$remote_sha
+	fi
+	if [ -z "$base" ] || ! files=$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$local_sha" -- 2>/dev/null); then
+		files='/unknown'
+	else
+		files=$(printf '%s\n' "$files" | awk "$GIT_PATH_AWK")
+		# A change to the file a linked CLAUDE.md leads to is one to CLAUDE.md
+		# (#2218), which git names only when the link itself changes.
+		if ! printf '%s\n' "$files" | grep -qx 'CLAUDE\.md' &&
+			[ "$(claude_blob "$base")" != "$(claude_blob "$local_sha")" ]; then
+			files=$(printf '%s\n%s' "$files" CLAUDE.md)
+		fi
+	fi
+	pushed=$(printf '%s\n%s' "$pushed" "$(printf '%s\n' "$files" | sed "s|^|$local_sha |")")
+	bases=$(printf '%s\n%s %s' "$bases" "$local_sha" "${base:--}")
+done <<EOF
+$refs
+EOF
+[ -n "$heredoc_read" ] || { heredoc_lost; exit 1; }
+
+# A git boolean: off, false, no and 0 all turn it off.
+mode=$(git config --bool hooks.localCi 2>/dev/null) || mode=''
+# The profile's values first: hooks.localCiEnv may not set one otherwise.
+load_gate_profile
+load_ci_env
+shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
+
+# Can root CLAUDE.md count as prose? Compare the gate's inputs as extracted
+# by the hook. An unreadable or ambiguous base cannot establish equality.
+full_ci_blocks_unchanged() {
+	[ -n "$1" ] && before=$(claude_text "$1") || return 1
+	for tag in clean build test ci-code ci-env precheck quick rerun; do
+		[ "$(printf '%s\n' "$before" | extract_block "$tag")" = \
+			"$(printf '%s\n' "$2" | extract_block "$tag")" ] || return 1
+	done
+}
+
+# What the local CI does for commit `$1`, saying nothing: `ci_kind` is `none`
+# (no CLAUDE.md, or neither a `build` nor a `test` block), `skip` (only
+# documentation changed, no docs gate), `docs`, `smoke` ("A smoke gate for stamped hooks") or
+# `full`, and `ci_note` what is to be said of it. Sets `claude` to its
+# CLAUDE.md, `CI_CHANGED` to what it changes, and `CI_SHA` and `CI_BASE`.
+ci_plan() {
+	ci_note=''
+	smoke_unchecked=''
+	CI_SHA=$1
+	CI_CHANGED=$(printf '%s\n' "$pushed" | awk -v sha="$1" '$1 == sha { print substr($0, length(sha) + 2) }')
+	# The commit the push is compared with, for the receipt's `base` and the
+	# docs gate's CLAUDE.md: none when two updates of the push compare this
+	# one with different commits.
+	CI_BASE=$(printf '%s\n' "$bases" | awk -v sha="$1" '
+		$1 == sha { if (b == "") b = $2; else if (b != $2) b = "-" }
+		END { if (b != "-") print b }')
+	ci_kind=none
+	claude=$(claude_text "$1")
+	claude_read=$?
+	if [ "$claude_read" = 1 ]; then
+		if [ "$mode" = false ]; then
+			# Said to be off below, which refuses nothing.
+			ci_kind=full
+			return 0
+		fi
+		err "Push blocked: CLAUDE.md is no file git can read at $(printf '%.12s' "$1"), so its blocks are unknown: a link must lead to a file of the same commit, by a relative path not beginning \`./\` (\`ln -sfn AGENTS.md CLAUDE.md\`)."
+		return 1
+	elif [ "$claude_read" != 0 ]; then
+		ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), which has no CLAUDE.md ==="
+		return 0
+	fi
+	docs_gate=''
+	if printf '%s\n' "$claude" | extract_block docs | grep -q '[^[:space:]]'; then
+		docs_gate=1
+	fi
+	if ! printf '%s\n' "$claude" | extract_block build | grep -q . &&
+		! printf '%s\n' "$claude" | extract_block test | grep -q .; then
+		if [ -n "$docs_gate" ] && [ "$mode" != false ]; then
+			err "Push blocked: CLAUDE.md has no \`build\` or \`test\` block for its \`docs\` gate."
+			return 1
+		fi
+		ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), whose CLAUDE.md has neither a \`build\` nor a \`test\` block under ## Build & Test ==="
+		return 0
+	fi
+	code=$(printf '%s\n' "$CI_CHANGED" | awk -v docs="$docs_gate" '
+		docs && /^docs\// { next }
+		(!docs && $0 == "CLAUDE.md") || !($0 == "" || /\.md$/ || $0 == "LICENSE" || $0 == ".gitignore")')
+	if [ -z "$code" ] && [ -n "$docs_gate" ] &&
+		printf '%s\n' "$CI_CHANGED" | grep -qx 'CLAUDE\.md' &&
+		! full_ci_blocks_unchanged "$CI_BASE" "$claude"; then
+		code=CLAUDE.md
+	fi
+	if [ -z "$code" ]; then
+		code=$(ci_code_match "$claude")
+		[ -z "$code" ] || ci_note="=== Local CI: runs for $(printf '%.12s' "$1"), which changes only documentation, but $code ==="
+	fi
+	if [ -z "$code" ] && [ -n "$docs_gate" ] && [ -n "$CI_CHANGED" ]; then
+		ci_kind=docs
+		ci_note="=== Local CI: docs gate only for $(printf '%.12s' "$1") (a \`ci-code\` block under ## Build & Test makes a path code) ==="
+	elif [ -z "$code" ]; then
+		ci_kind=skip
+		# Name the way out (#1251): a project whose test or docs build reads
+		# a Markdown file learns of `ci-code` from the push that skipped it.
+		docs_why="which changes only documentation (a \`ci-code\` block under ## Build & Test makes a path code, for Markdown a test or a docs build reads)"
+		if printf '%s\n' "$claude" | extract_block precheck | grep -q .; then
+			ci_note="=== Local CI: only the precheck for $(printf '%.12s' "$1"), $docs_why ==="
+		else
+			ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), $docs_why ==="
+		fi
+	elif stamped_hooks_only "$CI_CHANGED" "$1" && smoke_checkable "$CI_CHANGED" "$1"; then
+		ci_kind=smoke
+	elif [ -n "$smoke_unchecked" ]; then
+		# Sent to the full gate, not refused as a syntax error (#2072).
+		ci_kind=full
+		ci_note="=== Local CI: runs for $(printf '%.12s' "$1"), which changes only stamped hooks, but no interpreter here checks $smoke_unchecked by its first line ==="
+	else
+		ci_kind=full
+	fi
+}
+
+# "A precheck": every commit's, before the admission and before any build.
+# Not in the run started under the build budget, whose asker ran them.
+if [ "$mode" != false ] && [ -z "$prechecked" ]; then
+	for sha in $shas; do
+		ci_plan "$sha" || exit 1
+		[ "$ci_kind" != none ] || continue
+		printf '%s\n' "$claude" | extract_block precheck | grep -q . || continue
+		# A variable the commit's build needs is asked for first, as clearly
+		# as without a precheck, not after one that may need it too.
+		case $ci_kind in full | docs) check_ci_env "$sha" || exit 1 ;; esac
+		gate_profile_ok || exit 1
+		# Called on its own, never as a condition: in one, `set -e` would be
+		# off for everything the block runs.
+		local_ci "$sha" precheck
+		if [ $? != 0 ]; then
+			err "Push blocked by the precheck. Fix it; the review receipt stays until you commit again."
+			exit 1
+		fi
+	done
+fi
+if [ -n "$precheck_only" ]; then
+	err "=== Local CI: only the prechecks (PRE_PUSH_PRECHECK=only); the rest runs apart ==="
+	refuse_moved
+	exit 0
+fi
+
+for sha in $shas; do
+	ci_plan "$sha" || exit 1
+	# Said, not silent (#318): a merge queue's runner gates through this hook,
+	# and its log is all that tells a gate that ran nothing from one that passed.
+	if [ "$ci_kind" = none ]; then
+		err "$ci_note"
+		continue
+	fi
+	if [ "$mode" = false ]; then
+		err "pre-push: the local CI is off in this clone (hooks.localCi is false)."
+		break
+	fi
+	[ -z "$ci_note" ] || err "$ci_note"
+	[ "$ci_kind" != skip ] || continue
+	# "A smoke gate for stamped hooks": nothing built, so no admission, and
+	# no variable a build would need.
+	if [ "$ci_kind" = smoke ]; then
+		err "=== Local CI: a smoke gate for $(printf '%.12s' "$sha"), which changes only stamped hooks, unedited ==="
+		gate_conf=$(gate_config) || gate_conf=''
+		gate_tools=$(gate_toolchain) || gate_tools=''
+		if ! smoke_gate "$sha" "$CI_CHANGED"; then
+			err "Push blocked by the smoke gate. Fix the hook; the review receipt stays until you commit again."
+			exit 1
+		fi
+		gate_receipt "$sha" "$CI_BASE" "$gate_conf" "$gate_tools" smoke
+		continue
+	fi
+	# Before the admission: a push whose first commit is blocked here waits for no room.
+	check_ci_env "$sha" || exit 1
+	gate_profile_ok || exit 1
+	# "One admission" above; asked once, for the whole push, and not by the
+	# run it started. Within another admission, asked only to keep to
+	# `hooks.localCiCpus` there (#493).
+	if [ -z "$admit_asked" ]; then
+		admit_asked=1
+		if ! in_admission || admit_pins; then
+			admit "$@"
+		fi
+	fi
+	# Read before the CI runs: a hook or setting changed while it runs is not
+	# what it ran under.
+	gate_conf=$(gate_config) || gate_conf=''
+	gate_tools=$(gate_toolchain) || gate_tools=''
+	# Called on its own, never as a condition: in one, `set -e` would be off
+	# for everything the blocks run.
+	gate_steps=''
+	[ "$ci_kind" != docs ] || gate_steps=docs
+	[ -z "$CI_RERUN" ] || [ "$ci_kind" != full ] || gate_steps='clean build rerun'
+	local_ci "$sha" "$gate_steps"
+	if [ $? != 0 ]; then
+		err "Push blocked by the local CI. Fix it; the review receipt stays until you commit again."
+		exit 1
+	fi
+	if [ "$ci_env_past" != ' ' ]; then
+		err "pre-push: no gate receipt for $(printf '%.12s' "$sha"): the environment sets${ci_env_past%' '} past what hooks.localCiEnv gives the local CI, which the receipt's configuration would not record; a merge queue gates the push itself."
+		continue
+	fi
+	gate_receipt "$sha" "$CI_BASE" "$gate_conf" "$gate_tools" "$gate_steps"
+done

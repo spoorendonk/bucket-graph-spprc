@@ -1,19 +1,4 @@
-<!-- wcp: CLAUDE.md base=e6cb8efde227 type=cpp -->
-<!-- wcp-declined: 996da8f2cf7d Communication Style -->
-<!-- wcp-declined: 0c56c7b46579 Code Navigation -->
-<!-- wcp-declined: aa64ca55c171 Development Workflow -->
-<!-- wcp-declined: b95d9e68df99 Git Workflow -->
-<!-- wcp-declined: 058a3f5e0313 Issue Tracking -->
-<!-- wcp-declined: 2b4541d688e6 Commit Messages -->
-<!-- wcp-declined: a6e5ec6d33d8 CLAUDE.md Discipline -->
-<!-- wcp-declined: 6e3ad83d1cb5 Complexity -->
-<!-- wcp-declined: 1a2483f6e234 Plan Adherence -->
-<!-- wcp-declined: e1a2b49b4c80 Reference Correctness -->
-<!-- wcp-declined: 027569c8a6fc Common Mistakes -->
-<!-- wcp-declined: e9feadcddcb5 Testing (GoogleTest) -->
-<!-- wcp-declined: 913ba5bd4d6f LSP -->
-<!-- wcp-declined: 52f74794c76e Git Workflow -->
-<!-- wcp-declined: 40f7d86bc594 Issue Tracking -->
+<!-- managed-file: AGENTS.md base=e6cb8efde227 type=cpp -->
 ## Quick reference
 
 From a fresh clone on Linux (GCC 14+ or Clang 18+, CMake 3.25+):
@@ -21,7 +6,7 @@ From a fresh clone on Linux (GCC 14+ or Clang 18+, CMake 3.25+):
 ```bash
 uv venv && uv pip install -r requirements-dev.txt  # pinned lint tools and pytest, into .venv
 cmake -B build -G Ninja && cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure -j"$(nproc)"  # the gate's tests; -LE lint skips lint
+ctest --test-dir build --output-on-failure -j"$(nproc)"  # every test; -LE lint skips lint
 ./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc  # cost=-135225.000  paths=1
 ./build/bgspprc-solve --help  # every option; docs/options.md shows it
 ```
@@ -81,7 +66,8 @@ cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build 
 ```
 
 ```test
-ctest --test-dir build --output-on-failure -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 | grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)"
+ctest --test-dir build --output-on-failure -E '^clang_tidy:' -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 | grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)"
+python3 .githooks/tidy --build build --base "$(git merge-base origin/main HEAD)" --errors config
 ```
 
 pre-push counts these Markdown paths (one regex a line) as code, since
@@ -167,16 +153,18 @@ you push. These traps pass without an error:
 
 The rules:
 
-- **After a header change, run the whole lint before you push**:
-  `ctest --test-dir build -L lint -j4`. pre-push runs it too, but a finding
-  there costs you the whole gate.
+- **After a header change, run the whole lint before you push**, on a fresh
+  build: `python3 .githooks/tidy --all --errors config`. The push tidies only
+  what it reaches, and a header alone: a finding that shows only where a
+  template is instantiated shows nowhere else.
 - **Review receipt.** A change is reviewed as commits before it lands, never as
   uncommitted changes. pre-push refuses a HEAD without a receipt, and a new
   commit needs its own. On a clean tree:
 
   ```sh
   git update-ref "refs/reviews/$(git rev-parse HEAD)" HEAD
-  git push --atomic origin HEAD "refs/reviews/$(git rev-parse HEAD)"
+  git push --atomic origin "$(git rev-parse HEAD):refs/heads/main" \
+    "refs/reviews/$(git rev-parse HEAD)"
   ```
 
 - **Never `--no-verify`** unless explicitly asked: nothing else would catch it.

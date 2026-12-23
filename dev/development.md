@@ -180,8 +180,8 @@ tooling.
   commits on main, and a HEAD without a review receipt (`AGENTS.md` has the
   commands); then it runs the **Build & Test** blocks (a docs-only push skips
   them unless it touches a `ci-code` path) through `local-ci`, the script beside
-  it. No hook runs `tidy`, the other script there: it runs clang-tidy on what a
-  change reaches, by hand.
+  it. The `test` block calls `tidy`, the other script there, which runs
+  clang-tidy on what the push reaches.
 
 No workflow runs on a push but `.github/workflows/docs.yml`, which only deploys
 the docs site. A workflow added later runs only on `workflow_dispatch` or a
@@ -193,11 +193,17 @@ pinned, clang-format and clang-tidy at 22.1.8 exactly (`.clang-format-version`,
 configure skip a tool at another version with a warning, so such a machine
 pushes unlinted. Never bump a pin in this repository alone.
 
-pre-push runs the `test` block as it stands, so every lint test: clang-tidy on
-each unit in full, uncached, with every finding an error. After a header change,
-run the whole lint yourself first (`ctest --test-dir build -L lint -j4`): a
-finding in a template shows only in a unit that instantiates it, and one found
-at the push costs the whole gate.
+The `test` block runs every lint test but the `clang_tidy:` ones, then
+`.githooks/tidy`, which runs those a change since `origin/main` reaches: a
+changed source as its own unit, a changed header through a one-line stub unit,
+not through the units that include it, and every unit when `.clang-tidy`
+changed. It starts a unit only while memory allows, and caches the passes
+outside the checkout, for later pushes too. `--errors config` keeps every
+finding an error; without it naming and style only warn. It needs a Ninja build:
+without one it runs the tests through ctest, every one when a header changed,
+uncached. No scheduled job lints the rest, so after a header change run the whole
+lint yourself (`python3 .githooks/tidy --all --errors config`, on a fresh build):
+a finding in a template shows only in a unit that instantiates it.
 
 A finding is fixed, not silenced, a type error too. `.clang-tidy` gives a reason
 for each disabled check, and only two are accepted: the check fights a

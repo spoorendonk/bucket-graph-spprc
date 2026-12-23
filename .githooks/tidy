@@ -1,0 +1,2710 @@
+#!/usr/bin/env python3
+# managed-file: tidy base=2a85e8fff56f
+"""clang-tidy on the units a change reaches, or on every unit (#1739).
+
+Run from the checkout, after a build of the build directory:
+
+    python3 .githooks/tidy [--build DIR] [--base REV] [--sha REV] [--errors CHECKS]
+    python3 .githooks/tidy --all [--errors config]
+
+A project registers clang-tidy as one ctest test per source, named
+`clang_tidy:<path from the repository root>`, whose command is clang-tidy
+itself. This script lists those tests (`ctest --show-only=json-v1`) and runs
+the commands itself:
+
+- **What a change reaches.** The paths `git diff` names between `--base` and
+  `--sha` (`CI_BASE` and `CI_SHA`, as a merge queue's `quick` block has
+  them; `--sha` defaults to `HEAD`): a changed source's own unit, for its
+  own diagnostics; a changed header through a stub, a one-line unit
+  `#include "<header>"` with an includer's flags, rather than through every
+  unit that includes it (the ninja dependency log, `-G Ninja`, says which do);
+  a changed `.inl`-like file through its includers. With no usable base it
+  tidies nothing and says so: the full run is the nightly one (`--all`).
+- **Every unit** with `--all`, when a `.clang-tidy` changed, when a changed path
+  matches a line of the optional `lint-every` block under CLAUDE.md's
+  `## Build & Test` (one extended regex per line), or when a submodule moved.
+  A build-file change (a preset, a package manifest, a CMake file the
+  configure read) tidies the units configured otherwise than at the base,
+  compared with the record a passing run left in the cache for the base or
+  its nearest first parent, and every unit when there is none
+  (`--full-on all` always does). A record is found by its commit, or by its
+  build files, as a queue's rebased landing of it keeps them; past a
+  build-file change with none, an older one stands in, and the paths
+  changed since its commit are tidied as the change's own are. An optional
+  `lint-no-includers` block, of the same lines, leaves a changed header no
+  unit reports on to the full run rather than tidying its includers.
+- **Stopped** with SIGTERM (a submit's `quick_timeout`), it names the run by
+  hand that goes on from the passes cached so far.
+- **What fails.** A finding of the checks `--errors` names (the defect
+  classes, `bugprone-*,cert-*,clang-analyzer-*,concurrency-*,performance-*`,
+  unless given), and a unit that does not compile. Other findings (naming,
+  style) are warnings: counted, not printed. `--errors config` keeps the
+  project's own `WarningsAsErrors`, as the nightly full run does.
+- **The log.** Every unit's output goes to `--log` (`<build>/clang-tidy.log`);
+  a failure's output is printed too.
+- **The cache.** A pass is kept with its output, keyed by everything the unit
+  read, in `git config hooks.tidyCacheDir`, else
+  `${XDG_CACHE_HOME:-$HOME/.cache}/local-ci-tidy` (`hooks.tidyCache false`, or
+  `--no-cache`, for none); an entry unused for 30 days is removed.
+- **The jobs.** `--jobs` units at a time, else one per CPU, lowered (never
+  raised) to the leading number of `OMP_NUM_THREADS` where that is less, as
+  GNU `nproc` reads that variable (not `OMP_THREAD_LIMIT`, which `nproc` also
+  reads): a host's build admission lowers it to the jobs it
+  admitted, so a `quick` block under one keeps to them. The progress line
+  says when it lowered them.
+- **The memory** (#2172). That is the most at once: a unit starts only while the
+  memory free here, less what the running units are still expected to grow by,
+  covers the peak expected of it, and the first starts whatever is free, so a
+  small host goes on one at a time. Free is the least that a cgroup this runs in
+  leaves under its `memory.max` and `memory.high` (page cache counted as free)
+  and `MemAvailable`; on macOS its free, file-backed and purgeable pages, and
+  none under memory pressure. A unit is expected to peak where it last did, as
+  the cache keeps it per repository; one not measured, at the repository's
+  largest, and no less than `DEFAULT_PEAK`. Where the memory cannot be read,
+  the jobs alone bound it. `MANAGED_GATE_MEMINFO` names a file read as
+  `/proc/meminfo`, in place of this host's memory and cgroups, and
+  `MANAGED_GATE_CGROUP` a directory read as this process's cgroup: for tests.
+- **The pin.** The first `clang-tidy <version>` line of `.checking-tools`, else
+  `.clang-format-version`, pins clang-tidy as pre-commit reads the
+  clang-format pin, in as many components as it names. A `.checking-tools`
+  pin names its binary too (#1772): the clang-tidy in its version's own
+  directory, `clang-tidy/<version>/bin` under this host's pinned tools
+  (`tools_home`).
+  Missing there, the run fails before anything is tidied; found, that
+  directory goes first on PATH for everything the runner starts, so a test
+  registered by name, or a wrapper ctest runs, finds it. The tests' own
+  commands are the build's, which the session configured: the runner does not
+  reconfigure it, but judges each `clang_tidy:` test's clang-tidy, and one of
+  another version fails the run, nothing tidied. Each failure names the plain
+  `uv tool install` command that puts the pinned one there; then configure
+  the build again with that directory first on PATH, as the build recorded
+  the clang-tidy it found then. With only `.clang-format-version`, such a test
+  is skipped instead, loudly.
+- A test the script cannot run itself (a command that is not clang-tidy, a
+  property ctest must honour) runs through `ctest -R`, as the change reaches it,
+  and so does every test when there is no ninja dependency log (a build not
+  configured with `-G Ninja`): as registered, so `--errors` does not apply
+  there and the output is not in the log. The script says so when it happens.
+
+Exit 0 when nothing failed, 1 when something did (with a `.checking-tools`
+pin, its clang-tidy missing, or a test naming another), 2 when it could not run.
+Standalone: python3 3.7 or later, git, grep (for the lint blocks' extended
+regexes), ctest, and ninja for the dependency log, and nothing else installed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import concurrent.futures
+import contextlib
+import functools
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterator
+
+# The commands are the project's own toolchain, found on PATH as a hook finds
+# it; the branching is clang-tidy's and CMake's, as the runner in pre-push had it.
+# ruff: noqa: S603, S607, C901
+
+#: The test-name prefix of a project's per-source clang-tidy tests.
+TIDY_TESTS = "clang_tidy:"
+#: What fails by default: the defect classes. Naming and style stay warnings.
+DEFECTS = "bugprone-*,cert-*,clang-analyzer-*,concurrency-*,performance-*"
+#: Header-like files: without a dependency record, one of these changing
+#: reaches every source.
+HEADER_LIKE_ERE = r"\.(h|hh|hpp|hxx|inl|ipp|tpp|tcc|inc|def|cuh|cppm|ixx|mxx)$"
+#: Files that may change the flags or the inputs of any source, by name.
+BUILD_FILES = r"(^|/)(CMakePresets\.json|CMakeUserPresets\.json|vcpkg\.json|conanfile\.(txt|py))$"
+#: Files that count by name unless they are known to be data: a `.cmake`
+#: script ctest runs with `cmake -P`, or a `CMakeLists.txt` the configure did
+#: not read.
+CONFIGURE_LIKE = r"(^|/)CMakeLists\.txt$|\.(cmake|in)$"
+#: How many tests one `ctest -R` names, and how long its regex may grow.
+LINT_CHUNK = 100
+LINT_CHUNK_BYTES = 8000
+REASON = "which may change the flags or inputs of any source"
+
+#: Stub units written beside their headers, removed when the run ends.
+STUBS_MADE: list[str] = []
+#: The run's own temporary directory, removed when it ends.
+WORK: list[str] = []
+#: The clang-tidy jobs running, which a SIGTERM ends with the run.
+RUNNING: set[subprocess.Popen[str]] = set()
+#: Set by a SIGTERM or SIGINT: start no more jobs.
+STOPPING: list[int] = []
+#: The command that runs this tidy again by hand, for a run stopped at its cap.
+RESUME: list[str] = []
+
+
+def _clean() -> None:
+    """Removes the stubs and the work directory, however the run ends but SIGKILL.
+
+    The stubs sit in the checkout, where a later `git add -A` would take one.
+    """
+    for made in STUBS_MADE:
+        with contextlib.suppress(OSError):
+            os.remove(made)
+    for work in WORK:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _ended(signum: int, _frame: object) -> None:
+    """Ends the running jobs, cleans up and exits, at once.
+
+    A quick block past its time is ended with SIGTERM. Raising SystemExit
+    instead would leave the job pool to wait out every queued unit first.
+    """
+    STOPPING.append(signum)
+    _kill_running()
+    _clean()
+    # A job the pool started meanwhile (`_clean` lets the workers run).
+    _kill_running()
+    if signum == signal.SIGTERM and RESUME:
+        # A submit's cap: the run by hand goes on from the passes kept so far
+        # (#2063). After the cleanup: a closed pipe, or a write this signal
+        # interrupted, must not leave a stub behind, nor keep the run from exiting.
+        with contextlib.suppress(Exception):
+            note(
+                "tidy: stopped before it was done; what passed so far is cached. To tidy"
+                " the rest with no time limit, run this from the checkout, then submit"
+                " again: "
+                + " ".join(shlex.quote(w) for w in RESUME)
+                + " (once it passes, it also records the units' configuration for the"
+                " next build-file change)"
+            )
+    os._exit(128 + signum)
+
+
+def _kill_running() -> None:
+    for proc in list(RUNNING):
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+atexit.register(_clean)
+signal.signal(signal.SIGTERM, _ended)
+signal.signal(signal.SIGINT, _ended)
+
+#: Tests skipped for the pin: never left to ctest either.
+SKIPPED: set[str] = set()
+#: Set once the tests' clang-tidy has been held to the pin: before then, a
+#: `.checking-tools` pin leaves ctest nothing to run unjudged (#1772).
+PIN_JUDGED: list[bool] = []
+#: Tests the runner cannot run itself, for ctest.
+LEFT_TO_CTEST: list[str] = []
+#: Every `clang_tidy:` test the build directory lists.
+ALL_TESTS: list[str] = []
+#: Why the tests left to ctest go there, for the line that says --errors misses them.
+CTEST_WHY: list[str] = []
+
+
+#: What the run wrote: the log's path, and how many warnings it holds.
+class Log:
+    path = ""
+    warnings = 0
+
+
+WARNING = re.compile(r": warning: ")
+
+
+def note(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def git(
+    top: str, *args: str, data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", *args], cwd=top, env=env, input=data, capture_output=True)
+
+
+def logged(label: str, output: str) -> None:
+    """`output` into the log under `label`, its warnings counted."""
+    Log.warnings += len(WARNING.findall(output))
+    try:
+        with open(Log.path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"=== {label}\n{output.rstrip(chr(10))}\n")
+    except OSError:
+        pass
+
+
+def tree_rel(path: str, build: str, top: str, logical: str) -> str:
+    """`path`, absolute or relative to `build`, relative to the checkout; empty outside it."""
+    if not path.startswith("/"):
+        path = build + "/" + path
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in (".", ""):
+            parts.append(part)
+    path = "/" + "/".join(parts)
+    for root in (top, logical):
+        if root and path.startswith(root + "/"):
+            return path[len(root) + 1 :]
+    return ""
+
+
+def ninja_statement(s: str, build: str, top: str, logical: str) -> set[str] | None:
+    """The inputs of `s` when it is the edge that re-runs CMake; None otherwise."""
+    if not s.startswith("build ") or "RERUN_CMAKE" not in s:
+        return None
+    toks: list[str] = []
+    colon = 0
+    t = ""
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c == "$" and i + 1 < len(s):
+            i += 1
+            c = s[i]
+            t += c if c in " :$" else "$" + c
+        elif c in " \t:":
+            if t:
+                toks.append(t)
+            t = ""
+            if c == ":":
+                toks.append(":")
+                if not colon:
+                    colon = len(toks)
+        else:
+            t += c
+        i += 1
+    if t:
+        toks.append(t)
+    if not colon or colon >= len(toks) or toks[colon] != "RERUN_CMAKE":
+        return None
+    found: set[str] = set()
+    for tok in toks[colon + 1 :]:
+        if tok == "||":
+            break
+        if tok != "|":
+            p = tree_rel(tok, build, top, logical)
+            if p:
+                found.add(p)
+    return found
+
+
+def unquote(q: str) -> str:
+    """A CMake quoted argument's value: the quotes off, `\\x` as `x`."""
+    out = ""
+    i = 1
+    while i < len(q) - 1:
+        c = q[i]
+        if c == "\\":
+            i += 1
+            c = q[i]
+        out += c
+        i += 1
+    return out
+
+
+QUOTED = re.compile(r'"([^"\\]|\\.)*"')
+
+
+def configure_inputs(test_dir: str, top: str, logical: str) -> set[str] | None:
+    """The files in the tree CMake's configure read when it last ran; None when unknown.
+
+    The inputs of the Ninja edge that re-runs CMake (`build.ninja`, or
+    `CMakeFiles/common.ninja` for Ninja Multi-Config), else the Makefile
+    generator's `CMAKE_MAKEFILE_DEPENDS`.
+    """
+    build = os.path.realpath(test_dir)
+    ninja = os.path.join(test_dir, "build.ninja")
+    try:
+        if os.path.isfile(ninja):
+            files = [ninja]
+            common = os.path.join(test_dir, "CMakeFiles", "common.ninja")
+            if os.path.isfile(common):
+                files.append(common)
+            found: set[str] | None = None
+            for name in files:
+                stmt = ""
+                cont = False
+                with open(name, encoding="utf-8", errors="surrogateescape") as f:
+                    for line in f:
+                        line = line.rstrip("\n")
+                        if cont:
+                            line = line.lstrip(" \t")
+                        trail = re.search(r"\$+$", line)
+                        if trail and len(trail.group(0)) % 2 == 1:
+                            stmt += line[:-1]
+                            cont = True
+                            continue
+                        got = ninja_statement(stmt + line, build, top, logical)
+                        if got is not None:
+                            found = (found or set()) | got
+                        stmt = ""
+                        cont = False
+            return found
+        makefile = os.path.join(test_dir, "CMakeFiles", "Makefile.cmake")
+        if os.path.isfile(makefile):
+            found = None
+            in_list = False
+            with open(makefile, encoding="utf-8", errors="surrogateescape") as f:
+                for line in f:
+                    if line.startswith("set(CMAKE_MAKEFILE_DEPENDS"):
+                        in_list = True
+                        found = found or set()
+                        continue
+                    if in_list and re.match(r"[ \t]*\)", line):
+                        in_list = False
+                    if in_list:
+                        m = QUOTED.search(line)
+                        if m:
+                            p = tree_rel(unquote(m.group(0)), build, top, logical)
+                            if p and found is not None:
+                                found.add(p)
+            return found
+    except OSError:
+        return None
+    return None
+
+
+def test_scripts(test_dir: str, top: str, logical: str) -> set[str]:
+    """The files in the tree a test runs: each absolute path an `add_test` names."""
+    found: set[str] = set()
+    for dirpath, _, names in os.walk(test_dir):
+        if "CTestTestfile.cmake" not in names:
+            continue
+        try:
+            with open(
+                os.path.join(dirpath, "CTestTestfile.cmake"),
+                encoding="utf-8",
+                errors="surrogateescape",
+            ) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not re.match(r"[ \t]*add_test\(", line):
+                continue
+            for m in QUOTED.finditer(line):
+                v = unquote(m.group(0))
+                if not v.startswith("/") and "=" in v:
+                    v = v[v.index("=") + 1 :]
+                if v.startswith("/"):
+                    p = tree_rel(v, "/", top, logical)
+                    if p:
+                        found.add(p)
+    return found
+
+
+def build_reason(
+    changed: list[str], test_dir: str, top: str, logical: str, inputs: set[str] | None
+) -> str:
+    """Why a changed path may change the flags or inputs of any source; empty when none can.
+
+    A preset or package manifest by name; a file the configure read; and a
+    CMake file unless it is known to be data: one a test runs, or a
+    `CMakeLists.txt` the configure did not read. With no list of what the
+    configure read, every CMake file counts.
+    """
+    if any(re.search(BUILD_FILES, c) for c in changed):
+        return f"a build file changed, {REASON}"
+    if not inputs:
+        return (
+            f"a build file changed, {REASON}"
+            if any(re.search(CONFIGURE_LIKE, c) for c in changed)
+            else ""
+        )
+    read_one = next((c for c in changed if c in inputs), None)
+    if read_one is not None:
+        return f"a build file changed ({read_one}, which CMake's configure reads), {REASON}"
+    cmake_like = [c for c in changed if re.search(CONFIGURE_LIKE, c)]
+    if not cmake_like:
+        return ""
+    scripts = test_scripts(test_dir, top, logical)
+    for path in cmake_like:
+        if not os.path.lexists(os.path.join(top, path)):
+            return f"a build file changed ({path}, deleted), {REASON}"
+        if os.path.basename(path) == "CMakeLists.txt":
+            continue
+        if path not in scripts:
+            return f"a build file changed ({path}, which no test runs: CMake may read it while it builds), {REASON}"
+    return ""
+
+
+def claude_md(top: str, sha: str) -> bytes | None:
+    """CLAUDE.md at `sha`, None when it has none. A link is followed to the file of the same
+    commit it leads to (#2218); one git cannot follow ends the run, its blocks unknown."""
+    name = f"{sha}:CLAUDE.md"
+    form = "--batch-check=%(objecttype) %(objectname)"
+    found = git(top, "cat-file", form, "--follow-symlinks", data=name.encode() + b"\n")
+    kind, _, rest = found.stdout.decode("utf-8", "replace").partition(" ")
+    if kind == "blob":
+        shown = git(top, "cat-file", "blob", rest.strip())
+        if shown.returncode == 0:
+            return shown.stdout
+    elif kind == name and rest == "missing\n":
+        return None
+    note(f"tidy: CLAUDE.md at {sha} is no file git can read, or a link it cannot follow to one")
+    sys.exit(2)
+
+
+def block(top: str, sha: str, name: str) -> list[str]:
+    """The lines of the `name` block under CLAUDE.md's `## Build & Test` at `sha`, blanks dropped."""
+    text = claude_md(top, sha)
+    if text is None:
+        return []
+    out: list[str] = []
+    section = False
+    inside = False
+    for line in text.decode("utf-8", "replace").replace("\r\n", "\n").split("\n"):
+        if line.startswith("## "):
+            section = line.startswith("## Build & Test")
+            inside = False
+            continue
+        if not section:
+            continue
+        if inside:
+            if line == "```":
+                inside = False
+            elif not line.startswith("```") and line.strip():
+                out.append(line.rstrip())
+        elif line == "```" + name:
+            inside = True
+    return out
+
+
+def every_reason(changed: list[str], top: str, every: list[str], build: str, full_on: str) -> str:
+    """Why the change tidies every unit rather than what it reaches; empty when it can be narrowed."""
+    if any(re.search(r"(^|/)\.clang-tidy$", c) for c in changed):
+        return "a .clang-tidy changed"
+    if full_on == "all" and build:
+        return build
+    for pattern in every:
+        matched = ere_matches(pattern, changed)
+        if matched is None:
+            return f"the lint-every line {pattern} is not a regex grep -E can read"
+        if matched:
+            return f"a changed path matches the lint-every line {pattern}"
+    if any(os.path.isdir(os.path.join(top, c)) for c in changed):
+        return "a submodule moved, and the dependency log names its files rather than it"
+    return ""
+
+
+def no_includers(changed: list[str], lines: list[str]) -> list[str]:
+    """The changed paths a line of the `lint-no-includers` block matches; a line it cannot read matches none."""
+    out: list[str] = []
+    for pattern in lines:
+        matched = ere_matches(pattern, changed)
+        if matched is None:
+            note(f"lint: the lint-no-includers line {pattern} is not a regex grep -E can read")
+            continue
+        out += matched
+    return out
+
+
+def ere_matches(pattern: str, paths: list[str]) -> list[str] | None:
+    """The `paths` extended regex `pattern` matches, as `grep -E` reads it; None when it cannot."""
+    if not paths:
+        return []
+    try:
+        done = subprocess.run(
+            ["grep", "-E", "-e", pattern],
+            input=b"".join(os.fsencode(p) + b"\n" for p in paths),
+            capture_output=True,
+        )
+    except OSError:
+        return None
+    if done.returncode > 1:
+        return None
+    return [os.fsdecode(line) for line in done.stdout.split(b"\n") if line]
+
+
+def cache_dir(top: str, off: bool) -> str:
+    """The pass cache: `hooks.tidyCacheDir`, else the default; empty when off."""
+    if off or git(top, "config", "--bool", "hooks.tidyCache").stdout.strip() == b"false":
+        return ""
+    home = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    named = os.fsdecode(git(top, "config", "--path", "hooks.tidyCacheDir").stdout.strip())
+    if not named:
+        return os.path.join(home, "local-ci-tidy")
+    return named if os.path.isabs(named) else os.path.join(home, named)
+
+
+def full_sha(top: str, rev: str) -> str:
+    """`rev` as the commit it names; empty when it names none."""
+    found = git(top, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    return found.stdout.decode().strip() if found.returncode == 0 else ""
+
+
+#: A version as the pin and clang-tidy's `--version` spell it, `22.1.8`.
+VERSION = r"[0-9]+(?:\.[0-9]+)*"
+
+
+def tidy_pin(top: str) -> tuple[str, str]:
+    """The version clang-tidy is pinned to in checkout `top`, and the file that pins it; else nothing.
+
+    Read as pre-commit reads the clang-format pin: the token after `clang-tidy`
+    on the first `.checking-tools` line that names it (#1734), else, where that
+    names none, the first line of `.clang-format-version` (#616); of either,
+    the leading `N[.N...]`, whose major must be all digits.
+    """
+    line, source, what = "", "", ""
+    try:
+        with open(os.path.join(top, ".checking-tools"), encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                # A version of at least one character: a bare name hides no later line.
+                found = re.match(r"[ \t\r\n\v\f]*clang-tidy[ \t\r\n\v\f]+([^ \t\r\n\v\f#]+)", raw)
+                if found:
+                    line = found.group(1)
+                    break
+    except OSError:
+        pass
+    if line:
+        source, what = ".checking-tools", "the clang-tidy pin of .checking-tools"
+    else:
+        try:
+            with open(
+                os.path.join(top, ".clang-format-version"), encoding="utf-8", errors="replace"
+            ) as f:
+                line = f.readline().strip()
+        except OSError:
+            return "", ""
+        source = what = ".clang-format-version"
+    if not re.fullmatch("[0-9]+", line.split(".")[0]):
+        note(
+            f'lint: {what} does not begin with a version ("{line}"); the clang-tidy version was not checked'
+        )
+        return "", ""
+    found = re.match(VERSION, line)
+    return (found.group(0), source) if found else ("", "")
+
+
+def xdg_home(variable: str, default: str) -> str:
+    """An XDG directory: `variable` where it is absolute, as the XDG spec reads it, else
+    `default` under the home directory."""
+    told = os.environ.get(variable, "")
+    return told if told.startswith("/") else os.environ.get("HOME", "") + "/" + default
+
+
+@functools.cache
+def tools_home() -> str:
+    """This host's directory of pinned tools, as pre-commit finds it: where the host's helper
+    file, outside any repository, says, else one of the hooks' own (#2232)."""
+    helper = xdg_home("XDG_CONFIG_HOME", ".config") + "/managed-gate/host"
+    with contextlib.suppress(OSError):
+        told = subprocess.run([helper, "tools"], capture_output=True, text=True)
+        if told.returncode == 0 and told.stdout.startswith("/"):
+            return told.stdout.rstrip("\n")
+    return xdg_home("XDG_DATA_HOME", ".local/share") + "/managed-gate/tools"
+
+
+def tool_dir(tool: str, version: str) -> str:
+    """`tool` `version`'s own directory of pinned tools (#1735), as pre-commit spells
+    clang-format's; normalised, so a message and a comparison spell it one way."""
+    return os.path.normpath(f"{tools_home()}/{tool}/{version}")
+
+
+def quoted(word: str) -> str:
+    """`word` in single quotes, each `'` in it as `'\\''`, so it pastes into any shell."""
+    return "'" + word.replace("'", "'\\''") + "'"
+
+
+def install_command(pin: str) -> str:
+    """The plain `uv` command that installs clang-tidy `pin` in its version's directory."""
+    d = tool_dir("clang-tidy", pin)
+    return (
+        f"UV_TOOL_DIR={quoted(d)} UV_TOOL_BIN_DIR={quoted(d + '/bin')}"
+        f" uv tool install {quoted(f'clang-tidy=={pin}.*')}"
+    )
+
+
+def pinned_first(top: str) -> tuple[str, str]:
+    """The pin (`tidy_pin`), with a `.checking-tools` one's directory put first on PATH.
+
+    That clang-tidy runs for whatever the runner starts that finds clang-tidy
+    on PATH (a test registered by name, a wrapper ctest runs). Missing, the
+    run fails here, before anything is tidied, naming the command that
+    installs it (#1772).
+    """
+    pin, source = tidy_pin(top)
+    if source != ".checking-tools":
+        return pin, source
+    bin_dir = tool_dir("clang-tidy", pin) + "/bin"
+    exe = bin_dir + "/clang-tidy"
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        note(
+            f"tidy: clang-tidy {pin}, as .checking-tools pins, is not installed at {exe}, which"
+            f" fails the run before anything is tidied. Install it: {install_command(pin)}; then"
+            f" configure the build again with {bin_dir} first on PATH: its tests name the"
+            " clang-tidy it found then."
+        )
+        sys.exit(1)
+    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    return pin, source
+
+
+def prepare(argv: list[str]) -> dict[str, str]:
+    """The runner's inputs, from the command line, the checkout and the build directory.
+
+    Exits here when there is nothing to tidy.
+    """
+    parser = argparse.ArgumentParser(
+        prog=".githooks/tidy", description="clang-tidy on what a change reaches."
+    )
+    parser.add_argument(
+        "--build", default="build", help="the build directory, built (default: build)"
+    )
+    parser.add_argument("--base", help="the commit the change is compared with (default: $CI_BASE)")
+    parser.add_argument(
+        "--sha", help="the commit tidied, checked out (default: $CI_SHA, else HEAD)"
+    )
+    parser.add_argument("--all", action="store_true", help="tidy every unit")
+    parser.add_argument(
+        "--errors", default=DEFECTS, help=f"the checks that fail, or 'config' (default: {DEFECTS})"
+    )
+    parser.add_argument(
+        "--full-on",
+        choices=("flags", "all"),
+        default="flags",
+        help="what a build-file change tidies: units configured otherwise (flags), or all",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help="the most units at a time, fewer while memory is short (default: one per CPU,"
+        " lowered to OMP_NUM_THREADS where that is less, as a build admission sets it to"
+        " the jobs it admitted)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=0, help="seconds per unit with no TIMEOUT of its own"
+    )
+    parser.add_argument("--log", default="", help="the full log (default: <build>/clang-tidy.log)")
+    parser.add_argument("--no-cache", action="store_true", help="keep no passes")
+    args = parser.parse_args(argv)
+
+    shown = git(os.getcwd(), "rev-parse", "--show-toplevel", "--show-cdup")
+    if shown.returncode != 0:
+        note("tidy: not in a git checkout")
+        sys.exit(2)
+    lines = os.fsdecode(shown.stdout).split("\n")
+    top = os.path.realpath(lines[0])
+    pwd = os.environ.get("PWD", "")
+    logical = ""
+    if os.path.isabs(pwd) and os.path.realpath(pwd) == os.path.realpath(os.getcwd()):
+        logical = os.path.normpath(os.path.join(pwd, lines[1] if len(lines) > 1 else ""))
+    if logical == top:
+        logical = ""
+    build_arg = args.build if os.path.isabs(args.build) else os.path.join(os.getcwd(), args.build)
+    test_dir = os.path.realpath(build_arg)
+    if not os.path.isdir(test_dir):
+        note(f"tidy: {args.build} is not a build directory; build first")
+        sys.exit(2)
+
+    sha = full_sha(top, args.sha or os.environ.get("CI_SHA") or "HEAD")
+    if not sha:
+        note("tidy: the commit to tidy is not one this clone has")
+        sys.exit(2)
+    base = ""
+    changed: list[str] = []
+    if not args.all:
+        given = args.base if args.base is not None else os.environ.get("CI_BASE", "")
+        base = full_sha(top, given) if given not in ("", "-") else ""
+        if not base:
+            note(
+                "tidy: no base to compare with, so nothing is tidied; the full run (--all) tidies every unit"
+            )
+            sys.exit(0)
+        diff = git(top, "diff", "--no-renames", "--name-only", "-z", base, sha, "--")
+        if diff.returncode != 0:
+            note(f"tidy: git cannot say what changed from {base[:12]} to {sha[:12]}")
+            sys.exit(2)
+        changed = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
+        if not changed:
+            note("tidy: nothing changed, so nothing is tidied")
+            sys.exit(0)
+    # The commits named, as `CI_BASE` and `CI_SHA` may have given them, once.
+    kept: list[str] = []
+    skip = False
+    for word in argv:
+        named = word in ("--base", "--sha")
+        if not skip and not named and not word.startswith(("--base=", "--sha=")):
+            kept.append(word)
+        skip = named and not skip
+    RESUME[:] = ["python3", sys.argv[0], *kept, *(["--base", base] if base else []), "--sha", sha]
+
+    listed = subprocess.run(
+        ["ctest", "--test-dir", test_dir, "--show-only=json-v1", "-R", "^" + TIDY_TESTS],
+        cwd=top,
+        capture_output=True,
+    )
+    try:
+        listing = json.loads(listed.stdout) if listed.returncode == 0 else None
+    except ValueError:
+        listing = None
+    if not isinstance(listing, dict):
+        note(f"tidy: ctest cannot list the tests of {args.build} as JSON")
+        sys.exit(2)
+    ALL_TESTS.extend(
+        str(t.get("name", ""))
+        for t in listing.get("tests", [])
+        if isinstance(t, dict) and str(t.get("name", "")).startswith(TIDY_TESTS)
+    )
+    if not ALL_TESTS:
+        note(f"tidy: {args.build} has no {TIDY_TESTS} tests; nothing to tidy")
+        sys.exit(0)
+    pin, pin_source = pinned_first(top)
+
+    Log.path = args.log or os.path.join(test_dir, "clang-tidy.log")
+    try:
+        with open(Log.path, "w", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        note(f"tidy: the log {Log.path} cannot be written ({exc.strerror})")
+        sys.exit(2)
+    work = tempfile.mkdtemp(prefix="tidy-")
+    WORK.append(work)
+    listing_path = os.path.join(work, "tests.json")
+    with open(listing_path, "wb") as f:
+        f.write(listed.stdout)
+    inputs = configure_inputs(test_dir, top, logical)
+    with open(
+        os.path.join(work, "config-inputs"), "w", encoding="utf-8", errors="surrogateescape"
+    ) as f:
+        f.write("".join(p + "\n" for p in sorted(inputs or ())))
+    with open(os.path.join(work, "changed"), "wb") as f:
+        f.write(b"".join(os.fsencode(c) + b"\n" for c in changed))
+    with open(os.path.join(work, "no-includers"), "wb") as f:
+        lines_ = block(top, sha, "lint-no-includers")
+        f.write(b"".join(os.fsencode(c) + b"\n" for c in no_includers(changed, lines_)))
+    os.makedirs(os.path.join(work, "stubs"))
+
+    build = "" if args.all else build_reason(changed, test_dir, top, logical, inputs)
+    full = (
+        "--all"
+        if args.all
+        else every_reason(changed, top, block(top, sha, "lint-every"), build, args.full_on)
+    )
+    env = dict(os.environ)
+    env.update(
+        CI_SRC=top,
+        CI_LOGICAL_SRC=logical,
+        CI_SHA=sha,
+        CI_BASE=base,
+        CI_TIDY_WORK=work,
+        CI_TIDY_PREFIX=TIDY_TESTS,
+        CI_TIDY_HEADER_LIKE=HEADER_LIKE_ERE,
+        CI_TIDY_TESTS=listing_path,
+        CI_TIDY_STUBS=os.path.join(work, "stubs"),
+        CI_TIDY_TEST_DIR=test_dir,
+        CI_TIDY_FULL=full,
+        CI_TIDY_FULL_ON=args.full_on,
+        CI_TIDY_BUILD=build,
+        CI_TIDY_CONFIG_FILES=f"{BUILD_FILES}|{CONFIGURE_LIKE}|(^|/)\\.clang-tidy$",
+        CI_TIDY_CONFIG_INPUTS=os.path.join(work, "config-inputs"),
+        CI_TIDY_CACHE=cache_dir(top, args.no_cache),
+        CI_TIDY_JOBS=str(args.jobs) if args.jobs > 0 else "",
+        CI_TIDY_CTEST_ARGS=f"--timeout {args.timeout:g}" if args.timeout else "",
+        CI_TIDY_CHANGED=os.path.join(work, "changed"),
+        CI_TIDY_NO_INCLUDERS=os.path.join(work, "no-includers"),
+        CI_TIDY_ERRORS="" if args.errors == "config" else args.errors,
+        CI_TIDY_PIN=pin,
+        CI_TIDY_PIN_SOURCE=pin_source,
+    )
+    return env
+
+
+E = prepare(sys.argv[1:])
+#: Bumped whenever what a key covers changes: every stored pass then misses.
+SCHEMA = "tidy-runner 2"
+#: How many first-parent commits, the base among them, are looked through for
+#: a record of the units' configuration (#654): days of a busy trunk, at a
+#: file's open each, so a clone with no records pays nothing to speak of.
+RECORD_WALK = 200
+PREFIX = E["CI_TIDY_PREFIX"]
+HEADER = re.compile(r"\.(h|hh|hpp|hxx|cuh)$")
+#: What a stub cannot stand in for: these files make sense only inside the
+#: unit that includes them, so their includers are tidied instead. The shell's
+#: `HEADER_LIKE`, so its "no dependency log, lint everything" agrees (#332).
+HEADER_LIKE = re.compile(E["CI_TIDY_HEADER_LIKE"])
+#: Test properties the runner honours as ctest would, or that only steer
+#: ctest's scheduling; a test with any other runs through ctest.
+PLAIN = {
+    "LABELS",
+    "WORKING_DIRECTORY",
+    "COST",
+    "PROCESSORS",
+    "RUN_SERIAL",
+    "RESOURCE_LOCK",
+    "TIMEOUT",
+}
+TIDY_EXE = re.compile(r"(^|/)clang-tidy(-[0-9.]+)?$")
+#: The worktree, as `pwd -P` spells it first: every path the runner keeps is
+#: spelled so, though a build run from the other spelling logs that one.
+ROOTS = list(dict.fromkeys(r for r in (E["CI_SRC"], E.get("CI_LOGICAL_SRC", "")) if r))
+
+
+def block_timeout(args: str) -> float | None:
+    """The `--timeout` the block gives ctest, which holds for a test with no `TIMEOUT`."""
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        return None
+    for i, word in enumerate(words):
+        value = words[i + 1] if word == "--timeout" and i + 1 < len(words) else None
+        if word.startswith("--timeout="):
+            value = word[len("--timeout=") :]
+        if value is not None:
+            try:
+                return float(value) or None
+            except ValueError:
+                return None
+    return None
+
+
+BLOCK_TIMEOUT = block_timeout(E.get("CI_TIDY_CTEST_ARGS", ""))
+#: A unit's own diagnostics only: a changed header is tidied through its stub.
+MAIN_ONLY = "^$"
+DIAG_ERROR = "[clang-diagnostic-error]"
+CONFIG_ERROR = re.compile(r"^Error (parsing|reading configuration) ", re.MULTILINE)
+
+
+def say(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def norm(path: str, base: str) -> str:
+    path = os.path.normpath(path if os.path.isabs(path) else os.path.join(base, path))
+    for root in ROOTS[1:]:
+        if path == root or path.startswith(root + "/"):
+            return ROOTS[0] + path[len(root) :]
+    return path
+
+
+def rel(path: str) -> str | None:
+    """`path` relative to the worktree, or None outside it."""
+    for root in ROOTS:
+        if path == root or path.startswith(root + "/"):
+            return path[len(root) + 1 :]
+    return None
+
+
+def spelled(text: str) -> str:
+    """`text` with the worktree spelled as a placeholder: each push's is new.
+
+    As written, and as a header filter escapes it (`local-ci/x\\.abc/src`).
+    """
+    for root in sorted(ROOTS, key=len, reverse=True):
+        text = text.replace(ere_escape(root), "@SRC@").replace(root, "@SRC@")
+    return text
+
+
+class Hasher:
+    def __init__(self) -> None:
+        self.known: dict[str, str | None] = {}
+
+    def file(self, path: str) -> str | None:
+        if path not in self.known:
+            try:
+                with open(path, "rb") as f:
+                    self.known[path] = hashlib.sha256(f.read()).hexdigest()
+            except OSError:
+                self.known[path] = None
+        return self.known[path]
+
+    def spelled_file(self, path: str) -> str | None:
+        """`path`'s digest, with the worktree spelled as a placeholder in a file under it.
+
+        A generated header may name the worktree, which is new for each push.
+        """
+        if rel(path) is None:
+            return self.file(path)
+        key = "spelled " + path
+        if key not in self.known:
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+                for root in sorted(ROOTS, key=len, reverse=True):
+                    data = data.replace(os.fsencode(root), b"@SRC@")
+                self.known[key] = hashlib.sha256(data).hexdigest()
+            except OSError:
+                self.known[key] = None
+        return self.known[key]
+
+
+HASH = Hasher()
+
+
+def option(cmd: list[str], *names: str) -> tuple[int, int, str] | None:
+    """Where option `names` sits in `cmd`: `(index, width, value)`, width 1 for `-x=v`, 2 for `-x v`."""
+    for i, arg in enumerate(cmd[1:], 1):
+        for name in names:
+            if arg == name and i + 1 < len(cmd):
+                return i, 2, cmd[i + 1]
+            if arg.startswith(name + "="):
+                return i, 1, arg[len(name) + 1 :]
+    return None
+
+
+def with_option(cmd: list[str], names: tuple[str, ...], value: str) -> list[str]:
+    """`cmd` with option `names[0]` set to `value`, replacing any spelling of it."""
+    found = option(cmd, *names)
+    out = list(cmd)
+    if found is not None:
+        i, width, _ = found
+        out[i : i + width] = [f"{names[0]}={value}"]
+    else:
+        out.insert(1, f"{names[0]}={value}")
+    return out
+
+
+HEADER_FILTER = ("--header-filter", "-header-filter")
+EXCLUDE_FILTER = ("--exclude-header-filter", "-exclude-header-filter")
+INLINE_CONFIG = ("--config", "-config")
+DATABASE = ("-p", "--p")
+CONFIG_FILE = ("--config-file", "-config-file")
+WARNINGS_AS_ERRORS = ("--warnings-as-errors", "-warnings-as-errors")
+
+
+class Unit:
+    """One `clang_tidy:` test clang-tidy runs here, or why it cannot."""
+
+    def __init__(self, test: dict[str, Any], test_dir: str) -> None:
+        self.name = str(test["name"])
+        self.rel = self.name[len(PREFIX) :]
+        self.cmd = [str(a) for a in test.get("command") or []]
+        #: The command as registered, before `--errors` sets what fails.
+        self.registered = list(self.cmd)
+        props = {p["name"]: p["value"] for p in test.get("properties") or []}
+        # ctest's default is the test's own build directory, which the
+        # listing does not name: only absolute paths are read without one.
+        self.cwd = str(props.get("WORKING_DIRECTORY") or test_dir)
+        try:
+            self.timeout = float(props.get("TIMEOUT") or 0) or BLOCK_TIMEOUT
+        except (TypeError, ValueError):
+            self.timeout = BLOCK_TIMEOUT
+        relative = any(not a.startswith("-") and not os.path.isabs(a) for a in self.cmd[1:])
+        self.why_not = ""
+        self.source = ""
+        self.database = ""
+        if not self.cmd or not TIDY_EXE.search(self.cmd[0]):
+            self.why_not = "its command is not clang-tidy itself"
+        elif set(props) - PLAIN:
+            self.why_not = "it sets " + ", ".join(sorted(set(props) - PLAIN))
+        elif relative and "WORKING_DIRECTORY" not in props:
+            self.why_not = "it names a relative path and no WORKING_DIRECTORY"
+        else:
+            for arg in self.cmd[1:]:
+                if not arg.startswith("-") and rel(norm(arg, self.cwd)) == self.rel:
+                    self.source = arg
+            if not self.source:
+                self.why_not = f"its command does not name {self.rel}"
+        if not self.why_not:
+            found = option(self.cmd, *DATABASE)
+            start = os.path.dirname(norm(self.source, self.cwd))
+            if found is not None:
+                self.database = norm(found[2], self.cwd)
+            else:
+                # As clang-tidy looks for one: up from the source.
+                d = start
+                while True:
+                    if os.path.isfile(os.path.join(d, "compile_commands.json")):
+                        self.database = d
+                        break
+                    if d == os.path.dirname(d):
+                        break
+                    d = os.path.dirname(d)
+            # Only the defect classes fail (`--errors`); the rest stay warnings.
+            # The command line's value comes after the configuration's, so it decides.
+            if E.get("CI_TIDY_ERRORS"):
+                self.cmd = with_option(self.cmd, WARNINGS_AS_ERRORS, "-*," + E["CI_TIDY_ERRORS"])
+        self.path = norm(self.source, self.cwd) if self.source else ""
+
+    def config_bytes(self, start: str = "") -> str:
+        """What the configuration hashes to: `--config-file`, or each `.clang-tidy` up from `start`.
+
+        `start` is the source's directory unless given: a stub's is its header's.
+        """
+        found = option(self.cmd, *CONFIG_FILE)
+        if found is not None:
+            return HASH.file(norm(found[2], self.cwd)) or "missing"
+        # Those that exist only: the directories above the worktree are named
+        # anew for each push.
+        parts = []
+        d = start or os.path.dirname(self.path)
+        while True:
+            digest = HASH.file(os.path.join(d, ".clang-tidy"))
+            if digest is not None:
+                parts.append(f"{spelled(d)}:{digest}")
+            if d == os.path.dirname(d):
+                break
+            d = os.path.dirname(d)
+        return ";".join(parts)
+
+    def config_path(self, start: str = "") -> str | None:
+        """The configuration clang-tidy reads for a file in `start`, the source's directory unless given."""
+        found = option(self.cmd, *CONFIG_FILE)
+        if found is not None:
+            return norm(found[2], self.cwd)
+        d = start or os.path.dirname(self.path)
+        while True:
+            if os.path.isfile(os.path.join(d, ".clang-tidy")):
+                return os.path.join(d, ".clang-tidy")
+            if d == os.path.dirname(d):
+                return None
+            d = os.path.dirname(d)
+
+
+class Database:
+    """A build directory's compile commands and ninja dependency log."""
+
+    def __init__(self, directory: str) -> None:
+        self.directory = directory
+        self.entries: dict[str, list[dict[str, Any]]] = {}
+        self.deps: dict[str, list[str] | None] = {}
+        try:
+            with open(os.path.join(directory, "compile_commands.json"), encoding="utf-8") as f:
+                for entry in json.load(f):
+                    d = str(entry.get("directory", directory))
+                    self.entries.setdefault(norm(str(entry["file"]), d), []).append(entry)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        try:
+            dump = subprocess.run(
+                ["ninja", "-C", directory, "-t", "deps"], capture_output=True, text=True, check=True
+            ).stdout
+        except (OSError, subprocess.CalledProcessError):
+            dump = ""
+        reads: list[str] | None = None
+        for line in dump.splitlines():
+            if line and not line.startswith(" "):
+                head, _, tail = line.partition(": #deps")
+                reads = [] if "(VALID)" in tail else None
+                self.deps[norm(head, directory)] = reads
+            elif line.startswith("    ") and reads is not None:
+                reads.append(norm(line[4:], directory))
+
+    def entry(self, path: str) -> dict[str, Any] | None:
+        """`path`'s first entry: the flags a stub copies."""
+        found = self.entries.get(path)
+        return found[0] if found else None
+
+    def all_entries(self, path: str) -> list[dict[str, Any]]:
+        """Every entry for `path`: clang-tidy runs each, one per target that builds it."""
+        return self.entries.get(path, [])
+
+    def closure(self, path: str) -> list[str] | None:
+        """Every file the last builds of `path`'s objects read, or None when the log cannot say."""
+        entries = self.all_entries(path)
+        if not entries:
+            return None
+        read: list[str] = []
+        for entry in entries:
+            if "output" not in entry:
+                return None
+            obj = norm(str(entry["output"]), str(entry.get("directory", self.directory)))
+            deps = self.deps.get(obj)
+            if deps is None:
+                return None
+            read += deps
+        return read
+
+
+DATABASES: dict[str, Database] = {}
+
+
+def database(directory: str) -> Database | None:
+    if not directory:
+        return None
+    if directory not in DATABASES:
+        DATABASES[directory] = Database(directory)
+    return DATABASES[directory]
+
+
+def yaml_scalar(text: str, key: str) -> str | None:
+    """A one-line YAML scalar `key: value`, quoted or not; None when absent or not one line."""
+    m = re.search(rf"^{key}:[ \t]*(.*?)[ \t]*$", text, re.MULTILINE)
+    if not m or not m.group(1) or m.group(1)[0] in "|>":
+        return None
+    v = m.group(1)
+    if v[0] == "'" and v.endswith("'") and len(v) > 1:
+        return v[1:-1].replace("''", "'")
+    if v[0] == '"' and v.endswith('"') and len(v) > 1:
+        return bytes(v[1:-1], "utf-8").decode("unicode_escape")
+    return v.split(" #")[0]
+
+
+class Scope:
+    """Which headers a unit reports on: its header filter less its exclusion.
+
+    Each is the command's option, else the key in the nearest `.clang-tidy`,
+    else in a parent's while one says `InheritParentConfig: true`, else
+    clang-tidy's default for its version. One it cannot read (an inline
+    `--config`, a key spread over lines, a version it cannot tell) is taken
+    as every header.
+    """
+
+    def __init__(self, unit: Unit) -> None:
+        self.include: re.Pattern[str] | None = None
+        self.exclude: re.Pattern[str] | None = None
+        self.unknown = True
+        if option(unit.cmd, *INLINE_CONFIG) is not None:
+            return
+        found = option(unit.cmd, *HEADER_FILTER)
+        include = found[2] if found is not None else None
+        found = option(unit.cmd, *EXCLUDE_FILTER)
+        exclude = found[2] if found is not None else None
+        config = unit.config_path()
+        while config is not None and (include is None or exclude is None):
+            try:
+                with open(config, encoding="utf-8") as f:
+                    text = f.read()
+            except OSError:
+                return
+            if include is None:
+                include = yaml_scalar(text, "HeaderFilterRegex")
+                if include is None and re.search(r"^HeaderFilterRegex:", text, re.MULTILINE):
+                    return
+            if exclude is None:
+                exclude = yaml_scalar(text, "ExcludeHeaderFilterRegex")
+                if exclude is None and re.search(r"^ExcludeHeaderFilterRegex:", text, re.MULTILINE):
+                    return
+            parent = os.path.dirname(os.path.dirname(config))
+            inherits = (yaml_scalar(text, "InheritParentConfig") or "").lower() in (
+                "true",
+                "yes",
+                "on",
+            )
+            if (
+                not inherits
+                or option(unit.cmd, *CONFIG_FILE) is not None
+                or parent == os.path.dirname(config)
+            ):
+                break
+            config = unit.config_path(parent)
+        if include is None:
+            # Set nowhere: clang-tidy's default, every non-system header from 22 on.
+            m = re.search(r"version (\d+)\.", tidy_version(unit.cmd[0]))
+            if m is None:
+                return
+            include = ".*" if int(m.group(1)) >= 22 else ""
+        try:
+            self.include = re.compile(include) if include else None
+            self.exclude = re.compile(exclude) if exclude else None
+        except re.error:
+            return
+        self.unknown = False
+
+    def covers(self, path: str) -> bool:
+        if self.unknown:
+            return True
+        if self.include is None:
+            return False
+        names = [path, rel(path) or path]
+        if not any(self.include.search(n) for n in names):
+            return False
+        return not (self.exclude and any(self.exclude.search(n) for n in names))
+
+
+SCOPES: dict[str, Scope] = {}
+
+
+def scope_of(unit: Unit) -> Scope:
+    if unit.name not in SCOPES:
+        SCOPES[unit.name] = Scope(unit)
+    return SCOPES[unit.name]
+
+
+def ere_escape(path: str) -> str:
+    return re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", path)
+
+
+def header_filter(header: str) -> str:
+    """A header filter for `header` alone, however an includer spells it.
+
+    clang-tidy matches the name the include resolved to: the header's path
+    under either spelling of the worktree, or one through a `..` the
+    include or a search path holds (`src/../include/x.h`,
+    `include/sub/../x.h`). So the filter is the path, or any path in the
+    worktree through a `..` that ends in the header's file name; another
+    file only that last could take is not likely.
+    """
+    inner = rel(header)
+    if inner is None:
+        return "^" + ere_escape(header) + "$"
+    roots = "|".join(ere_escape(r) for r in ROOTS)
+    if len(ROOTS) > 1:
+        roots = f"({roots})"
+    name = ere_escape(os.path.basename(inner))
+    return f"^{roots}/({ere_escape(inner)}|(.*/)?\\.\\./(.*/)?{name})$"
+
+
+def system_dirs(entry: dict[str, Any] | None) -> list[str]:
+    """The directories `entry` searches as system headers (`-isystem`, `-idirafter`)."""
+    if entry is None:
+        return []
+    if "arguments" in entry:
+        args = [str(a) for a in entry["arguments"]]
+    else:
+        try:
+            args = shlex.split(str(entry.get("command", "")))
+        except ValueError:
+            return []
+    base = str(entry.get("directory", ""))
+    dirs = []
+    for i, arg in enumerate(args):
+        for flag in ("-isystem", "-idirafter"):
+            if arg == flag and i + 1 < len(args):
+                dirs.append(norm(args[i + 1], base))
+            elif arg.startswith(flag) and len(arg) > len(flag):
+                dirs.append(norm(arg[len(flag) :].lstrip("="), base))
+    return dirs
+
+
+def tracked() -> set[str] | None:
+    """The worktree's tracked files, a submodule's not among them; None when git cannot say."""
+    env = {k: v for k, v in E.items() if not k.startswith("GIT_")}
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOTS[0], env=env, capture_output=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return {norm(p, ROOTS[0]) for p in out.decode("utf-8", "surrogateescape").split("\0") if p}
+
+
+class Job:
+    def __init__(
+        self,
+        label: str,
+        cmd: list[str],
+        cwd: str,
+        key: str | None,
+        size: int,
+        timeout: float | None = None,
+    ) -> None:
+        self.label = label
+        self.timeout = timeout
+        self.cmd = cmd
+        self.cwd = cwd
+        self.key = key
+        self.size = size
+        self.header = ""  # the header a stub stands in for
+        self.confirms = ""  # the header whose failed stub this unit judges
+        self.output = ""
+        self.ok = False
+        self.cached = False
+        self.pid = 0  # its clang-tidy's, once started
+        self.peak = 0  # its peak resident memory in bytes, once ended; 0 unknown
+
+    def measured_as(self) -> str:
+        """What its peak is kept under: the unit, or the header of a stub, whichever unit's
+        flags it took."""
+        return f"stub {rel(self.header) or self.header}" if self.header else self.label
+
+
+class Cache:
+    def __init__(self, directory: str) -> None:
+        self.directory = directory
+        if directory:
+            try:
+                os.makedirs(directory, exist_ok=True)
+            except OSError as exc:
+                say(
+                    f"lint: the tidy cache {directory} cannot be made ({exc.strerror}); every unit runs"
+                )
+                self.directory = ""
+        self.prune()
+
+    def path(self, key: str) -> str:
+        return os.path.join(self.directory, key[:2], key)
+
+    def hit(self, key: str | None) -> str | None:
+        if not self.directory or key is None:
+            return None
+        try:
+            with open(self.path(key), encoding="utf-8", errors="replace") as f:
+                out = f.read()
+            os.utime(self.path(key))
+            return out
+        except OSError:
+            return None
+
+    def store(self, key: str | None, output: str) -> None:
+        if not self.directory or key is None:
+            return
+        path = self.path(key)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(output)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def prune(self, days: int = 30) -> None:
+        """Entries no push has used for `days`, at most once a day."""
+        if not self.directory:
+            return
+        stamp = os.path.join(self.directory, ".pruned")
+        now = time.time()
+        try:
+            if now - os.stat(stamp).st_mtime < 86400:
+                return
+        except OSError:
+            pass
+        try:
+            with open(stamp, "w"):
+                pass
+            # Only what is shaped as an entry: the directory may be shared.
+            for top in os.scandir(self.directory):
+                if top.is_dir() and re.fullmatch(r"[0-9a-f]{2}", top.name):
+                    for entry in os.scandir(top.path):
+                        if (
+                            re.fullmatch(r"[0-9a-f]{64}(\.[0-9]+\.tmp)?", entry.name)
+                            and entry.name.startswith(top.name)
+                            and now - entry.stat().st_mtime > days * 86400
+                        ):
+                            os.unlink(entry.path)
+        except OSError:
+            pass
+
+
+#: The least peak expected of a unit not measured yet, in bytes.
+DEFAULT_PEAK = 1 << 30
+#: How long a peak not measured again counts.
+PEAK_DAYS = 30
+#: How often the memory is read again while a unit waits for it.
+MEMORY_POLL_S = 0.5
+
+
+class Peaks:
+    """The peak memory of each of the repository's units, kept in the cache (#2172).
+
+    One entry for the repository, found by its root commits, so its clones and
+    worktrees share it: `{unit: [bytes, when]}`. Two runs writing at once may
+    lose one's peak, which costs the next run an estimate.
+    """
+
+    def __init__(self, cache: Cache, commit: str) -> None:
+        self.cache = cache
+        roots = git(E["CI_SRC"], "rev-list", "--max-parents=0", commit or "HEAD")
+        named = sorted(os.fsdecode(roots.stdout).split()) if roots.returncode == 0 else []
+        material = {"peaks": 1, "roots": named or E["CI_SRC"]}
+        self.key = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+        self.mine: dict[str, list[float]] = {}
+        self.known = self._kept()
+
+    def _kept(self) -> dict[str, list[float]]:
+        try:
+            raw = json.loads(self.cache.hit(self.key) or "{}")
+            kept = {str(name): [float(peak), float(at)] for name, (peak, at) in raw.items()}
+        except (AttributeError, TypeError, ValueError):
+            return {}
+        since = time.time() - PEAK_DAYS * 86400
+        return {name: one for name, one in kept.items() if one[0] > 0 and one[1] > since}
+
+    def expected(self, job: Job, live: int = 0) -> int:
+        """The bytes `job` is expected to peak at; one never measured, at the most of
+        `DEFAULT_PEAK`, any other's peak and `live`, the most a running unit takes now."""
+        own = self.known.get(job.measured_as())
+        if own is not None:
+            return int(own[0])
+        # Never under `DEFAULT_PEAK`: the few measured so far may all be small ones.
+        return max(DEFAULT_PEAK, live, *(int(one[0]) for one in self.known.values()))
+
+    def record(self, job: Job) -> None:
+        """Keeps what `job` peaked at: a failed one, perhaps ended before its peak, only where
+        that is over what was expected of it."""
+        if job.peak <= 0 or not (job.ok or job.peak > self.expected(job)):
+            return
+        one = [float(job.peak), time.time()]
+        self.known[job.measured_as()] = self.mine[job.measured_as()] = one
+        self.cache.store(self.key, json.dumps({**self._kept(), **self.mine}, sort_keys=True))
+
+
+def first_text(path: str) -> str:
+    """The file at `path`, stripped; empty where it cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def cgroup_left(directory: str) -> int | None:
+    """What the cgroup at `directory` may still take under its limits, in bytes; None with none.
+
+    Its page cache, all but shared memory, counts as free: the kernel gives it
+    back, and a build's writes fill a cgroup with it up to `memory.high`.
+    """
+    limits = [first_text(os.path.join(directory, n)) for n in ("memory.max", "memory.high")]
+    stated = [int(limit) for limit in limits if limit.isdigit()]
+    current = first_text(os.path.join(directory, "memory.current"))
+    if not stated or not current.isdigit():
+        return None
+    stat: dict[str, int] = {}
+    for line in first_text(os.path.join(directory, "memory.stat")).splitlines():
+        key, _, value = line.partition(" ")
+        if value.isdigit():
+            stat[key] = int(value)
+    cache = max(0, stat.get("file", 0) - stat.get("shmem", 0))
+    return max(0, min(stated) - max(0, int(current) - cache))
+
+
+def own_cgroup() -> str:
+    """This process's cgroup (v2) directory; empty where it has none to read."""
+    fake = os.environ.get("MANAGED_GATE_CGROUP", "")
+    if fake or os.environ.get("MANAGED_GATE_MEMINFO") or sys.platform == "darwin":
+        return os.path.abspath(fake) if fake else ""
+    for line in first_text("/proc/self/cgroup").splitlines():
+        if line.startswith("0::/"):
+            return os.path.normpath("/sys/fs/cgroup/" + line[4:])
+    return ""
+
+
+def darwin_available() -> int | None:
+    """macOS's memory to give out without compressing or swapping: its free,
+    file-backed and purgeable pages, none under memory pressure; None when it cannot be read."""
+    try:
+        level = subprocess.run(
+            ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True
+        ).stdout.strip()
+        if level.isdigit() and int(level) > 1:
+            return 0
+        shown = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
+    except OSError:
+        return None
+    page = re.search(r"page size of ([0-9]+) bytes", shown)
+    pages = dict(re.findall(r"^([^:\n]+):\s+([0-9]+)\.$", shown, re.MULTILINE))
+    counted = [pages.get(n) for n in ("Pages free", "File-backed pages", "Pages purgeable")]
+    if page is None or None in counted:
+        return None
+    return int(page.group(1)) * sum(int(n) for n in counted if n is not None)
+
+
+def free_memory() -> int | None:
+    """The bytes free to this run: the least its cgroups and the host leave; None unknown."""
+    left: list[int] = []
+    meminfo = os.environ.get("MANAGED_GATE_MEMINFO", "")
+    if sys.platform == "darwin" and not meminfo:
+        host = darwin_available()
+    else:
+        text = first_text(meminfo or "/proc/meminfo")
+        found = re.search(r"^MemAvailable:\s*([0-9]+) kB", text, re.MULTILINE)
+        host = int(found.group(1)) * 1024 if found else None
+    if host is not None:
+        left.append(host)
+    directory = own_cgroup()
+    while directory:
+        room = cgroup_left(directory)
+        if room is not None:
+            left.append(room)
+        parent = os.path.dirname(directory)
+        directory = parent if parent != directory else ""
+    return min(left, default=None)
+
+
+def resident(pids: list[int]) -> dict[int, int]:
+    """The resident memory of each of `pids` still running, in bytes, with that of all it
+    started: the `clang-tidy` of a Python wheel is a launcher that runs the real one."""
+    taken: dict[int, int] = {}
+    started: dict[int, list[int]] = {}
+    if sys.platform != "darwin":
+        todo = list(pids)
+        while todo:
+            pid = todo.pop()
+            fields = first_text(f"/proc/{pid}/statm").split()
+            if len(fields) < 2 or not fields[1].isdigit():
+                continue
+            taken[pid] = int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+            started[pid] = []
+            with contextlib.suppress(OSError):
+                for task in os.listdir(f"/proc/{pid}/task"):
+                    children = first_text(f"/proc/{pid}/task/{task}/children")
+                    started[pid] += map(int, children.split())
+            todo += started[pid]
+    elif pids:
+        argv = ["ps", "-axo", "pid=,ppid=,rss="]
+        with contextlib.suppress(OSError):
+            for line in subprocess.run(argv, capture_output=True, text=True).stdout.splitlines():
+                fields = line.split()
+                if len(fields) == 3 and all(one.isdigit() for one in fields):
+                    taken[int(fields[0])] = int(fields[2]) * 1024
+                    started.setdefault(int(fields[1]), []).append(int(fields[0]))
+
+    def tree(pid: int) -> int:
+        return taken.get(pid, 0) + sum(map(tree, started.get(pid, [])))
+
+    return {pid: tree(pid) for pid in pids if pid in taken}
+
+
+def short_of_memory(job: Job, running: Collection[Job], peaks: Peaks) -> str:
+    """Why `job` must wait for memory beside the jobs `running`; empty when it may start.
+
+    Those have not all reached their peaks, so what each is still expected to
+    grow by is taken off what is free.
+    """
+    free = free_memory()
+    if free is None:
+        return ""
+    now = resident([j.pid for j in running if j.pid])
+    live = max(now.values(), default=0)
+    owed = sum(max(0, peaks.expected(j, live) - now.get(j.pid, 0)) for j in running)
+    needs = peaks.expected(job, live)
+    if free - owed >= needs:
+        return ""
+    return (
+        f"{free / (1 << 30):.1f} GB free, {owed / (1 << 30):.1f} GB of it expected to go to the"
+        f" {len(running)} running, and the next is expected to take {needs / (1 << 30):.1f} GB"
+    )
+
+
+def run_all(
+    todo: list[Job], pool: concurrent.futures.Executor, jobs_n: int, peaks: Peaks
+) -> Iterator[Job]:
+    """Runs `todo` in its order, each as it ends: `jobs_n` at once at most, and past the first
+    only while memory covers the next (#2172)."""
+    waiting = list(reversed(todo))
+    running: dict[concurrent.futures.Future[Job], Job] = {}
+    said = False
+    while waiting or running:
+        short = ""
+        while waiting and len(running) < jobs_n:
+            short = short_of_memory(waiting[-1], running.values(), peaks) if running else ""
+            if short:
+                break
+            job = waiting.pop()
+            running[pool.submit(run, job)] = job
+        if short and not said:
+            said = True
+            say(f"lint: memory holds units back, {len(running)} at a time for now: {short}")
+        done, _ = concurrent.futures.wait(
+            running,
+            timeout=MEMORY_POLL_S if short else None,
+            return_when=concurrent.futures.FIRST_COMPLETED,
+        )
+        for future in done:
+            job = running.pop(future)
+            future.result()  # raises what `run` did
+            peaks.record(job)
+            yield job
+
+
+VERSIONS: dict[str, str] = {}
+
+
+def tidy_version(exe: str) -> str:
+    if exe not in VERSIONS:
+        try:
+            VERSIONS[exe] = subprocess.run(
+                [exe, "--version"], capture_output=True, text=True
+            ).stdout
+        except OSError:
+            VERSIONS[exe] = ""
+    return VERSIONS[exe]
+
+
+def off_pin(units: list[Unit], pin: str, source: str) -> set[str]:
+    """The names of `units` whose clang-tidy is not `pin`, in every component it names.
+
+    `source` is the file that pins it (`tidy_pin`). Neither tidied nor left to
+    ctest: their findings differ from the pinned one's either way. For a
+    `.checking-tools` pin the caller fails the run (#1736, #1772); for the
+    older file's they are skipped, as pre-commit skips a clang-format of
+    another version. Each such clang-tidy is named once. A test's clang-tidy
+    is the first word of its command named so, its command itself or one a
+    wrapper names (`env X=1 /usr/bin/clang-tidy ...`, which ctest runs), not
+    an option or an assignment (`CLANG_TIDY=/usr/bin/clang-tidy`); a wrapper
+    that names none, a script, is not judged.
+    """
+    off: dict[str, tuple[str, list[str]]] = {}
+    for u in units:
+        exe = next(
+            (w for w in u.cmd if TIDY_EXE.search(w) and not w.startswith("-") and "=" not in w), ""
+        )
+        if not pin or not exe:
+            continue
+        found = re.search(f"version ({VERSION})", tidy_version(exe))
+        version = found.group(1) if found else ""
+        if version == pin or version.startswith(pin + "."):
+            continue
+        off.setdefault(exe, (version, []))[1].append(u.name)
+    for exe, (version, names) in off.items():
+        found_at = shutil.which(exe) or exe
+        what = f"lint: {found_at} is clang-tidy {version or 'of an unknown version'}, not {pin} as {source} pins"
+        if source == ".checking-tools":
+            bin_dir = tool_dir("clang-tidy", pin) + "/bin"
+            here = os.path.dirname(os.path.abspath(found_at)) == os.path.abspath(bin_dir)
+            if here:
+                remedy = f"Reinstall it in its version's directory: {install_command(pin)} --force."
+            else:
+                build = E["CI_TIDY_TEST_DIR"]
+                remedy = (
+                    f"Reconfigure {build} with {bin_dir} first on PATH: CMake recorded"
+                    " the clang-tidy the tests now name."
+                )
+            say(
+                f"{what}, which fails the run; its {len(names)} {PREFIX} test(s) were not run, nor any"
+                f" other. {remedy}"
+            )
+            continue
+        say(
+            f"{what}; its {len(names)} {PREFIX} test(s) were skipped. Put clang-tidy"
+            f" {pin} where the build finds it, first on PATH or in the checkout's .venv/bin"
+            f" (uv tool install clang-tidy=={pin}.*, say), and configure the build again:"
+            " its tests name the clang-tidy it found then."
+        )
+    return {name for _, names in off.values() for name in names}
+
+
+def keyed_cmd(cmd: list[str]) -> list[str]:
+    """`cmd` as a key spells it: clang-tidy without its path, which `tidy_version` stands for.
+
+    A session clone runs its `.venv`'s clang-tidy and a queue clone the one on
+    PATH; the same version must fill one cache (#479).
+    """
+    return ["clang-tidy"] + [spelled(a) for a in cmd[1:]]
+
+
+def key_of(
+    unit: Unit,
+    cmd: list[str],
+    entries: list[dict[str, Any]],
+    closure: list[str] | None,
+    extra: str,
+    config: str = "",
+) -> str | None:
+    """The cache key of running `cmd` for `unit`; None when its inputs cannot all be named."""
+    if not entries or closure is None:
+        return None
+    files = []
+    for path in sorted(set(closure)):
+        digest = HASH.file(path)
+        if digest is None:
+            return None
+        files.append([spelled(path), digest])
+    material = {
+        "schema": SCHEMA,
+        "tidy": tidy_version(cmd[0]),
+        "cmd": keyed_cmd(cmd),
+        "cwd": spelled(unit.cwd),
+        "entries": json.loads(spelled(json.dumps(entries, sort_keys=True, ensure_ascii=False))),
+        "config": config or unit.config_bytes(),
+        "files": files,
+        "extra": extra,
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+def configuration(unit: Unit, files: set[str]) -> str:
+    """What `unit`'s lint depends on besides the tracked files it reads, as one digest (#274).
+
+    Its command, its compilation database entries, its `.clang-tidy`, the
+    clang-tidy it runs, and the content of every file its last build read
+    that git does not track: a generated header, a system or package header.
+    A tracked file that changed is the push's to reach.
+    """
+    db = database(unit.database)
+    entries = db.all_entries(unit.path) if db else []
+    closure = db.closure(unit.path) if db else None
+    read = None
+    if closure is not None:
+        read = [
+            [spelled(p), HASH.spelled_file(p) or "missing"]
+            for p in sorted(set(closure))
+            if p not in files
+        ]
+    # The registered command, without the `--errors` this run set: a record
+    # names how a unit is configured, which the checks a run fails on do not
+    # change, so the gate's records and the nightly's compare with this run's.
+    # The pass cache's key keeps it (`key_of`): a pass is under one setting.
+    material = {
+        "schema": SCHEMA,
+        "tidy": tidy_version(unit.cmd[0]),
+        "cmd": keyed_cmd(unit.registered),
+        "cwd": spelled(unit.cwd),
+        "entries": json.loads(spelled(json.dumps(entries, sort_keys=True, ensure_ascii=False))),
+        "config": unit.config_bytes(),
+        "read": read,
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+def record_key(commit: str, test_dir: str) -> str:
+    """Where the cache keeps the units' configurations at `commit`, for build directory `test_dir`."""
+    material = {"schema": SCHEMA, "record": commit, "tests": spelled(test_dir)}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+#: A line `first_parents` asks git for: `\x01`, the commit, its parents; a
+#: space after the commit where it has none, a root or a shallow clone's edge.
+COMMIT_LINE = re.compile(r"\x01([0-9a-f]{40,64})((?: [0-9a-f]{40,64})*) ?")
+
+
+def merge_paths(merge: str, env: dict[str, str]) -> list[str] | None:
+    """What `merge` changed from its first parent; None if git cannot say."""
+    argv = ["git", "diff", "-z", "--no-renames", "--name-only", f"{merge}^1", merge, "--"]
+    try:
+        done = subprocess.run(argv, cwd=ROOTS[0], env=env, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+
+
+def first_parents(commit: str) -> list[tuple[str, list[str] | None]]:
+    """`commit` and its first parents, each with the paths it changed, nearest first.
+
+    `RECORD_WALK` in all, or `commit` alone, changing nothing, if git cannot
+    say. git before 2.31 lists no paths for any merge under `--first-parent`,
+    so a merge listed with none is asked about on its own, and is unknown,
+    `None`, if that fails (#735).
+    """
+    env = {k: v for k, v in E.items() if not k.startswith("GIT_")}
+    # `--no-renames`: a rename lists only its new path, and the old may be a
+    # build file. `-z`: a path with a quote, a tab or a control character is
+    # quoted otherwise, `core.quotePath=false` or not (#735).
+    # `log.showSignature=false`: set, it writes a signed commit's check into
+    # the field before its line, and the commit and its first path go unseen.
+    log = [
+        "log",
+        "-z",
+        "--first-parent",
+        f"--max-count={RECORD_WALK}",
+        "--no-renames",
+        "--name-only",
+    ]
+    argv = ["git", "-c", "log.showSignature=false", *log, "--format=%x01%H %P", commit, "--"]
+    try:
+        done = subprocess.run(argv, cwd=ROOTS[0], env=env, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return [(commit, [])]
+    walk: list[tuple[str, list[str]]] = []
+    merges: set[str] = set()
+    lead = False
+    for field in done.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        # A commit's line, and not a later path that starts with `\x01`.
+        line = COMMIT_LINE.fullmatch(field)
+        if line:
+            sha, parents = line[1], line[2]
+            if len(parents.split()) > 1:
+                merges.add(sha)
+            walk.append((sha, []))
+            lead = True
+            continue
+        # A newline between a commit's line and its first path, none after.
+        if lead and field.startswith("\n"):
+            field = field[1:]
+        lead = False
+        if field and walk:
+            walk[-1][1].append(field)
+    if not walk:
+        return [(commit, [])]
+    return [
+        (sha, merge_paths(sha, env) if sha in merges and not paths else paths)
+        for sha, paths in walk
+    ]
+
+
+def configure_read() -> set[str]:
+    """What the configure read, from the file the hook wrote; nothing if it could not."""
+    try:
+        with open(
+            E.get("CI_TIDY_CONFIG_INPUTS", ""), encoding="utf-8", errors="surrogateescape"
+        ) as f:
+            return set(f.read().splitlines())
+    except OSError:
+        return set()
+
+
+def may_reconfigure(paths: list[str] | None, read: set[str]) -> bool:
+    """Whether one of the changed `paths` (`None`: unknown) may change a unit's configuration.
+
+    A build file by name, a file the configure read, a `.clang-tidy`, or any
+    path if the hook passed no pattern; and every CMake file, where
+    `build_file_reason` leaves out those this build reads as data only (#285):
+    that says nothing of an older commit's build (#735).
+    """
+    pattern = E.get("CI_TIDY_CONFIG_FILES", "")
+    return paths is None or any(not pattern or p in read or re.search(pattern, p) for p in paths)
+
+
+def read_key(commit: str, test_dir: str) -> str:
+    """Where the cache keeps what the configure read at `commit`, beside its record (#735)."""
+    material = {"schema": SCHEMA, "read": commit, "tests": spelled(test_dir)}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+def record_at(cache: Cache, commit: str, test_dir: str) -> dict[str, str] | None:
+    """The units' configurations the cache keeps for `commit`; None for none."""
+    try:
+        record = json.loads(cache.hit(record_key(commit, test_dir)) or "null")
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def read_at(cache: Cache, commit: str, test_dir: str) -> set[str] | None:
+    """What the configure read at `commit`, as its record's run kept it.
+
+    None, unknown, when the cache keeps none: a set pruned while its record
+    was not, or a write that failed. And
+    when it keeps an empty one, what a configure that could not be read leaves,
+    as `build_file_reason` takes an empty list.
+    """
+    try:
+        read = json.loads(cache.hit(read_key(commit, test_dir)) or "null")
+    except ValueError:
+        return None
+    if not isinstance(read, list):
+        return None
+    return {p for p in read if isinstance(p, str)} or None
+
+
+def tree_at(commit: str) -> dict[str, str] | None:
+    """Every path `commit` tracks, a submodule as one, with its object; None if git cannot say."""
+    if commit not in TREES:
+        env = {k: v for k, v in E.items() if not k.startswith("GIT_")}
+        argv = ["git", "ls-tree", "-r", "-z", "--full-tree", commit]
+        try:
+            done = subprocess.run(argv, cwd=ROOTS[0], env=env, capture_output=True, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            TREES[commit] = None
+            return None
+        found: dict[str, str] = {}
+        for entry in done.stdout.decode("utf-8", "surrogateescape").split("\0"):
+            info, tab, path = entry.partition("\t")
+            words = info.split()
+            if tab and len(words) == 3:
+                found[path] = f"{words[0]} {words[2]}"
+        TREES[commit] = found
+    return TREES[commit]
+
+
+TREES: dict[str, dict[str, str] | None] = {}
+
+
+def content_key(tree: dict[str, str], test_dir: str) -> str:
+    """Where the cache keeps the units' configurations for a commit with `tree`'s build files (#2063).
+
+    By the files that may configure the build by name (`may_reconfigure`'s
+    pattern, or every file without one), and every submodule: what a commit
+    the queue rebased still has, as the submitted one did. A file the
+    configure read besides is the entry's to check (`content_at`).
+    """
+    pattern = E.get("CI_TIDY_CONFIG_FILES", "")
+    files = sorted(
+        [p, o]
+        for p, o in tree.items()
+        if not pattern or o.startswith("160000 ") or re.search(pattern, p)
+    )
+    material = {"schema": SCHEMA, "content": files, "tests": spelled(test_dir)}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+def paths_between(older: str, newer: str) -> list[str] | None:
+    """The paths that differ between two commits; None if git cannot say (one is not here)."""
+    env = {k: v for k, v in E.items() if not k.startswith("GIT_")}
+    argv = ["git", "diff", "-z", "--no-renames", "--name-only", older, newer, "--"]
+    try:
+        done = subprocess.run(argv, cwd=ROOTS[0], env=env, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+
+
+def content_at(cache: Cache, commit: str, test_dir: str) -> tuple[dict[str, str], list[str]] | None:
+    """The record a commit with `commit`'s build files left, and the paths that differ from it (#2063).
+
+    The record vouches for the commit that wrote it, whose other files a
+    rebased landing need not have: what differs is for the run to reach. Only
+    where each other file its configure read is as it was there; None for
+    none, or when git cannot list `commit` or no longer has the other.
+    """
+    tree = tree_at(commit)
+    if tree is None:
+        return None
+    try:
+        entry = json.loads(cache.hit(content_key(tree, test_dir)) or "null")
+    except ValueError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    record, others, wrote = entry.get("record"), entry.get("others"), entry.get("commit")
+    if not isinstance(record, dict) or not isinstance(others, dict) or not isinstance(wrote, str):
+        return None
+    if any(tree.get(p) != o for p, o in others.items()):
+        return None
+    differ = paths_between(wrote, commit)
+    return None if differ is None else (record, differ)
+
+
+def store_content(cache: Cache, commit: str, test_dir: str, record: dict[str, str]) -> None:
+    """`record` under `commit`'s build files, for a rebased landing of it to find (#2063)."""
+    tree = tree_at(commit)
+    if tree is None:
+        return
+    read = configure_read()
+    key = content_key(tree, test_dir)
+    pattern = E.get("CI_TIDY_CONFIG_FILES", "")
+    # Each file the configure read that the key leaves out, as it is at `commit`
+    # (None: not tracked there).
+    others = {p: tree.get(p) for p in sorted(read) if pattern and not re.search(pattern, p)}
+    entry = {"record": record, "others": others, "commit": commit}
+    cache.store(key, json.dumps(entry, sort_keys=True))
+
+
+def nearest_record(
+    cache: Cache,
+    base: str,
+    test_dir: str,
+    weigh: Callable[[dict[str, str], list[str]], int] | None = None,
+) -> tuple[dict[str, str] | None, str, list[str] | None]:
+    """The units' configurations at `base`, else at its nearest first parent with a record (#654).
+
+    And the commit they are of, and the paths changed since that the run must
+    reach as well (None: none). A commit whose gate ran no lint leaves none,
+    which without this costs the next build-file change every unit. A record
+    says each digest is a configuration its units were linted clean under, so
+    an older one stands in only across commits that cannot change one: with no
+    such commit between, what they changed was linted, where their gates ran a
+    lint, under that same configuration. Past one (from another host, say, so
+    with no record here), a configuration changed and later undone would
+    compare equal, with the code between linted only under the change; and a
+    unit gone and back would not be new. Judged by what this build's configure
+    read and by what the record's did: a file only the older configure read
+    may have changed its configuration too (#735).
+
+    With `weigh`, which says how many files the run tidies for a record and
+    the paths changed since its commit, for a build-file change,
+    the walk goes on past such a commit (#2063): a unit whose digest is the
+    record's, and whose files are as they were at its commit, lints as it did
+    there, so the paths changed since that commit are returned for the run to
+    reach, besides the units configured otherwise. A commit is found by its
+    own record, or by its build files' (`content_at`), as a rebased landing of
+    the commit submitted, with the paths that differ from that one to reach as
+    well.
+
+    The last run with a commit's build files wrote the record found by them,
+    maybe from a stale branch far from the base. So where paths differ, the
+    walk goes on, and of the records found the one that leaves the run less to
+    tidy is taken, of equals the one with fewer paths, then the first found (#2064).
+    """
+    # The base's own, before a walk that runs git over `RECORD_WALK` commits.
+    record = record_at(cache, base, test_dir)
+    if record is not None:
+        return record, base, None
+    found = content_at(cache, base, test_dir)
+    if found is not None and not found[1]:
+        return found[0], base, None
+    records: list[tuple[dict[str, str], str, list[str] | None]] = []
+    if found is not None:
+        records.append((found[0], base, found[1]))
+    records += walked_records(cache, base, test_dir, cross=weigh is not None)
+    if len(records) < 2:
+        return records[0] if records else (None, base, None)
+
+    def cost(one: tuple[dict[str, str], str, list[str] | None]) -> tuple[bool, int, int]:
+        """Whether the paths changed since tidy every unit, how many files the run tidies
+        otherwise, and how many paths there are."""
+        record, _, since = one
+        paths = since or []
+        if weigh is None:
+            return False, 0, len(paths)
+        return bool(paths) and bool(every_since(paths)), weigh(record, paths), len(paths)
+
+    return min(records, key=cost)
+
+
+def every_since(paths: list[str]) -> str:
+    """Why `paths`, changed since a record's commit, tidy every unit; empty when they do not (#2063)."""
+    every = block(E["CI_SRC"], E["CI_SHA"], "lint-every")
+    return every_reason(paths, E["CI_SRC"], every, "", E.get("CI_TIDY_FULL_ON", ""))
+
+
+def walked_records(
+    cache: Cache, base: str, test_dir: str, cross: bool
+) -> Iterator[tuple[dict[str, str], str, list[str] | None]]:
+    """`nearest_record`'s candidates among `base`'s first parents; `cross`: past a build-file
+    change too. Each found by its build files with paths that differ, up to the first with
+    none or with its own record: one further on has as many paths changed since, or more."""
+    read = configure_read()
+    since: list[str] = []
+    crossed = False
+    # Whether the build files may differ from the last commit's looked up by them.
+    moved = False
+    for commit, changed in first_parents(base):
+        record = record_at(cache, commit, test_dir) if commit != base else None
+        if record is None and moved:
+            # Past a build-file change only: before one, the base's were looked up.
+            found = content_at(cache, commit, test_dir)
+            if found is not None:
+                yield found[0], commit, list(dict.fromkeys(since + found[1]))
+                if not found[1]:
+                    return
+        moved = False
+        if record is not None:
+            if crossed:
+                yield record, commit, list(dict.fromkeys(since))
+                return
+            # Across a change, a record whose configure's reads are unknown
+            # cannot be judged by them, and stands in for none.
+            older = read_at(cache, commit, test_dir)
+            if since and (older is None or any(p in older for p in since)):
+                if cross:
+                    yield record, commit, list(dict.fromkeys(since))
+                return
+            yield record, commit, None
+            return
+        if changed is None:
+            return
+        if may_reconfigure(changed, read):
+            if not cross:
+                return
+            crossed = moved = True
+        since += changed
+
+
+def unit_job(unit: Unit, filter_: str, *, keyed: bool = True) -> Job:
+    cmd = with_option(unit.cmd, HEADER_FILTER, filter_) if filter_ else list(unit.cmd)
+    key = None
+    if keyed:
+        db = database(unit.database)
+        entries = db.all_entries(unit.path) if db else []
+        closure = db.closure(unit.path) if db else None
+        key = key_of(unit, cmd, entries, closure, "")
+    try:
+        size = os.path.getsize(unit.path)
+    except OSError:
+        size = 0
+    return Job(unit.name, cmd, unit.cwd, key, size, unit.timeout)
+
+
+def stub_job(header: str, unit: Unit, stubs: str, n: int) -> Job | None:
+    """A unit of one line, `#include "<header>"`, with `unit`'s flags; None when they cannot be copied."""
+    db = database(unit.database)
+    entry = db.entry(unit.path) if db else None
+    if entry is None:
+        return None
+    # Beside the header, so a `.clang-tidy` found up from it is the header's.
+    stub = os.path.join(os.path.dirname(header), f".tidy-stub-{n}.cpp")
+    named = str(entry["file"])
+    copied = dict(entry)
+    copied["file"] = stub
+    copied.pop("output", None)
+    if "arguments" in entry:
+        args = [str(a) for a in entry["arguments"]]
+        if named not in args:
+            return None
+        copied["arguments"] = [stub if a == named else a for a in args]
+    else:
+        command = str(entry.get("command", ""))
+        if named not in command:
+            return None
+        copied["command"] = command.replace(named, stub)
+    directory = os.path.join(stubs, str(n))
+    try:
+        os.makedirs(directory, exist_ok=True)
+        # In the checkout, beside the header: removed when the run ends.
+        STUBS_MADE.append(stub)
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f'#include "{header}"\n')
+        with open(os.path.join(directory, "compile_commands.json"), "w", encoding="utf-8") as f:
+            json.dump([copied], f)
+    except OSError:
+        return None
+    cmd = [stub if a == unit.source else a for a in unit.cmd]
+    cmd = with_option(cmd, DATABASE, directory)
+    cmd = with_option(cmd, HEADER_FILTER, header_filter(header))
+    key_cmd = [a.replace(stub, "@STUB@").replace(directory, "@STUBDB@") for a in cmd]
+    key_entry = json.loads(json.dumps(copied, ensure_ascii=False).replace(stub, "@STUB@"))
+    closure = db.closure(unit.path) if db else None
+    config = unit.config_bytes(os.path.dirname(header))
+    key = key_of(unit, key_cmd, [key_entry], closure, "stub " + spelled(header), config)
+    job = Job(
+        f"{PREFIX}{rel(header) or header} (stub, flags of {unit.rel})",
+        cmd,
+        unit.cwd,
+        key,
+        0,
+        unit.timeout,
+    )
+    job.header = header
+    return job
+
+
+def run(job: Job) -> Job:
+    if STOPPING:
+        job.output = f"{job.cmd[0]}: not started, the run is ending"
+        job.ok = False
+        return job
+    try:
+        proc = subprocess.Popen(
+            job.cmd,
+            cwd=job.cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+    except OSError as exc:
+        job.output = f"{job.cmd[0]}: {exc.strerror}"
+        job.ok = False
+        return job
+    RUNNING.add(proc)
+    job.pid = proc.pid
+    if STOPPING:  # started as the handler looked
+        proc.kill()
+    late: list[bool] = []
+
+    def expire() -> None:
+        late.append(True)
+        proc.kill()
+
+    timer = None if job.timeout is None else threading.Timer(job.timeout, expire)
+    try:
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
+        if proc.stdout is not None:  # a pipe, always
+            with proc.stdout as out:
+                job.output = out.read()
+        job.peak = reaped(proc)
+        # A `.clang-tidy` it cannot parse is reported for every file, which
+        # it then lints with its defaults and exits 0: not the configured gate.
+        job.ok = proc.returncode == 0 and not CONFIG_ERROR.search(job.output)
+        if late:
+            job.output = f"{job.cmd[0]}: timed out after {job.timeout:g} s (the test's TIMEOUT)"
+            job.ok = False
+    finally:
+        if timer is not None:
+            timer.cancel()
+        RUNNING.discard(proc)
+    return job
+
+
+def reaped(proc: subprocess.Popen[str]) -> int:
+    """Waits for `proc`; its peak resident memory in bytes, 0 unknown (#2172).
+
+    Not `proc.wait()`, which drops the child's own usage, and `RUSAGE_CHILDREN`
+    has only the largest of all of them.
+    """
+    try:
+        _, status, usage = os.wait4(proc.pid, 0)
+    except ChildProcessError:  # a kill's look at it reaped it first
+        proc.wait()
+        return 0
+    killed = os.WIFSIGNALED(status)
+    proc.returncode = -os.WTERMSIG(status) if killed else os.WEXITSTATUS(status)
+    return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+#: The number GNU `nproc` reads from `OMP_NUM_THREADS`: its leading one, blanks around it,
+#: followed by nothing or a `,`; anything else, and `nproc` ignores the variable.
+#: The host's build budget lowers it to the jobs it admitted (#1774), which the host's memory
+#: may hold below the CPUs.
+OMP_LEAD = re.compile(r"\s*([0-9]+)\s*(,|$)")
+
+
+def default_jobs(omp: str) -> tuple[int, str]:
+    """Units at a time with no `--jobs` (#1774), and what held them below the CPUs.
+
+    One per CPU this process may run on, lowered, never raised, to the leading
+    number of `omp`, the `OMP_NUM_THREADS`, where that is a smaller positive one
+    (read as GNU `nproc` reads it; `nproc` would also raise to it): a build
+    admission lowers it to the jobs it admitted, so a `quick` block's tidy keeps
+    to them. The second is "" unless `omp` lowered them, else words naming it.
+    """
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    lead = OMP_LEAD.match(omp)
+    told = int(lead.group(1)) if lead else 0
+    if 0 < told < cpus:
+        return told, f" (OMP_NUM_THREADS={told} of {cpus} CPUs; --jobs to override)"
+    return cpus, ""
+
+
+def main() -> int:
+    try:
+        with open(E["CI_TIDY_TESTS"], encoding="utf-8") as f:
+            listing = json.load(f)
+        if not isinstance(listing, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as exc:
+        say(f"lint: ctest's JSON listing cannot be read ({exc}); ctest runs the lint as before")
+        return 2
+    test_dir = E["CI_TIDY_TEST_DIR"]
+    full = E.get("CI_TIDY_FULL", "")
+    stated = int(E.get("CI_TIDY_JOBS") or 0)
+    omp = os.environ.get("OMP_NUM_THREADS", "")
+    jobs_n, held = (stated, "") if stated else default_jobs(omp)
+
+    units = [
+        Unit(t, test_dir)
+        for t in listing.get("tests", [])
+        if str(t.get("name", "")).startswith(PREFIX)
+    ]
+    # Neither tidied nor left to ctest, and so in no configuration record.
+    source = E["CI_TIDY_PIN_SOURCE"]
+    skipped = off_pin(units, E["CI_TIDY_PIN"], source)
+    units = [u for u in units if u.name not in skipped]
+    # Where the runner gives up below (exit 2), ctest runs the rest, and these
+    # must stay skipped there.
+    SKIPPED.update(skipped)
+    PIN_JUDGED.append(True)
+    # Off a `.checking-tools` pin the run fails, never skips (#1736, #1772):
+    # the rest would not make it pass, so they are not run either.
+    if skipped and source == ".checking-tools":
+        return 1
+    # Decoded as an environment variable is. One it cannot read is a fault: ctest lints.
+    with open(E["CI_TIDY_CHANGED"], "rb") as raw:
+        changed = [c for c in os.fsdecode(raw.read()).split("\n") if c]
+    # The changed paths a line of the `lint-no-includers` block matches (#1293):
+    # such a header no unit reports on is left to the full lint, its includers untidied.
+    with open(E["CI_TIDY_NO_INCLUDERS"], "rb") as raw:
+        left_to_full = {c for c in os.fsdecode(raw.read()).split("\n") if c}
+    direct = [u for u in units if not u.why_not]
+    # Left for ctest, selected as the change reaches them.
+    for u in units:
+        if u.why_not:
+            say(f"lint: {u.name} runs through ctest: {u.why_not}")
+            LEFT_TO_CTEST.append(u.name)
+    if not direct:
+        return 0
+
+    # Who includes what, from each unit's dependency log.
+    includers: dict[str, list[Unit]] = {}
+    unlogged: list[Unit] = []
+    for u in direct:
+        db = database(u.database)
+        closure = db.closure(u.path) if db else None
+        if closure is None:
+            unlogged.append(u)
+            continue
+        for path in closure:
+            if path != u.path:
+                includers.setdefault(path, []).append(u)
+    if len(unlogged) == len(direct):
+        say("lint: no dependency log names what the units read; ctest runs them as before")
+        CTEST_WHY.append("the runner needs the ninja dependency log: configure with -G Ninja")
+        return 2
+
+    # Under `--full-on flags` (#274) a build-file change lints the
+    # units whose configuration differs from the base commit's, which a
+    # record kept for each commit whose lint passed says, or the nearest
+    # first parent's with one (#654); with no record to compare with, every
+    # unit.
+    cache = Cache(E.get("CI_TIDY_CACHE", ""))
+    files = tracked() if E.get("CI_TIDY_FULL_ON") == "flags" else None
+    configs = {u.name: configuration(u, files) for u in direct} if files is not None else None
+    base = E.get("CI_BASE", "")
+    before = None
+    compared = base
+    since: list[str] | None = None
+    build = E.get("CI_TIDY_BUILD", "")
+    if base and configs is not None:
+        now = configs
+        unread = {u.name for u in unlogged}
+
+        def weigh(record: dict[str, str], paths: list[str]) -> int:
+            """How many units and headers the run tidies, compared with `record`."""
+            otherwise = [u for u in direct if u.name in unread or record.get(u.name) != now[u.name]]
+            reached = list(dict.fromkeys(changed + paths))
+            mains, wholes, stubbed = selected(reached, otherwise, direct, unlogged, includers)
+            names = {*mains, *wholes}
+            lines_ = block(E["CI_SRC"], E["CI_SHA"], "lint-no-includers")
+            elsewhere = left_to_full | set(no_includers(paths, lines_))
+            alone = 0
+            for header in stubbed:
+                reach = includers.get(header, [])
+                if reporter(header, reach) is not None:
+                    alone += 1
+                elif rel(header) not in elsewhere:
+                    names.update(u.name for u in reach)
+            return len(names) + alone
+
+        before, compared, since = nearest_record(cache, base, test_dir, weigh if build else None)
+    reconfigured: list[Unit] = []
+    if build and not full and since:
+        # What changed since the record's commit, as the change itself does (#2063).
+        why = every_since(since)
+        if why:
+            full = f"{why}, since {compared[:12]}, the nearest record"
+        else:
+            lines_ = block(E["CI_SRC"], E["CI_SHA"], "lint-no-includers")
+            left_to_full |= set(no_includers(since, lines_))
+            changed = list(dict.fromkeys(changed + since))
+    if build and not full:
+        if before is None or configs is None:
+            full = (
+                f"{build}; no record of the units' configuration at {base[:12] or 'the base'}"
+                f", or before it within {RECORD_WALK} commits, to compare with"
+            )
+        else:
+            # A unit with no dependency log: what it reads cannot be compared.
+            blind = {u.name for u in unlogged}
+            reconfigured = [
+                u for u in direct if u.name in blind or before.get(u.name) != configs[u.name]
+            ]
+            say(
+                f"lint: {build}; {len(reconfigured)} of {len(direct)} unit(s) are configured otherwise"
+                f" than at {compared[:12]}"
+                + (f" (the nearest record: {base[:12]} has none)" if compared != base else "")
+                + ", new, or with no dependency log"
+                + (
+                    f"; the {len(since)} path(s) changed since that record's commit are"
+                    " reached as well"
+                    if since
+                    else ""
+                )
+            )
+
+    builds = {u.database for u in direct if u.database}
+    # Units tidied for their own diagnostics only; units tidied with the
+    # configuration's header filter (what they read changed, or is unknown,
+    # and no stub can stand in for it); headers tidied through a stub.
+    main_units: dict[str, Unit] = {}
+    whole: dict[str, Unit] = {}
+    headers: list[str] = []
+    if full:
+        # A unit with no dependency record may read any header: no stub can
+        # be said to stand in for its view of one, so it reports on its own.
+        main_units = {u.name: u for u in direct}
+        whole = {u.name: u for u in unlogged}
+        files = tracked()
+        for path in sorted(includers):
+            if rel(path) is None or any(path.startswith(b + "/") for b in builds):
+                continue
+            if files is not None and path not in files:
+                continue  # generated, or a submodule's: not this project's to lint
+            if HEADER.search(path):
+                headers.append(path)
+            elif HEADER_LIKE.search(path):
+                # No stub stands in for it, so the units that read it report on it.
+                for u in includers[path]:
+                    if scope_of(u).covers(path):
+                        whole[u.name] = u
+    else:
+        # Their flags or untracked inputs changed: what they include is
+        # judged under the new ones too.
+        main_units, whole, headers = selected(changed, reconfigured, direct, unlogged, includers)
+
+    jobs = [unit_job(u, "") for u in whole.values()]
+    jobs += [unit_job(u, MAIN_ONLY) for u in main_units.values() if u.name not in whole]
+    for n, header in enumerate(headers):
+        reach = sorted(includers.get(header, []), key=lambda u: u.rel)
+        if not reach:
+            if not unlogged:
+                say(
+                    f"lint: no unit {'on the pin ' if skipped else ''}includes {rel(header)}, so it is not tidied"
+                )
+            continue
+        # With none, no stub stands in for it, and the full lint does not
+        # report on it either; but what it does to the units that read it is
+        # theirs to report.
+        first = reporter(header, reach)
+        if first is None:
+            if not full and rel(header) in left_to_full:
+                # The project lints it elsewhere (its own build tree, say),
+                # and its includers get nothing from it (#1293).
+                say(
+                    f"lint: no unit that includes {rel(header)} reports on it, and it matches"
+                    f" the lint-no-includers block; it is left to the full lint, not tidied"
+                    f" through its {len(reach)} includer(s)"
+                )
+            elif not full:
+                say(
+                    f"lint: no unit that includes {rel(header)} reports on it; "
+                    f"the {len(reach)} unit(s) that include it are tidied for their own diagnostics"
+                )
+                jobs += [unit_job(u, MAIN_ONLY) for u in reach if u.name not in whole]
+            continue
+        job = stub_job(header, first, E["CI_TIDY_STUBS"], n)
+        if job is None:
+            say(
+                f"lint: {rel(header)} cannot be given {first.rel}'s flags; its includers are tidied instead"
+            )
+            jobs += [unit_job(u, header_filter(header)) for u in reach]
+        else:
+            jobs.append(job)
+    status = execute(dedupe(jobs), cache, jobs_n, includers, full, held)
+    # A record vouches for each unit's configuration as one it was linted
+    # clean under. A run that tidied every unit, or every one configured
+    # otherwise than at the base, vouches for this commit's; one that tidied
+    # only what the push reaches vouches for no more than the base did, so
+    # the record compared with is carried on, and with none, none is written. Only
+    # for the units there are now: one gone and back is new again.
+    record = None
+    if full or build:
+        record = configs
+    elif before is not None and configs is not None and not since:
+        record = {name: d for name, d in before.items() if name in configs}
+    if status == 0 and record is not None and E.get("CI_SHA"):
+        # What the configure read, for a later walk to judge the record by (#735).
+        cache.store(read_key(E["CI_SHA"], test_dir), json.dumps(sorted(configure_read())))
+        cache.store(record_key(E["CI_SHA"], test_dir), json.dumps(record, sort_keys=True))
+        # And by its build files, which a rebased landing of it keeps (#2063).
+        store_content(cache, E["CI_SHA"], test_dir, record)
+    return status
+
+
+def selected(
+    changed: list[str],
+    reconfigured: list[Unit],
+    direct: list[Unit],
+    unlogged: list[Unit],
+    includers: dict[str, list[Unit]],
+) -> tuple[dict[str, Unit], dict[str, Unit], list[str]]:
+    """What `changed` paths and `reconfigured` units leave to tidy: units for their own
+    diagnostics, units with the configuration's header filter, and headers."""
+    main_units: dict[str, Unit] = {}
+    whole = {u.name: u for u in reconfigured}
+    headers: list[str] = []
+    by_rel = {u.rel: u for u in direct}
+    for c in changed:
+        path = norm(c, E["CI_SRC"])
+        if c in by_rel:
+            main_units[by_rel[c].name] = by_rel[c]
+        if HEADER.search(c):
+            # One deleted is not tidied: what included it no longer
+            # builds, or does without it.
+            if os.path.isfile(path):
+                headers.append(path)
+            # It may be in what an unlogged unit reads.
+            for u in unlogged:
+                whole[u.name] = u
+            continue
+        for u in includers.get(path, []):
+            whole[u.name] = u
+        if HEADER_LIKE.search(c):
+            # It may be in what an unlogged unit reads.
+            for u in unlogged:
+                whole[u.name] = u
+    return main_units, whole, headers
+
+
+def reporter(header: str, reach: list[Unit]) -> Unit | None:
+    """The first of its includers `reach` that reports on `header`: the filter takes it, and
+    it is not a system header there."""
+    return next(
+        (u for u in reach if scope_of(u).covers(header) and not system_header(u, header)), None
+    )
+
+
+def system_header(u: Unit, header: str) -> bool:
+    """Whether every entry of `u` reads `header` from a system directory."""
+    db = database(u.database)
+    entries = db.all_entries(u.path) if db else []
+    return bool(entries) and all(
+        any(header.startswith(d + "/") for d in system_dirs(e)) for e in entries
+    )
+
+
+def dedupe(jobs: list[Job]) -> list[Job]:
+    """One job per command: a unit two reasons reach is tidied once."""
+    seen: set[str] = set()
+    out = []
+    for job in jobs:
+        sig = json.dumps(job.cmd)
+        if sig not in seen:
+            seen.add(sig)
+            out.append(job)
+    return out
+
+
+def execute(
+    jobs: list[Job],
+    cache: Cache,
+    jobs_n: int,
+    includers: dict[str, list[Unit]],
+    full: str,
+    held: str = "",
+) -> int:
+    """Tidies `jobs`, cached ones aside, at most `jobs_n` at a time (`held` says what held
+    them), as memory allows (`run_all`).
+
+    A stub is a screen, not the verdict: a header read on its own can show a
+    finding no unit that includes it reports (a macro's naming, say, which a
+    use in the unit exempts), and the full lint is the units. So a stub that
+    fails hands its header to its includers, filtered to that header, and
+    they decide.
+
+    Every output, a cached pass's too, goes to the log; a failure's is also
+    printed, and of the rest only how many warnings they hold.
+    """
+    started = time.time()
+    stubs = sum(1 for j in jobs if j.header)
+    say(
+        f"lint: {len(jobs) - stubs} unit(s) and {stubs} header stub(s), at most {jobs_n} at a time{held}"
+        + (f"; every unit: {full}" if full else "")
+    )
+    failed = 0
+    hits = 0
+    ran = 0
+    done: set[str] = set()
+    confirming: dict[str, bool] = {}  # header -> whether an includer failed on it
+    wave = jobs
+    jobs_n = max(1, jobs_n)
+    peaks = Peaks(cache, E.get("CI_SHA", ""))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs_n) as pool:
+        while wave:
+            todo = []
+            for job in wave:
+                done.add(json.dumps(job.cmd))
+                hit = cache.hit(job.key)
+                if hit is None:
+                    todo.append(job)
+                else:
+                    hits += 1
+                    logged(job.label + " (cached)", hit)
+            wave = []
+            for job in run_all(sorted(todo, key=lambda j: -j.size), pool, jobs_n, peaks):
+                ran += 1
+                logged(job.label, job.output)
+                if job.ok:
+                    cache.store(job.key, job.output)
+                elif job.header:
+                    reach = includers.get(job.header, [])
+                    why = (
+                        "does not compile on its own"
+                        if DIAG_ERROR in job.output
+                        else "fails on its own"
+                    )
+                    say(
+                        f"lint: {rel(job.header)} {why}; the {len(reach)} unit(s) that include it decide"
+                    )
+                    confirming[job.header] = False
+                    for u in reach:
+                        confirm = unit_job(u, header_filter(job.header))
+                        confirm.confirms = job.header
+                        if json.dumps(confirm.cmd) not in done:
+                            wave.append(confirm)
+                    wave = dedupe(wave)
+                else:
+                    failed += 1
+                    if job.confirms:
+                        confirming[job.confirms] = True
+                    say(f"lint: {job.label} failed")
+                    print(job.output.rstrip("\n"), file=sys.stderr)
+    for header, includer_failed in sorted(confirming.items()):
+        if not includer_failed:
+            say(f"lint: {rel(header)} passes in every unit that includes it")
+    say(f"lint: {ran} tidied, {hits} cached, {failed} failed, in {time.time() - started:.0f}s")
+    return 1 if failed else 0
+
+
+def dependents(test_dir: str, wanted: set[str], top: str, logical: str) -> set[str] | None:
+    """Every path the ninja dependency log names for an object that reads one of `wanted`; None with no log."""
+    if not os.path.isfile(os.path.join(test_dir, "build.ninja")) or not shutil.which("ninja"):
+        return None
+    done = subprocess.run(["ninja", "-C", test_dir, "-t", "deps"], capture_output=True)
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    build = os.path.realpath(test_dir)
+    found: set[str] = set()
+    deps: list[str] = []
+    for line in os.fsdecode(done.stdout).split("\n") + [""]:
+        if line.startswith("    "):
+            deps.append(tree_rel(line[4:], build, top, logical))
+            continue
+        if any(d in wanted for d in deps):
+            found.update(d for d in deps if d)
+        deps = []
+    return found
+
+
+def ctest_selection(names: list[str]) -> list[str]:
+    """Of the `clang_tidy:` tests `names`, the ones the change reaches, for ctest."""
+    if not names:
+        return []
+    with open(E["CI_TIDY_CHANGED"], "rb") as raw:
+        changed = [c for c in os.fsdecode(raw.read()).split("\n") if c]
+    why = E.get("CI_TIDY_FULL", "") or E.get("CI_TIDY_BUILD", "")
+    reached: set[str] = set(changed)
+    if not why:
+        deps = dependents(
+            E["CI_TIDY_TEST_DIR"], set(changed), E["CI_SRC"], E.get("CI_LOGICAL_SRC", "")
+        )
+        if deps is not None:
+            reached |= deps
+        elif any(re.search(HEADER_LIKE_ERE, c) for c in changed):
+            why = "a header changed and there is no ninja dependency log to say what includes it"
+    if why:
+        say(f"lint: all {len(names)} {PREFIX} test(s) left to ctest: {why}")
+        return names
+    picked = [n for n in names if n[len(PREFIX) :] in reached]
+    say(
+        f"lint: {len(picked)} of {len(names)} {PREFIX} test(s) left to ctest: the ones this change reaches"
+    )
+    return picked
+
+
+def ctest_lint(names: list[str]) -> int:
+    """Runs `names` through ctest, in chunks its regex can hold; 1 when one failed."""
+    status = 0
+    argv = ["ctest", "--test-dir", E["CI_TIDY_TEST_DIR"], "--output-on-failure"]
+    if E.get("CI_TIDY_CTEST_ARGS"):
+        argv += shlex.split(E["CI_TIDY_CTEST_ARGS"])
+    chunk: list[str] = []
+    for i, name in enumerate(names):
+        chunk.append(re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", name))
+        if (
+            len(chunk) >= LINT_CHUNK
+            or len("|".join(chunk)) >= LINT_CHUNK_BYTES
+            or i == len(names) - 1
+        ):
+            if (
+                subprocess.run(
+                    [*argv, "-R", "^(" + "|".join(chunk) + ")$"], cwd=E["CI_SRC"]
+                ).returncode
+                != 0
+            ):
+                status = 1
+            chunk = []
+    return status
+
+
+try:
+    status = main()
+except Exception as exc:  # what the runner cannot do, ctest still can
+    import traceback
+
+    traceback.print_exc()
+    say(f"lint: the runner failed ({exc!r}); ctest runs the lint instead")
+    status = 2
+finally:
+    # The stubs go before ctest runs; the work directory, which ctest's
+    # selection still reads, goes at exit (`_clean`).
+    for made in STUBS_MADE:
+        with contextlib.suppress(OSError):
+            os.remove(made)
+    STUBS_MADE.clear()
+if status == 2 and E["CI_TIDY_PIN_SOURCE"] == ".checking-tools" and not PIN_JUDGED:
+    # ctest would run them with whatever clang-tidy they name, unjudged.
+    say("lint: the tests' clang-tidy was not held to the .checking-tools pin, so ctest runs none")
+    status = 1
+elif status == 2:
+    LEFT_TO_CTEST[:] = [n for n in ALL_TESTS if n not in SKIPPED]
+    status = 0
+through_ctest = ctest_selection(LEFT_TO_CTEST)
+if through_ctest:
+    say(
+        f"lint: {len(through_ctest)} test(s) run through ctest, as registered: what fails there is"
+        " the project's own WarningsAsErrors, not --errors, and their output is not in the log"
+        + "".join(f" ({why})" for why in CTEST_WHY)
+    )
+status = max(status, ctest_lint(through_ctest))
+say(f"lint: {Log.warnings} warning(s) that do not fail; the full log: {Log.path}")
+sys.exit(status)
