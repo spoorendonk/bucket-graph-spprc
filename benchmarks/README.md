@@ -217,7 +217,7 @@ and says on stderr when it is not the benchmark build.
 | `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
-| `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of four arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
+| `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
 | `run_prize_collecting.py` | The timed run on the prize-collecting family (#341), both solvers to a proven elementary optimum ([below](#the-prize-collecting-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
@@ -499,9 +499,24 @@ which are not public: `--data PKG` names the package as shared, outside every
 repository, and the script holds no file name, only rules. Its logs, its output
 and its errors name a file by its id in `DIR/files.json`. The jobs are `build`,
 `checks` (with `--digests`, the files' `shasum -a 256`), `validate-arcs`,
-`validate-grid` (every route through the package's checker; any failure stops
-the plan) and `block-01` to `block-20`, which stop at 15 h (`--over-15h` goes
-on); `--help` has the rest.
+`validate-grid`, `validate-sym-grid` (every route through the package's
+checker; any failure stops the plan) and `block-01` to `block-20`, which stop
+at 15 h (`--over-15h` goes on); `--help` has the rest.
+
+| Arm | Threads | Options |
+|-----|---------|---------|
+| `par` | all | |
+| `t1` | one, pinned | `--threads 1` |
+| `par-grid` | all | `--bucket-arcs --file-step` |
+| `t1-grid` | one, pinned | `--threads 1 --bucket-arcs --file-step` |
+| `t1-sym-grid` | one, pinned | `--threads 1 --symmetric --bucket-arcs --file-step` |
+
+VRPSolver's reference times come from symmetric labelling, one direction joined
+with its own mirror, so `t1-sym-grid` is the arm to set against them
+([#359](https://github.com/spoorendonk/bucket-graph-spprc/issues/359)). Its
+cost is checked against the reference; a difference from `t1-grid` is only
+reported, since the two are different relaxations when the file's step does not
+divide the capacity (`dev/formats.md`).
 
 #### The prize-collecting run
 

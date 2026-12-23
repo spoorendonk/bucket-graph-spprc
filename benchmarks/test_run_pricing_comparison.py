@@ -3,6 +3,7 @@ order on stand-ins, what stops it, and that no file name reaches a log."""
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,9 @@ FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "pric
 
 # Stands in for run_benchmarks.sh: a row per file in the CSV the driver names,
 # its cost the one the file's reference gives at the CLI's default cutoff, and
-# the build record beside it. A call goes to calls.txt as "REP ARM STEMS", and
-# the progress line names the file, as the script's does.
+# the build record beside it. `offsets.json` moves an arm's costs, by its name. A
+# call goes to calls.txt as "REP ARM STEMS", and the progress line names the
+# file, as the script's does.
 FAKE_SCRIPT = """#!{python}
 import csv, json, os, sys
 from pathlib import Path
@@ -25,6 +27,10 @@ args = sys.argv[1:]
 assert "--ng" not in args
 files = [Path(a) for a in args[args.index("--timeout") + 2 :]]
 out = Path(os.environ["BGSPPRC_CSV"])
+assert ("--symmetric" in args) == (out.stem == "t1-sym-grid")
+assert ("--file-step" in args) == ("--bucket-arcs" in args) == out.stem.endswith("-grid")
+offsets = Path(__file__).parent / "offsets.json"
+offset = json.loads(offsets.read_text()).get(out.stem, 0.0) if offsets.exists() else 0.0
 with open(Path(__file__).parent / "calls.txt", "a") as f:
     print(out.parent.name, out.stem, *(p.stem for p in files), file=f)
 columns = (
@@ -37,7 +43,7 @@ for p in files:
     ref = json.loads(p.read_text())["reference"]["best_reduced_cost"]
     row = dict.fromkeys(columns, "")
     row.update(instance=p.stem, set=p.parent.name, mode=args[args.index("--mode") + 1])
-    row.update(cost=f"{{min(ref, 0.0):.3f}}", paths="1", time_s="0.25", timestamp="t")
+    row.update(cost=f"{{min(ref, 0.0) + offset:.3f}}", paths="1", time_s="0.25", timestamp="t")
     row.update(status="OK", solve_s="0.2", wall_s="0.5", peak_kib="2048")
     rows = [r for r in rows if r["instance"] != p.stem]
     rows.append(row)
@@ -66,7 +72,7 @@ found = [] if plan.get(path.stem) == 10 else [[0, 1, 7]]
 routes = Path(args[args.index("--write-routes") + 1]) / f"{{path.stem}}.routes.json"
 routes.write_text(json.dumps(found) + "\\n")
 (Path(__file__).parent / "theta.txt").open("a").write(
-    f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}}\\n"
+    f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}} {{'--symmetric' in args}}\\n"
 )
 print(f"{{path}}: solved", file=sys.stderr)
 print("name,type,cost,n_paths,n_labels_created")
@@ -92,6 +98,7 @@ def evaluate(instance, route):
 MEMORY = ("arc", "vertex", "none")
 CALLS = ("first", "last")
 PER_GROUP = 4
+VALIDATIONS = ("validate-arcs", "validate-grid", "validate-sym-grid")
 
 
 def synthetic(memory: str, call: str, i: int) -> dict[str, Any]:
@@ -216,28 +223,38 @@ def test_the_whole_job_list_runs_in_order_and_names_no_file(
     assert fake.run("status") == 0
     assert fake.run("checks") == 0
     calls = fake.calls()
-    # One solve per arm, then t1 and t1-grid on the extremes.
-    assert [c[:2] for c in calls[:4]] == [
-        ["warmup", a] for a in ("par", "t1", "par-grid", "t1-grid")
-    ]
+    # One solve per arm, then those on one thread on the extremes.
+    arms = ["par", "t1", "par-grid", "t1-grid", "t1-sym-grid"]
+    assert [c[:2] for c in calls[:5]] == [["warmup", a] for a in arms]
     extremes = 2 * len(MEMORY) * len(CALLS)
-    assert sum(len(c) - 2 for c in calls[4:]) == 2 * extremes
+    assert {c[1] for c in calls[5:]} == {"t1", "t1-grid", "t1-sym-grid"}
+    assert sum(len(c) - 2 for c in calls[5:]) == 3 * extremes
     assert fake.run("block-01") == 1  # before the validations
-    for name in ("validate-arcs", "validate-grid"):
+    for name in VALIDATIONS:
         assert fake.run(name) == 0
     seen = (fake.solver_dir / "theta.txt").read_text().splitlines()
     assert all((s.split()[1] == "True") == ("-last-" in s) for s in seen)
-    assert {s.split()[2] for s in seen} == {"True", "False"}
+    # The options --file-step and --symmetric of each validation, on every file.
+    options = [("False", "False"), ("True", "False"), ("True", "True")]
+    assert [tuple(s.split()[2:]) for s in seen] == [o for o in options for _ in fake.stems]
     for b in range(prc.BLOCKS):
         assert fake.run(f"block-{b + 1:02d}") == 0
     calls = fake.calls()
-    assert sorted(s for c in calls if c[0] == "rep3" and c[1] == "par" for s in c[2:]) == sorted(
-        fake.stems
-    )
+    for arm in arms:
+        rep3 = [s for c in calls if c[:2] == ["rep3", arm] for s in c[2:]]
+        assert sorted(rep3) == sorted(fake.stems)
+    # The arms' order shifts by one per repetition.
+    for i, rep in enumerate(rc.REPS):
+        first = [c[1] for c in calls if c[0] == rep][: len(arms)]
+        assert first == arms[i:] + arms[:i]
     assert fake.run("status") == 0
     assert fake.run("report") == 0
     out, err = capsys.readouterr()
-    assert "0 costs differ" in out and "24 OK" in out
+    planned = len(fake.stems) * len(arms) * len(rc.REPS)
+    assert f"for {planned} of {planned} solves" in out
+    assert out.count(" 0 costs differ") == 3
+    assert all(f"{arm}: 24 OK" in out for arm in arms)
+    assert (fake.out / "results" / "timed" / "t1-sym-grid.csv").exists()
     for text in (out, err, fake.logs(), (fake.out / "hours.csv").read_text()):
         assert "secret" not in text
     assert "f000" in fake.logs()
@@ -250,15 +267,56 @@ def test_a_validation_failure_stops_the_plan(
     fake.plan(**{"secret-arc-first-2": 0.5})
     assert fake.run("validate-arcs") == 1
     assert fake.run("validate-grid") == 1
+    assert fake.run("validate-sym-grid") == 1
     out, _ = capsys.readouterr()
-    assert "1 FAIL above reference, 23 pass" in out
-    assert "1 FAIL not the reference, 23 pass" in out
+    assert "validate-arcs: 24 of 24 files: 1 FAIL above reference, 23 pass" in out
+    assert "validate-grid: 24 of 24 files: 1 FAIL not the reference, 23 pass" in out
+    assert "validate-sym-grid: 24 of 24 files: 1 FAIL not the reference, 23 pass" in out
     # A failure is kept: the job is not run again on it.
     fake.plan()
     assert fake.run("validate-arcs") == 1
     assert fake.run("block-01") == 1
     _, err = capsys.readouterr()
     assert "validate-arcs: 23 of 24 files pass" in err
+
+
+def test_the_blocks_wait_for_the_symmetric_validation(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for job in ("checks", "validate-arcs", "validate-grid"):
+        assert fake.run(job) == 0
+    assert fake.run("block-01") == 1
+    assert "validate-sym-grid: 0 of 24 files pass" in capsys.readouterr().err
+
+
+def test_the_symmetric_arm_fails_on_the_reference_not_on_t1_grid(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # References at the CLI's 3 decimals, so that an offset is all of the difference.
+    for path in (fake.data / "instances").iterdir():
+        d = json.loads(path.read_text())
+        d["reference"]["best_reduced_cost"] = round(d["reference"]["best_reduced_cost"], 1)
+        path.write_text(json.dumps(d))
+    fake.write_digests()
+    offsets = fake.bench / "offsets.json"
+    # Past the tolerance from the reference, the check on one small file stops.
+    offsets.write_text(json.dumps({"t1-sym-grid": -0.01}))
+    assert fake.run("checks") == 1
+    assert "t1-sym-grid f000: cost" in capsys.readouterr().err
+    shutil.rmtree(fake.out / "checks")
+    offsets.unlink()
+    for job in ("checks", *VALIDATIONS):
+        assert fake.run(job) == 0
+    # Within it on either side, the two arms differ by more: only reported.
+    offsets.write_text(json.dumps({"t1-grid": -0.001, "t1-sym-grid": 0.001}))
+    for b in range(prc.BLOCKS):
+        assert fake.run(f"block-{b + 1:02d}") == 0
+    capsys.readouterr()
+    assert fake.run("report") == 0
+    out = capsys.readouterr().out
+    assert "t1-grid and t1-sym-grid: 24 files both solve, 24 costs differ, no failure" in out
+    assert "t1-sym-grid: 0 costs not the reference" in out
+    assert "secret" not in out
 
 
 def test_a_stopped_validation_goes_on_where_it_was(fake: Fake) -> None:
@@ -271,7 +329,7 @@ def test_a_stopped_validation_goes_on_where_it_was(fake: Fake) -> None:
 
 
 def test_a_stopped_block_leaves_a_continuation(fake: Fake) -> None:
-    for job in ("checks", "validate-arcs", "validate-grid"):
+    for job in ("checks", *VALIDATIONS):
         assert fake.run(job) == 0
     fake.calls()
     assert fake.run("block-01", "--minutes", "0") == 3
@@ -283,7 +341,7 @@ def test_a_stopped_block_leaves_a_continuation(fake: Fake) -> None:
 
 
 def test_the_blocks_stop_at_15_hours(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
-    for job in ("checks", "validate-arcs", "validate-grid"):
+    for job in ("checks", *VALIDATIONS):
         assert fake.run(job) == 0
     with open(fake.out / "hours.csv", "a") as f:
         f.write("block-01,t,9.0\nvalidate-arcs,t,9.0\nblock-02,t,6.0\n")
@@ -381,7 +439,7 @@ def test_an_unexpected_error_names_no_file(
 def test_a_new_build_needs_new_checks_and_validations(
     fake: Fake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for job in ("checks", "validate-arcs", "validate-grid"):
+    for job in ("checks", *VALIDATIONS):
         assert fake.run(job) == 0
     checks = fake.out / "checks.txt"
     head = checks.read_text()

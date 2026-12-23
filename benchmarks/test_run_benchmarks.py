@@ -306,27 +306,41 @@ def test_theta_reaches_the_solver_and_the_mode(tmp_path: Path) -> None:
     assert res.returncode == 1 and "Invalid --theta" in res.stderr
 
 
-def test_bucket_arc_options_reach_the_solver_and_the_mode(tmp_path: Path) -> None:
+def test_pricing_options_reach_the_solver_and_the_mode(tmp_path: Path) -> None:
     out = tmp_path / "bgspprc.csv"
     pricing = tmp_path / "pricing"
     pricing.mkdir()
     for name in ("ok.json", "ok.routes.json", "other.txt"):
         (pricing / name).touch()
-    # Given in either order, one mode; a directory's pricing files, not the routes.
-    for args in (("--file-step", "--bucket-arcs"), ("--threads", "1", "--bucket-arcs"), ()):
+    # Given in any order, one mode; a directory's pricing files, not the routes.
+    for args in (
+        ("--file-step", "--bucket-arcs"),
+        ("--threads", "1", "--bucket-arcs"),
+        (),
+        ("--file-step", "--symmetric", "--threads", "1", "--bucket-arcs"),
+    ):
         _run(tmp_path, out, args=(*args, str(pricing)))
     calls = (tmp_path / "args.log").read_text().splitlines()
-    assert [c.split()[-1] for c in calls] == [str(pricing / "ok.json")] * 3
+    assert [c.split()[-1] for c in calls] == [str(pricing / "ok.json")] * 4
     assert "--bucket-arcs --file-step" in calls[0]
     assert "--bucket-arcs" in calls[1] and "--file-step" not in calls[1]
     assert "--bucket-arcs" not in calls[2] and "--file-step" not in calls[2]
+    assert all("--symmetric" not in c for c in calls[:3])
+    assert "--threads 1 --symmetric --bucket-arcs --file-step" in calls[3]
     with open(out) as f:
         modes = sorted((r["set"], r["mode"]) for r in csv.DictReader(f))
     assert modes == [
         ("pricing", "para_bidir_vec"),
         ("pricing", "para_bidir_vec-bucket-arcs-file-step"),
         ("pricing", "para_bidir_vec-t1-bucket-arcs"),
+        ("pricing", "para_bidir_vec-t1-symmetric-bucket-arcs-file-step"),
     ]
+
+
+def test_an_unknown_option_is_refused(tmp_path: Path) -> None:
+    res = _run(tmp_path, tmp_path / "bgspprc.csv", "ok", args=("--symetric",), check=False)
+    assert res.returncode == 1 and "Unknown option: --symetric" in res.stderr
+    assert not (tmp_path / "args.log").exists()
 
 
 def _check_consistency(csv_path: Path) -> subprocess.CompletedProcess[str]:

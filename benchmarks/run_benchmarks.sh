@@ -33,10 +33,11 @@
 #   --theta T      Pass --theta T to solver, and record the rows under mode
 #                  M-thetaT (M-tN-thetaT with --threads), in no timed table:
 #                  compute_means.py rcspp-costs reads them.
-#   --bucket-arcs, --file-step
+#   --symmetric, --bucket-arcs, --file-step
 #                  Pass the option to the solver, which takes it on a pricing
-#                  .json only (#288), and record the rows under the mode with
-#                  -bucket-arcs, -file-step after the rest (#292).
+#                  .json only (#317, #288), and record the rows under the mode
+#                  with -symmetric, -bucket-arcs, -file-step after the rest
+#                  (#359, #292).
 #   --first-resource time|capacity
 #                  The resource a .graph file lists first (default: time), as
 #                  the solver's option; give run_pathwyse.sh the same one.
@@ -56,7 +57,7 @@
 #     instance, set, ng, mode, cost, paths, time_s, timestamp, status,
 #     solve_s, wall_s, peak_kib, first_resource
 #   mode is M, or M-tN with --threads N, and -thetaT after it with --theta T,
-#   then -bucket-arcs and -file-step with those options.
+#   then -symmetric, -bucket-arcs and -file-step with those options.
 #   status is OK, TIMEOUT, ERROR(rc) (the solver exited with rc), UNPARSED
 #   (it exited cleanly without a result row) or CAPPED (the label cap cut the
 #   solve, so its result is not exact); cost, paths, time_s and solve_s are
@@ -106,6 +107,7 @@ THREADS_FLAG=()
 THREADS=""
 THETA_FLAG=()
 THETA=""
+SYMMETRIC=""
 BUCKET_ARCS=""
 FILE_STEP=""
 TIMEOUT=120
@@ -120,11 +122,14 @@ while [[ $# -gt 0 ]]; do
     --max-paths) MAX_PATHS_FLAG=(--max-paths "$2"); shift 2 ;;
     --threads)   THREADS="$2"; THREADS_FLAG=(--threads "$2"); shift 2 ;;
     --theta)     THETA="$2"; THETA_FLAG=(--theta "$2"); shift 2 ;;
+    --symmetric) SYMMETRIC=1; shift ;;
     --bucket-arcs) BUCKET_ARCS=1; shift ;;
     --file-step) FILE_STEP=1; shift ;;
     --first-resource) FIRST_RESOURCE="$2"; shift 2 ;;
     --timeout)   TIMEOUT="$2"; shift 2 ;;
     -h|--help)   usage ;;
+    # Not a path to skip: the run would be of another configuration.
+    -*)          echo "Unknown option: $1" >&2; exit 1 ;;
     *)           PATHS+=("$1"); shift ;;
   esac
 done
@@ -164,13 +169,17 @@ if [[ ${#THETA_FLAG[@]} -gt 0 ]]; then
   ROW_MODE="${ROW_MODE}-theta${THETA}"
 fi
 # In this order whatever the order given, so one run is one mode.
-ARCS_FLAG=()
+PRICING_FLAG=()
+if [[ -n "$SYMMETRIC" ]]; then
+  PRICING_FLAG+=(--symmetric)
+  ROW_MODE="${ROW_MODE}-symmetric"
+fi
 if [[ -n "$BUCKET_ARCS" ]]; then
-  ARCS_FLAG+=(--bucket-arcs)
+  PRICING_FLAG+=(--bucket-arcs)
   ROW_MODE="${ROW_MODE}-bucket-arcs"
 fi
 if [[ -n "$FILE_STEP" ]]; then
-  ARCS_FLAG+=(--file-step)
+  PRICING_FLAG+=(--file-step)
   ROW_MODE="${ROW_MODE}-file-step"
 fi
 
@@ -325,7 +334,7 @@ for file in "${FILES[@]}"; do
     ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"} ${NG_FLAG[@]+"${NG_FLAG[@]}"} \
     ${MAX_PATHS_FLAG[@]+"${MAX_PATHS_FLAG[@]}"} ${THREADS_FLAG[@]+"${THREADS_FLAG[@]}"} \
     ${THETA_FLAG[@]+"${THETA_FLAG[@]}"} ${ORDER_FLAG[@]+"${ORDER_FLAG[@]}"} \
-    ${ARCS_FLAG[@]+"${ARCS_FLAG[@]}"} \
+    ${PRICING_FLAG[@]+"${PRICING_FLAG[@]}"} \
     --csv "$file" 2>&1); then
     :
   else

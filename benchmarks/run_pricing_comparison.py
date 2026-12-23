@@ -20,21 +20,24 @@ The jobs, in the order to run them:
                  output, made where the files came from), the manifest
                  DIR/files.json, one solve per arm with every column and the
                  reference cost, the build record, the memory measured, the
-                 threads that work (`t1` one, `par` two or more), and `t1` and
-                 `t1-grid` on the 18 extremes (fewest and most cuts of each
-                 memory type and call), as counts by status
-  validate-arcs, validate-grid
+                 threads that work (`t1` one, `par` two or more), and `t1`,
+                 `t1-grid` and `t1-sym-grid` on the 18 extremes (fewest and
+                 most cuts of each memory type and call), as counts by status
+  validate-arcs, validate-grid, validate-sym-grid
                  the CLI on every file, on every thread, at most 150 paths,
                  `last` files with --theta 1, 120 s each; every route through
                  the package's checker, the best at most the reference on
                  whole arcs and the reference on the file's grid
-                 (--bucket-arcs --file-step). Results in DIR/validate/; any
-                 file that does not pass exits 1, and the blocks do not start
+                 (--bucket-arcs --file-step), there also with --symmetric.
+                 Results in DIR/validate/; any file that does not pass exits
+                 1, and the blocks do not start
   block-01 ... block-20
                  the timed comparison: `par` on every thread and `t1` on one
-                 (--cpu), and the same on the file's grid (`par-grid`,
-                 `t1-grid`), 150 paths, 120 s, a warm-up and three
-                 repetitions, as in run_comparison.py
+                 (--cpu), the same on the file's grid (`par-grid`,
+                 `t1-grid`), and `t1-grid` with --symmetric, one direction
+                 joined with its own mirror (`t1-sym-grid`), as VRPSolver's
+                 reference times were taken; 150 paths, 120 s, a warm-up and
+                 three repetitions, as in run_comparison.py
 
 The blocks are the manifest, sorted by memory type, call, cut count, customers
 and name, dealt over 20 blocks back and forth (0 to 19, 19 to 0, ...), so that
@@ -45,7 +48,9 @@ projects their total from the solves done.
 
 `report` merges the repetitions of all 20 blocks into DIR/results/timed/ARM.csv
 and checks `par` against `t1` on each grid, and the costs against the
-reference.
+reference. Where `t1-grid` and `t1-sym-grid` differ it only says so: when the
+step does not divide the capacity they are different relaxations
+(dev/formats.md).
 """
 
 from __future__ import annotations
@@ -77,6 +82,7 @@ REFERENCE_TOLERANCE = 1e-5  # the validation's, against the reference
 MAX_PATHS = "150"
 DEFAULT_THETA = -1e-6  # the CLI's cutoff
 GRID = ("--bucket-arcs", "--file-step")
+SYM_GRID = ("--symmetric", *GRID)
 
 
 def pricing(name: str, *args: str, pinned: bool = True) -> rc.Arm:
@@ -93,9 +99,12 @@ PAR = pricing("par", pinned=False)
 T1 = pricing("t1", "--threads", "1")
 PAR_GRID = pricing("par-grid", *GRID, pinned=False)
 T1_GRID = pricing("t1-grid", "--threads", "1", *GRID)
-FOUR = ((PAR,), (T1,), (PAR_GRID,), (T1_GRID,))
-ARMS = (PAR, T1, PAR_GRID, T1_GRID)
-VALIDATIONS = {"validate-arcs": (), "validate-grid": GRID}
+T1_SYM_GRID = pricing("t1-sym-grid", "--threads", "1", *SYM_GRID)
+ARMS = (PAR, T1, PAR_GRID, T1_GRID, T1_SYM_GRID)
+GROUPS = tuple((arm,) for arm in ARMS)  # each its own, so that the order shifts by an arm
+GRID_ARMS = (PAR_GRID, T1_GRID, T1_SYM_GRID)
+EXTREME_ARMS = (T1, T1_GRID, T1_SYM_GRID)
+VALIDATIONS = {"validate-arcs": (), "validate-grid": GRID, "validate-sym-grid": SYM_GRID}
 
 
 # ── The files ──
@@ -272,7 +281,7 @@ class PricingRun(rc.Run):
 
 def jobs(run: PricingRun) -> list[rc.Job]:
     return [
-        rc.Job(f"block-{b + 1:02d}", "timed", FOUR, run.solves(block), SECONDS)
+        rc.Job(f"block-{b + 1:02d}", "timed", GROUPS, run.solves(block), SECONDS)
         for b, block in enumerate(blocks(run.entries))
     ]
 
@@ -335,7 +344,7 @@ def check_rows(run: PricingRun) -> str | None:
     """Every arm on one small file: each column filled, the reference cost;
     None when out of time."""
     e = small_first(run.entries)
-    job = rc.Job("checks", "checks", FOUR, run.solves([e]), SECONDS, repeated=False)
+    job = rc.Job("checks", "checks", GROUPS, run.solves([e]), SECONDS, repeated=False)
     if not run.solve(job):
         return None
     want = expected_cost(e)
@@ -349,7 +358,7 @@ def check_rows(run: PricingRun) -> str | None:
                     f"{arm.name} {e.id}: nothing in {', '.join(empty)} ({r['status']})"
                 )
             costs[arm.name] = cost = float(r["cost"])
-            if arm in (PAR_GRID, T1_GRID):
+            if arm in GRID_ARMS:
                 bad = abs(cost - want) > COST_TOLERANCE
             else:
                 bad = cost > want + COST_TOLERANCE
@@ -396,14 +405,15 @@ def check_threads(run: PricingRun) -> str:
 
 
 def check_extremes(run: PricingRun) -> str | None:
-    """`t1` on each grid on the extremes, as counts by status; None when out
-    of time."""
+    """The arms on one thread on the extremes, as counts by status; None when
+    out of time."""
     picked = extremes(run.entries)
-    job = rc.Job("checks", "extremes", ((T1,), (T1_GRID,)), run.solves(picked), SECONDS, False)
+    groups = tuple((arm,) for arm in EXTREME_ARMS)
+    job = rc.Job("checks", "extremes", groups, run.solves(picked), SECONDS, False)
     if not run.solve(job):
         return None
     said = []
-    for arm in (T1, T1_GRID):
+    for arm in EXTREME_ARMS:
         rows = read_runs(run.csv("extremes", rc.REPS[0], arm))[1].values()
         counts = Counter(r["status"] for r in rows)
         said.append(f"{arm.name} " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
@@ -467,9 +477,10 @@ def csv_row(stdout: str) -> dict[str, str] | None:
 
 
 def verdict(
-    run: PricingRun, e: Entry, grid: bool, checker: Any, result: tuple[int | None, str, str]
+    run: PricingRun, e: Entry, name: str, checker: Any, result: tuple[int | None, str, str]
 ) -> dict[str, Any]:
     """What one file's validation found: its verdict, and what it rests on."""
+    grid = bool(VALIDATIONS[name])
     code, stdout, stderr = result
     text = stdout + stderr
     routes_file = run.out / "validate" / "routes" / f"{Path(e.name).stem}.routes.json"
@@ -492,7 +503,7 @@ def verdict(
         instance = checker.load_instance(str(run.path(e)))
         results = [checker.evaluate(instance, r) for r in routes]
     if said.getvalue():
-        run.log("validate-grid" if grid else "validate-arcs", said.getvalue())
+        run.log(name, said.getvalue())
     found["routes"] = len(routes)
     if bad := [m for ok, _, m in results if not ok]:
         return found | {"verdict": "FAIL infeasible", "why": bad[:3]}
@@ -527,9 +538,8 @@ def validated(run: rc.Run, name: str) -> dict[str, dict[str, Any]]:
 
 
 def validate(run: PricingRun, name: str) -> int:
-    """Every file on one grid: 0 when all pass, 1 when one does not, 3 with
+    """Every file with one validation's options: 0 when all pass, 1 when one does not, 3 with
     some left."""
-    grid = bool(VALIDATIONS[name])
     checker = load_checker(run.checker_path)
     routes = run.out / "validate" / "routes"
     routes.mkdir(parents=True, exist_ok=True)
@@ -550,7 +560,7 @@ def validate(run: PricingRun, name: str) -> int:
             routes_file.unlink(missing_ok=True)
             try:
                 result = run.capture(name, [*command, str(run.path(e))], SECONDS)
-                found = verdict(run, e, grid, checker, result)
+                found = verdict(run, e, name, checker, result)
             finally:
                 routes_file.unlink(missing_ok=True)
             found = {"file": e.name, "id": e.id, "commit": built(run), **found}
@@ -571,7 +581,7 @@ def validate(run: PricingRun, name: str) -> int:
 
 def check_ready(run: PricingRun) -> None:
     """The blocks start only once the checks are done and every file passes
-    both validations."""
+    every validation."""
     if not checked(run):
         raise rc.JobError("the checks are not done on this build: run the job `checks` first")
     for name in VALIDATIONS:
@@ -585,22 +595,22 @@ def check_ready(run: PricingRun) -> None:
 
 
 def status(run: PricingRun, timed: list[rc.Job]) -> None:
-    print(f"{'build':<16} {'done' if built(run) else 'not done'}")
-    print(f"{'checks':<16} {'done' if checked(run) else 'not done'}")
+    print(f"{'build':<18} {'done' if built(run) else 'not done'}")
+    print(f"{'checks':<18} {'done' if checked(run) else 'not done'}")
     if not run.entries:
         print("no manifest yet: the job `checks` writes it")
         return
     for name in VALIDATIONS:
         done = validated(run, name)
         passed = sum(r["verdict"] == "pass" for r in done.values())
-        print(f"{name:<16} {len(done)} of {len(run.entries)} files, {passed} pass")
+        print(f"{name:<18} {len(done)} of {len(run.entries)} files, {passed} pass")
     planned = left = 0
     for job in timed:
         n = run.solves_left(job)
         planned += len(job.solves) * len(ARMS) * len(rc.REPS)
         left += n
         taken = rc.hours(run, {job.name})
-        print(f"{job.name:<16} {f'{n} solves left' if n else 'done':<18} {taken:.2f} h")
+        print(f"{job.name:<18} {f'{n} solves left' if n else 'done':<18} {taken:.2f} h")
     taken = rc.hours(run, {j.name for j in timed})
     if planned > left:
         projected = taken * planned / (planned - left)
@@ -628,8 +638,13 @@ def report(run: PricingRun, timed: list[rc.Job]) -> bool:
         for line in bad:
             print(f"  {run.redact(line)}")
         ok = ok and not bad
+    # Two relaxations when the step does not divide the capacity: no failure.
+    n, bad = rc.cost_differences(rows, "t1-grid", "t1-sym-grid")
+    print(f"t1-grid and t1-sym-grid: {n} files both solve, {len(bad)} costs differ, no failure")
+    for line in bad:
+        print(f"  {run.redact(line)}")
     for arm in ARMS:
-        grid = arm in (PAR_GRID, T1_GRID)
+        grid = arm in GRID_ARMS
         bad_ids = []
         for r in rows[arm.name]:
             if r["status"] != "OK" or not r["cost"]:
