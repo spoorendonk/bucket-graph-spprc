@@ -680,8 +680,9 @@ TEST_CASE("cross_join: an enumeration returns the tours it does without it (#356
     CHECK(created_on < created_off);
 }
 
-// max_enum_labels leaves labels unextended below the midpoint without setting
-// label_cap_hit(), and the join has to take them across every arc all the same.
+// max_enum_labels and max_paths leave labels unextended below the midpoint
+// without setting label_cap_hit(), and the join has to take them across every
+// arc all the same.
 TEST_CASE("cross_join: labels an enumeration cap left are joined too (#356)") {
     SECTION("no arc crosses: the same tours as without it") {
         Instance in(5, 1, {1000.0, 0.0});
@@ -713,6 +714,37 @@ TEST_CASE("cross_join: labels an enumeration cap left are joined too (#356)") {
             }
         }
         CHECK(joined > 0);
+    }
+    SECTION("no arc crosses, and max_paths cuts the labelling: the same tours too") {
+        // Labelling stops at a count of tours, before the join: the labels it
+        // left are below the midpoint, and only the join closes their tours.
+        Instance in(5, 1, {1000.0, 0.0});
+        for (int i = 0; i < 5; ++i) {
+            for (int j = i + 1; j < 5; ++j) {
+                in.add_edge(i, j, -1.0 - (i * j), 1.0);
+            }
+        }
+        in.fill_ng();
+        const NgPack pack(in.ng_resource());
+        auto options = [&](bool cross, int max_paths) {
+            auto o = symmetric_options<NgPack>(cross);
+            o.stage = Stage::Enumerate;
+            o.max_paths = max_paths;
+            return o;
+        };
+        const int64_t uncut = solve(in, pack, options(false, 0)).created;
+        int cut = 0;
+        for (int max_paths = 1; max_paths <= 40; ++max_paths) {
+            CAPTURE(max_paths);
+            const Solved off = solve(in, pack, options(false, max_paths));
+            const Solved on = solve(in, pack, options(true, max_paths));
+            CHECK(on.complete == off.complete);
+            CHECK(on.created == off.created);
+            CHECK(on.joins == off.joins);
+            CHECK(same_tours(on.tours, off.tours));
+            cut += off.created < uncut ? 1 : 0;
+        }
+        CHECK(cut > 0);
     }
     SECTION("some do: complete wherever it is without the option") {
         int cut = 0;
@@ -1006,8 +1038,8 @@ void fill_with_best_tour(Instance& in) {
 // tour within the gap passes. A further solve with the option, an enumeration
 // too, need not show that, as its join never enters those buckets. So every
 // tour of the brute force is looked up, and label_path_bounds(), which labels
-// every load, has to allow each (#355). Without the option a solve has no label two arcs and more
-// past the midpoint either, so the same is asked there (#358).
+// every load, has to allow each (#355). Without the option a solve has no label
+// two arcs and more past the midpoint either, so the same is asked there (#358).
 TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#355)") {
     int64_t fixed = 0;
     int64_t eliminated = 0;
