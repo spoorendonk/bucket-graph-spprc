@@ -65,7 +65,10 @@ A failed run (status `ERROR(rc)` or `UNPARSED`, of bgspprc or
 PathWyse 1.1.0) and a bgspprc solve its label cap cut (`CAPPED`) are no
 result: the row is left out of the table and named on stderr; except in the
 pathwyse11 tables, where a solver's own failure (`solver_failure`: CAPPED, or
-killed by a signal) counts as unsolved at 120 s. Each table is
+killed by a signal) counts as unsolved at 120 s. One instance, whose ng
+relaxation has no finite optimum with the sets of these runs (`UNBOUNDED_NG`),
+is left out of every table it would be in, with a footnote under the table,
+unless some solver solved it. Each table is
 printed as github-flavored markdown, as README.md and docs/results.md show it.
 
 Usage:
@@ -141,6 +144,13 @@ BG_MODE = "para_bidir_vec"
 # its own ng sets, which are not a `.graph` file's. 1.1.0 reads them, so its
 # tables take rcspp too (`pathwyse11_set`).
 INCLUDED_SETS = {"spprclib", "roberti"}
+# (set, instance) with no finite optimum in the ng relaxation when `--ng K`
+# ranks neighbours by reduced cost, as every run here does (#345): the cycle
+# 254 -> 258 -> 254 has negative cost, uses no capacity, and at ng 24, so at any
+# smaller ng too, neither vertex is in the other's set. Its elementary problem,
+# and the relaxation with sets ranked by distance, have an optimum: a row that a
+# solver solved stays in (`split_unbounded`).
+UNBOUNDED_NG = ("spprclib", "G-n262-k25-316")
 RCSPP_NG_GROUPS = (8, 16, 24)
 # The rcspp join's time columns: bgspprc's, then the paper's `all_s`.
 RCSPP_COLUMNS = ("bgspprc_s", "paper_all_s")
@@ -191,6 +201,35 @@ def drop_failed(
         listed = ", ".join(f"{s} {st}" for s, st in statuses)
         print(f"excluded (no result): {where(r)}: {listed}", file=sys.stderr)
     return kept
+
+
+def split_unbounded(rows: list[Row], solved: Callable[[Row], bool]) -> tuple[list[Row], str]:
+    """`rows` without those of `UNBOUNDED_NG`, at each ng where no row of it is
+    `solved`, and the footnote that says so, to put after the table: '' when no
+    row is left out. The rows stay in the CSVs and in the `--rows` dumps."""
+
+    def own(r: Row) -> bool:
+        return (r["set"], r["instance"]) == UNBOUNDED_NG
+
+    out = {r["ng"] for r in rows if own(r)} - {r["ng"] for r in rows if own(r) and solved(r)}
+    if not out:
+        return rows, ""
+    ngs = sorted(out, key=int)
+    at = ngs[0] if len(ngs) == 1 else f"{', '.join(ngs[:-1])} and {ngs[-1]}"
+    note = (
+        f"\n\n{UNBOUNDED_NG[1]} is left out at ng {at}: with the ng sets of these runs, ranked by"
+        "\nreduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of"
+        "\nnegative cost uses no capacity, and a path may repeat it without end."
+    )
+    return [r for r in rows if not (own(r) and r["ng"] in out)], note
+
+
+def any_solved(*solvers: str) -> Callable[[Row], bool]:
+    """Whether one of `solvers` solved a joined row: it has a time, and its
+    status is a result (a capped solve's cost is no optimum)."""
+    return lambda r: any(
+        r[f"{s}_s"] != "" and r.get(f"{s}_status", "") in RESULT_STATUSES | {""} for s in solvers
+    )
 
 
 def shifted_geomean(values: list[float], shift: float) -> float:
@@ -542,13 +581,16 @@ def script_failure(status: str) -> bool:
     return status not in RESULT_STATUSES and not solver_failure(status)
 
 
-def pathwyse11_rows(bg_path: Path, pw_path: Path) -> list[Row]:
+def pathwyse11_rows(bg_path: Path, pw_path: Path) -> tuple[list[Row], str]:
     """`join_pathwyse11`, a solver's own failure (`solver_failure`) scored as
     unsolved, like a timeout: the instance stays in, at the time limit for
     that solver. Any other failure (a missing binary, an unparsed log) leaves
     its (instance, ng, line) out, so every solver in a line covers the same
-    instances (named on stderr)."""
-    rows = join_pathwyse11(bg_path, pw_path)
+    instances (named on stderr). Without `UNBOUNDED_NG`, and with the footnote
+    of `split_unbounded`."""
+    rows, note = split_unbounded(
+        join_pathwyse11(bg_path, pw_path), any_solved("bgspprc", *PW11_ALGOS)
+    )
     for r in rows:
         for s in ("bgspprc", *PW11_ALGOS):
             if solver_failure(r[f"{s}_status"]):
@@ -560,11 +602,12 @@ def pathwyse11_rows(bg_path: Path, pw_path: Path) -> list[Row]:
                 # Its cost, if any, is no optimum to agree on.
                 for a in PW11_ALGOS if s == "bgspprc" else (s,):
                     r[f"{a}_agree"] = ""
-    return drop_failed(
+    kept = drop_failed(
         rows,
         ("bgspprc", *PW11_ALGOS),
         lambda r: f"{r['instance']} ng{r['ng']} {r['line']}",
     )
+    return kept, note
 
 
 def pathwyse11_groups(rows: list[Row]) -> list[tuple[tuple[str, str, str], list[Row]]]:
@@ -639,7 +682,7 @@ def pathwyse11_table(
     faster; `q1–q3` is the interquartile range of those per-instance ratios,
     the spread unpinned timings call for. Cost agreement goes to stderr,
     rcspp's apart (`rcspp_tally`)."""
-    rows = pathwyse11_rows(bg_path, pw_path)
+    rows, note = pathwyse11_rows(bg_path, pw_path)
     threads = {line: (bg_t, pw_t) for line, _, _, bg_t, pw_t in PW11_LINES}
     cells = pathwyse11_cells(rows, shift, tl)
     with_geo = shift != OLD_SHIFT
@@ -690,7 +733,7 @@ def pathwyse11_table(
                 + "  ".join(f"{k}={rcspp[k]}" for k in RCSPP_TAGS),
                 file=sys.stderr,
             )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 # What a comparison of costs on rcspp can show. The optimum is 0 on most of its
@@ -719,7 +762,7 @@ def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
     each PathWyse algorithm agree on every optimum both found
     (`costs_agree`), over every line of the table, rcspp left out
     (`pathwyse11_agreement_rcspp`)."""
-    rows = [r for r in pathwyse11_rows(bg_path, pw_path) if r["set"] != "rcspp"]
+    rows = [r for r in pathwyse11_rows(bg_path, pw_path)[0] if r["set"] != "rcspp"]
     ne = {a: sum(1 for r in rows if r[f"{a}_agree"] == "ne") for a in PW11_ALGOS}
     eq = sum(1 for r in rows for a in PW11_ALGOS if r[f"{a}_agree"] == "eq")
     # One comparison per (instance, ng, line, algorithm) both solved.
@@ -738,7 +781,7 @@ def pathwyse11_agreement(bg_path: Path, pw_path: Path) -> str:
 def pathwyse11_agreement_rcspp(bg_path: Path, pw_path: Path) -> str:
     """`pathwyse11_agreement` for rcspp, the comparisons that only confirm that
     no path improves apart."""
-    rows = pathwyse11_rows(bg_path, pw_path)
+    rows, _ = pathwyse11_rows(bg_path, pw_path)
     tags = sum((rcspp_tally(rows, a) for a in PW11_ALGOS), Counter[str]())
     equal, confirmed, different, _ = (tags[k] for k in RCSPP_TAGS)
     return (
@@ -838,7 +881,8 @@ def pathwyse11_profile(bg_path: Path, pw_path: Path, tl: float = TIMEOUT) -> str
         + "".join(f" {f'≥ {name}':>6} |" for name, _ in PROFILE_RATIOS),
         "|----------|---:|------|-----------|----------:|" + "-------:|" * len(PROFILE_RATIOS),
     ]
-    for (s, ng, line), rs in pathwyse11_groups(pathwyse11_rows(bg_path, pw_path)):
+    rows, note = pathwyse11_rows(bg_path, pw_path)
+    for (s, ng, line), rs in pathwyse11_groups(rows):
         times = pathwyse11_times(rs, tl)
         for a in PW11_ALGOS:
             pairs = list(zip(times[a], times["bgspprc"], strict=True))
@@ -847,7 +891,7 @@ def pathwyse11_profile(bg_path: Path, pw_path: Path, tl: float = TIMEOUT) -> str
                 f"| {s:<8} | {int(ng):>2} | {line:<4} | {a:<9} | {len(rs):>9} |"
                 + "".join(f" {n:>6} |" for n in counts)
             )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 # The README's PathWyse 1.1.0 line: two threads on each side (#206).
@@ -866,11 +910,8 @@ def pathwyse11_summary(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> st
     CSVs its geometric means. In each row the best sgm, geometric mean and
     solved count are bold, all of them on a tie."""
     algos = " / ".join(PW11_ALGOS)
-    cells = [
-        c
-        for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path), shift)
-        if c.line == PW11_README_LINE
-    ]
+    rows, note = pathwyse11_rows(bg_path, pw_path)
+    cells = [c for c in pathwyse11_cells(rows, shift) if c.line == PW11_README_LINE]
     with_memory = any(c.memory for c in cells)
     with_geo = shift != OLD_SHIFT
     # Each solver's column, as wide as its heading.
@@ -905,18 +946,15 @@ def pathwyse11_summary(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> st
             f"{solved + f' of {c.instances}':>39} |"
             + (f" {memory_means(c):>59} |" if with_memory else "")
         )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     """The README's claim against PathWyse 1.1.0, after "bgspprc is": how its
     sgm compares (`speed_claim`) over the summary's cells, one per (set, ng,
     PathWyse algorithm), the range of its leads, and where it solves fewer."""
-    cells = [
-        c
-        for c in pathwyse11_cells(pathwyse11_rows(bg_path, pw_path), shift)
-        if c.line == PW11_README_LINE
-    ]
+    rows, _ = pathwyse11_rows(bg_path, pw_path)
+    cells = [c for c in pathwyse11_cells(rows, shift) if c.line == PW11_README_LINE]
     if not cells:
         raise ValueError("no PathWyse 1.1.0 cells")
     leads = [c.ratio[a][0] for c in cells for a in PW11_ALGOS]
@@ -936,9 +974,13 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     substituted with `tl` seconds in both the sgm and the arithmetic mean.
     `solved` is the count of instances that finished without TL. A failed
     run (`drop_failed`) leaves its instance out of every mode of its (set,
-    ng), so the modes are still compared on the same instances."""
+    ng), so the modes are still compared on the same instances; so does
+    `split_unbounded`."""
     with open(csv_path) as f:
         rows = [{**r, "bgspprc_status": bg_status(r)} for r in csv.DictReader(f)]
+    rows, note = split_unbounded(
+        rows, lambda r: r["cost"] != "" and r["bgspprc_status"] in RESULT_STATUSES
+    )
     failed = {
         (r["set"], r["ng"], r["instance"])
         for r in rows
@@ -978,7 +1020,7 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
                     f"| {s:<9} | {int(ng):>2} | {m:<16} | "
                     f"{sgm:>10} | {mean:>10} | {solved_cell:>9} |"
                 )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 def best_cells(stats: list[tuple[float, float, int, int]]) -> list[tuple[str, str, str]]:
@@ -1000,17 +1042,20 @@ def best_cells(stats: list[tuple[float, float, int, int]]) -> list[tuple[str, st
     ]
 
 
+def pathwyse_rows(bg_path: Path, pw_path: Path) -> tuple[list[Row], str]:
+    """`join_pathwyse` without failed and capped bgspprc runs (`drop_failed`) and
+    without `UNBOUNDED_NG`, and the footnote of `split_unbounded`."""
+    rows, note = split_unbounded(join_pathwyse(bg_path, pw_path), any_solved("bgspprc", "pathwyse"))
+    return drop_failed(rows, ("bgspprc",), lambda r: f"{r['instance']} ng{r['ng']}"), note
+
+
 def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     """bgspprc para_bidir_vec vs patched Pathwyse 0.2.0 on `.sppcc`/`.vrp`, in Plato
     style: one row per (set, ng, solver). Timeouts substitute as `tl` seconds
     (never dropped). Cost equality is checked per row; the bg_leq/bg_gt/bg_zero
     tally is printed to stderr (inspect `--rows` for the per-row costs).
-    Failed and capped bgspprc runs are left out (`drop_failed`)."""
-    rows = drop_failed(
-        join_pathwyse(bg_path, pw_path),
-        ("bgspprc",),
-        lambda r: f"{r['instance']} ng{r['ng']}",
-    )
+    The rows are those of `pathwyse_rows`."""
+    rows, note = pathwyse_rows(bg_path, pw_path)
 
     grouped: dict[tuple[str, str], list[Row]] = defaultdict(list)
     for r in rows:
@@ -1044,7 +1089,7 @@ def pathwyse_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float =
         f"bg_zero={tags.get('bg_zero', 0)}  blank={tags.get('', 0)}",
         file=sys.stderr,
     )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 def rcspp_table(bg_path: Path, paper_path: Path, shift: float = SHIFT, tl: float = TIMEOUT) -> str:
@@ -1141,18 +1186,11 @@ class SummaryCell(NamedTuple):
     instances: int
 
 
-def summary_cells(
-    bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = TIMEOUT
-) -> list[SummaryCell]:
-    """Per (set, ng) of `pathwyse_table`'s join: bgspprc's and Pathwyse 0.2.0's
+def summary_cells(rows: list[Row], shift: float = 1.0, tl: float = TIMEOUT) -> list[SummaryCell]:
+    """Per (set, ng) of `rows` (`pathwyse_rows`): bgspprc's and Pathwyse 0.2.0's
     sgm, the ratio (pw_sgm + shift) / (bg_sgm + shift), above 1 where bgspprc
     is faster, with its 95% CI (`ratio_ci`), the faster / tied / slower counts
     (`faster_tied_slower`) and the solved counts of both."""
-    rows = drop_failed(
-        join_pathwyse(bg_path, pw_path),
-        ("bgspprc",),
-        lambda r: f"{r['instance']} ng{r['ng']}",
-    )
     grouped: dict[tuple[str, str], list[Row]] = defaultdict(list)
     for r in rows:
         grouped[(r["set"], r["ng"])].append(r)
@@ -1204,13 +1242,14 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
     `pathwyse11_summary`): one row per `summary_cells` cell. In each row the
     better sgm and solved count are bold, both on a tie: the rows cover
     different instances, so a column has no best."""
+    rows, note = pathwyse_rows(bg_path, pw_path)
     lines = [
         "| set      | ng | bgspprc sgm (s) | PathWyse sgm (s) | ratio (95% CI)     "
         "| bgspprc faster / tied / slower | solved (bgspprc / PathWyse) |",
         "|----------|---:|----------------:|-----------------:|-------------------:"
         "|-------------------------------:|----------------------------:|",
     ]
-    for c in summary_cells(bg_path, pw_path, shift, tl):
+    for c in summary_cells(rows, shift, tl):
         bg_sgm, pw_sgm = f"{c.bg_sgm:.3f}", f"{c.pw_sgm:.3f}"
         best_sgm = min(float(bg_sgm), float(pw_sgm))
         bg_n, pw_n = c.bg_solved, c.pw_solved
@@ -1226,7 +1265,7 @@ def summary_table(bg_path: Path, pw_path: Path, shift: float = 1.0, tl: float = 
             f"{bold_if(pw_sgm, float(pw_sgm) == best_sgm):>16} | {ci:>18} | "
             f"{fts:>30} | {counts:>27} |"
         )
-    return "\n".join(lines)
+    return "\n".join(lines) + note
 
 
 # The prose claims (#195): a number that is the claim itself is written by the
@@ -1273,7 +1312,7 @@ def pathwyse_claim(bg_path: Path, pw_path: Path) -> str:
     """The README's claim against PathWyse, after "bgspprc is": how its sgm
     compares (`speed_claim`) and where it solves fewer, over the summary's
     cells."""
-    cells = summary_cells(bg_path, pw_path)
+    cells = summary_cells(pathwyse_rows(bg_path, pw_path)[0])
     if not cells:
         raise ValueError("no PathWyse cells")
     speed = speed_claim([c.ratio for c in cells], "PathWyse", "in", "cell", "cells")
@@ -1999,8 +2038,8 @@ def regenerate(
         if any("<!-- compute_means" in b for b in lines[i:end]):
             raise MarkError(f"{path}: `{name}` has no `{MARK_END}` before the next mark")
         want = make(name).splitlines()
-        # Blank lines only around the table: one inside it would split it
-        # where Markdown renders it.
+        # Blank lines around the content are the page's; one inside it, before
+        # a table's footnote, is generated.
         body = lines[i:end]
         lead = next((k for k, b in enumerate(body) if b.strip()), len(body))
         trail = next((k for k, b in enumerate(reversed(body)) if b.strip()), 0)

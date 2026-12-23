@@ -345,6 +345,9 @@ scripts and how to reproduce each table. Beside what it says:
   `python3 benchmarks/compute_means.py pathwyse11-summary` prints the README's
   results table (Python 3.10 or later; on macOS `.venv/bin/python`), and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
   runs the benchmark smoke and the table check.
+- A table's footnote comes from the script too, inside the table's marks:
+  `UNBOUNDED_NG`, the instance whose ng relaxation has no finite optimum with
+  cost-ranked sets, is left out with one unless a solver solved it (#345).
 - A rerun gets a CSV of its own (`BGSPPRC_CSV=FILE`): the committed
   `bgspprc.csv` has its rcspp rows with capacity as the first resource, and the
   scripts refuse to mix the two orders.

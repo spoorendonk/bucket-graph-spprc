@@ -667,6 +667,12 @@ like a table.
 After a run that changes a CSV, `compute_means.py --write README.md
 docs/results.md` rewrites every marked table and claim.
 
+G-n262-k25-316 (spprclib) has no finite optimum in the ng relaxation when
+`--ng K` ranks neighbours by reduced cost, the default and what these runs use
+([why](https://spoorendonk.dk/bucket-graph-spprc/results.html#pathwyse)).
+The tables leave it out at every ng where no solver solved it, with a footnote
+that the script prints under the table; the CSVs and `--rows` keep it.
+
 ## CSV columns
 
 ### `bgspprc.csv`

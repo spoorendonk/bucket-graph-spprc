@@ -4,7 +4,8 @@
   Solomon RCSPP (`.graph`), from
   [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset); 120 s
   per instance. The PathWyse table runs spprclib and Roberti at ng = 8 and
-  24, the pull labelling table rcspp at ng = 8, 16 and 24. Every Roberti row
+  24, the former less one instance ([below](#pathwyse)), the pull labelling
+  table rcspp at ng = 8, 16 and 24. Every Roberti row
   here predates [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303):
   it is on unrounded distances, where the files' `EUC_2D` and bgspprc now
   round them to the nearest integer.
@@ -55,8 +56,8 @@ as unsolved at 120 s, like a timeout. A failure of the harness (a missing
 binary, an unparsed log) would leave the instance out for every solver, named
 on stderr.
 
-One instance is unsolved for every solver at both ng, G-n262-k25-316, because
-its ng-relaxation with these sets has no finite optimum. Twelve of its nodes
+One spprclib instance, G-n262-k25-316, is not in the table, for any solver,
+because its ng-relaxation with these sets has no finite optimum. Twelve of its nodes
 have zero demand: they are depots that the CVRP file G-n262-k25 lists among
 the customers. Two of them, 254 and 258, are close together, and the cycle
 254 → 258 → 254 has reduced cost -3001 and uses no capacity. The sets rank
@@ -65,26 +66,25 @@ is in the other's, so a path may repeat the cycle without end, and each lap
 makes it cheaper. The elementary problem, which visits each at most once, does
 have an optimum. So has the ng-relaxation with sets ranked by distance
 (`--ng-metric distance`), and bgspprc finds that relaxation's optimum at ng 8
-and 24 with its default label cap. In the runs below bgspprc's label cap cut
-its solve, PWBucket crashed (SIGFPE) and PWDefault timed out; whether the
-cycle is what stopped PathWyse was not checked. The row stays in the table,
-unsolved for all three alike.
+and 24 with its default label cap. In these runs bgspprc's label cap cut its
+solve, PWBucket crashed (SIGFPE) and PWDefault timed out; whether the cycle is
+what stopped PathWyse was not checked. The CSVs keep the rows.
 
 <!-- compute_means: pathwyse11 -->
 | set      | ng | line | solver    | threads | sgm (s) | solved | ratio | q1–q3       |
 |----------|---:|------|-----------|--------:|--------:|-------:|------:|-------------|
-| spprclib |  8 | par  | bgspprc   |     all |   0.225 |  44/45  |       |             |
-| spprclib |  8 | par  | PWDefault |       2 |   0.499 |  44/45  |  1.22 | 0.99–1.04   |
-| spprclib |  8 | par  | PWBucket  |       2 |   0.250 |  44/45  |  1.02 | 0.99–1.00   |
-| spprclib |  8 | t2   | bgspprc   |       2 |   0.246 |  44/45  |       |             |
-| spprclib |  8 | t2   | PWDefault |       2 |   0.499 |  44/45  |  1.20 | 0.98–1.03   |
-| spprclib |  8 | t2   | PWBucket  |       2 |   0.250 |  44/45  |  1.00 | 0.98–0.99   |
-| spprclib | 24 | par  | bgspprc   |     all |   0.716 |  44/45  |       |             |
-| spprclib | 24 | par  | PWDefault |       2 |   3.579 |  39/45  |  2.67 | 1.11–6.62   |
-| spprclib | 24 | par  | PWBucket  |       2 |   2.208 |  43/45  |  1.87 | 1.13–2.58   |
-| spprclib | 24 | t2   | bgspprc   |       2 |   0.742 |  44/45  |       |             |
-| spprclib | 24 | t2   | PWDefault |       2 |   3.579 |  39/45  |  2.63 | 1.11–6.47   |
-| spprclib | 24 | t2   | PWBucket  |       2 |   2.208 |  43/45  |  1.84 | 1.11–2.34   |
+| spprclib |  8 | par  | bgspprc   |     all |   0.104 |  44/44  |       |             |
+| spprclib |  8 | par  | PWDefault |       2 |   0.357 |  44/44  |  1.23 | 0.99–1.06   |
+| spprclib |  8 | par  | PWBucket  |       2 |   0.127 |  44/44  |  1.02 | 0.99–1.00   |
+| spprclib |  8 | t2   | bgspprc   |       2 |   0.123 |  44/44  |       |             |
+| spprclib |  8 | t2   | PWDefault |       2 |   0.357 |  44/44  |  1.21 | 0.98–1.04   |
+| spprclib |  8 | t2   | PWBucket  |       2 |   0.127 |  44/44  |  1.00 | 0.98–0.99   |
+| spprclib | 24 | par  | bgspprc   |     all |   0.558 |  44/44  |       |             |
+| spprclib | 24 | par  | PWDefault |       2 |   3.250 |  39/44  |  2.73 | 1.13–6.86   |
+| spprclib | 24 | par  | PWBucket  |       2 |   1.954 |  43/44  |  1.90 | 1.16–2.61   |
+| spprclib | 24 | t2   | bgspprc   |       2 |   0.582 |  44/44  |       |             |
+| spprclib | 24 | t2   | PWDefault |       2 |   3.250 |  39/44  |  2.69 | 1.12–6.68   |
+| spprclib | 24 | t2   | PWBucket  |       2 |   1.954 |  43/44  |  1.87 | 1.12–2.43   |
 | roberti  |  8 | par  | bgspprc   |     all |   0.206 |  31/31  |       |             |
 | roberti  |  8 | par  | PWDefault |       2 |   0.521 |  31/31  |  1.26 | 0.99–1.27   |
 | roberti  |  8 | par  | PWBucket  |       2 |   0.396 |  31/31  |  1.16 | 0.99–1.22   |
@@ -97,6 +97,10 @@ unsolved for all three alike.
 | roberti  | 24 | t2   | bgspprc   |       2 |   2.589 |  28/31  |       |             |
 | roberti  | 24 | t2   | PWDefault |       2 |   9.078 |  26/31  |  2.81 | 1.38–6.36   |
 | roberti  | 24 | t2   | PWBucket  |       2 |  18.905 |  22/31  |  5.55 | 1.90–15.13  |
+
+G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
+reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
+negative cost uses no capacity, and a path may repeat it without end.
 <!-- compute_means: end -->
 
 These numbers replace the PathWyse 0.2.0 comparison against bgspprc v0.2.0

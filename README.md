@@ -70,13 +70,17 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 <!-- compute_means: pathwyse11-summary -->
 | set      | ng | bgspprc sgm (s) | PWDefault sgm (s) | PWBucket sgm (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) |
 |----------|---:|----------------:|------------------:|-----------------:|---------------------:|--------------------:|----------------------------------------:|
-| spprclib |  8 |       **0.246** |             0.499 |            0.250 |    1.20× (0.98–1.03) |   1.00× (0.98–0.99) |          **44** / **44** / **44** of 45 |
-| spprclib | 24 |       **0.742** |             3.579 |            2.208 |    2.63× (1.11–6.47) |   1.84× (1.11–2.34) |                  **44** / 39 / 43 of 45 |
+| spprclib |  8 |       **0.123** |             0.357 |            0.127 |    1.21× (0.98–1.04) |   1.00× (0.98–0.99) |          **44** / **44** / **44** of 44 |
+| spprclib | 24 |       **0.582** |             3.250 |            1.954 |    2.69× (1.12–6.68) |   1.87× (1.12–2.43) |                  **44** / 39 / 43 of 44 |
 | roberti  |  8 |       **0.245** |             0.521 |            0.396 |    1.22× (0.98–1.22) |   1.12× (0.98–1.15) |          **31** / **31** / **31** of 31 |
 | roberti  | 24 |       **2.589** |             9.078 |           18.905 |    2.81× (1.38–6.36) |  5.55× (1.90–15.13) |                  **28** / 26 / 22 of 31 |
+
+G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
+reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
+negative cost uses no capacity, and a path may repeat it without end.
 <!-- compute_means: end -->
 
-Setup: 45 spprclib and 31 Roberti instances, 120 s each (a label-capped or crashed solve
+Setup: 44 of the 45 spprclib and 31 Roberti instances, 120 s each (a label-capped or crashed solve
 counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
 [c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d) (`para_bidir_vec`,
 default settings) and PathWyse 1.1.0's two algorithms, both on **two threads** and on the same

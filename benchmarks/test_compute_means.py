@@ -20,7 +20,9 @@ from compute_means import (
     OLD_SHIFT,
     PC_ARMS,
     PC_OPTIMA,
+    PW11_ALGOS,
     SEED,
+    UNBOUNDED_NG,
     best_cells,
     bg_status,
     check_files,
@@ -44,6 +46,7 @@ from compute_means import (
     pathwyse11_agreement_rcspp,
     pathwyse11_claim,
     pathwyse11_profile,
+    pathwyse11_rows,
     pathwyse11_summary,
     pathwyse11_table,
     pathwyse_claim,
@@ -1019,6 +1022,125 @@ class TestFailedBgspprcRunsExcluded:
         out = modes_table(_write(tmp_path, "bgspprc.csv", BG_HEADER, legacy))
         assert _solved(out, "spprclib", "8", "para_bidir_vec") == "1/4"
         assert "excluded" not in capsys.readouterr().err
+
+
+class TestUnboundedInstance:
+    """G-n262-k25-316 has no finite optimum in the ng relaxation with
+    cost-ranked sets (#345): out of the tables, with a footnote, unless some
+    solver solved it."""
+
+    NAME = UNBOUNDED_NG[1]
+
+    def _pw11(
+        self, tmp_path: Path, bg_u: tuple[str, str], default_u: str, bucket_u: str
+    ) -> tuple[Path, Path]:
+        """P, solved by all at ng 8 and 24, and the instance: bgspprc's
+        (cost,paths,time and status) at both ng, PathWyse's status,cost,time at
+        ng 24, a timeout and a crash at ng 8."""
+        cells, status = bg_u
+        bg = [f"P,spprclib,{ng},bidir_vec,-10,1,1.000,t,OK" for ng in (8, 24)]
+        bg += [f"{self.NAME},spprclib,{ng},bidir_vec,{cells},t,{status}" for ng in (8, 24)]
+        pw = [f"P,spprclib,{ng},{a},0,OK,-10,1.000,1,t" for ng in (8, 24) for a in PW11_ALGOS]
+        pw += [
+            f"{self.NAME},spprclib,8,PWDefault,0,TIMEOUT,,,1,t",
+            f"{self.NAME},spprclib,8,PWBucket,0,ERROR(136),,,1,t",
+            f"{self.NAME},spprclib,24,PWDefault,0,{default_u},1,t",
+            f"{self.NAME},spprclib,24,PWBucket,0,{bucket_u},1,t",
+        ]
+        return (
+            _write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, bg),
+            _write(tmp_path, "pathwyse.csv", PW11_HEADER, pw),
+        )
+
+    def test_left_out_of_the_pathwyse11_tables(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        paths = self._pw11(tmp_path, (",,", "CAPPED"), "TIMEOUT,,", "ERROR(136),,")
+        rows, note = pathwyse11_rows(*paths)
+        assert [(r["instance"], r["ng"]) for r in rows] == [("P", "8"), ("P", "24")]
+        assert note.startswith(f"\n\n{self.NAME} is left out at ng 8 and 24: ")
+        for table in (pathwyse11_table(*paths), pathwyse11_profile(*paths)):
+            assert table.endswith(note)
+        assert " 1/1 " in pathwyse11_table(*paths)
+        # Not reported as unsolved either; the row dump keeps it.
+        assert self.NAME not in capsys.readouterr().err
+        assert self.NAME in {r["instance"] for r in join_pathwyse11(*paths)}
+
+    def test_the_readme_table_has_the_footnote(self, tmp_path: Path) -> None:
+        paths = self._pw11(tmp_path, (",,", "CAPPED"), "TIMEOUT,,", "ERROR(136),,")
+        t2 = paths[0].read_text().replace("bidir_vec", "para_bidir_vec-t2")
+        paths[0].write_text(t2)
+        paths[1].write_text(paths[1].read_text().replace(",0,", ",1,"))
+        table = pathwyse11_summary(*paths)
+        assert table.count(" of 1 |") == 2
+        assert table.endswith(pathwyse11_rows(*paths)[1]) and self.NAME in table
+
+    def test_kept_at_an_ng_where_a_solver_solved_it(self, tmp_path: Path) -> None:
+        paths = self._pw11(tmp_path, (",,", "CAPPED"), "OK,-7,3.000", "TIMEOUT,,")
+        rows, note = pathwyse11_rows(*paths)
+        assert [(r["instance"], r["ng"]) for r in rows] == [
+            ("P", "8"),
+            (self.NAME, "24"),
+            ("P", "24"),
+        ]
+        assert f"{self.NAME} is left out at ng 8: " in note
+
+    def test_a_capped_solves_cost_does_not_keep_it(self, tmp_path: Path) -> None:
+        paths = self._pw11(tmp_path, ("-7,1,1.000", "CAPPED"), "TIMEOUT,,", "TIMEOUT,,")
+        assert {r["instance"] for r in pathwyse11_rows(*paths)[0]} == {"P"}
+
+    def test_no_footnote_without_it(self, tmp_path: Path) -> None:
+        paths = _pw11_fixture(tmp_path)
+        assert pathwyse11_rows(*paths)[1] == ""
+        assert pathwyse11_table(*paths).splitlines()[-1].startswith("|")
+
+    def test_other_sets_keep_the_name(self, tmp_path: Path) -> None:
+        rows = [f"{self.NAME},roberti,8,mono_vec,,,,t,TIMEOUT"]
+        table = modes_table(_write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, rows))
+        assert _solved(table, "roberti", "8", "mono_vec") == "0/1"
+
+    def test_modes_table(self, tmp_path: Path) -> None:
+        # At ng 8 no mode solved it; at ng 16 one did, so it counts for both.
+        rows = [
+            f"{i},spprclib,{ng},{mode},{cells}"
+            for i, ng, mode, cells in (
+                ("A", 8, "mono_vec", "-1,1,1.000,t,OK"),
+                (self.NAME, 8, "mono_vec", ",,,t,TIMEOUT"),
+                (self.NAME, 16, "mono_vec", "-1,1,1.000,t,OK"),
+                (self.NAME, 16, "bidir_vec", ",,,t,TIMEOUT"),
+            )
+        ]
+        out = modes_table(_write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, rows))
+        table, note = out.split("\n\n")
+        assert _solved(table, "spprclib", "8", "mono_vec") == "1/1"
+        assert _solved(table, "spprclib", "16", "mono_vec") == "1/1"
+        assert _solved(table, "spprclib", "16", "bidir_vec") == "0/1"
+        assert note.startswith(f"{self.NAME} is left out at ng 8: ")
+
+    def test_superseded_pathwyse_tables(self, tmp_path: Path) -> None:
+        rows = ["A,spprclib,8,para_bidir_vec,-1,1,1.000,t,OK"]
+        rows += [f"{self.NAME},spprclib,8,para_bidir_vec,,,,t,TIMEOUT"]
+        bg = _write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, rows)
+        pw_rows = ["A,spprclib,8,-1,3.000,1000000,t", f"{self.NAME},spprclib,8,,,1,t"]
+        pw = _write(tmp_path, "pathwyse.csv", PW_HEADER, pw_rows)
+        for table in (pathwyse_table(bg, pw), summary_table(bg, pw)):
+            shown, note = table.split("\n\n")
+            assert "1/1" in shown or "**1** / **1** of 1" in shown
+            assert note.startswith(f"{self.NAME} is left out at ng 8: ")
+        assert "2.00× faster" in pathwyse_claim(bg, pw)
+
+    def test_a_page_block_holds_the_footnote(self, tmp_path: Path) -> None:
+        paths = self._pw11(tmp_path, (",,", "CAPPED"), "TIMEOUT,,", "ERROR(136),,")
+        tables = {"pathwyse11": lambda: pathwyse11_table(*paths)}
+        doc = tmp_path / "doc.md"
+        doc.write_text("<!-- compute_means: pathwyse11 -->\n<!-- compute_means: end -->\n")
+        assert check_files([doc], tables, write=True) == 0
+        assert check_files([doc], tables) == 0
+        written = doc.read_text()
+        assert f"|\n\n{self.NAME} is left out" in written
+        # A footnote that is missing or reworded is stale.
+        doc.write_text(written.replace("no finite optimum", "an optimum"))
+        assert check_files([doc], tables) == 1
 
 
 def _summary_fixture(tmp_path: Path) -> tuple[Path, Path]:
