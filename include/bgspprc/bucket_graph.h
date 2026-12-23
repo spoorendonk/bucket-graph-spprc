@@ -6155,8 +6155,9 @@ private:
     bool is_theta_compatible(const Label<Pack>* fw, const Label<Pack>* bw, int arc_id,
                              double theta) const {
         // Cheapest check first: pure cost bound (no resource/pack ops).
-        // min_dom_cost_ is a (≥0) lower bound on the pack dominance penalty
-        // (0 for ng-path, and 0 for R1C — its dominance penalty is +β ≥ 0).
+        // min_dom_cost_ stands for the least the pack may still add across the
+        // arc and at the join. It is 0 for every resource shipped (R1C adds
+        // β ≥ 0), but a resource may give a negative one.
         double arc_cost = reduced_costs_ ? reduced_costs_[arc_id] : pv_.arc_base_cost[arc_id];
         double total_cost = fw->cost + bw->cost + arc_cost;
         if (total_cost + min_dom_cost_ >= theta) {
@@ -6910,7 +6911,7 @@ private:
 
         sum_dir_counters();
 
-        // Completion bounds for arc elimination and bucket fixing (BG2021 §4),
+        // Completion bounds for arc elimination (BG2021 §4) and bucket fixing,
         // unless the solve took them first: they read the arcs and the costs,
         // nothing labelling makes, so they would come out the same.
         auto t_comp_start = Clock_::now();
@@ -7250,7 +7251,7 @@ private:
 
         sum_dir_counters();
 
-        // Completion bounds for arc elimination and bucket fixing (BG2021 §4).
+        // Completion bounds for arc elimination (BG2021 §4) and bucket fixing.
         auto t_comp_start = Clock_::now();
         if (opts_.stage != Stage::Enumerate && !sequential_prune) {
             // They read the arcs and the costs, nothing labelling makes: the

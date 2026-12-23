@@ -394,8 +394,9 @@ The completion bound $\mathrm{fw}(b)$ of a bucket is the cheapest way on from
 it to $t$ over the bucket graph, ignoring every resource but the main ones;
 $\mathrm{bw}(b)$ is the same back to $s$. With $g$ the gap given to
 `fix_buckets` and `eliminate_arcs` (UB − LB in column generation [1, eq.
-(16)]), a bucket is fixed, or a bucket arc eliminated, when lower bounds show
-that no path through it costs $g$ or less [1, §4]. In bidirectional mode
+(16)]), a bucket arc is eliminated when lower bounds show that no path through
+it costs $g$ or less [1, §4]. Fixing asks the same of a whole bucket; that is
+this library's own and not in [1]. In bidirectional mode
 $c_{\text{best}}(b)$ bounds the cost from $s$ to $b$ only if $b$ lies at or
 below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
 only if it lies at or above. Symmetric mode has no backward labels, only the
