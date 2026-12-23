@@ -314,7 +314,7 @@ Opts draw_opts(Rng& rng) {
     } else {
         const std::array<int, 4> packs = {kFullPack, kPlainPack, kNgSetPack, kEmptyPack};
         o[kPack] = packs[static_cast<std::size_t>(rng.uniform(0, 3))];
-        if (o[kBidir] != 0) {  // mono, which refuses it
+        if (o[kBidir] != 0) {  // an index into {1, 0}: mono, which refuses it
             o[kCrossJoin] = 0;
         }
     }

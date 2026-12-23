@@ -2,9 +2,11 @@
 // it in symmetric mode.
 //
 // Here a path has one orientation, its forward label below the midpoint and a
-// backward one past it. The engine drops no repeat, so with dominance off the
-// paths returned show both mistakes there are: an arc across the midpoint that
-// neither labelling nor the join takes, and one that both take.
+// backward one past it. So with dominance off the paths returned show both
+// mistakes there are: an arc across the midpoint that neither labelling nor the
+// join takes, and one that both take. The engine drops repeats only where an
+// arc has several jump arcs out of a bucket; elsewhere the joins are counted
+// too, one a path.
 
 #include "never_dominates.h"
 
@@ -397,6 +399,7 @@ TEST_CASE("cross_join bidir: keeps the best path under dominance, with fewer lab
                         auto set = [&](auto& o) {
                             o.max_paths = max_paths;
                             o.completion_prune = prune;
+                            o.arrival_prune = prune;
                             o.drop_below_midpoint = drop;
                             // The prune only bites below a cutoff near the optimum.
                             o.theta = prune && opt < INF ? opt + 5.0 : 1e9;
@@ -690,6 +693,28 @@ void add_lost(const BG& bg, const Instance& in, const std::vector<int>& path, Di
     }
 }
 
+/// The jump arcs of a graph, in both directions.
+struct Jumps {
+    int64_t backward = 0;
+    bool several = false;  // some arc has more than one out of a bucket
+};
+
+template <typename BG>
+Jumps jumps_of(const BG& bg) {
+    Jumps out;
+    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            std::vector<int> arcs;
+            for (const JumpArc& ja : bg.jump_arcs(bi, dir)) {
+                out.several = out.several || std::ranges::contains(arcs, ja.arc_id);
+                arcs.push_back(ja.arc_id);
+            }
+            out.backward += dir == Direction::Backward ? std::ssize(arcs) : 0;
+        }
+    }
+    return out;
+}
+
 /// Whether there are bounds, and no arc's is over the cost of a path that uses it.
 bool bounds_hold(const std::optional<PathBounds>& bounds, const Instance& in, const Paths& paths) {
     if (!bounds) {
@@ -719,6 +744,7 @@ TEST_CASE("cross_join bidir: elimination and fixing keep every path within the g
     int64_t fixed = 0;
     int64_t eliminated = 0;
     int64_t backward_jumps = 0;
+    int64_t joined_by_jumps = 0;  // solves whose joins were counted, with backward jump arcs
     int moved = 0;
     auto run = [&]<typename Pack, typename Exec>(const Pack& pack, Exec exec, const Instance& in,
                                                  const Paths& all, bool fix, Eliminate eliminate,
@@ -735,10 +761,15 @@ TEST_CASE("cross_join bidir: elimination and fixing keep every path within the g
         for (const double over : {20.5, 0.5, 0.5}) {
             CAPTURE(over);
             const double gap = opt + over;
+            const Jumps jumps = jumps_of(bg);
             const Solved s = solve_on(bg);
             CHECK(s.active);
             CHECK(s.exact);
             CHECK(each_once(s.paths));
+            if (!jumps.several) {  // else the engine may join a path twice, and drops one
+                CHECK(std::cmp_equal(s.joins, s.paths.size()));
+                joined_by_jumps += jumps.backward > 0 && s.joins > 0 ? 1 : 0;
+            }
             CHECK(same_cost(best(s.paths), opt));
             if constexpr (std::is_same_v<Pack, KeepAllPack>) {
                 CHECK(same_paths(within(s.paths, gap), within(all, gap)));
@@ -764,9 +795,7 @@ TEST_CASE("cross_join bidir: elimination and fixing keep every path within the g
             CHECK(forward.arcs == 0);
             CHECK(backward.buckets == 0);
             CHECK(backward.arcs == 0);
-            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
-                backward_jumps += std::ssize(bg.jump_arcs(bi, Direction::Backward));
-            }
+            backward_jumps += jumps_of(bg).backward;
             bg.set_theta(gap);
         }
         CHECK(same_cost(best(solve_on(bg).paths), opt));
@@ -817,6 +846,7 @@ TEST_CASE("cross_join bidir: elimination and fixing keep every path within the g
     CHECK(fixed > 0);
     CHECK(eliminated > 0);
     CHECK(backward_jumps > 0);
+    CHECK(joined_by_jumps > 0);
     CHECK(moved > 0);
 }
 

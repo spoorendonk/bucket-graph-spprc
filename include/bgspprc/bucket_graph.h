@@ -723,8 +723,10 @@ public:
         // One that max_paths or a label cap cuts may return fewer; with fewer
         // labels, a label cap may not cut it at all.
         // Elimination and fixing work after such a solve and before one
-        // (#355); fixing then bounds the buckets past the midpoint, which
-        // have no label, by their completion, so it may fix fewer of them.
+        // (#355). In symmetric mode fixing then bounds the buckets past the
+        // midpoint, which have no label, by their completion, so it may fix
+        // fewer of them; in bidirectional mode the backward labels there,
+        // which are all made, bound them.
         // Refused with std::invalid_argument in mono mode, and with
         // join_dominance or balance_midpoint. No effect in the heuristic
         // stages, in label_bounds() and label_path_bounds(), or on a view

@@ -107,8 +107,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   The best cost hides a mistake here, and `select_distinct` drops a second
   join's path: test with dominance off, the paths against a brute force's and
   the joins (`path_candidates()`) against one per orientation of a tour
-  (`tests/test_cross_join.cpp`, and `test_cross_join_bidir.cpp`, where no repeat
-  is dropped). Nor does such a solve enter a wrongly fixed
+  (`tests/test_cross_join.cpp`, and `test_cross_join_bidir.cpp`, one per path
+  unless an arc has several jump arcs out of a bucket). Nor does such a solve enter a wrongly fixed
   bucket, an enumeration included: look the buckets up on the brute force's
   tours, and ask `label_path_bounds()`, which labels every load.
 
