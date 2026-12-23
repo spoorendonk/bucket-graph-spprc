@@ -1,7 +1,7 @@
 // Joins across the arc that crosses the midpoint (#333): Options::cross_join.
 //
-// A symmetric exact solve leaves out the forward label past the midpoint and
-// joins the label below it across the arc instead. Labelling and the join
+// A symmetric exact solve or enumeration leaves out the forward label past the
+// midpoint and joins the label below it across the arc instead. Labelling and the join
 // must agree on which arcs those are: an arc neither takes loses a tour, and
 // one both take joins it twice. With dominance off nothing hides the first, so
 // there the tours returned are compared with those of a solve without the
@@ -238,6 +238,24 @@ bool same_tours(const Tours& a, const Tours& b) {
     });
 }
 
+Tours within(const Tours& tours, double gap) {
+    Tours out;
+    std::ranges::copy_if(tours, std::inserter(out, out.end()),
+                         [&](const auto& t) { return t.second.cost < gap; });
+    return out;
+}
+
+/// Whether the tours cost what the first k of the sorted costs do.
+bool cheapest(const Tours& tours, const std::vector<double>& costs, int k) {
+    std::vector<double> got;
+    for (const auto& [v, t] : tours) {
+        got.push_back(t.cost);
+    }
+    std::ranges::sort(got);
+    return std::ranges::equal(got, costs | std::views::take(k),
+                              [](double x, double y) { return std::abs(x - y) < 1e-6; });
+}
+
 /// Every elementary tour, in the orientation the engine returns.
 void extend_walk(const Instance& in, std::vector<int>& walk, double cost,
                  std::array<double, 2> load, Tours& out) {
@@ -309,6 +327,7 @@ struct Solved {
     int64_t joins = 0;  // before repeats are dropped; all of them with max_paths 0
     int64_t created = 0;
     bool exact = false;
+    bool complete = false;  // enumeration_complete()
     bool active = false;
 };
 
@@ -324,6 +343,7 @@ Solved solve(const Instance& in, const Pack& pack,
     o.symmetric = options.symmetric;
     o.stage = options.stage;
     o.max_scc_labels = options.max_scc_labels;
+    o.max_enum_labels = options.max_enum_labels;
     o.mid_frac = options.mid_frac;
     o.completion_prune = options.completion_prune;
     o.cross_join = options.cross_join;
@@ -335,6 +355,7 @@ Solved solve(const Instance& in, const Pack& pack,
     out.joins = bg.path_candidates();
     out.created = bg.labels_created();
     out.exact = bg.exact_complete();
+    out.complete = bg.enumeration_complete();
     out.active = bg.cross_join_active();
     return out;
 }
@@ -564,7 +585,269 @@ TEST_CASE("join_skip_extended: the same joins with cross_join and without (#349)
     CHECK(cut > 100);
 }
 
-TEST_CASE("cross_join: no effect in the other stages or forward only (#333)") {
+// An enumeration has no dominance, so the tours, the joins and what it says of
+// itself are all as without the option. max_paths cuts it in one of two places.
+// In the selection, both return the max_paths cheapest tours. In the labelling,
+// at so many labels back at the depot, the option may return fewer: a label left
+// unextended one arc before its half of a tour is long enough has a partner past
+// the midpoint without the option, and none with it.
+TEST_CASE("cross_join: an enumeration returns the tours it does without it (#356)") {
+    int64_t created_off = 0;
+    int64_t created_on = 0;
+    int cut_labelling = 0;
+    int cut_selection = 0;
+    int whole = 0;  // complete, with a max_paths set and a tour to return
+    auto run = [&]<typename Exec>(Exec exec, bool tenths, bool zeros) {
+        CAPTURE(tenths);
+        CAPTURE(zeros);
+        for (int n_main = 1; n_main <= 2; ++n_main) {
+            for (int seed = 0; seed < 60; ++seed) {
+                CAPTURE(n_main);
+                CAPTURE(seed);
+                const bool full_ng = zeros || seed % 2 == 0;
+                const Instance in = random_instance(seed, n_main, full_ng, tenths, zeros);
+                const NgPack pack(in.ng_resource());
+                auto options = [&](bool cross, double theta, int max_paths) {
+                    auto o = symmetric_options<NgPack>(cross);
+                    o.stage = Stage::Enumerate;
+                    o.theta = theta;
+                    o.max_paths = max_paths;
+                    const double step = (seed % 4 < 2 ? 1.0 : 7.0) / (tenths ? 10.0 : 1.0);
+                    o.bucket_steps = {step, n_main == 2 ? step : 0.0};
+                    // No effect with cross_join, here too (#349).
+                    o.join_skip_extended = seed % 3 == 0;
+                    return o;
+                };
+                const Solved every = solve(in, pack, options(false, 1e9, 0), exec);
+                const double opt = every.tours.empty() ? 0.0 : best(every.tours);
+                for (const double theta : {1e9, opt + 30.5, opt + 5.5}) {
+                    CAPTURE(theta);
+                    const Tours want = within(full_ng ? brute_force(in) : every.tours, theta);
+                    const int n = static_cast<int>(want.size());
+                    const int64_t all_off = solve(in, pack, options(false, theta, 0), exec).created;
+                    const int64_t all_on = solve(in, pack, options(true, theta, 0), exec).created;
+                    std::vector<double> costs;
+                    for (const auto& [v, t] : want) {
+                        costs.push_back(t.cost);
+                    }
+                    std::ranges::sort(costs);
+                    for (const int max_paths : {0, 1, n / 2, n, n + 1, (2 * n) + 1}) {
+                        CAPTURE(max_paths);
+                        const Solved off = solve(in, pack, options(false, theta, max_paths), exec);
+                        const Solved on = solve(in, pack, options(true, theta, max_paths), exec);
+                        CHECK(on.active);
+                        CHECK(on.complete == off.complete);
+                        CHECK(on.exact == off.exact);
+                        CHECK(each_once(on.tours));
+                        CHECK(on.created <= off.created);
+                        created_off += off.created;
+                        created_on += on.created;
+                        if (max_paths == 0) {
+                            CHECK(on.complete);
+                            CHECK(on.joins == off.joins);
+                            CHECK(on.joins == joins_of(on.tours));
+                        }
+                        if (on.complete) {
+                            CHECK(same_tours(on.tours, want));
+                            CHECK(same_tours(on.tours, off.tours));
+                            whole += max_paths > 0 && n > 0 ? 1 : 0;
+                        } else if (on.created == all_on && off.created == all_off) {
+                            // Of tours that cost the same either may come back.
+                            CHECK(cheapest(on.tours, costs, max_paths));
+                            CHECK(cheapest(off.tours, costs, max_paths));
+                            ++cut_selection;
+                        } else {
+                            CHECK(on.tours.size() <= off.tours.size());
+                            CHECK(std::ranges::all_of(on.tours, [&](const auto& t) {
+                                const auto it = want.find(t.first);
+                                return it != want.end() &&
+                                       std::abs(it->second.cost - t.second.cost) < 1e-6;
+                            }));
+                            ++cut_labelling;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, false, false);
+    run(StdThreadExecutor{}, false, false);
+    run(SequentialExecutor{}, true, false);
+    run(SequentialExecutor{}, true, true);
+    CHECK(cut_labelling > 0);
+    CHECK(cut_selection > 0);
+    CHECK(whole > 0);
+    CHECK(created_on < created_off);
+}
+
+// max_enum_labels leaves labels unextended below the midpoint without setting
+// label_cap_hit(), and the join has to take them across every arc all the same.
+TEST_CASE("cross_join: labels an enumeration cap left are joined too (#356)") {
+    SECTION("no arc crosses: the same tours as without it") {
+        Instance in(5, 1, {1000.0, 0.0});
+        for (int i = 0; i < 5; ++i) {
+            for (int j = i + 1; j < 5; ++j) {
+                in.add_edge(i, j, -1.0, 1.0);
+            }
+        }
+        in.fill_ng();
+        const NgPack pack(in.ng_resource());
+        const std::size_t all = brute_force(in).size();
+        std::size_t joined = 0;
+        for (int cap = 1; cap <= 40; ++cap) {
+            CAPTURE(cap);
+            auto options = [&](bool cross) {
+                auto o = symmetric_options<NgPack>(cross);
+                o.stage = Stage::Enumerate;
+                o.max_enum_labels = cap;
+                return o;
+            };
+            const Solved off = solve(in, pack, options(false));
+            const Solved on = solve(in, pack, options(true));
+            CHECK(on.complete == off.complete);
+            CHECK(on.created == off.created);
+            CHECK(on.joins == off.joins);
+            CHECK(same_tours(on.tours, off.tours));
+            if (!on.complete && on.tours.size() < all) {
+                joined += on.tours.size();
+            }
+        }
+        CHECK(joined > 0);
+    }
+    SECTION("some do: complete wherever it is without the option") {
+        int cut = 0;
+        for (int seed = 0; seed < 100; seed += 2) {
+            const Instance in = random_instance(seed, 1, true);
+            const NgPack pack(in.ng_resource());
+            const Tours all = brute_force(in);
+            for (const int cap : {1, 3, 6, 12, 25, 50, 100}) {
+                CAPTURE(seed);
+                CAPTURE(cap);
+                auto options = [&](bool cross) {
+                    auto o = symmetric_options<NgPack>(cross);
+                    o.stage = Stage::Enumerate;
+                    o.max_enum_labels = cap;
+                    return o;
+                };
+                const Solved off = solve(in, pack, options(false));
+                const Solved on = solve(in, pack, options(true));
+                CHECK((on.complete || !off.complete));
+                CHECK(on.joins <= joins_of(on.tours));
+                CHECK(std::ranges::all_of(on.tours,
+                                          [&](const auto& t) { return all.contains(t.first); }));
+                if (on.complete) {
+                    CHECK(same_tours(on.tours, all));
+                } else {
+                    ++cut;
+                }
+            }
+        }
+        CHECK(cut > 50);
+    }
+}
+
+/// Where the warm labels come from.
+enum class WarmFrom : std::uint8_t { Heuristic, Exact, Enumerate, Bounds };
+
+/// Solves `in` on a graph warm-started from a solve of `before`, which has the
+/// same arcs and loads, but other costs and maybe another capacity.
+template <typename Pack>
+Solved solve_warm(const Instance& before, const Instance& in, const Pack& pack,
+                  const typename BucketGraph<Pack>::Options& options, WarmFrom from,
+                  double fraction) {
+    View view(before);
+    BucketGraph<Pack> bg(view.pv, pack, options);
+    bg.build();
+    bg.set_theta(1e9);
+    if (from == WarmFrom::Bounds) {
+        bg.label_bounds(1e9);  // labels past the midpoint too, whatever the option
+    } else {
+        bg.set_stage(from == WarmFrom::Heuristic ? Stage::Heuristic1
+                     : from == WarmFrom::Exact   ? Stage::Exact
+                                                 : Stage::Enumerate);
+        (void)bg.solve();
+    }
+    bg.save_warm_labels(fraction);
+    if (in.cap != before.cap) {
+        for (std::size_t r = 0; r < 2; ++r) {
+            std::ranges::fill(view.ub[r], in.cap[r]);
+        }
+        bg.build();
+    }
+    bg.update_arc_costs(in.cost.data());
+    bg.set_stage(Stage::Exact);
+    bg.set_theta(options.theta);
+    Solved out;
+    out.tours = tours_of(bg.solve());
+    out.joins = bg.path_candidates();
+    out.created = bg.labels_created();
+    out.exact = bg.exact_complete();
+    out.active = bg.cross_join_active();
+    return out;
+}
+
+// The injection and the join must not both take a warm label across the
+// midpoint, nor must both leave it: with dominance off either shows, in the
+// joins or in the tours. Where the injection alone takes it, only the labels
+// show it: then a warm solve makes more than a cold one, and else as many.
+TEST_CASE("cross_join: a warm-started solve returns what a cold one does (#356)") {
+    int moved = 0;  // the capacity, and with it the midpoint, changed in between
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 100; ++seed) {
+            const bool tenths = seed % 3 == 0;
+            const Instance before = random_instance(seed, n_main, seed % 2 == 0, tenths);
+            Instance in = before;
+            std::mt19937 rng(static_cast<unsigned>(seed));
+            for (std::size_t a = 0; a < in.cost.size(); a += 2) {
+                in.cost[a] = in.cost[a + 1] = std::uniform_int_distribution<int>(-50, 50)(rng);
+            }
+            if (seed % 4 >= 2) {
+                in.cap[0] += (seed % 8 >= 4 ? 6.0 : -6.0) / (tenths ? 10.0 : 1.0);
+                ++moved;
+            }
+            const KeepAllPack keeping(in.ng_resource(), NeverDominates{});
+            const NgPack dominating(in.ng_resource());
+            const Solved every = solve(in, keeping, symmetric_options<KeepAllPack>(false));
+            const double opt = best(every.tours);
+            const Solved cold = solve(in, keeping, symmetric_options<KeepAllPack>(true));
+            for (const WarmFrom from :
+                 {WarmFrom::Heuristic, WarmFrom::Exact, WarmFrom::Enumerate, WarmFrom::Bounds}) {
+                for (const double fraction : {0.3, 1.0}) {
+                    CAPTURE(n_main);
+                    CAPTURE(seed);
+                    CAPTURE(static_cast<int>(from));
+                    CAPTURE(fraction);
+                    const Solved warm = solve_warm(
+                        before, in, keeping, symmetric_options<KeepAllPack>(true), from, fraction);
+                    CHECK(warm.active);
+                    CHECK(warm.exact);
+                    CHECK(same_tours(warm.tours, every.tours));
+                    CHECK(warm.joins == every.joins);
+                    CHECK(warm.created == cold.created);
+
+                    if (every.tours.empty()) {
+                        continue;
+                    }
+                    for (const bool prune : {false, true}) {
+                        CAPTURE(prune);
+                        auto o = symmetric_options<NgPack>(true);
+                        o.max_paths = 1;
+                        o.completion_prune = prune;
+                        if (prune) {
+                            o.theta = opt + 5.0;
+                        }
+                        const Solved s = solve_warm(before, in, dominating, o, from, fraction);
+                        CHECK(s.exact);
+                        CHECK(std::abs(best(s.tours) - opt) < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(moved > 0);
+}
+
+TEST_CASE("cross_join: no effect in the heuristic stages or forward only (#333)") {
     for (int seed = 0; seed < 30; ++seed) {
         CAPTURE(seed);
         Instance in = random_instance(seed, 1, seed % 2 == 0);
@@ -584,12 +867,12 @@ TEST_CASE("cross_join: no effect in the other stages or forward only (#333)") {
         };
         check_same(Stage::Heuristic1);
         check_same(Stage::Heuristic2);
-        check_same(Stage::Enumerate);
         if (seed % 2 == 0) {
             // An edge that gives some of resource 0 back: labelled forward
             // only (#271), so nothing is joined.
             in.load[0][0] = in.load[0][1] = -1.0;
             check_same(Stage::Exact);
+            check_same(Stage::Enumerate);
         }
     }
 }
@@ -624,11 +907,6 @@ TEST_CASE("cross_join: refused outside symmetric mode and with some options (#33
         asym.cross_join = true;
         CHECK_THROWS_AS(BG(split, pack, asym), std::invalid_argument);
     }
-
-    BG bg(view.pv, pack, symmetric_options<NgPack>(true));
-    bg.build();
-    (void)bg.solve();
-    CHECK_THROWS_AS(bg.save_warm_labels(), std::invalid_argument);
 
     CHECK_FALSE(BG::Options{}.cross_join);
     CHECK_FALSE(S::Options{}.cross_join);
@@ -723,20 +1001,13 @@ void fill_with_best_tour(Instance& in) {
     in.cap[0] = load;
 }
 
-Tours within(const Tours& tours, double gap) {
-    Tours out;
-    std::ranges::copy_if(tours, std::inserter(out, out.end()),
-                         [&](const auto& t) { return t.second.cost < gap; });
-    return out;
-}
-
 // After such a solve no label stands past the midpoint, so c_best there is
 // that of the buckets below, or INF: read as proof it rules out buckets that a
-// tour within the gap passes. A further solve with the option need not show
-// that, as its join never enters those buckets. So every tour of the brute
-// force is looked up, and an enumeration, which labels every load, has to find
-// each (#355). Without the option a solve has no label two arcs and more past
-// the midpoint either, so the same is asked there (#358).
+// tour within the gap passes. A further solve with the option, an enumeration
+// too, need not show that, as its join never enters those buckets. So every
+// tour of the brute force is looked up, and label_path_bounds(), which labels
+// every load, has to allow each (#355). Without the option a solve has no label two arcs and more
+// past the midpoint either, so the same is asked there (#358).
 TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#355)") {
     int64_t fixed = 0;
     int64_t eliminated = 0;
@@ -894,8 +1165,9 @@ TEST_CASE("symmetric fixing keeps the path bounds of loads in tenths (#358)") {
     CHECK(fixed > 0);
 }
 
-// An enumeration joins as without the option, so elimination after it labels
-// at a larger gap as ever, though the stage in force is Stage::Exact again.
+// Elimination reads no label past the midpoint, which an enumeration with the
+// option does not make (#356), and labels at a larger gap as ever, though the
+// stage in force is Stage::Exact again.
 TEST_CASE("cross_join: elimination after an enumeration is as without it (#333)") {
     int could = 0;
     for (int seed = 0; seed < 40; ++seed) {

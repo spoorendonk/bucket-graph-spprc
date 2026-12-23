@@ -276,7 +276,7 @@ extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.
 
 A label past $\mu$ is made only for that join. With `cross_join` (opt-in,
-#333; symmetric mode) an exact solve does not make it: when
+#333; symmetric mode) an exact solve or an enumeration does not make it: when
 $\max(q_0(L_f) + d_a, l_w)$ is past $\mu$, labeling leaves arc $a$ out and the
 join takes $L_f$ across it, extended or not, to its partner at $w$. The first
 main resource never falls, so a path crosses $\mu$ once and is still joined
@@ -295,7 +295,12 @@ created 25% fewer labels with ng sets of 8 and 36 to 38% fewer with 24.
 - $c_{\text{best}}$ has no label past $\mu$ after such a solve. Elimination
   and, in symmetric mode, fixing bound the prefix there by the completion bound
   in any case (#355, #358).
-- Warm labels, `join_dominance` and `balance_midpoint` are refused.
+- A complete enumeration, which has no dominance, returns the same paths (#356).
+  One that `max_paths` or a label cap cuts while labeling may return fewer: a
+  label left unextended may have had its partner past $\mu$. With fewer labels,
+  a label cap may not cut it at all.
+- Warm labels are extended again only up to the arc that crosses $\mu$ (#356).
+- `join_dominance` and `balance_midpoint` are refused.
 
 ```{pcode}
 \begin{algorithm}
@@ -368,8 +373,8 @@ cap cut the labeling every label at or below $\mu$ was extended and is passed
 over. With `join_skip_extended` (opt-in, #349) a chunk notes how many labels at
 the head of each bucket are extended, or dropped by join dominance, and starts
 after them at the next arc. A label a cap left is still joined, and the paths
-and their order are the same. It has no effect in an exact solve with
-`cross_join`, whose join takes extended labels too.
+and their order are the same. It has no effect in an exact or enumerating solve
+with `cross_join`, whose join takes extended labels too.
 
 The paths of $\mathcal C$ are then sorted by cost and built, each from its two
 labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller

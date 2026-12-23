@@ -91,8 +91,11 @@ change or call. Check a change to `bucket_graph.h` against both.
   #266, #275).
 - **Joining across the midpoint** (`cross_join`, #333). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
-  twice. Read `crossing_`, set per solve, never the option: `label_path_bounds()`
-  is `Stage::Exact` too and must leave no arc out. The join takes a label across
+  twice. Warm injection asks it too, and leaves such an arc to the join (#356).
+  Read `crossing_`, set per solve, never the option: `label_path_bounds()`
+  is `Stage::Exact` too and must leave no arc out. The join may skip the
+  buckets below the crossing only when no cap cut the labelling, and the caps of
+  an enumeration clear `enum_complete_` alone. The join takes a label across
   each arc that crosses, extended or not, and an unextended one across every arc.
   `c_best` then has no label past the midpoint, so nothing may read it there as
   proof: elimination falls back on the completion in any case
@@ -102,7 +105,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   join's path: test with dominance off, the paths against a brute force's and
   the joins (`path_candidates()`) against one per orientation of a tour
   (`tests/test_cross_join.cpp`). Nor does such a solve enter a wrongly fixed
-  bucket: look the buckets up on the brute force's tours, and enumerate.
+  bucket, an enumeration included: look the buckets up on the brute force's
+  tours, and ask `label_path_bounds()`, which labels every load.
 
 ## Bounds and directions
 

@@ -1411,16 +1411,6 @@ private:
         }
     }
 
-    template <typename F>
-    static std::optional<Failure> expect_refused(std::string_view what, F&& call) {
-        try {
-            std::forward<F>(call)();
-        } catch (const std::invalid_argument&) {
-            return std::nullopt;
-        }
-        return Failure{.kind = "refusal", .message = std::format("{} did not throw", what)};
-    }
-
     /// A rebuild brings eliminated arcs and fixed buckets back, and drops the
     /// bounds.
     void rebuilt() {
@@ -1539,10 +1529,6 @@ private:
                 return check(solver, paths, Stage::Enumerate, gap, sym);
             }
             case kSaveWarm:
-                if (sc_.on(kCrossJoin)) {
-                    return expect_refused("save_warm_labels with cross_join",
-                                          [&] { solver.save_warm_labels(s.rel); });
-                }
                 solver.save_warm_labels(s.rel);
                 return std::nullopt;
             case kBuild:

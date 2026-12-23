@@ -137,8 +137,10 @@ orientations may come back.
 create fewer labels, by joining across the arc that crosses the midpoint. The
 best cost is the same, but with `max_paths` other than 1 the other paths
 returned differ and are usually worse, so in column generation compare the
-number of rounds too. A `std::invalid_argument` refuses it outside symmetric
-mode and with `join_dominance`, `balance_midpoint` or `save_warm_labels()`.
+number of rounds too. A complete `enumerate()` returns the same paths with it;
+one that `max_paths` or a label cap cuts may return fewer. A
+`std::invalid_argument` refuses it outside symmetric mode and with
+`join_dominance` or `balance_midpoint`.
 
 ## Cost changes
 

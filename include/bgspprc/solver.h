@@ -108,8 +108,8 @@ public:
         bool arrival_join_bound = false;
         /// The join passes over the extended labels at the head of a forward
         /// bucket once, not once for each arc out of the vertex (#349); same
-        /// paths. No effect in mono mode or with cross_join in an exact
-        /// solve. See BucketGraph::Options::join_skip_extended.
+        /// paths. No effect in mono mode, or with cross_join in an exact or
+        /// enumerating solve. See BucketGraph::Options::join_skip_extended.
         bool join_skip_extended = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
@@ -161,9 +161,9 @@ public:
         /// midpoint rather than make the label past it (#333;
         /// BucketGraph::Options::cross_join): fewer labels, same best cost.
         /// With max_paths other than 1 the other paths returned differ and
-        /// are usually worse. Needs symmetric mode, and refuses
-        /// join_dominance, balance_midpoint and save_warm_labels()
-        /// (std::invalid_argument). Off by default.
+        /// are usually worse; a complete enumerate() returns the same paths.
+        /// Needs symmetric mode, and refuses join_dominance and
+        /// balance_midpoint (std::invalid_argument). Off by default.
         bool cross_join = false;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each

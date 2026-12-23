@@ -654,7 +654,7 @@ public:
         // (#349). Below the midpoint that is whole buckets, unless a cap left
         // labels there unextended: those are joined as ever. Same paths in
         // the same order. No effect in mono mode, or in a solve that joins
-        // extended labels too (cross_join in Stage::Exact).
+        // extended labels too (cross_join in Stage::Exact and Enumerate).
         bool join_skip_extended = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
@@ -710,20 +710,23 @@ public:
         // path it finds now. Off by default.
         bool join_dominance = false;
         // Joins across the arc that crosses the midpoint (#333): a symmetric
-        // Stage::Exact solve does not make the forward label past it, which
-        // only the join would read, and joins the label below it across that
-        // arc instead. Fewer labels, same best cost. With max_paths other
-        // than 1 the other paths returned differ, and are usually worse:
-        // without it a tour is split at another arc in each orientation, so
-        // it has two chances that both its halves survive dominance.
+        // solve in Stage::Exact or Stage::Enumerate does not make the forward
+        // label past it, which only the join would read, and joins the label
+        // below it across that arc instead. Fewer labels, same best cost.
+        // With max_paths other than 1 the other paths an exact solve returns
+        // differ, and are usually worse: without it a tour is split at
+        // another arc in each orientation, so it has two chances that both
+        // its halves survive dominance. A complete enumeration, which has no
+        // dominance, returns the same paths (#356). One that max_paths or a
+        // label cap cuts may return fewer; with fewer labels, a label cap may
+        // not cut it at all.
         // Elimination and fixing work after such a solve and before one
         // (#355); fixing then bounds the buckets past the midpoint, which
         // have no label, by their completion, so it may fix fewer of them.
         // Refused with std::invalid_argument, for now: outside symmetric
-        // mode, with join_dominance or balance_midpoint, and warm labels
-        // (save_warm_labels()). No effect in the other stages, in
-        // label_bounds() and label_path_bounds(), or on a view labelled
-        // forward only (#271). Off by default.
+        // mode, and with join_dominance or balance_midpoint. No effect in the
+        // heuristic stages, in label_bounds() and label_path_bounds(), or on
+        // a view labelled forward only (#271). Off by default.
         bool cross_join = false;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
@@ -1669,11 +1672,11 @@ public:
     }
 
     /// Whether a solve() of the stage in force joins across the midpoint
-    /// (Options::cross_join): Stage::Exact, unless the view is labelled
-    /// forward only.
+    /// (Options::cross_join): Stage::Exact or Stage::Enumerate, unless the
+    /// view is labelled forward only.
     [[nodiscard]] bool cross_join_active() const noexcept {
         return opts_.cross_join && opts_.symmetric && opts_.bidirectional &&
-               opts_.stage == Stage::Exact && !bounds_only_;
+               (opts_.stage == Stage::Exact || opts_.stage == Stage::Enumerate) && !bounds_only_;
     }
 
     void reset_midpoint() { midpoint_initialized_ = false; }
@@ -1691,12 +1694,8 @@ public:
     /// Keeps the top `fraction` of non-dominated labels by cost, from the
     /// last labelling: after label_bounds(), that one's. A build() since
     /// drops the labels (#236), and then none are saved: save before a
-    /// rebuild to warm-start the solve after it. Throws std::invalid_argument
-    /// with Options::cross_join.
+    /// rebuild to warm-start the solve after it.
     void save_warm_labels(double fraction = 0.7) {
-        if (opts_.cross_join) {
-            throw std::invalid_argument("BucketGraph: cross_join takes no warm labels");
-        }
         warm_labels_.clear();
         collect_warm_labels(fw_labels_, fraction);
     }
@@ -7725,9 +7724,11 @@ private:
         // cover a raw label high on one axis only (#270).
         const std::vector<double>& join_c_best = opts_.symmetric ? c_best_ : bw_c_best_;
         const bool cross = crossing_;
-        const bool capped = label_cap_hit_.load(std::memory_order_relaxed);
         // Not with cross, which joins extended labels across some arcs.
         const bool skip_extended = opts_.join_skip_extended && !cross;
+        // A cap left labels unextended below the midpoint too. Those of an
+        // enumeration (max_enum_labels, max_paths) set no label_cap_hit_.
+        const bool capped = label_cap_hit_.load(std::memory_order_relaxed) || !enum_complete_;
         // The least of it from each bucket to its vertex's last (#207).
         std::vector<double> bw_c_best_suffix(buckets_.size());
         for (int v = 0; v < pv_.n_vertices; ++v) {
@@ -8815,16 +8816,18 @@ private:
     /// ones, and the prefixes they are reached through, since labelling does
     /// not extend a warm parent along its warm arc again and so never makes
     /// them itself (#275). A label past the midpoint is not extended further,
-    /// since labeling never extends one. A node that is now infeasible, or
-    /// lands in a closed bucket, is dropped with its subtree. Enumerate keeps
-    /// every label without dominance, so there a warm label would only return
-    /// its paths twice: it injects none. The labels it extends are parents
-    /// that labelling has not extended, so it lists them, each with its arc,
-    /// in warm_parents_: release_dropped keeps them, and the join skips them
-    /// across that arc (warm_extended). An insertion here may drop a warm
-    /// label before its child is extended from it, so nothing is released
-    /// until the injection ends (holding_releases_); a label it drops stays
-    /// in the pool, as every dropped label did before #231.
+    /// since labeling never extends one, and with cross_join none is made
+    /// across an arc that crosses it, which the join takes (crosses(), #356).
+    /// A node that is now infeasible, or lands in a closed bucket, is dropped
+    /// with its subtree. Enumerate keeps every label without dominance, so
+    /// there a warm label would only return its paths twice: it injects none.
+    /// The labels it extends are parents that labelling has not extended, so
+    /// it lists them, each with its arc, in warm_parents_: release_dropped
+    /// keeps them, and the join skips them across that arc (warm_extended).
+    /// An insertion here may drop a warm label before its child is extended
+    /// from it, so nothing is released until the injection ends
+    /// (holding_releases_); a label it drops stays in the pool, as every
+    /// dropped label did before #231.
     void inject_warm_labels(const Label<Pack>* src, BucketLabels& bl) {
         if (opts_.stage == Stage::Enumerate) {
             return;
@@ -8832,13 +8835,13 @@ private:
         holding_releases_ = true;
         const double mid = label_limit(Direction::Forward);
         int label_count = 0;  // local counter for try_insert_label
-        // The label each node reached, null when it was dropped or is past
-        // the midpoint, so that its subtree is not extended.
+        // The label each node reached, null when it was dropped, not made or
+        // is past the midpoint, so that its subtree is not extended.
         std::vector<const Label<Pack>*> reached(warm_labels_.size(), nullptr);
         for (std::size_t i = 0; i < warm_labels_.size(); ++i) {
             const WarmNode& node = warm_labels_[i];
             const Label<Pack>* parent = (node.parent == -1) ? src : reached[node.parent];
-            if (!parent) {
+            if (!parent || (crossing_ && crosses(parent, node.arc))) {
                 continue;
             }
             auto* L = extend_warm(parent, node.arc);
