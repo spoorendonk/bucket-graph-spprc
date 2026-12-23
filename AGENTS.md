@@ -27,8 +27,9 @@ There is no Python package: the Python here is benchmark and docs tooling.
 ## Read before you start
 
 - Before you change labels, dominance, the join, elimination, bucket fixing or
-  the grid, or anything else in `bucket_graph.h`, `solver.h`, `label.h` or a
-  resource: `dev/engine-invariants.md`.
+  the grid, or anything else in `bucket_graph.h`, `solver.h`, `label.h`,
+  `path_bounds.h`, `ng_reach.h`, `dynamic_ng.h` or a resource:
+  `dev/engine-invariants.md`.
 - Before you change rank-1 cuts (`r1c.h`) or read a cut state's bits:
   `dev/development.md#rank-1-cut-layout`.
 - Before you add or change a test, or a CMake target or source file:
@@ -120,7 +121,8 @@ A `build/` configured with another generator makes the `build` block abort with
   shelled-out `grep` where it has one. The comments at its functions and members
   state their invariants: read them before you change one.
 - `executor.h` and `problem_view.h` are copies of a contract shared with other
-  repositories. Never change a signature or a field in this copy alone.
+  repositories. Never change this copy alone: every copy of `executor.h` is the
+  same but for the namespace, and of `problem_view.h` in each signature and field.
 - **What a solve proves.** A `Solver` starts at `Stage::Heuristic1`, whose empty
   result proves nothing: a test or benchmark that needs a proven result calls
   `set_stage(Stage::Exact)`. A proof holds only for the costs and `theta` it was

@@ -222,8 +222,9 @@ surrounding file.
 The Python here is benchmark tooling in `benchmarks/` (tests:
 `benchmarks/test_<module>.py`, pytest), `docs/conf.py` and `docs/figures/*.py`;
 it is not a package. The scripts need Python 3.10 or later: where `python3` is
-older, as macOS's own is, run them with `.venv/bin/python`. `pyproject.toml` holds only the `docs` dependency group:
-never `uv sync`, which removes the tools `requirements-dev.txt` put in `.venv`.
+older, as macOS's own is, run them with `.venv/bin/python`. `pyproject.toml`
+holds only the `docs` dependency group: never `uv sync`, which removes the tools
+`requirements-dev.txt` put in `.venv`.
 Write full type annotations (`mypy --strict`), built-in generics and `|` unions.
 `ruff format` and `ruff check --fix` fix most lint findings (`ruff.toml`).
 
@@ -342,7 +343,7 @@ scripts and how to reproduce each table. Beside what it says:
   test) fails where a page differs, `--write` rewrites the marked tables and
   claims. Never commit a materialized join CSV.
   `python3 benchmarks/compute_means.py pathwyse11-summary` prints the README's
-  results table, and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
+  results table (Python 3.10 or later; on macOS `.venv/bin/python`), and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
   runs the benchmark smoke and the table check.
 - A rerun gets a CSV of its own (`BGSPPRC_CSV=FILE`): the committed
   `bgspprc.csv` has its rcspp rows with capacity as the first resource, and the
