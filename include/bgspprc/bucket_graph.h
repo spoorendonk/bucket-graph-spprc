@@ -649,7 +649,7 @@ public:
         // test already.
         bool arrival_join_bound = false;
         // The join starts each forward bucket at its first label it may still
-        // take, past the extended (and join_dominance's dominated) ones ahead
+        // take, past the extended (and any left marked dominated) ones ahead
         // of it, which each arc out of the vertex otherwise passes over again
         // (#349). Below the midpoint that is whole buckets, unless a cap left
         // labels there unextended: those are joined as ever. Same paths in

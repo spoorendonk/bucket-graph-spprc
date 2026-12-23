@@ -5759,13 +5759,17 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
 TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349)") {
     // Wide buckets hold labels on both sides of the midpoint, and a cap leaves
     // some below it unextended, behind extended ones: the join takes those.
-    int capped = 0;  // solves a cap cut that still returned paths
-    int whole = 0;   // the others that did
+    // Enumeration's own caps do too, and label_cap_hit() does not tell.
+    int capped = 0;                    // solves a cap cut that still returned paths
+    int whole = 0;                     // the others that did
+    std::array<int, 2> enum_cut = {};  // enumerations max_enum_labels, max_paths cut, with paths
     for (int seed = 0; seed < 24; ++seed) {
         const int n_main = 1 + seed % 2;
         const RandomTwInstance inst(seed, n_main);
-        auto run = [&]<typename Exec>(Exec exec, Stage stage, int max_paths, double step, int cap) {
-            CAPTURE(seed, n_main, exec.n_threads(), static_cast<int>(stage), max_paths, step, cap);
+        auto run = [&]<typename Exec>(Exec exec, Stage stage, int max_paths, double step, int cap,
+                                      int enum_cap = 5000000) {
+            CAPTURE(seed, n_main, exec.n_threads(), static_cast<int>(stage), max_paths, step, cap,
+                    enum_cap);
             auto solve_with = [&](bool on) {
                 using BG = BucketGraph<EmptyPack, Exec>;
                 BG bg(inst.pv, EmptyPack{},
@@ -5774,20 +5778,26 @@ TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349
                        .theta = 0.0,
                        .bidirectional = true,
                        .stage = stage,
+                       .max_enum_labels = enum_cap,
                        .max_scc_labels = cap,
                        .join_skip_extended = on},
                       exec);
                 bg.build();
                 auto paths = bg.solve();
-                return std::tuple{std::move(paths), bg.path_candidates(), bg.label_cap_hit()};
+                return std::tuple{std::move(paths), bg.path_candidates(), bg.label_cap_hit(),
+                                  bg.enumeration_complete()};
             };
             const auto want = solve_with(false);
             const auto got = solve_with(true);
             check_first_paths(std::get<0>(got), std::get<0>(want), std::get<0>(want).size());
             CHECK(std::get<1>(got) == std::get<1>(want));
             CHECK(std::get<2>(got) == std::get<2>(want));
+            CHECK(std::get<3>(got) == std::get<3>(want));
             if (!std::get<0>(want).empty()) {
                 ++(std::get<2>(want) ? capped : whole);
+                if (stage == Stage::Enumerate && !std::get<2>(want) && !std::get<3>(want)) {
+                    ++enum_cut[max_paths > 0 ? 1 : 0];
+                }
             }
         };
         for (const double step : {2.0, 60.0}) {
@@ -5799,8 +5809,17 @@ TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349
                 run(SequentialExecutor{}, Stage::Heuristic1, 0, step, cap);
             }
             run(SequentialExecutor{}, Stage::Enumerate, 0, step, 500000);
+            for (const int enum_cap : {10, 30, 100}) {
+                run(SequentialExecutor{}, Stage::Enumerate, 0, step, 500000, enum_cap);
+            }
+            for (const int max_paths : {1, 3}) {
+                run(SequentialExecutor{}, Stage::Enumerate, max_paths, step, 500000);
+            }
         }
     }
+    CAPTURE(enum_cut);
+    CHECK(enum_cut[0] > 20);
+    CHECK(enum_cut[1] > 20);
     CHECK(capped > 100);
     CHECK(whole > 100);
 }
