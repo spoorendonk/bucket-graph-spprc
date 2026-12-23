@@ -117,8 +117,10 @@ change or call. Check a change to `bucket_graph.h` against both.
   vertex may round to either side of a bucket edge (#348). Fixing reads
   `c_best_bound_` and `bw_c_best_bound_`, which count a label across the edge
   too and are saved before the backward post-pass prune (`save_c_best_bounds`).
-  That holds in symmetric mode too, as `label_path_bounds()` labels backward
-  there (#358).
+  In symmetric mode only `c_best_bound_` counts so, as `label_path_bounds()`
+  labels backward there. `bw_c_best_bound_` is the mirrored `c_best`, which
+  misses the partner of a load on a bucket edge, whole loads too: it proves
+  nothing alone, and fixing rests on the prefix and `suffix_completion` (#358).
   A search for join partners by bucket widens its range by `join_pad`.
 - **A bucket is [lb, ub)**, closed only as its vertex's last: backward code
   takes its largest load from `bucket_top`, never from `ub` (#344), but for the
