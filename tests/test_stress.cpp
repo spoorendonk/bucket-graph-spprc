@@ -5756,6 +5756,55 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
     CHECK(on < off);
 }
 
+TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349)") {
+    // Wide buckets hold labels on both sides of the midpoint, and a cap leaves
+    // some below it unextended, behind extended ones: the join takes those.
+    int capped = 0;  // solves a cap cut that still returned paths
+    int whole = 0;   // the others that did
+    for (int seed = 0; seed < 24; ++seed) {
+        const int n_main = 1 + seed % 2;
+        const RandomTwInstance inst(seed, n_main);
+        auto run = [&]<typename Exec>(Exec exec, Stage stage, int max_paths, double step, int cap) {
+            CAPTURE(seed, n_main, exec.n_threads(), static_cast<int>(stage), max_paths, step, cap);
+            auto solve_with = [&](bool on) {
+                using BG = BucketGraph<EmptyPack, Exec>;
+                BG bg(inst.pv, EmptyPack{},
+                      {.bucket_steps = {step, step},
+                       .max_paths = max_paths,
+                       .theta = 0.0,
+                       .bidirectional = true,
+                       .stage = stage,
+                       .max_scc_labels = cap,
+                       .join_skip_extended = on},
+                      exec);
+                bg.build();
+                auto paths = bg.solve();
+                return std::tuple{std::move(paths), bg.path_candidates(), bg.label_cap_hit()};
+            };
+            const auto want = solve_with(false);
+            const auto got = solve_with(true);
+            check_first_paths(std::get<0>(got), std::get<0>(want), std::get<0>(want).size());
+            CHECK(std::get<1>(got) == std::get<1>(want));
+            CHECK(std::get<2>(got) == std::get<2>(want));
+            if (!std::get<0>(want).empty()) {
+                ++(std::get<2>(want) ? capped : whole);
+            }
+        };
+        for (const double step : {2.0, 60.0}) {
+            for (const int cap : {3, 12, 500000}) {
+                for (const int max_paths : {0, 1, 3}) {
+                    run(SequentialExecutor{}, Stage::Exact, max_paths, step, cap);
+                    run(InOrderChunksExecutor{}, Stage::Exact, max_paths, step, cap);
+                }
+                run(SequentialExecutor{}, Stage::Heuristic1, 0, step, cap);
+            }
+            run(SequentialExecutor{}, Stage::Enumerate, 0, step, 500000);
+        }
+    }
+    CHECK(capped > 100);
+    CHECK(whole > 100);
+}
+
 TEST_CASE("prune_to_built_paths is ignored in enumeration (#332)") {
     using BG = BucketGraph<EmptyPack>;
     int several = 0;  // enumerations of two paths or more

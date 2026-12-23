@@ -101,6 +101,10 @@ Options:
                   label with room for its load, not just any at the next
                   vertex, could complete it under the cutoff; same best cost,
                   fewer labels; only with --no-parallel-bidir or one thread
+  --join-skip-extended  Have the join pass over the labels at the head of a
+                  bucket that were extended once, not once per arc; same
+                  paths; no effect with --mono, or in an exact solve that
+                  joins across the midpoint
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not

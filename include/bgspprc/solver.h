@@ -106,6 +106,11 @@ public:
         /// the cheapest label it could join there is too costly (#349); same
         /// paths. See BucketGraph::Options::arrival_join_bound.
         bool arrival_join_bound = false;
+        /// The join passes over the extended labels at the head of a forward
+        /// bucket once, not once for each arc out of the vertex (#349); same
+        /// paths. No effect in mono mode or with cross_join in an exact
+        /// solve. See BucketGraph::Options::join_skip_extended.
+        bool join_skip_extended = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
         /// every solve; the default 0.5 is the middle of the range (#224).
@@ -771,6 +776,7 @@ private:
             .side_join_bound = o.side_join_bound,
             .arrival_prune = o.arrival_prune,
             .arrival_join_bound = o.arrival_join_bound,
+            .join_skip_extended = o.join_skip_extended,
             .mid_frac = o.mid_frac,
             .balance_midpoint = o.balance_midpoint,
             .acyclic_steps = o.acyclic_steps,

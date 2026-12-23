@@ -52,6 +52,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Side join bound](#bidirectional-labeling-and-concatenation) | off | `--side-join-bound`; `Options::side_join_bound` |
 | [Arrival join bound](#bidirectional-labeling-and-concatenation) | off; symmetric mode only | `Options::arrival_join_bound`; `--arrival-join-bound` in a build that reads pricing files |
+| [Join skips extended labels](#bidirectional-labeling-and-concatenation) | off | `--join-skip-extended`; `Options::join_skip_extended` |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
@@ -361,6 +362,14 @@ tested against $c_{\text{best}}$ of the last bucket that can hold a partner,
 which covers every bucket below it, and most forward labels stop there. It
 skips only joins the walk would refuse, so the paths and their order are the
 same. It is off by default.
+
+For each arc out of $v$ the join walks $v$'s buckets in full, though unless a
+cap cut the labeling every label at or below $\mu$ was extended and is passed
+over. With `join_skip_extended` (opt-in, #349) a chunk notes how many labels at
+the head of each bucket are extended, or dropped by join dominance, and starts
+after them at the next arc. A label a cap left is still joined, and the paths
+and their order are the same. It has no effect in an exact solve with
+`cross_join`, whose join takes extended labels too.
 
 The paths of $\mathcal C$ are then sorted by cost and built, each from its two
 labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller

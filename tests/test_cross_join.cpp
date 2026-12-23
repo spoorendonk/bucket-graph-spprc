@@ -327,6 +327,7 @@ Solved solve(const Instance& in, const Pack& pack,
     o.mid_frac = options.mid_frac;
     o.completion_prune = options.completion_prune;
     o.cross_join = options.cross_join;
+    o.join_skip_extended = options.join_skip_extended;
     BucketGraph<Pack, Exec> bg(view.pv, pack, o, std::move(exec));
     bg.build();
     Solved out;
@@ -532,6 +533,35 @@ TEST_CASE("cross_join: labels a cap left are joined below the midpoint too (#333
         }
         CHECK(cut > 100);
     }
+}
+
+// Its join takes extended labels across the arcs that cross, so there
+// join_skip_extended must do nothing; without it the option skips labels no
+// arc joins. With dominance off a join lost shows in their number.
+TEST_CASE("join_skip_extended: the same joins with cross_join and without (#349)") {
+    int cut = 0;
+    for (int seed = 0; seed < 200; ++seed) {
+        const Instance in = random_instance(seed, 1 + seed / 2 % 2, true, seed % 2 == 1);
+        const KeepAllPack pack(in.ng_resource(), NeverDominates{});
+        for (const bool cross : {false, true}) {
+            for (const int cap : {3, 12, 500000}) {
+                CAPTURE(seed, cross, cap);
+                auto o = symmetric_options<KeepAllPack>(cross);
+                o.max_scc_labels = cap;
+                if (seed % 3 != 0) {
+                    o.bucket_steps = in.cap;  // a bucket per vertex
+                }
+                const Solved off = solve(in, pack, o);
+                o.join_skip_extended = true;
+                const Solved on = solve(in, pack, o);
+                CHECK(on.active == cross);
+                CHECK(on.joins == off.joins);
+                CHECK(same_tours(on.tours, off.tours));
+                cut += !off.exact && !off.tours.empty() ? 1 : 0;
+            }
+        }
+    }
+    CHECK(cut > 100);
 }
 
 TEST_CASE("cross_join: no effect in the other stages or forward only (#333)") {

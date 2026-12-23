@@ -648,6 +648,14 @@ public:
         // order. No effect in the other modes, whose join starts with such a
         // test already.
         bool arrival_join_bound = false;
+        // The join starts each forward bucket at its first label it may still
+        // take, past the extended (and join_dominance's dominated) ones ahead
+        // of it, which each arc out of the vertex otherwise passes over again
+        // (#349). Below the midpoint that is whole buckets, unless a cap left
+        // labels there unextended: those are joined as ever. Same paths in
+        // the same order. No effect in mono mode, or in a solve that joins
+        // extended labels too (cross_join in Stage::Exact).
+        bool join_skip_extended = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
         // 0.5 is the middle (#224). 0, the default up to v0.2.0, starts it in
@@ -7718,6 +7726,8 @@ private:
         const std::vector<double>& join_c_best = opts_.symmetric ? c_best_ : bw_c_best_;
         const bool cross = crossing_;
         const bool capped = label_cap_hit_.load(std::memory_order_relaxed);
+        // Not with cross, which joins extended labels across some arcs.
+        const bool skip_extended = opts_.join_skip_extended && !cross;
         // The least of it from each bucket to its vertex's last (#207).
         std::vector<double> bw_c_best_suffix(buckets_.size());
         for (int v = 0; v < pv_.n_vertices; ++v) {
@@ -7735,6 +7745,13 @@ private:
             JoinRelaxations relaxed;
             if (side_bound) {
                 relaxed.slot.assign(buckets_.size(), JoinRelaxations::kUnread);
+            }
+            // By fw bucket, how many of its first labels this chunk has found
+            // extended or dominated: no arc joins those, so the next one
+            // starts after them (join_skip_extended, #349).
+            std::vector<std::size_t> spent;
+            if (skip_extended) {
+                spent.assign(buckets_.size(), 0);
             }
             double bound = opts_.theta;  // a join must cost less than this
             // The bound, first lowered to the shared one when that is on.
@@ -7809,13 +7826,18 @@ private:
 
                     const BucketColumn& fw_col = fw_labels_.at(fbi);
                     const auto& fw_costs = fw_col.costs;
-                    for (std::size_t fi = 0; fi < fw_col.labels.size(); ++fi) {
+                    for (std::size_t fi = skip_extended ? spent[fbi] : 0; fi < fw_col.labels.size();
+                         ++fi) {
                         // Sorted fw cost break
                         if (fw_costs[fi] + arc_cost + vertex_min_bw_c_best_[j] + min_dom_cost_ >=
                             cur_bound()) {
                             break;
                         }
                         const auto* fw = fw_col.labels[fi];
+                        if (skip_extended && fi == spent[fbi] && (fw->dominated || fw->extended)) {
+                            ++spent[fbi];
+                            continue;
+                        }
                         // An extended fw went on along a: the path is joined
                         // further on, or is a sink label. Not so where
                         // cross_join has a join take it across.
