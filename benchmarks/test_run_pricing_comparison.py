@@ -27,6 +27,9 @@ args = sys.argv[1:]
 assert "--ng" not in args
 files = [Path(a) for a in args[args.index("--timeout") + 2 :]]
 out = Path(os.environ["BGSPPRC_CSV"])
+one = out.stem.startswith("t1")
+assert (args[args.index("--threads") + 1] if "--threads" in args else "") == ("1" if one else "")
+assert os.environ["RUN_PREFIX"] == ("taskset -c 4" if one else "")
 assert ("--symmetric" in args) == (out.stem == "t1-sym-grid")
 assert ("--file-step" in args) == ("--bucket-arcs" in args) == out.stem.endswith("-grid")
 offsets = Path(__file__).parent / "offsets.json"
@@ -292,7 +295,7 @@ def test_the_blocks_wait_for_the_symmetric_validation(
 def test_the_symmetric_arm_fails_on_the_reference_not_on_t1_grid(
     fake: Fake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # References at the CLI's 3 decimals, so that an offset is all of the difference.
+    # References the CLI prints exactly, so that an offset is all of the difference.
     for path in (fake.data / "instances").iterdir():
         d = json.loads(path.read_text())
         d["reference"]["best_reduced_cost"] = round(d["reference"]["best_reduced_cost"], 1)

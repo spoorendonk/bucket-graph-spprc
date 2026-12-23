@@ -538,8 +538,8 @@ def validated(run: rc.Run, name: str) -> dict[str, dict[str, Any]]:
 
 
 def validate(run: PricingRun, name: str) -> int:
-    """Every file with one validation's options: 0 when all pass, 1 when one does not, 3 with
-    some left."""
+    """Every file with one validation's options: 0 when all pass, 1 when one
+    does not, 3 with some left."""
     checker = load_checker(run.checker_path)
     routes = run.out / "validate" / "routes"
     routes.mkdir(parents=True, exist_ok=True)
