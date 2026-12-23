@@ -4574,7 +4574,9 @@ private:
             std::sort(batch, batch + batch_size, cheaper);
         }
 
-        // 1. Intra-batch dominance (sorted by cost, i < j only).
+        // 1. Intra-batch dominance. Sorted by cost, so i < j is enough, unless
+        //    a negative domination cost lets a costlier label dominate.
+        const bool costlier_may = min_dom_cost_ < 0.0;
         for (int i = 0; i < batch_size; ++i) {
             if (batch[i]->dominated) {
                 continue;
@@ -4586,6 +4588,12 @@ private:
                 ++counters_for(dir).dominance_checks;
                 if (dominates(batch[i], batch[j], dir)) {
                     batch[j]->dominated = true;
+                } else if (costlier_may) {
+                    ++counters_for(dir).dominance_checks;
+                    if (dominates(batch[j], batch[i], dir)) {
+                        batch[i]->dominated = true;
+                        break;
+                    }
                 }
             }
         }

@@ -135,6 +135,7 @@ bucket-graph-spprc 0.3.0 fixes every known case, beyond rounding (#245, #247), w
 
 ### Fixed
 
+- **A resource with a negative `min_domination_cost()` misses no dominance among new labels** (#353): labels made together for one bucket were tested only cheaper against costlier, which is enough where domination costs are not negative. A costlier label can now dominate a cheaper one there too, so such a resource gets fewer labels. No path was lost, and no resource of the library returns a negative cost.
 - **Solves after a rebuild price at the reduced costs** (#175): `build()`, `adapt_bucket_steps()`, `reset_elimination()` and the A+ ξ-doubling laid the bucket arcs at the base costs, and the next solve took them for current. It could return no path with `exact_complete()` true, and elimination and fixing could remove what the reduced costs keep.
 - **Elimination and fixing after `update_arc_costs()` wait for a solve** (#160): they used the last solve's bounds at the new costs, and could remove arcs the new costs make improving. `update_arc_costs()` now clears `exact_complete()` and `bounds_cover_gap()` until the next solve. Call it after reconfiguring a resource too.
 - **A path is returned once on a 2D grid** (#164): after elimination one extension could land in two buckets of a vertex, and the same arcs came back as two paths. `max_paths` counts distinct paths.

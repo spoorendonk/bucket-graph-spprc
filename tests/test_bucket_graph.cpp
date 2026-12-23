@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <new>
 #include <numbers>
@@ -5321,4 +5322,143 @@ TEST_CASE("Fixing keeps a bucket whose path rounds across its edge (#348)") {
     // to be fixed.
     CHECK_FALSE(fixed({3.0, 1.0, 1.0}, 5.0, 1.0, 0.9, 1, 3.0));
     CHECK(fixed({3.0, 1.0, 1.0}, 5.0, 1.0, 0.9, 1, 2.0));
+}
+
+namespace {
+
+/// Defers part of each arc's cost to the end of the path: the state is the
+/// sum of the arcs' `late` (none positive), paid at the sink or in the join.
+/// So L1 dominates L2 iff c1 + s1 <= c2 + s2, a domination cost of s1 - s2,
+/// which is negative where L1 has more to come off.
+struct DeferredCostResource {
+    using State = double;
+    const double* late;
+    double least;  // of any path's sum
+    int sink;
+
+    [[nodiscard]] bool symmetric() const { return false; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0.0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int arc_id) const {
+        return {s + late[arc_id], 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction dir, State s,
+                                                            int vertex) const {
+        if (dir == Direction::Forward && vertex == sink) {
+            return {0.0, s};
+        }
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State s1,
+                                         State s2) const {
+        return s1 - s2;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State s_fw,
+                                            State s_bw) const {
+        return s_fw + s_bw;
+    }
+    [[nodiscard]] double min_domination_cost() const { return least; }
+};
+
+struct DeferredCount {
+    double best = INF;
+    std::int64_t created = 0;
+};
+
+template <typename Pack>
+DeferredCount solve_deferred(const ProblemView& pv, const Pack& pack, bool bidir, bool eager,
+                             bool join_dominance) {
+    typename BucketGraph<Pack>::Options o;
+    o.bucket_steps = {3.0, 1.0};
+    o.theta = 1e9;
+    o.bidirectional = bidir;
+    o.stage = Stage::Exact;
+    o.eager_dominance = eager;
+    o.join_dominance = join_dominance;
+    BucketGraph<Pack> bg(pv, pack, o);
+    bg.build();
+    DeferredCount out;
+    for (const auto& p : bg.solve()) {
+        out.best = std::min(out.best, p.reduced_cost);
+    }
+    CHECK(bg.exact_complete());
+    out.created = bg.labels_created();
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("A negative domination cost: as many labels and the same best as with none (#353)") {
+    // The bounds the scans and the join stop at add min_domination_cost(), and
+    // every resource shipped returns 0. Here the same instance is solved with
+    // the deferred costs on the arcs and no resource. Whole costs add exactly
+    // and a wide range leaves no ties, so both dominate alike. A scan that
+    // stops early makes more labels, a join that does loses the best path.
+    constexpr int N = 9;
+    constexpr int least_late = 1200000;
+    int shows = 0;
+    for (unsigned seed = 1; seed <= 150; ++seed) {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        auto pick = [&](int a, int b) { return std::uniform_int_distribution<int>(a, b)(rng); };
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> now;
+        std::vector<double> late;
+        std::vector<double> load;
+        for (int i = 0; i < N - 1; ++i) {
+            for (int j = i + 1; j < N; ++j) {
+                // Parallel arcs, so that enough labels meet to fill SIMD lanes.
+                for (int k = pick(1, 3); k > 0; --k) {
+                    from.push_back(i);
+                    to.push_back(j);
+                    now.push_back(pick(-900000, 900000));
+                    late.push_back(pick(-least_late, 0));
+                    load.push_back(pick(1, 6));
+                }
+            }
+        }
+        std::vector<double> all(now.size());
+        std::ranges::transform(now, late, all.begin(), std::plus{});
+        const std::vector<double> lb(N, 0.0);
+        const std::vector<double> ub(N, 20.0);
+        const std::array<const double*, 1> arc_res{load.data()};
+        const std::array<const double*, 1> v_lb{lb.data()};
+        const std::array<const double*, 1> v_ub{ub.data()};
+        ProblemView pv;
+        pv.n_vertices = N;
+        pv.source = 0;
+        pv.sink = N - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = now.data();
+        pv.n_resources = 1;
+        pv.n_main_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        ProblemView plain = pv;
+        plain.arc_base_cost = all.data();
+        const auto deferred = make_resource_pack(
+            DeferredCostResource{late.data(), -1.0 * least_late * (N - 1), N - 1});
+
+        for (int mode = 0; mode < 8; ++mode) {
+            const bool bidir = (mode & 1) != 0;
+            const bool eager = (mode & 2) != 0;
+            const bool join_dominance = (mode & 4) != 0;
+            CAPTURE(bidir, eager, join_dominance);
+            const DeferredCount want =
+                solve_deferred(plain, EmptyPack{}, bidir, eager, join_dominance);
+            const DeferredCount got = solve_deferred(pv, deferred, bidir, eager, join_dominance);
+            REQUIRE(want.best < INF);
+            CHECK(got.best == want.best);
+            CHECK(got.created == want.created);
+        }
+        const auto unpaid = make_resource_pack(DeferredCostResource{late.data(), 0.0, N - 1});
+        const DeferredCount cut = solve_deferred(pv, unpaid, true, false, false);
+        const DeferredCount full = solve_deferred(pv, deferred, true, false, false);
+        shows += cut.created != full.created || cut.best != full.best ? 1 : 0;
+    }
+    CHECK(shows >= 50);  // the instances do tell a bound of 0 from the right one
 }
