@@ -2516,8 +2516,9 @@ private:
     /// and return its warm child's paths twice (#266). Labels are told apart
     /// by address, which is enough because a warm walk has one label: the
     /// injection makes one, and labelling does not extend a warm parent along
-    /// its warm arc again (#275). One that is dominated is not inserted, and
-    /// its paths are left to the label that dominates it.
+    /// its warm arc again (#275). One that is refused, dominated say, is not
+    /// inserted, but the injection extends it along its saved arcs all the
+    /// same; only its other paths are left to the label that kept it out.
     bool warm_extended(const Label<Pack>* label, int a) const {
         return !warm_parents_.empty() &&
                std::ranges::binary_search(warm_parents_, std::pair{label, a});
