@@ -157,14 +157,15 @@ public:
         /// best cost; among equal-cost optima another path may come back, and
         /// the paths beside the best one may be fewer. Off by default.
         bool join_dominance = false;
-        /// An exact symmetric solve joins across the arc that crosses the
-        /// midpoint rather than make the label past it (#333;
-        /// BucketGraph::Options::cross_join): fewer labels, same best cost.
-        /// With max_paths other than 1 the other paths returned differ and
-        /// are usually worse; a complete enumerate() returns the same paths,
-        /// and one a cap cut while labelling may return fewer. Needs symmetric
-        /// mode, and refuses join_dominance and balance_midpoint
-        /// (std::invalid_argument). Off by default.
+        /// An exact bidirectional (#357) or symmetric (#333) solve joins across
+        /// the arc that crosses the midpoint rather than make the forward
+        /// label past it (BucketGraph::Options::cross_join): fewer labels,
+        /// same best cost. With max_paths other than 1 the other paths
+        /// returned may differ, in symmetric mode usually for the worse; a
+        /// complete enumerate() returns the same paths, and one a cap cut
+        /// while labelling may return fewer. Refuses mono mode,
+        /// join_dominance and balance_midpoint (std::invalid_argument). Off
+        /// by default.
         bool cross_join = false;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each

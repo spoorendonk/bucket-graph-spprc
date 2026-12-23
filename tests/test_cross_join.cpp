@@ -9,6 +9,7 @@
 // engine drops a repeat, so there the joins are counted too.
 
 #include "approx.h"
+#include "never_dominates.h"
 
 #include <algorithm>
 #include <array>
@@ -33,32 +34,9 @@
 #include <vector>
 
 using namespace bgspprc;
+using keep_all::NeverDominates;
 
 namespace {
-
-/// No label dominates another, so a solve keeps every one.
-struct NeverDominates {
-    struct State {};
-    [[nodiscard]] bool symmetric() const { return true; }
-    [[nodiscard]] State init_state(Direction /*dir*/) const { return {}; }
-    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
-                                                            int /*arc*/) const {
-        return {s, 0.0};
-    }
-    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
-                                                            int /*v*/) const {
-        return {s, 0.0};
-    }
-    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*v*/, State /*a*/,
-                                         State /*b*/) const {
-        return INF;
-    }
-    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*v*/, State /*a*/,
-                                            State /*b*/) const {
-        return 0.0;
-    }
-    [[nodiscard]] double min_domination_cost() const { return 0.0; }
-};
 
 using NgPack = ResourcePack<NgPathResource>;
 using KeepAllPack = ResourcePack<NgPathResource, NeverDominates>;
@@ -913,7 +891,7 @@ TEST_CASE("cross_join: no effect in the heuristic stages or forward only (#333)"
     }
 }
 
-TEST_CASE("cross_join: refused outside symmetric mode and with some options (#333)") {
+TEST_CASE("cross_join: refused with some options (#333)") {
     const Instance in = random_instance(0, 1, true);
     const View view(in);
     const NgPack pack(in.ng_resource());
@@ -934,15 +912,6 @@ TEST_CASE("cross_join: refused outside symmetric mode and with some options (#33
     CHECK_NOTHROW(S(view.pv, pack, so));
     so.join_dominance = true;
     CHECK_THROWS_AS(S(view.pv, pack, so), std::invalid_argument);
-
-    ProblemView split = view.pv;  // any other vertex as the sink
-    split.sink = in.n - 1;
-    for (const bool bidirectional : {false, true}) {
-        BG::Options asym;
-        asym.bidirectional = bidirectional;
-        asym.cross_join = true;
-        CHECK_THROWS_AS(BG(split, pack, asym), std::invalid_argument);
-    }
 
     CHECK_FALSE(BG::Options{}.cross_join);
     CHECK_FALSE(S::Options{}.cross_join);

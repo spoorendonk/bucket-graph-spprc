@@ -60,7 +60,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
 | [Backward labels below the midpoint](#bidirectional-labeling-and-concatenation) | kept | `--drop-below-midpoint`; `Options::drop_below_midpoint` |
-| [Cross join](#bidirectional-labeling-and-concatenation) | off; symmetric mode only | `--cross-join` (pricing files); `Options::cross_join` |
+| [Cross join](#bidirectional-labeling-and-concatenation) | off | `--cross-join`; `Options::cross_join` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
@@ -275,8 +275,8 @@ Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.
 
-A label past $\mu$ is made only for that join. With `cross_join` (opt-in,
-#333; symmetric mode) an exact solve or an enumeration does not make it: when
+A forward label past $\mu$ is made only for that join. With `cross_join`
+(opt-in, #333, #357) an exact solve or an enumeration does not make it: when
 $\max(q_0(L_f) + d_a, l_w)$ is past $\mu$, labeling leaves arc $a$ out and the
 join takes $L_f$ across it, extended or not, to its partner at $w$. The first
 main resource never falls, so a path crosses $\mu$ once and is still joined
@@ -284,14 +284,16 @@ once. "Past" here means by more than a small pad, over the $10^{-9}$ by which
 the join lets two loads miss each other: with loads in tenths both halves of a
 tour may land a rounding error past the middle, and each would otherwise wait
 for the other. A label within the pad is made, and extended or joined one arc
-on as without the option; so are the finished tours, at the depot, and labels
+on as without the option; so are the finished paths, at the sink, and labels
 a cap left unextended. In untimed counts on the spprclib and roberti sets it
-created 25% fewer labels with ng sets of 8 and 36 to 38% fewer with 24.
+created 25% fewer labels in symmetric mode with ng sets of 8 and 36 to 38% fewer
+with 24. In bidirectional mode, where the backward labels between $\mu$ and
+their own cutoff are the partners and stay, it was 13% and 16 to 19%.
 
 - The best cost is the same. With `max_paths` other than 1 the other paths
-  returned differ and are usually worse: without the option a tour is split
-  one arc past the crossing, at a different place in each orientation, which
-  gives it two chances that both its halves survive dominance.
+  returned may differ. In symmetric mode they are usually worse: without the
+  option a tour is split one arc past the crossing, at a different place in each
+  orientation, which gives it two chances that both its halves survive dominance.
 - $c_{\text{best}}$ has no label past $\mu$ after such a solve. Elimination
   and, in symmetric mode, fixing bound the prefix there by the completion bound
   in any case (#355, #358).

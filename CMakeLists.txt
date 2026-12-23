@@ -307,6 +307,7 @@ if(BGSPPRC_BUILD_TESTS)
         tests/test_bucket_graph.cpp
         tests/test_bucket_arc_filter.cpp
         tests/test_cross_join.cpp
+        tests/test_cross_join_bidir.cpp
         tests/test_grid_size.cpp
         tests/test_small_instance.cpp
         tests/test_dynamic_ng.cpp

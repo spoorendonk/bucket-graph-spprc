@@ -105,6 +105,11 @@ Options:
                   over the extended labels at the head of a bucket; same
                   paths; no effect with --mono, or in a solve that joins
                   across the midpoint
+  --cross-join    In an exact bidirectional solve or enumeration, make no fw
+                  label past the midpoint and join the one below it across
+                  the arc (default: off); same best cost, fewer labels; with
+                  --max-paths other than 1 the other paths may differ. Not
+                  with --mono, --join-dominance or --balance-midpoint
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
@@ -229,15 +234,14 @@ Options:
 
 A build with `-DBGSPPRC_R1C_WORDS="1;2"` also reads VRPSolver's pricing
 problems (`.json`, with rank-1 cuts), and its `--help` goes on with their
-options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric`,
-`--arrival-join-bound` and `--cross-join`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
+options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric`
+and `--arrival-join-bound`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
 same reduced cost, by labelling forward only and joining the labels with their
 own reverses; it is off by default, finds the same optimum (with
 `--bucket-arcs`, a different relaxation, maybe another one), and refuses a file
 that is not symmetric.
-`--arrival-join-bound` only spares its join work. `--cross-join`,
-also off by default, makes that solve create fewer labels for the same
-optimum; the other routes it returns differ and are usually worse
+`--arrival-join-bound` only spares its join work. With `--cross-join` the other
+routes such a solve returns are usually worse
 ([grammar and options](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#json)).
 
 ## Instance formats

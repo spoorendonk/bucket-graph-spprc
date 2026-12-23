@@ -1195,6 +1195,27 @@ run_test "--balance-midpoint → no label explosion on R209_25" check_balance_lo
 run_test "--balance-midpoint with --mono → exit 1" \
   expect_exit_and_output 1 "drop --mono" "$SOLVER" --mono --balance-midpoint "$FIXTURES/tiny.sppg"
 
+# ── Joins across the midpoint (#357) ──
+
+# The same optimum from fewer labels, one direction at a time and both at once.
+check_cross_join() {
+  local args f="$FIXTURES/spprclib/B-n45-k6-54.sppcc" off on
+  for args in "--threads 1" "--threads 2" "--threads 1 --mid-frac 0.6" "--threads 1 --max-paths 0"; do
+    # shellcheck disable=SC2086  # several options in one string
+    {
+      off=$("$SOLVER" --stats --ng 8 $args "$f" 2>/dev/null) || return 1
+      on=$("$SOLVER" --stats --ng 8 $args --cross-join "$f" 2>/dev/null) || return 1
+    }
+    grep -q "cost=-135225.000" <<<"$off" && grep -q "cost=-135225.000" <<<"$on" || return 1
+    [[ $(stat_of n_labels_created <<<"$on") -lt $(stat_of n_labels_created <<<"$off") ]] || return 1
+  done
+}
+run_test "--cross-join → the same optimum from fewer labels" check_cross_join
+for other in --mono --join-dominance --balance-midpoint; do
+  run_test "--cross-join with $other → exit 1" \
+    expect_exit_and_output 1 "--cross-join joins across" "$SOLVER" --cross-join "$other" "$FIXTURES/tiny.sppg"
+done
+
 # The old bw stopping rule is gone (#224).
 run_test "--bw-mid-offset → exit 1" \
   expect_exit_and_output 1 "Unknown option" "$SOLVER" --bw-mid-offset "$FIXTURES/tiny.sppg"

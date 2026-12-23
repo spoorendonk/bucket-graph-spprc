@@ -101,7 +101,7 @@ enum Opt : uint8_t {
     kEagerDominance,
     kBalanceMidpoint,
     kJoinDominance,
-    kCrossJoin,  // symmetric only (#333)
+    kCrossJoin,  // not in mono mode (#333, #357)
     kCompletionPrune,
     kDropBelowMidpoint,
     kNgReachability,
@@ -305,10 +305,6 @@ Opts draw_opts(Rng& rng) {
         o[kZeroCons] = 0;
         o[kAcyclicSteps] = 0;
         o[kMidFrac] = rng.coin(0.5) ? 0 : 1;  // 0.5 or 0
-        if (o[kCrossJoin] != 0) {             // refused with either
-            o[kJoinDominance] = 0;
-            o[kBalanceMidpoint] = 0;
-        }
         if (o[kNegCons] == kNegFirst) {
             // An edge consuming a negative amount both ways is a cycle that
             // does: only full ng sets keep the walks finite (draw_instance).
@@ -318,7 +314,13 @@ Opts draw_opts(Rng& rng) {
     } else {
         const std::array<int, 4> packs = {kFullPack, kPlainPack, kNgSetPack, kEmptyPack};
         o[kPack] = packs[static_cast<std::size_t>(rng.uniform(0, 3))];
-        o[kCrossJoin] = 0;
+        if (o[kBidir] != 0) {  // mono, which refuses it
+            o[kCrossJoin] = 0;
+        }
+    }
+    if (o[kCrossJoin] != 0) {  // refused with either
+        o[kJoinDominance] = 0;
+        o[kBalanceMidpoint] = 0;
     }
     return o;
 }
@@ -1187,11 +1189,12 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
 /// Whether the solver may refuse the scenario's options with
 /// std::invalid_argument: acyclic_steps where an arc off the source and sink
 /// consumes no main resource 0 (BucketGraph::acyclic_step()), and cross_join
-/// outside symmetric mode or with join_dominance or balance_midpoint, which
+/// in mono mode or with join_dominance or balance_midpoint, which
 /// the generator never draws but shrinking reaches.
 bool refusal_expected(const Scenario& sc) {
     const Instance& g = sc.inst;
-    if (sc.on(kCrossJoin) && (!sc.on(kSym) || sc.on(kJoinDominance) || sc.on(kBalanceMidpoint))) {
+    const bool mono = !sc.on(kSym) && !sc.on(kBidir);
+    if (sc.on(kCrossJoin) && (mono || sc.on(kJoinDominance) || sc.on(kBalanceMidpoint))) {
         return true;
     }
     if (!sc.on(kAcyclicSteps)) {
@@ -2303,9 +2306,7 @@ private:
         };
         constexpr auto kSymV = static_cast<double>(kSymPack);
         constexpr auto kEmptyV = static_cast<double>(kEmptyPack);
-        const auto sym_only = [&](int o, int v) {
-            return (o == kPack && value(o, v) == kSymV) || (o == kCrossJoin && value(o, v) != 0);
-        };
+        const auto sym_only = [&](int o, int v) { return o == kPack && value(o, v) == kSymV; };
         const auto asym_only = [&](int o, int v) {
             return (o == kPack && value(o, v) != kSymV && value(o, v) != kEmptyV) ||
                    ((o == kNSide || o == kCc || o == kPd || o == kTerminalArcs ||

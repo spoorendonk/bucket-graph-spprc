@@ -89,7 +89,7 @@ change or call. Check a change to `bucket_graph.h` against both.
   The join takes only forward labels never extended, but for `cross_join`
   (below), and warm injection leaves one label per warm walk (`warm_extended`,
   #266, #275).
-- **Joining across the midpoint** (`cross_join`, #333). Labelling and the join
+- **Joining across the midpoint** (`cross_join`, #333, #357). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
   twice. Warm injection asks it too, and leaves such an arc to the join (#356).
   Read `crossing_`, set per solve, never the option: `label_path_bounds()`
@@ -97,6 +97,9 @@ change or call. Check a change to `bucket_graph.h` against both.
   buckets below the crossing only when no cap cut the labelling, and the caps of
   an enumeration clear `enum_complete_` alone. The join takes a label across
   each arc that crosses, extended or not, and an unextended one across every arc.
+  In bidirectional mode only forward labels are left out: a backward one is the
+  partner, complete at or above the midpoint (`least_consumption_in`), and a
+  head whose window opens past the midpoint is crossed into from any load.
   `c_best` then has no label past the midpoint, so nothing may read it there as
   proof: elimination falls back on the completion in any case
   (`fw_prefix_bound`), and `bucket_bound_exceeds` in symmetric mode, where even
@@ -104,7 +107,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   The best cost hides a mistake here, and `select_distinct` drops a second
   join's path: test with dominance off, the paths against a brute force's and
   the joins (`path_candidates()`) against one per orientation of a tour
-  (`tests/test_cross_join.cpp`). Nor does such a solve enter a wrongly fixed
+  (`tests/test_cross_join.cpp`, and `test_cross_join_bidir.cpp`, where no repeat
+  is dropped). Nor does such a solve enter a wrongly fixed
   bucket, an enumeration included: look the buckets up on the brute force's
   tours, and ask `label_path_bounds()`, which labels every load.
 

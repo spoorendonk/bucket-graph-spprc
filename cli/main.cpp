@@ -115,7 +115,6 @@ struct Options {
     bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;          // the first step is the file's bucket width (kPricing)
     bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
-    bool cross_join = false;         // join across the midpoint, with symmetric (kPricing, #333)
     // The join and the sort prune to max_built_paths (#332).
     bool prune_to_built_paths = false;
     // An exact bidir solve chooses its midpoint (#328).
@@ -130,6 +129,8 @@ struct Options {
     bool arrival_join_bound = false;
     // The join starts each fw bucket after its leading extended labels (#349).
     bool join_skip_extended = false;
+    // Joins across the midpoint instead of labels past it (#333, #357).
+    bool cross_join = false;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
@@ -1689,6 +1690,11 @@ Options:
                   over the extended labels at the head of a bucket; same
                   paths; no effect with --mono, or in a solve that joins
                   across the midpoint
+  --cross-join    In an exact bidirectional solve or enumeration, make no fw
+                  label past the midpoint and join the one below it across
+                  the arc (default: off); same best cost, fewer labels; with
+                  --max-paths other than 1 the other paths may differ. Not
+                  with --mono, --join-dominance or --balance-midpoint
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
@@ -1828,12 +1834,7 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   Not with --mono, --acyclic-steps, --eliminate-label-based
                   or a --mid-frac other than 0 and 0.5
   --arrival-join-bound  With --symmetric, have the join pass over a label at
-                  once where no label it could join is cheap enough; same paths
-  --cross-join    With --symmetric, an exact solve makes no label past the
-                  midpoint and joins the one below it across the arc (default:
-                  off). Fewer labels, same best cost; with --max-paths other
-                  than 1 the other routes differ and are usually worse. Not
-                  with --join-dominance)";
+                  once where no label it could join is cheap enough; same paths)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2078,7 +2079,7 @@ static int run_main(int argc, char** argv) {
             opts.symmetric = true;
         } else if (kPricing && std::strcmp(argv[i], "--arrival-join-bound") == 0) {
             opts.arrival_join_bound = true;
-        } else if (kPricing && std::strcmp(argv[i], "--cross-join") == 0) {
+        } else if (std::strcmp(argv[i], "--cross-join") == 0) {
             opts.cross_join = true;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
@@ -2130,10 +2131,10 @@ static int run_main(int argc, char** argv) {
         }
     }
 
-    if (opts.cross_join && (!opts.symmetric || opts.join_dominance)) {
+    if (opts.cross_join && (!opts.bidir || opts.join_dominance || opts.balance_midpoint)) {
         std::println(stderr,
-                     "--cross-join joins across the midpoint of a --symmetric solve: give that, "
-                     "and drop --join-dominance");
+                     "--cross-join joins across a fixed midpoint: drop --mono, --join-dominance "
+                     "and --balance-midpoint");
         return 1;
     }
 

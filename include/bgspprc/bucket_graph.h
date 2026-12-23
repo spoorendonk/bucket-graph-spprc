@@ -710,23 +710,25 @@ public:
         // path it finds now. Off by default.
         bool join_dominance = false;
         // Joins across the arc that crosses the midpoint (#333): a symmetric
-        // solve in Stage::Exact or Stage::Enumerate does not make the forward
-        // label past it, which only the join would read, and joins the label
-        // below it across that arc instead. Fewer labels, same best cost.
+        // or bidirectional (#357) solve in Stage::Exact or Stage::Enumerate
+        // does not make the forward label past it, which only the join would
+        // read, and joins the label below it across that arc instead. Fewer
+        // labels, same best cost. Only forward labels are left out: a
+        // backward one past the midpoint is the partner.
         // With max_paths other than 1 the other paths an exact solve returns
-        // differ, and are usually worse: without it a tour is split at
-        // another arc in each orientation, so it has two chances that both
-        // its halves survive dominance. A complete enumeration, which has no
-        // dominance, returns the same paths (#356). One that max_paths or a
-        // label cap cuts may return fewer; with fewer labels, a label cap may
-        // not cut it at all.
+        // may differ. In symmetric mode they are usually worse: without it a
+        // tour is split at another arc in each orientation, so it has two
+        // chances that both its halves survive dominance. A complete
+        // enumeration, which has no dominance, returns the same paths (#356).
+        // One that max_paths or a label cap cuts may return fewer; with fewer
+        // labels, a label cap may not cut it at all.
         // Elimination and fixing work after such a solve and before one
         // (#355); fixing then bounds the buckets past the midpoint, which
         // have no label, by their completion, so it may fix fewer of them.
-        // Refused with std::invalid_argument, for now: outside symmetric
-        // mode, and with join_dominance or balance_midpoint. No effect in the
-        // heuristic stages, in label_bounds() and label_path_bounds(), or on
-        // a view labelled forward only (#271). Off by default.
+        // Refused with std::invalid_argument in mono mode, and with
+        // join_dominance or balance_midpoint. No effect in the heuristic
+        // stages, in label_bounds() and label_path_bounds(), or on a view
+        // labelled forward only (#271). Off by default.
         bool cross_join = false;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
@@ -923,8 +925,9 @@ private:
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
         check_max_built_paths(opts_.max_built_paths);
-        if (opts_.cross_join && !opts_.symmetric) {
-            throw std::invalid_argument("BucketGraph: cross_join needs symmetric mode");
+        if (opts_.cross_join && !opts_.symmetric && !opts_.bidirectional) {
+            throw std::invalid_argument(
+                "BucketGraph: cross_join needs bidirectional or symmetric mode");
         }
         if (opts_.cross_join && (opts_.join_dominance || opts_.balance_midpoint)) {
             throw std::invalid_argument(
@@ -1108,22 +1111,26 @@ private:
     }
 
     /// Sets cross_limit_ for a midpoint of mid. The join needs the crossing
-    /// arc's other half: a label at its head j with a raw q[0] of at most
-    /// lb + ub - land, give or take EPS, for a landing value `land`.
+    /// arc's other half at its head j, for a landing value `land`: a backward
+    /// label with q[0] of at least `land`, or in symmetric mode a forward one
+    /// with a raw q[0] of at most lb + ub - land, both give or take EPS.
     ///
-    /// - Past mid + join_pad, that is under the midpoint, so labelling made
-    ///   the partner. Past mid alone it need not have: with loads inexact in
-    ///   binary both halves of a tour may land a rounding error past the
-    ///   middle, and each would wait for the other. A label landing within
-    ///   the pad is made and extended up to EPS past mid (past_mid), and
-    ///   beyond that joined one arc on.
-    /// - That needs lb + ub <= 2 mid at j, which windows alike at every
-    ///   vertex meet. Where it fails, no arc into j crosses.
-    /// - Nor does an arc into the depot: its label is the finished tour.
+    /// - Past mid + join_pad, that is on the partner's side of the midpoint,
+    ///   so labelling made it. Past mid alone it need not have: with loads
+    ///   inexact in binary both halves of a path may land a rounding error
+    ///   past the middle, and each would wait for the other. A label landing
+    ///   within the pad is made and extended up to EPS past mid (past_mid),
+    ///   and beyond that joined one arc on.
+    /// - In symmetric mode that needs lb + ub <= 2 mid at j, which windows
+    ///   alike at every vertex meet. Where it fails, no arc into j crosses.
+    ///   Backward labels at or above any midpoint are complete whatever the
+    ///   windows (least_consumption_in).
+    /// - Nor does an arc into the sink: its label is the finished path.
     void set_cross_limits(double mid) {
         cross_limit_.assign(pv_.n_vertices, INF);
         for (int j = 0; j < pv_.n_vertices; ++j) {
-            if (j != pv_.sink && pv_.vertex_lb[0][j] + pv_.vertex_ub[0][j] <= 2.0 * mid) {
+            if (j != pv_.sink &&
+                (!opts_.symmetric || pv_.vertex_lb[0][j] + pv_.vertex_ub[0][j] <= 2.0 * mid)) {
                 cross_limit_[j] = mid + join_pad(j, 0, mid);
             }
         }
@@ -1132,9 +1139,13 @@ private:
     /// A lower bound, for the join, on q[0] of the labels at a's tail that a
     /// solve that joins across the midpoint joins across a when no cap cut it:
     /// those it left unextended, past the midpoint, and those a takes past it.
+    /// The latter are all of them where the head's window opens past the limit.
     [[nodiscard]] double least_cross_joined(int a) const {
-        const double at =
-            std::min(labelled_mid_, cross_limit_[pv_.arc_to[a]] - pv_.arc_resource[0][a]);
+        const int j = pv_.arc_to[a];
+        if (pv_.vertex_lb[0][j] > cross_limit_[j]) {
+            return pv_.vertex_lb[0][pv_.arc_from[a]];
+        }
+        const double at = std::min(labelled_mid_, cross_limit_[j] - pv_.arc_resource[0][a]);
         return at - join_pad(pv_.arc_from[a], 0, at);
     }
 
@@ -1675,7 +1686,7 @@ public:
     /// (Options::cross_join): Stage::Exact or Stage::Enumerate, unless the
     /// view is labelled forward only.
     [[nodiscard]] bool cross_join_active() const noexcept {
-        return opts_.cross_join && opts_.symmetric && opts_.bidirectional &&
+        return opts_.cross_join && opts_.bidirectional &&
                (opts_.stage == Stage::Exact || opts_.stage == Stage::Enumerate) && !bounds_only_;
     }
 
@@ -5033,7 +5044,8 @@ private:
         auto& dc = counters_for(dir);
         // The bidir cutoff: labels past it are left unextended.
         const double mid = label_limit(dir);
-        const bool cross = crossing_;  // forward only: symmetric mode
+        // Only forward labels are left out: a backward one is the partner.
+        const bool cross = crossing_ && dir == Direction::Forward;
 
         // Check all label caps; the enumeration caps mark enumeration
         // incomplete on hit. scc_cap marks the solve cut (and enumeration

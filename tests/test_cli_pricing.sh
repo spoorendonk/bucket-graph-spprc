@@ -193,9 +193,10 @@ for other in "--mono" "--acyclic-steps" "--balance-midpoint" "--mid-frac 0.4" "-
 done
 expect_error "--symmetric takes only .json" "$SOLVE" --symmetric "$3/tiny.sppcc"
 
-# --cross-join (#333) finds the same optima from fewer labels.
+# --cross-join finds the same optima from fewer labels, with --symmetric (#333)
+# and without (#357).
 labels() {
-  "$SOLVE" --symmetric --stats "$@" 2>&1 | sed -n 's/.*n_labels_created=\([0-9]*\).*/\1/p'
+  "$SOLVE" --stats "$@" 2>&1 | sed -n 's/.*n_labels_created=\([0-9]*\).*/\1/p'
 }
 # Elimination and fixing keep them (#355).
 for mode in "" "--no-parallel" "--mid-frac 0" "--steps 1,1" "--file-step" "--max-paths 1" \
@@ -203,18 +204,25 @@ for mode in "" "--no-parallel" "--mid-frac 0" "--steps 1,1" "--file-step" "--max
   "--steps 1,1 --fix 1 --eliminate 1 --no-jump-arcs"; do
   # shellcheck disable=SC2086 # a mode is a list of options, maybe empty
   {
-    expect_cost -64.250 "$DIR/sym_vertex.json" $mode --symmetric --cross-join
-    expect_cost -24.750 "$DIR/sym_arc.json" $mode --symmetric --cross-join
-    expect_cost -82.250 "$TMP/no_cuts_vertex.json" $mode --symmetric --cross-join
-    expect_cost -30.750 "$TMP/no_cuts_arc.json" $mode --symmetric --cross-join
+    for symmetric in "" "--symmetric"; do
+      expect_cost -64.250 "$DIR/sym_vertex.json" $mode $symmetric --cross-join
+      expect_cost -24.750 "$DIR/sym_arc.json" $mode $symmetric --cross-join
+      expect_cost -82.250 "$TMP/no_cuts_vertex.json" $mode $symmetric --cross-join
+      expect_cost -30.750 "$TMP/no_cuts_arc.json" $mode $symmetric --cross-join
+    done
   }
 done
 for name in vertex arc; do
-  off=$(labels "$DIR/sym_$name.json")
-  on=$(labels --cross-join "$DIR/sym_$name.json")
-  [[ -n $off && -n $on && $on -lt $off ]] || fail "sym_$name: labels '$off' without, '$on' with"
+  for symmetric in "" "--symmetric"; do
+    # shellcheck disable=SC2086 # maybe empty
+    {
+      off=$(labels $symmetric "$DIR/sym_$name.json")
+      on=$(labels $symmetric --cross-join "$DIR/sym_$name.json")
+    }
+    [[ -n $off && -n $on && $on -lt $off ]] ||
+      fail "sym_$name $symmetric: labels '$off' without, '$on' with"
+  done
 done
-expect_error "--cross-join joins across" "$SOLVE" --cross-join "$DIR/sym_arc.json"
 expect_error "--cross-join joins across" \
   "$SOLVE" --symmetric --cross-join --join-dominance "$DIR/sym_arc.json"
 
@@ -223,6 +231,5 @@ if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then
   expect_error "unknown extension" "$DEFAULT" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --write-routes" "$DEFAULT" --write-routes "$TMP" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --symmetric" "$DEFAULT" --symmetric "$DIR/sym_arc.json"
-  expect_error "Unknown option: --cross-join" "$DEFAULT" --cross-join "$DIR/sym_arc.json"
 fi
 echo "PASS"

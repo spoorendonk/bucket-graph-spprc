@@ -992,8 +992,8 @@ TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimi
     const double costs[] = {10, 0, -30, 0, 10};
     constexpr double kQ = 10;
     constexpr double kTotal = 9;
-    for (const auto& [symmetric, cross] :
-         {std::pair(true, false), std::pair(true, true), std::pair(false, false)}) {
+    for (const auto& [symmetric, cross] : {std::pair(true, false), std::pair(true, true),
+                                           std::pair(false, false), std::pair(false, true)}) {
         // Symmetric: the depot is both ends and each arc has its arc back.
         // Else vertex 5 is the sink.
         std::vector<int> from;
@@ -1053,7 +1053,7 @@ TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimi
                 CAPTURE(by_labels);
                 auto opts = options(0.5, true, no_jump);
                 opts.symmetric = symmetric;
-                opts.cross_join = cross;  // #355
+                opts.cross_join = cross;  // #355, #357
                 BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
                 bg.set_bucket_arc_filter(
                     BucketArcFilter{.forward = fw.view(), .backward = bw.view()});

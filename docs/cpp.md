@@ -133,14 +133,17 @@ reduced cost within 1e-9 relative (rounding apart); for a tour over an arc
 without one, symmetric data is not what the solver was given, and both
 orientations may come back.
 
-`Options::cross_join` (#333, off by default) makes an exact symmetric solve
-create fewer labels, by joining across the arc that crosses the midpoint. The
-best cost is the same, but with `max_paths` other than 1 the other paths
-returned differ and are usually worse, so in column generation compare the
-number of rounds too. A complete `enumerate()` returns the same paths with it;
-one that `max_paths` or a label cap cuts may return fewer. A
-`std::invalid_argument` refuses it outside symmetric mode and with
-`join_dominance` or `balance_midpoint`.
+`Options::cross_join` (#333, #357, off by default) makes an exact bidirectional
+or symmetric solve create fewer labels, by joining across the arc that crosses
+the midpoint. The best cost is the same, but with `max_paths` other than 1 the
+other paths returned may differ, and in symmetric mode are usually worse, so in
+column generation compare the number of rounds too. A complete `enumerate()`
+returns the same paths with it; one that `max_paths` or a label cap cuts may
+return fewer. In bidirectional mode only the forward direction makes fewer
+labels, so where the two run on threads, try a `mid_frac` a little above 0.5
+with it: at 0.5 the solve still waits for the backward one. A
+`std::invalid_argument` refuses it in mono mode and with `join_dominance` or
+`balance_midpoint`.
 
 ## Cost changes
 

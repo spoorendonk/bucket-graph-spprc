@@ -134,10 +134,6 @@ may be symmetric, is not read for this mode. `--arrival-join-bound` (#349, off
 by default) spares the symmetric join work and changes no route; without
 `--symmetric` it does nothing.
 
-`--cross-join` (#333, off by default) adds `Options::cross_join` to a
-`--symmetric` solve: the same optimum from fewer labels, other routes besides.
-Refused with it: `--join-dominance`.
-
 ## Malformed files
 
 A file is refused, with its path and the reason on stderr and exit status 1,
