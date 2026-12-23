@@ -67,7 +67,7 @@ is in the other's, so a path may repeat the cycle without end, and each lap
 makes it cheaper. The elementary problem, which visits each at most once, does
 have an optimum. So has the ng-relaxation with sets ranked by distance
 (`--ng-metric distance`), and bgspprc finds that relaxation's optimum at ng 8
-and 24 with its default label cap. In these runs bgspprc's label cap cut its
+and 24 with its default label cap. In the runs of 2026-12-08 bgspprc's label cap cut its
 solve, PWBucket crashed (SIGFPE) and PWDefault timed out; whether the cycle is
 what stopped PathWyse was not checked. The CSVs keep the rows.
 

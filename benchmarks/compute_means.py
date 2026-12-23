@@ -1044,7 +1044,9 @@ def best_cells(stats: list[tuple[float, float, int, int]]) -> list[tuple[str, st
 
 def pathwyse_rows(bg_path: Path, pw_path: Path) -> tuple[list[Row], str]:
     """`join_pathwyse` without failed and capped bgspprc runs (`drop_failed`) and
-    without `UNBOUNDED_NG`, and the footnote of `split_unbounded`."""
+    without `UNBOUNDED_NG`, and the footnote of `split_unbounded`. It holds for
+    PathWyse 0.2.0 too: it builds its own ng sets, but ranks by reduced cost, and
+    as patched gets bgspprc's on these files (benchmarks/README.md)."""
     rows, note = split_unbounded(join_pathwyse(bg_path, pw_path), any_solved("bgspprc", "pathwyse"))
     return drop_failed(rows, ("bgspprc",), lambda r: f"{r['instance']} ng{r['ng']}"), note
 
