@@ -5440,8 +5440,8 @@ TEST_CASE("A negative domination cost: as many labels and the same best as with 
         pv.vertex_ub = v_ub.data();
         ProblemView plain = pv;
         plain.arc_base_cost = all.data();
-        const auto deferred = make_resource_pack(
-            DeferredCostResource{late.data(), -1.0 * least_late * (N - 1), N - 1});
+        const auto deferred = make_resource_pack(DeferredCostResource{
+            .late = late.data(), .least = -1.0 * least_late * (N - 1), .sink = N - 1});
 
         for (int mode = 0; mode < 8; ++mode) {
             const bool bidir = (mode & 1) != 0;
@@ -5455,7 +5455,8 @@ TEST_CASE("A negative domination cost: as many labels and the same best as with 
             CHECK(got.best == want.best);
             CHECK(got.created == want.created);
         }
-        const auto unpaid = make_resource_pack(DeferredCostResource{late.data(), 0.0, N - 1});
+        const auto unpaid = make_resource_pack(
+            DeferredCostResource{.late = late.data(), .least = 0.0, .sink = N - 1});
         const DeferredCount cut = solve_deferred(pv, unpaid, true, false, false);
         const DeferredCount full = solve_deferred(pv, deferred, true, false, false);
         shows += cut.created != full.created || cut.best != full.best ? 1 : 0;

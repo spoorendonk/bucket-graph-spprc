@@ -794,9 +794,13 @@ Solved solve_warm(const Instance& before, const Instance& in, const Pack& pack,
     if (from == WarmFrom::Bounds) {
         bg.label_bounds(1e9);  // labels past the midpoint too, whatever the option
     } else {
-        bg.set_stage(from == WarmFrom::Heuristic ? Stage::Heuristic1
-                     : from == WarmFrom::Exact   ? Stage::Exact
-                                                 : Stage::Enumerate);
+        Stage stage = Stage::Enumerate;
+        if (from == WarmFrom::Heuristic) {
+            stage = Stage::Heuristic1;
+        } else if (from == WarmFrom::Exact) {
+            stage = Stage::Exact;
+        }
+        bg.set_stage(stage);
         (void)bg.solve();
     }
     bg.save_warm_labels(fraction);
