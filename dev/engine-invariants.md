@@ -94,12 +94,14 @@ change or call. Check a change to `bucket_graph.h` against both.
   twice. Read `crossing_`, set per solve, never the option: `label_path_bounds()`
   is `Stage::Exact` too and must leave no arc out. The join takes a label across
   each arc that crosses, extended or not, and an unextended one across every arc.
-  `c_best` then misses labels past the midpoint, so `completion_ready_` stays
-  false: elimination and fixing do nothing after such a solve, and one refuses a
-  graph already eliminated, fixed or filtered. The best cost hides a mistake
-  here, and `select_distinct` drops a second join's path: test with dominance
-  off, the paths against a brute force's and the joins (`path_candidates()`)
-  against one per orientation of a tour (`tests/test_cross_join.cpp`).
+  `c_best` then has no label past the midpoint, so nothing may read it there as
+  proof: elimination falls back on the completion in any case
+  (`fw_prefix_bound`), and `bucket_bound_exceeds` does while `crossing_` (#355).
+  The best cost hides a mistake here, and `select_distinct` drops a second
+  join's path: test with dominance off, the paths against a brute force's and
+  the joins (`path_candidates()`) against one per orientation of a tour
+  (`tests/test_cross_join.cpp`). Nor does such a solve enter a wrongly fixed
+  bucket: look the buckets up on the brute force's tours, and enumerate.
 
 ## Bounds and directions
 

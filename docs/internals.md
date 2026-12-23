@@ -291,10 +291,11 @@ created 25% fewer labels with ng sets of 8 and 36 to 38% fewer with 24.
   returned differ and are usually worse: without the option a tour is split
   one arc past the crossing, at a different place in each orientation, which
   gives it two chances that both its halves survive dominance.
-- Elimination and fixing do nothing after such a solve, whose
-  $c_{\text{best}}$ has no label past $\mu$, and it refuses a graph with
-  eliminated arcs, fixed buckets or a bucket arc filter. Warm labels,
-  `join_dominance` and `balance_midpoint` are refused too.
+- $c_{\text{best}}$ has no label past $\mu$ after such a solve. Elimination
+  bounds the prefix there by the completion bound in any case; fixing, which
+  otherwise reads $c_{\text{best}}$, then does so too (#355). It may fix fewer
+  buckets past $\mu$, which such a solve does not enter.
+- Warm labels, `join_dominance` and `balance_midpoint` are refused.
 
 ```{pcode}
 \begin{algorithm}

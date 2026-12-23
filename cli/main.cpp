@@ -1826,7 +1826,7 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   midpoint and joins the one below it across the arc (default:
                   off). Fewer labels, same best cost; with --max-paths other
                   than 1 the other routes differ and are usually worse. Not
-                  with --bucket-arcs, --fix, --eliminate or --join-dominance)";
+                  with --join-dominance)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2121,11 +2121,10 @@ static int run_main(int argc, char** argv) {
         }
     }
 
-    if (opts.cross_join &&
-        (!opts.symmetric || opts.bucket_arcs || opts.gap() || opts.join_dominance)) {
+    if (opts.cross_join && (!opts.symmetric || opts.join_dominance)) {
         std::println(stderr,
                      "--cross-join joins across the midpoint of a --symmetric solve: give that, "
-                     "and drop --bucket-arcs, --fix, --eliminate and --join-dominance");
+                     "and drop --join-dominance");
         return 1;
     }
 

@@ -844,14 +844,17 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
         const OwnedIntervals bw(bw_iv);
         const Optima o = tour_optima(inst, fw, bw);
         for (const double step : {1.0, 2.5, 3.0}) {
-            for (const bool bidir : {false, true}) {
+            for (const auto& [bidir, cross] :
+                 {std::pair(false, false), std::pair(true, false), std::pair(true, true)}) {
                 for (const bool no_jump : {false, true}) {
                     CAPTURE(trial);
                     CAPTURE(step);
                     CAPTURE(bidir);
+                    CAPTURE(cross);
                     CAPTURE(no_jump);
                     auto opts = options(step, bidir, no_jump);
                     opts.symmetric = true;
+                    opts.cross_join = cross;  // #355
                     BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
                     bg.set_bucket_arc_filter(
                         BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
@@ -989,7 +992,8 @@ TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimi
     const double costs[] = {10, 0, -30, 0, 10};
     constexpr double kQ = 10;
     constexpr double kTotal = 9;
-    for (const bool symmetric : {true, false}) {
+    for (const auto& [symmetric, cross] :
+         {std::pair(true, false), std::pair(true, true), std::pair(false, false)}) {
         // Symmetric: the depot is both ends and each arc has its arc back.
         // Else vertex 5 is the sink.
         std::vector<int> from;
@@ -1043,11 +1047,13 @@ TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimi
                 const bool fix = way % 2 == 1;
                 const bool by_labels = way >= 2;
                 CAPTURE(symmetric);
+                CAPTURE(cross);
                 CAPTURE(no_jump);
                 CAPTURE(fix);
                 CAPTURE(by_labels);
                 auto opts = options(0.5, true, no_jump);
                 opts.symmetric = symmetric;
+                opts.cross_join = cross;  // #355
                 BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
                 bg.set_bucket_arc_filter(
                     BucketArcFilter{.forward = fw.view(), .backward = bw.view()});

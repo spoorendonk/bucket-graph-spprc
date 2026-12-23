@@ -1394,11 +1394,10 @@ private:
 
     /// Elimination or fixing at `gap` keeps every path below it, if the
     /// last solve was exact or an enumeration cut only to max_paths, which
-    /// made every label (else it does nothing). After an exact solve with
-    /// cross_join it does nothing either.
+    /// made every label (else it does nothing).
     void protect_below(double gap, bool was_complete) {
         ++stats().eliminations;
-        if (crossed_ || (!was_complete && !cut_to_max_paths_)) {
+        if (!was_complete && !cut_to_max_paths_) {
             return;
         }
         for (int w = 0; w < static_cast<int>(oracle_->walks.size()); ++w) {
@@ -1483,24 +1482,7 @@ private:
                         .kind = "theta",
                         .message = std::format("solver theta {}, set {}", solver.theta(), theta_)};
                 }
-                const bool cross =
-                    sc_.on(kCrossJoin) && stage == Stage::Exact && solver.bidirectional();
-                if (cross &&
-                    (solver.eliminated_bucket_arcs() > 0 || solver.n_fixed_buckets() > 0)) {
-                    if (auto f = expect_refused("an exact solve with cross_join of a graph with "
-                                                "eliminated arcs or fixed buckets",
-                                                [&] { (void)solver.solve(); })) {
-                        return f;
-                    }
-                    if (solver.exact_complete()) {
-                        return Failure{.kind = "status",
-                                       .message = "exact_complete after a refused solve"};
-                    }
-                    solver.reset_elimination();
-                    std::ranges::fill(protected_, 1);
-                }
                 auto paths = solver.solve();
-                crossed_ = cross;
                 return check(solver, paths, stage, theta_, sym);
             }
             case kDuals:
@@ -1550,7 +1532,6 @@ private:
             case kEnumerate: {
                 const double gap = value(s);
                 auto paths = solver.enumerate(gap);
-                crossed_ = false;
                 return check(solver, paths, Stage::Enumerate, gap, sym);
             }
             case kSaveWarm:
@@ -1751,8 +1732,6 @@ private:
     // The last solve was an enumeration whose result max_paths cut: elimination
     // and fixing may still run on its labels, though exact_complete() is false.
     bool cut_to_max_paths_ = false;
-    // The last solve joined across the midpoint (cross_join).
-    bool crossed_ = false;
     int step_ = 0;
     double theta_ = 0.0;  // the cutoff the options and kTheta steps set
 };

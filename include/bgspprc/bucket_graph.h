@@ -708,14 +708,14 @@ public:
         // than 1 the other paths returned differ, and are usually worse:
         // without it a tour is split at another arc in each orientation, so
         // it has two chances that both its halves survive dominance.
+        // Elimination and fixing work after such a solve and before one
+        // (#355); fixing then bounds the buckets past the midpoint, which
+        // have no label, by their completion, so it may fix fewer of them.
         // Refused with std::invalid_argument, for now: outside symmetric
-        // mode, with join_dominance or balance_midpoint, warm labels
-        // (save_warm_labels()), and, by a Stage::Exact solve(), a graph with
-        // eliminated arcs, fixed buckets or a bucket arc filter. After such
-        // a solve elimination and fixing do nothing, though it is
-        // exact_complete(), and path_bounds() returns none. No effect in the
-        // other stages, in label_bounds() and label_path_bounds(), or on a
-        // view labelled forward only (#271). Off by default.
+        // mode, with join_dominance or balance_midpoint, and warm labels
+        // (save_warm_labels()). No effect in the other stages, in
+        // label_bounds() and label_path_bounds(), or on a view labelled
+        // forward only (#271). Off by default.
         bool cross_join = false;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
@@ -1127,16 +1127,6 @@ private:
         return at - join_pad(pv_.arc_from[a], 0, at);
     }
 
-    /// Refuses what cross_join does not handle yet: jump arcs, and buckets
-    /// closed to labels.
-    void check_cross_join_graph() const {
-        if (fixed_.n_fixed() > 0 || eliminated_bucket_arcs() > 0 || bucket_arc_filter_) {
-            throw std::invalid_argument(
-                "BucketGraph: cross_join does not solve a graph with eliminated arcs, fixed "
-                "buckets or a bucket arc filter: call reset_elimination(), or drop the filter");
-        }
-    }
-
 public:
     /// Build the bucket graph structure. Throws std::invalid_argument, before
     /// touching the current grid, when a main resource's step is not positive
@@ -1415,15 +1405,9 @@ public:
     /// Without a whole grid (no build() through yet, #190, or one that threw
     /// while replacing the grid, #183) it builds first, and after a throw in
     /// elimination or its reset it first brings back the arcs and buckets (#186).
-    /// With Options::cross_join a Stage::Exact solve of a graph with
-    /// eliminated arcs, fixed buckets or a bucket arc filter throws
-    /// std::invalid_argument.
     std::vector<Path> solve() {
         try {
             make_whole();
-            if (cross_join_active()) {
-                check_cross_join_graph();
-            }
             return opts_.bidirectional ? solve_bidirectional() : solve_mono();
         } catch (...) {
             abandon_solve();
@@ -1549,9 +1533,7 @@ public:
     /// completion prunes (parallel bidir, Enumerate, Options::completion_prune) drop labels from
     /// c_best, and the bw post-pass prune drops the partners label-based elimination reads.
     /// Elimination and fixing at such a gap do nothing; run the solve with theta at the gap first
-    /// (label_bounds; Solver does). False as well after a solve that joined
-    /// across the midpoint (Options::cross_join), whose c_best has no label
-    /// past it.
+    /// (label_bounds; Solver does).
     bool bounds_cover_gap(double gap, bool label_based = false) const {
         return completion_ready_ &&
                gap <= (label_based ? std::min(bounds_theta_, partners_theta_) : bounds_theta_);
@@ -1562,8 +1544,7 @@ public:
     /// left where pricing put it. Stage and theta are restored; the solve
     /// statistics and exact_complete() describe this labelling afterwards.
     /// Options::cross_join, which spares labels only the join reads, does
-    /// not apply to it; elimination on these bounds then leaves a graph that
-    /// option's next Stage::Exact solve refuses.
+    /// not apply to it.
     void label_bounds(double gap) {
         // Restores even when solve() throws, or every later solve would stop
         // before its paths.
@@ -1686,9 +1667,6 @@ public:
         return opts_.cross_join && opts_.symmetric && opts_.bidirectional &&
                opts_.stage == Stage::Exact && !bounds_only_;
     }
-    /// Whether the last labelling did (cross_join_active() as it began), so
-    /// that elimination and fixing do nothing after it.
-    [[nodiscard]] bool joined_across_midpoint() const noexcept { return crossing_; }
 
     void reset_midpoint() { midpoint_initialized_ = false; }
     double midpoint() const { return midpoint_.load(std::memory_order_relaxed); }
@@ -2242,9 +2220,15 @@ private:
         if (!opts_.bidirectional) {
             return bound_exceeds(c_best_[bi], fw_completion_[bi], theta);
         }
-        return bound_exceeds(c_best_bound_[bi], suffix_completion(bi), theta) &&
+        // A solve that joined across the midpoint made no label past it, not
+        // even the one that keeps the bucket it lands in open here, and the
+        // mirror bucket's c_best misses its partner when the load lies on a
+        // bucket edge. So there the prefix is bounded as elimination bounds
+        // it, and the first test alone covers every path through the bucket.
+        const double prefix = crossing_ ? fw_prefix_bound(bi) : c_best_bound_[bi];
+        return bound_exceeds(prefix, suffix_completion(bi), theta) &&
                bound_exceeds(bw_c_best_bound_[bi], prefix_completion(bi), theta) &&
-               bound_exceeds(c_best_bound_[bi], bw_c_best_bound_[bi], theta);
+               bound_exceeds(prefix, bw_c_best_bound_[bi], theta);
     }
 
     /// The buckets labelling in direction dir keeps out of.
@@ -7259,9 +7243,8 @@ private:
             // are taken again only to leave that path as it was.
             compute_completion_bounds_both();
         }
-        // c_best of a heuristic or capped solve misses labels it dropped, and
-        // of one with cross_join those past the midpoint, which it never made.
-        completion_ready_ = exact_complete() && !crossing_;
+        // c_best of a heuristic or capped solve misses labels it dropped.
+        completion_ready_ = exact_complete();
 
         // Fixing and elimination need bw_c_best over every bw label, before
         // the prune below drops some by fw c_best (#111).
@@ -8411,7 +8394,8 @@ private:
     /// lost no path in 460,000 random instances with steps in tenths, but is
     /// not proven.) So does symmetric mode: its midpoint never moves, and
     /// c_best and the completion bound alone cover every label a path within
-    /// the gap needs there.
+    /// the gap needs there. (With cross_join c_best has none past the
+    /// midpoint: see bucket_bound_exceeds.)
     void save_c_best_bounds() {
         c_best_bound_ = c_best_;
         bw_c_best_bound_ = bw_c_best_;

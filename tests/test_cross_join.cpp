@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -601,47 +602,205 @@ TEST_CASE("cross_join: refused outside symmetric mode and with some options (#33
     CHECK_FALSE(S::Options{}.cross_join);
 }
 
-// c_best has no label past the midpoint after such a solve, so it proves
-// nothing there, and the next one would refuse a graph with arcs missing.
-TEST_CASE("cross_join: elimination and fixing do nothing after a solve (#333)") {
-    int could = 0;  // instances where they do something without the option
-    for (int seed = 0; seed < 40; ++seed) {
-        CAPTURE(seed);
-        const Instance in = random_instance(seed, 1, true);
-        const View view(in);
-        const NgPack pack(in.ng_resource());
-        // The stage set for the next solve says nothing about the last one.
-        auto after = [&](bool cross, Stage next) {
-            Solver<NgPack>::Options o;
-            o.symmetric = true;
-            o.theta = 1e9;
-            o.cross_join = cross;
-            Solver<NgPack> solver(view.pv, pack, o);
-            solver.build();
-            solver.set_stage(Stage::Exact);
-            const double opt = best(tours_of(solver.solve()));
-            const int64_t created = solver.labels_created();
-            solver.set_stage(next);
-            for (const double gap : {opt + 1.0, 2e9}) {
-                solver.eliminate_arcs(gap);
-                solver.eliminate_arcs_label_based(gap);
-                solver.fix_buckets(gap);
-            }
-            const int64_t gone = solver.eliminated_bucket_arcs() + solver.n_fixed_buckets();
-            if (cross) {
-                CHECK(solver.exact_complete());
-                CHECK(gone == 0);
-                CHECK(solver.labels_created() == created);  // no labelling at the gap
-                solver.set_stage(Stage::Exact);
-                CHECK(std::abs(best(tours_of(solver.solve())) - opt) < 1e-6);
-            }
-            return gone;
-        };
-        could += after(false, Stage::Exact) > 0 ? 1 : 0;
-        after(true, Stage::Exact);
-        after(true, Stage::Heuristic1);
+/// The bucket of vertex v that a load lies in: a vertex's last bucket along a
+/// resource is closed, every other one open above.
+template <typename BG>
+int bucket_at(const BG& bg, const Instance& in, int v, const std::array<double, 2>& load) {
+    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+        const Bucket& b = bg.bucket(bi);
+        bool inside = b.vertex == v;
+        for (std::size_t r = 0; inside && std::cmp_less(r, in.n_main); ++r) {
+            inside =
+                b.lb[r] <= load[r] &&
+                (load[r] < b.ub[r] || (b.ub[r] >= in.cap[r] && !over_window(load[r], in.cap[r])));
+        }
+        if (inside) {
+            return bi;
+        }
     }
-    CHECK(could > 20);
+    return -1;
+}
+
+enum class Eliminate : std::uint8_t { No, ByBounds, ByLabels };
+
+/// What a graph lacks of a tour, in either orientation: the buckets on it that
+/// are fixed, and its arcs missing at the bucket the tour takes them from.
+struct Lost {
+    int buckets = 0;
+    int arcs = 0;
+};
+
+template <typename BG>
+Lost lost_of(const BG& bg, const Instance& in, std::vector<int> tour) {
+    Lost lost;
+    for (int orientation = 0; orientation < 2; ++orientation) {
+        std::array<double, 2> load{};
+        for (std::size_t i = 0; i < tour.size(); ++i) {
+            const int bi = bucket_at(bg, in, tour[i], load);
+            REQUIRE(bi >= 0);
+            lost.buckets += bg.is_bucket_fixed(bi) ? 1 : 0;
+            if (i + 1 == tour.size()) {
+                break;
+            }
+            const int a =
+                in.arc[static_cast<std::size_t>(tour[i])][static_cast<std::size_t>(tour[i + 1])];
+            const auto arcs = bg.bucket_arcs(bi, Direction::Forward);
+            lost.arcs +=
+                std::ranges::any_of(arcs, [&](const BucketArc& ba) { return ba.arc_id == a; }) ? 0
+                                                                                               : 1;
+            for (std::size_t r = 0; r < 2; ++r) {
+                load[r] += in.load[r][static_cast<std::size_t>(a)];
+            }
+        }
+        std::ranges::reverse(tour);
+    }
+    return lost;
+}
+
+/// Whether there are bounds, and no arc's is over the cost of a tour that uses it.
+bool bounds_hold(const std::optional<PathBounds>& bounds, const Instance& in, const Tours& tours) {
+    if (!bounds) {
+        return false;
+    }
+    const auto& through = bounds->through;
+    return std::ranges::all_of(tours, [&](const auto& t) {
+        const std::vector<int>& v = t.first;
+        for (std::size_t i = 0; i + 1 < v.size(); ++i) {
+            const auto from = static_cast<std::size_t>(v[i]);
+            const auto to = static_cast<std::size_t>(v[i + 1]);
+            for (const int a : {in.arc[from][to], in.arc[to][from]}) {
+                if (through[static_cast<std::size_t>(a)] > t.second.cost + 1e-6) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+}
+
+Tours within(const Tours& tours, double gap) {
+    Tours out;
+    std::ranges::copy_if(tours, std::inserter(out, out.end()),
+                         [&](const auto& t) { return t.second.cost < gap; });
+    return out;
+}
+
+// After such a solve no label stands past the midpoint, so c_best there is
+// that of the buckets below, or INF: read as proof it rules out buckets that a
+// tour within the gap passes. A further solve with the option need not show
+// that, as its join never enters those buckets. So every tour of the brute
+// force is looked up, and an enumeration, which labels every load, has to find
+// each (#355). Without the option fixing does rule out such buckets, two arcs
+// and more past the midpoint, where neither has a label (#358).
+TEST_CASE("cross_join: elimination and fixing keep every tour within the gap (#355)") {
+    int64_t fixed = 0;
+    int64_t eliminated = 0;
+    int64_t jumps = 0;
+    int full = 0;  // instances whose best tour uses the whole capacity
+    auto run = [&]<typename Pack>(const Pack& pack, const Instance& in, const Tours& all,
+                                  BucketGraph<Pack>::Options o, bool fix, Eliminate eliminate) {
+        const View view(in);
+        const double opt = best(all);
+        BucketGraph<Pack> bg(view.pv, pack, o);
+        bg.build();
+        for (const double over : {20.5, 0.5, 0.5}) {
+            CAPTURE(over);
+            const double gap = opt + over;
+            const Tours tours = tours_of(bg.solve());
+            CHECK(bg.exact_complete());
+            CHECK(each_once(tours));
+            CHECK(std::abs(best(tours) - opt) < 1e-6);
+            if constexpr (std::is_same_v<Pack, KeepAllPack>) {
+                CHECK(same_tours(within(tours, gap), within(all, gap)));
+            }
+            REQUIRE(bg.bounds_cover_gap(gap));
+            if (fix) {
+                bg.fix_buckets(gap);
+            }
+            if (eliminate == Eliminate::ByBounds) {
+                bg.eliminate_arcs(gap);
+            } else if (eliminate == Eliminate::ByLabels) {
+                bg.eliminate_arcs_label_based(gap);
+            }
+            Lost lost;
+            for (const auto& [tour, t] : within(all, gap)) {
+                const Lost of_tour = lost_of(bg, in, tour);
+                lost.buckets += of_tour.buckets;
+                lost.arcs += of_tour.arcs;
+            }
+            if (o.cross_join) {
+                CHECK(lost.buckets == 0);
+            }
+            CHECK(lost.arcs == 0);
+            bg.set_theta(gap);
+        }
+        CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
+        if (o.cross_join) {
+            CHECK(bounds_hold(bg.label_path_bounds(opt + 0.5), in, within(all, opt + 0.5)));
+        }
+        bg.set_stage(Stage::Enumerate);
+        CHECK(same_tours(tours_of(bg.solve()), within(all, opt + 0.5)));
+        fixed += bg.n_fixed_buckets();
+        eliminated += bg.eliminated_bucket_arcs();
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            jumps += std::ssize(bg.jump_arcs(bi, Direction::Forward));
+        }
+    };
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (int seed = 0; seed < 24; ++seed) {
+            const bool tenths = seed % 3 == 0;
+            Instance in = random_instance(seed, n_main, true, tenths);
+            if (seed % 2 == 0) {
+                // The best tour fills resource 0.
+                const Tours all = brute_force(in);
+                const auto it =
+                    std::ranges::min_element(all, {}, [](const auto& t) { return t.second.cost; });
+                double load = 0.0;
+                for (std::size_t i = 0; i + 1 < it->first.size(); ++i) {
+                    const auto from = static_cast<std::size_t>(it->first[i]);
+                    const auto to = static_cast<std::size_t>(it->first[i + 1]);
+                    load += in.load[0][static_cast<std::size_t>(in.arc[from][to])];
+                }
+                in.cap[0] = load;
+                ++full;
+            }
+            const Tours all = brute_force(in);
+            const NgPack dominating(in.ng_resource());
+            const KeepAllPack keeping(in.ng_resource(), NeverDominates{});
+            for (const double whole_step : {1.0, 2.0, 7.0}) {
+                const double step = tenths ? whole_step / 10.0 : whole_step;
+                for (const bool no_jump_arcs : {false, true}) {
+                    for (const auto& [fix, eliminate] :
+                         {std::pair(true, Eliminate::No), std::pair(false, Eliminate::ByBounds),
+                          std::pair(false, Eliminate::ByLabels),
+                          std::pair(true, Eliminate::ByBounds),
+                          std::pair(true, Eliminate::ByLabels)}) {
+                        for (const bool cross : {false, true}) {
+                            CAPTURE(n_main);
+                            CAPTURE(seed);
+                            CAPTURE(step);
+                            CAPTURE(no_jump_arcs);
+                            CAPTURE(fix);
+                            CAPTURE(static_cast<int>(eliminate));
+                            CAPTURE(cross);
+                            auto o = symmetric_options<NgPack>(cross);
+                            o.bucket_steps = {step, n_main == 2 ? step : 0.0};
+                            o.no_jump_arcs = no_jump_arcs;
+                            run(dominating, in, all, o, fix, eliminate);
+                            auto k = symmetric_options<KeepAllPack>(cross);
+                            k.bucket_steps = o.bucket_steps;
+                            k.no_jump_arcs = no_jump_arcs;
+                            run(keeping, in, all, k, fix, eliminate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(full > 0);
+    CHECK(fixed > 0);
+    CHECK(eliminated > 0);
+    CHECK(jumps > 0);
 }
 
 // An enumeration joins as without the option, so elimination after it labels
@@ -676,7 +835,7 @@ TEST_CASE("cross_join: elimination after an enumeration is as without it (#333)"
 
 // label_path_bounds() is Stage::Exact as well, but labels every load, so it
 // leaves no arc out: neither before a solve set a midpoint nor after one.
-TEST_CASE("cross_join: path bounds are those without it (#333)") {
+TEST_CASE("cross_join: labelled path bounds are those without it (#333)") {
     for (int seed = 0; seed < 40; ++seed) {
         CAPTURE(seed);
         const Instance in = random_instance(seed, 1 + (seed % 2), true);
@@ -693,7 +852,8 @@ TEST_CASE("cross_join: path bounds are those without it (#333)") {
             CAPTURE(solved);
             if (solved) {
                 (void)bg.solve();
-                CHECK_FALSE(bg.path_bounds().has_value());
+                // The bounds elimination works with, not least costs (#355).
+                CHECK(bounds_hold(bg.path_bounds(), in, brute_force(in)));
             }
             const auto got = bg.label_path_bounds(1e9);
             REQUIRE(got.has_value());
@@ -705,15 +865,22 @@ TEST_CASE("cross_join: path bounds are those without it (#333)") {
     }
 }
 
-TEST_CASE("cross_join: an exact solve refuses a graph with arcs missing (#333)") {
+TEST_CASE("cross_join: an exact solve of a graph with arcs missing keeps the optimum (#355)") {
     using BG = BucketGraph<NgPack>;
-    const Instance in = random_instance(2, 1, true);
-    const View view(in);
-    const NgPack pack(in.ng_resource());
-    const double opt = best(brute_force(in));
-
-    SECTION("eliminated on label_bounds(), which labels as without the option") {
+    for (int seed = 0; seed < 40; seed += 2) {
+        CAPTURE(seed);
+        const Instance in = random_instance(seed, 1, true);
+        const View view(in);
+        const NgPack pack(in.ng_resource());
+        const double opt = best(brute_force(in));
         BG bg(view.pv, pack, symmetric_options<NgPack>(true));
+        auto solves = [&] {
+            CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
+            CHECK(bg.exact_complete());
+        };
+
+        // Eliminated and fixed on label_bounds(), which labels as without the
+        // option.
         bg.build();
         bg.label_bounds(opt + 1.0);
         BG plain(view.pv, pack, symmetric_options<NgPack>(false));
@@ -721,44 +888,31 @@ TEST_CASE("cross_join: an exact solve refuses a graph with arcs missing (#333)")
         plain.label_bounds(opt + 1.0);
         CHECK(bg.labels_created() == plain.labels_created());
         CHECK(bg.bounds_cover_gap(opt + 1.0));
-        bg.eliminate_arcs(opt + 1.0);
-        plain.eliminate_arcs(opt + 1.0);
-        REQUIRE(bg.eliminated_bucket_arcs() > 0);
+        for (BG* g : {&bg, &plain}) {
+            g->eliminate_arcs(opt + 1.0);
+            g->fix_buckets(opt + 1.0);
+        }
+        CHECK(bg.eliminated_bucket_arcs() > 0);
         CHECK(bg.eliminated_bucket_arcs() == plain.eliminated_bucket_arcs());
-        CHECK_THROWS_AS(bg.solve(), std::invalid_argument);
-        CHECK_FALSE(bg.exact_complete());
+        CHECK(bg.n_fixed_buckets() == plain.n_fixed_buckets());
+        solves();
+        bg.reset_elimination();
+        solves();
 
-        bg.set_stage(Stage::Heuristic1);
-        CHECK_NOTHROW(bg.solve());
-        bg.set_stage(Stage::Exact);
-        bg.reset_elimination();
-        CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
-        CHECK(bg.exact_complete());
-    }
-    SECTION("fixed") {
-        BG bg(view.pv, pack, symmetric_options<NgPack>(true));
-        bg.build();
-        bg.label_bounds(opt + 1.0);
-        REQUIRE(bg.fix_buckets(opt + 1.0) > 0);
-        CHECK_THROWS_AS(bg.solve(), std::invalid_argument);
-        bg.reset_elimination();
-        CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
-    }
-    SECTION("under a bucket arc filter, even one that refuses nothing") {
-        // One interval per arc, over every load.
+        // Under a filter with one interval per arc, over every load.
         const auto n_arcs = static_cast<std::size_t>(view.pv.n_arcs);
         std::vector<int> begin(n_arcs + 1);
         std::ranges::iota(begin, 0);
         const std::vector<double> lo(n_arcs, -1e9);
         const std::vector<double> hi(n_arcs, 1e9);
         const ArcIntervals all{.begin = begin, .lo = lo, .hi = hi};
-
-        BG bg(view.pv, pack, symmetric_options<NgPack>(true));
         bg.set_bucket_arc_filter(BucketArcFilter{.forward = all, .backward = all});
-        bg.build();
-        CHECK_THROWS_AS(bg.solve(), std::invalid_argument);
-        bg.set_bucket_arc_filter(std::nullopt);
-        CHECK(std::abs(best(tours_of(bg.solve())) - opt) < 1e-6);
+        for (int round = 0; round < 3; ++round) {
+            CAPTURE(round);
+            solves();
+            bg.fix_buckets(opt + 1.0);
+            bg.eliminate_arcs(opt + 1.0);
+        }
     }
 }
 

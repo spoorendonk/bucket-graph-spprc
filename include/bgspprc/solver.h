@@ -157,10 +157,8 @@ public:
         /// BucketGraph::Options::cross_join): fewer labels, same best cost.
         /// With max_paths other than 1 the other paths returned differ and
         /// are usually worse. Needs symmetric mode, and refuses
-        /// join_dominance, balance_midpoint, save_warm_labels() and an exact
-        /// solve of a graph with eliminated arcs, fixed buckets or a bucket
-        /// arc filter (std::invalid_argument). Elimination and fixing do
-        /// nothing after an exact solve with it. Off by default.
+        /// join_dominance, balance_midpoint and save_warm_labels()
+        /// (std::invalid_argument). Off by default.
         bool cross_join = false;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each
@@ -707,13 +705,7 @@ private:
 
     /// Label at `gap` when the last solve was exact but its bounds do not
     /// cover the gap, so elimination and fixing there keep every path below it.
-    /// Not after an exact solve with cross_join: elimination would leave a
-    /// graph the next one refuses, so there it does nothing. That asks the
-    /// last labelling, not the stage in force, which enumerate() puts back.
     void cover_gap(double gap, bool label_based) {
-        if (bg_.joined_across_midpoint()) {
-            return;
-        }
         if (exact_complete_ && gap > labelled_gap_ && !bg_.bounds_cover_gap(gap, label_based)) {
             labelled_gap_ = NEG_INF;  // a throw takes an earlier labelling's bounds with it
             bg_.label_bounds(gap);

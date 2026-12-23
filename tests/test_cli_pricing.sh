@@ -197,7 +197,10 @@ expect_error "--symmetric takes only .json" "$SOLVE" --symmetric "$3/tiny.sppcc"
 labels() {
   "$SOLVE" --symmetric --stats "$@" 2>&1 | sed -n 's/.*n_labels_created=\([0-9]*\).*/\1/p'
 }
-for mode in "" "--no-parallel" "--mid-frac 0" "--steps 1,1" "--file-step" "--max-paths 1"; do
+# Elimination and fixing keep them (#355).
+for mode in "" "--no-parallel" "--mid-frac 0" "--steps 1,1" "--file-step" "--max-paths 1" \
+  "--fix 1" "--eliminate 1" "--fix 20 --eliminate 20" "--steps 1,1 --fix 1 --eliminate 1" \
+  "--steps 1,1 --fix 1 --eliminate 1 --no-jump-arcs"; do
   # shellcheck disable=SC2086 # a mode is a list of options, maybe empty
   {
     expect_cost -64.250 "$DIR/sym_vertex.json" $mode --symmetric --cross-join
@@ -212,11 +215,8 @@ for name in vertex arc; do
   [[ -n $off && -n $on && $on -lt $off ]] || fail "sym_$name: labels '$off' without, '$on' with"
 done
 expect_error "--cross-join joins across" "$SOLVE" --cross-join "$DIR/sym_arc.json"
-for other in "--bucket-arcs" "--fix 1" "--eliminate 1" "--join-dominance"; do
-  # shellcheck disable=SC2086
-  expect_error "--cross-join joins across" \
-    "$SOLVE" --symmetric --cross-join $other "$DIR/sym_arc.json"
-done
+expect_error "--cross-join joins across" \
+  "$SOLVE" --symmetric --cross-join --join-dominance "$DIR/sym_arc.json"
 
 # A build without widths, the default, knows neither the files nor the option.
 if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then

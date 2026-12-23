@@ -136,8 +136,7 @@ by default) spares the symmetric join work and changes no route; without
 
 `--cross-join` (#333, off by default) adds `Options::cross_join` to a
 `--symmetric` solve: the same optimum from fewer labels, other routes besides.
-Refused with it: `--bucket-arcs`, `--fix`, `--eliminate` and
-`--join-dominance`.
+Refused with it: `--join-dominance`.
 
 ## Malformed files
 
