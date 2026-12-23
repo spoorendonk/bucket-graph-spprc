@@ -67,7 +67,8 @@ cmake -B build $(command -v ninja >/dev/null && echo -G Ninja) && cmake --build 
 
 ```test
 ctest --test-dir build --output-on-failure -E '^clang_tidy:' -j"$(nproc 2>/dev/null || echo "${OMP_NUM_THREADS:-}" | cut -d, -f1 | grep -x '[1-9][0-9]*' || getconf _NPROCESSORS_ONLN)"
-python3 .githooks/tidy --build build --base "$(git merge-base origin/main HEAD)" --errors config
+base="$(git merge-base origin/main HEAD)"  # on its own line, or a failure here passes
+python3 .githooks/tidy --build build --base "$base" --errors config
 ```
 
 pre-push counts these Markdown paths (one regex a line) as code, since

@@ -123,7 +123,8 @@ assertion abort is a failure the shrinker reduces too.
 
 The local gate is the three blocks under `## Build & Test` in
 [AGENTS.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/AGENTS.md):
-clean, build (Ninja when installed) and the full ctest suite. The `pre-push`
+clean, build (Ninja when installed), and test: every ctest test but the
+`clang_tidy:` ones, then clang-tidy on what the push reaches. The `pre-push`
 hook in `.githooks/` runs them in a fresh worktree of the pushed commit, after
 checking for a review receipt; configuring the build once points
 `core.hooksPath` at `.githooks` (`-DBGSPPRC_INSTALL_GIT_HOOKS=OFF` opts

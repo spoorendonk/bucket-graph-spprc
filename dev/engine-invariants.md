@@ -73,7 +73,9 @@ change or call. Check a change to `bucket_graph.h` against both.
   and the join read the label's state, never the column.
 - **Several passes.** With `balance_midpoint` `process_scc` runs over an SCC
   once a step (#328): what it keeps per solve must survive that, as
-  `scc_labels_` does. Its cutoff is `label_limit(dir)`, never `midpoint_`.
+  `scc_labels_` does. Its cutoff is `label_limit(dir)`, never `midpoint_`. The
+  next direction is picked by counts, never times, or the labels would depend on
+  the threads.
 - **Dropped labels.** Dominated labels leave their bucket at insertion
   (`place_label`, #215), but never the bucket `process_scc` is walking
   (`live_bi`), where they stay marked until `compact_labels`.
@@ -90,8 +92,11 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **Joining across the midpoint** (`cross_join`, #333). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
   twice. Read `crossing_`, set per solve, never the option: `label_path_bounds()`
-  is `Stage::Exact` too and must leave no arc out. `c_best` then has no label past
-  the midpoint, so `completion_ready_` stays false. The best cost hides a mistake
+  is `Stage::Exact` too and must leave no arc out. The join takes a label across
+  each arc that crosses, extended or not, and an unextended one across every arc.
+  `c_best` then misses labels past the midpoint, so `completion_ready_` stays
+  false: elimination and fixing do nothing after such a solve, and one refuses a
+  graph already eliminated, fixed or filtered. The best cost hides a mistake
   here, and `select_distinct` drops a second join's path: test with dominance
   off, the paths against a brute force's and the joins (`path_candidates()`)
   against one per orientation of a tour (`tests/test_cross_join.cpp`).
@@ -116,7 +121,8 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **`c_best_` and `bw_c_best_` are cumulative** over a vertex's earlier (later)
   buckets on both axes. `arrival_prune` and `arrival_join_bound` read one value
   for a whole range of buckets on that ground, and `scc_c_best` also needs
-  `reset_c_best()` before each solve (#339, #349, #351).
+  `reset_c_best()` before each solve, and no bucket's bound to change outside
+  its own SCC while a direction is labelled (#339, #349, #351).
 - **With a caller's bucket arc filter**, elimination and fixing read the opposite
   direction's completion through `prefix_completion` and `suffix_completion`,
   never at the bucket itself (#317).
