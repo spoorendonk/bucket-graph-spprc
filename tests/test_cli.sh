@@ -35,7 +35,7 @@ expect_exit_and_output() {
   shift 2
   local out rc=0
   out=$("$@" 2>&1) || rc=$?
-  [ "$rc" -eq "$expected_exit" ] && grep -q "$expected_str" <<<"$out"
+  [ "$rc" -eq "$expected_exit" ] && grep -q -e "$expected_str" <<<"$out"
 }
 
 TMP=$(mktemp -d)
