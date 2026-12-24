@@ -6,6 +6,7 @@
 
 #include <array>
 #include <bgspprc/bucket_graph.h>
+#include <bgspprc/executor.h>
 #include <bgspprc/problem_view.h>
 #include <bgspprc/resource.h>
 #include <bgspprc/solver.h>
@@ -182,13 +183,13 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
         bool BG::Options::* graph;
         bool S::Options::* solver;
         bool refused;       // with cross_join asked for: an error, else no effect
-        bool in_symmetric;  // there too
+        bool in_symmetric;  // turns the default off there too
     };
     const std::array excluders = {
         Excluder{"join_dominance", &BG::Options::join_dominance, &S::Options::join_dominance, true,
                  true},
         Excluder{"balance_midpoint", &BG::Options::balance_midpoint, &S::Options::balance_midpoint,
-                 true, true},
+                 true, false},
         Excluder{"join_skip_extended", &BG::Options::join_skip_extended,
                  &S::Options::join_skip_extended, false, true},
         Excluder{"arrival_prune", &BG::Options::arrival_prune, &S::Options::arrival_prune, false,
@@ -218,6 +219,11 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
                 CHECK(unset.cross_join_active() == want.cross_join);
                 auto given = o;
                 given.cross_join = want.cross_join;
+                if (want.cross_join) {
+                    // The option does nothing in this mode: leave it out, as
+                    // balance_midpoint is refused beside the setting.
+                    given.*ex.graph = false;
+                }
                 BG by_hand(f.pv, EmptyPack{}, given);
                 by_hand.build();
                 CHECK(by_hand.solve().size() == paths.size());
@@ -239,6 +245,30 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
             }
         }
     }
+}
+
+TEST_CASE("Mode defaults: arrival_prune turns cross_join off only where it acts (#347)") {
+    ThreadPool pool(2);
+    const ThreadPoolExecutor exec(pool);
+    using Parallel = BucketGraph<EmptyPack, ThreadPoolExecutor>;
+    const Fixture f(2, false);
+    const auto solve = [&](bool arrival_prune, bool parallel_bidir) {
+        Parallel::Options o;
+        o.bucket_steps = {2.0, 4.0};
+        o.bidirectional = true;
+        o.parallel_bidir = parallel_bidir;
+        o.arrival_prune = arrival_prune;
+        Parallel bg(f.pv, EmptyPack{}, o, exec);
+        bg.build();
+        CHECK_FALSE(bg.solve().empty());
+        return std::pair(bg.mode_options().cross_join, bg.labels_created());
+    };
+    // Both directions at once: the option has no effect, so it changes nothing.
+    CHECK(solve(true, true) == solve(false, true));
+    CHECK(solve(true, true).first);
+    // One after the other on the same executor: it acts, and cross_join gives way.
+    CHECK_FALSE(solve(true, false).first);
+    CHECK(solve(false, false).first);
 }
 
 TEST_CASE("Mode defaults: an unset solve is the one with the set turned on by hand (#347)") {

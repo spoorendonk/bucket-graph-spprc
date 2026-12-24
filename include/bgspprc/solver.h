@@ -102,7 +102,7 @@ public:
         /// could join at the load it arrives with, not by the cheapest at
         /// the vertex (#351): fewer labels, same best cost. Sequential
         /// bidirectional solves only; see BucketGraph::Options::arrival_prune.
-        /// In bidirectional mode an unset cross_join is off with it.
+        /// In such a solve an unset cross_join is off with it.
         bool arrival_prune = false;
         /// In symmetric mode, skip a label's join across an arc at once when
         /// the cheapest label it could join there is too costly (#349); same
@@ -110,8 +110,9 @@ public:
         bool arrival_join_bound = false;
         /// The join passes over the extended labels at the head of a forward
         /// bucket once, not once for each arc out of the vertex (#349); same
-        /// paths. No effect in mono mode, or with cross_join in an exact or
-        /// enumerating solve: an unset cross_join is off with it. See
+        /// paths at the same cross_join. No effect in mono mode, or with
+        /// cross_join in an exact or enumerating solve: an unset cross_join is
+        /// off with it, which may change the paths beside the best one. See
         /// BucketGraph::Options::join_skip_extended.
         bool join_skip_extended = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
@@ -131,7 +132,8 @@ public:
         /// work first, so neither takes a whole label explosion alone. Same
         /// best cost; mid_frac then sets only the heuristic stages' and
         /// enumeration's midpoint, which with 0 a balanced solve does not
-        /// move. No effect in mono or symmetric mode. Off by default.
+        /// move. No effect in mono or symmetric mode; in bidirectional mode an
+        /// unset cross_join is off with it. Off by default.
         bool balance_midpoint = false;
         /// Main resource 0's step a hair under the least consumption of an
         /// arc off the source and sink (#221): the bucket graph then has no
@@ -169,8 +171,9 @@ public:
         /// while labelling may return fewer. Turned on, it refuses mono mode,
         /// join_dominance and balance_midpoint (std::invalid_argument). Left
         /// unset, on in bidirectional and symmetric mode (#347), but off with
-        /// join_dominance, balance_midpoint, join_skip_extended or, in
-        /// bidirectional mode, arrival_prune.
+        /// join_dominance or join_skip_extended, in bidirectional mode with
+        /// balance_midpoint, and with arrival_prune where the two directions
+        /// are not labelled in parallel; all this in every stage.
         std::optional<bool> cross_join = std::nullopt;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each

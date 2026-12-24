@@ -144,8 +144,11 @@ return fewer. In bidirectional mode only the forward direction makes fewer
 labels, so where the two run on threads, try a `mid_frac` a little above 0.5
 with it: at 0.5 the solve still waits for the backward one. Set to `true`, a
 `std::invalid_argument` refuses it in mono mode and with `join_dominance` or
-`balance_midpoint`. Left unset, it is off there, with `join_skip_extended`, and
-in bidirectional mode with `arrival_prune`.
+`balance_midpoint`. Left unset, it is off in mono mode, with `join_dominance` or
+`join_skip_extended`, in bidirectional mode with `balance_midpoint`, and with
+`arrival_prune` where the two directions are not labelled in parallel. This
+holds in every stage, and turning one of these on may so change the paths beside
+the best one: to compare with and without it, set `cross_join` to `false` in both.
 
 `cross_join`, `side_join_bound`, `drop_below_midpoint`, `scc_c_best` and
 `skip_batch_sorts` are each a `std::optional<bool>`: left unset, they follow the

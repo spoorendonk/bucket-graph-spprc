@@ -1689,18 +1689,20 @@ Options:
   --arrival-prune  Keep a forward label past the midpoint only if a backward
                   label with room for its load, not just any at the next
                   vertex, could complete it under the cutoff; same best cost,
-                  fewer labels; only with --no-parallel-bidir or one thread.
-                  Turns --cross-join's default off, but with --symmetric
+                  fewer labels; only with --no-parallel-bidir or one thread,
+                  where it turns --cross-join's default off; no effect with
+                  --mono or --symmetric
   --join-skip-extended  Have the join pass only once, not once per arc,
                   over the extended labels at the head of a bucket; same
-                  paths; no effect with --mono or --cross-join, whose
-                  default it turns off
+                  paths as with --no-cross-join alone; no effect with --mono
+                  or --cross-join, whose default it turns off
   --cross-join    In an exact bidirectional solve or enumeration, make no fw
                   label past the midpoint and join the one below it across
                   the arc; same best cost, fewer labels; with --max-paths
                   other than 1 the other paths may differ. Not with --mono,
                   --join-dominance or --balance-midpoint (default: on, off
-                  with those, --join-skip-extended or --arrival-prune)
+                  with those, --join-skip-extended or an --arrival-prune
+                  that has effect)
   --no-cross-join  Make those labels and join them; the last of the two given
                   wins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first

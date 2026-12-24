@@ -336,8 +336,9 @@ their own cutoff are the partners and stay, it was 13% and 16 to 19%.
 - Warm labels are extended again only up to the arc that crosses $\mu$ (#356).
 - `join_dominance` and `balance_midpoint` are refused with it,
   `join_skip_extended` has no effect, and `arrival_prune` next to none, as it
-  drops labels this option does not make. So where one of them is on (in
-  symmetric mode, one of the first three) the default is off.
+  drops labels this option does not make. So the default is off with one of them
+  that acts in the mode: `balance_midpoint` in bidirectional mode, `arrival_prune`
+  in a sequential bidirectional solve, the other two in symmetric mode too.
 
 ```{pcode}
 \begin{algorithm}

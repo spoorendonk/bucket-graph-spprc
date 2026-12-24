@@ -686,8 +686,8 @@ public:
         // follows the label counts, may move otherwise. No effect in mono or
         // symmetric mode, in Stage::Enumerate, or in a solve that labels both
         // directions at once (parallel bidir, balance_midpoint). cross_join
-        // makes next to none of the labels this one drops, so in bidirectional
-        // mode an unset cross_join is off with it.
+        // makes next to none of the labels this one drops, so an unset
+        // cross_join is off with it in sequential bidir, whatever the stage.
         bool arrival_prune = false;
         // In symmetric mode the join tests a label across an arc once against
         // the cheapest label it could join there, before it walks the head's
@@ -701,9 +701,10 @@ public:
         // of it, which each arc out of the vertex otherwise passes over again
         // (#349). Below the midpoint that is whole buckets, unless a cap left
         // labels there unextended: those are joined as ever. Same paths in
-        // the same order. No effect in mono mode, or in a solve that joins
-        // extended labels too (cross_join in Stage::Exact and Enumerate): an
-        // unset cross_join is off with it.
+        // the same order as without it at the same cross_join. No effect in
+        // mono mode, or in a solve that joins extended labels too (cross_join
+        // in Stage::Exact and Enumerate): an unset cross_join is off with it,
+        // which may change the paths beside the best one.
         bool join_skip_extended = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
@@ -725,7 +726,8 @@ public:
         // one-thread solve drops labels by completion bound as a parallel
         // one does (completion_prune). Warm paths are replayed only up to
         // the forward direction's first end. No effect in mono or symmetric
-        // mode. Off by default.
+        // mode. In bidirectional mode it does not go with cross_join, which
+        // left unset is off with it, whatever the stage. Off by default.
         bool balance_midpoint = false;
         // Main resource 0's step a hair under the least consumption of an arc
         // with neither end at the source or the sink (#221): every bucket arc
@@ -780,9 +782,12 @@ public:
         // and with join_dominance or balance_midpoint. No effect in the
         // heuristic stages, in label_bounds() and label_path_bounds(), or on a
         // view labelled forward only (#271). Left unset, on in bidirectional
-        // and symmetric mode (#347), but off with join_dominance,
-        // balance_midpoint, join_skip_extended or, in bidirectional mode,
-        // arrival_prune; mode_options() gives the setting in force.
+        // and symmetric mode (#347), but off with join_dominance or
+        // join_skip_extended, in bidirectional mode with balance_midpoint, and
+        // in sequential bidir with arrival_prune. That goes by the options
+        // alone: with one of them it is off in Stage::Enumerate too, where
+        // only join_skip_extended does anything itself. mode_options() gives
+        // the setting in force.
         std::optional<bool> cross_join = std::nullopt;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
@@ -1088,21 +1093,35 @@ private:
     void set_view_setup(ViewSetup&& s) noexcept {
         opts_.bidirectional = s.bidirectional;
         // By the mode in force, which a build() may change (#277).
-        mode_opts_ = detail::resolve_mode_options(
-            {.cross_join = opts_.cross_join,
-             .side_join_bound = opts_.side_join_bound,
-             .drop_below_midpoint = opts_.drop_below_midpoint,
-             .scc_c_best = opts_.scc_c_best,
-             .skip_batch_sorts = opts_.skip_batch_sorts},
-            {.bidirectional = opts_.bidirectional,
-             .symmetric = opts_.symmetric,
-             .n_main = n_main_,
-             .excludes_cross_join = opts_.join_dominance || opts_.balance_midpoint ||
-                                    opts_.join_skip_extended ||
-                                    (opts_.arrival_prune && !opts_.symmetric)});
+        mode_opts_ = detail::resolve_mode_options({.cross_join = opts_.cross_join,
+                                                   .side_join_bound = opts_.side_join_bound,
+                                                   .drop_below_midpoint = opts_.drop_below_midpoint,
+                                                   .scc_c_best = opts_.scc_c_best,
+                                                   .skip_batch_sorts = opts_.skip_batch_sorts},
+                                                  {.bidirectional = opts_.bidirectional,
+                                                   .symmetric = opts_.symmetric,
+                                                   .n_main = n_main_,
+                                                   .excludes_cross_join = excludes_cross_join()});
         main_nondisposable_ = s.main_nondisposable;
         whole_loads_ = s.whole_loads;
         bw_mid_offset_ = std::move(s.bw_mid_offset);
+    }
+
+    /// Whether an option is on that an unset cross_join gives way to (#347):
+    /// one it refuses or leaves without effect, where that option acts at all
+    /// in this mode. It goes by the options, not by the stage.
+    [[nodiscard]] bool excludes_cross_join() const noexcept {
+        return opts_.join_dominance || opts_.join_skip_extended ||
+               (!opts_.symmetric &&
+                (opts_.balance_midpoint || (opts_.arrival_prune && !labels_in_parallel())));
+    }
+
+    /// Whether a bidirectional solve labels its two directions at once: with a
+    /// parallel executor and parallel_bidir, and not in symmetric mode, which
+    /// labels forward only.
+    [[nodiscard]] bool labels_in_parallel() const noexcept {
+        return !std::is_same_v<Exec, SequentialExecutor> && opts_.parallel_bidir &&
+               !opts_.symmetric;
     }
 
     /// Outside symmetric mode, an arc out of the sink or into the source,
@@ -7197,10 +7216,7 @@ private:
         reset_label_storage(bw_labels_);
         reset_solve_state();
 
-        // Decide whether to run parallel bidir labeling.
-        // Requires: non-sequential executor, parallel_bidir enabled, not symmetric.
-        constexpr bool is_parallel_exec = !std::is_same_v<Exec, SequentialExecutor>;
-        const bool run_parallel = is_parallel_exec && opts_.parallel_bidir && !opts_.symmetric;
+        const bool run_parallel = labels_in_parallel();
         // A balanced solve labels both directions in turns, so on one thread
         // too it takes the parallel path: a pool each, and pruning by
         // completion bound, as neither can read the other's labels.

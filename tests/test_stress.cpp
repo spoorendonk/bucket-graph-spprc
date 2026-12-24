@@ -3579,7 +3579,9 @@ TEST_CASE("balance_midpoint: the mono best at a midpoint the solve chose (#328)"
     CHECK_FALSE(Solver<Pack>::Options{}.balance_midpoint);
 }
 
-// Only a bidirectional, asymmetric, exact solve is balanced (#328).
+// Only a bidirectional, asymmetric, exact solve is balanced (#328). In
+// bidirectional mode the option turns cross_join's default off in every stage
+// (#347), so there the two arms set it alike; elsewhere they leave it unset.
 TEST_CASE("balance_midpoint: no effect in other stages, mono and symmetric mode (#328)") {
     for (int seed = 0; seed < 20; ++seed) {
         CAPTURE(seed);
@@ -3589,14 +3591,16 @@ TEST_CASE("balance_midpoint: no effect in other stages, mono and symmetric mode 
         depot.pv.sink = 0;
         auto run = [](const ProblemView& pv, bool balance, bool bidir, bool symmetric,
                       Stage stage) {
-            BucketGraph<EmptyPack> bg(pv, EmptyPack{},
-                                      {.bucket_steps = {2.0, 0.0},
-                                       .theta = 0.0,
-                                       .bidirectional = bidir,
-                                       .symmetric = symmetric,
-                                       .stage = stage,
-                                       .balance_midpoint = balance,
-                                       .cross_join = false});  // else on only without balance
+            BucketGraph<EmptyPack>::Options opts{.bucket_steps = {2.0, 0.0},
+                                                 .theta = 0.0,
+                                                 .bidirectional = bidir,
+                                                 .symmetric = symmetric,
+                                                 .stage = stage,
+                                                 .balance_midpoint = balance};
+            if (bidir && !symmetric) {
+                opts.cross_join = false;
+            }
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
             bg.build();
             const auto paths = bg.solve();
             return std::tuple(paths.size(), best_reduced_cost(paths), bg.labels_created(),
@@ -5756,7 +5760,8 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
         };
         for (const double theta : {-12.0, -3.0}) {
             run(theta, false);
-            // With it on, arrival_prune has next to no labels to drop.
+            // The default there (#347), which arrival_join_bound goes with. In
+            // bidirectional mode arrival_prune turns it off.
             if (symmetric) {
                 run(theta, true);
             }
@@ -5792,7 +5797,7 @@ TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349
                        .max_enum_labels = enum_cap,
                        .max_scc_labels = cap,
                        .join_skip_extended = on,
-                       .cross_join = false},  // no effect with it
+                       .cross_join = false},  // the default with the option on
                       exec);
                 bg.build();
                 auto paths = bg.solve();

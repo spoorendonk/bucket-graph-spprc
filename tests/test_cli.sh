@@ -1202,7 +1202,8 @@ run_test "--balance-midpoint with --mono → exit 1" \
 # ── Joins across the midpoint (#357) ──
 
 # The same optimum from fewer labels, one direction at a time and both at once.
-# On by default (#347), but where --join-skip-extended or --arrival-prune is on.
+# On by default (#347), but with an option it would leave without effect: not
+# with --arrival-prune on two threads, where that does nothing itself.
 check_cross_join() {
   local args f="$FIXTURES/spprclib/B-n45-k6-54.sppcc" off on unset other
   for args in "--threads 1" "--threads 2" "--threads 1 --mid-frac 0.6" "--threads 1 --max-paths 0"; do
@@ -1221,6 +1222,9 @@ check_cross_join() {
     unset=$("$SOLVER" --stats --ng 8 --threads 1 "$other" "$f" 2>/dev/null) || return 1
     same_stat n_labels_created "$off" "$unset" || return 1
   done
+  on=$("$SOLVER" --stats --ng 8 --threads 2 --cross-join "$f" 2>/dev/null) || return 1
+  unset=$("$SOLVER" --stats --ng 8 --threads 2 --arrival-prune "$f" 2>/dev/null) || return 1
+  same_stat n_labels_created "$on" "$unset"
 }
 run_test "--cross-join → the same optimum from fewer labels" check_cross_join
 for other in --mono --join-dominance --balance-midpoint; do
