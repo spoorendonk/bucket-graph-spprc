@@ -341,14 +341,19 @@ TEST_CASE("Interrupt: a bidirectional solve stopped at any poll leaves nothing b
     SECTION("join_dominance") {
         check([](auto& o) { o.join_dominance = true; });
     }
-    SECTION("side_join_bound") {
-        check([](auto& o) { o.side_join_bound = true; });
+    // Both are on in "plain" (#347).
+    SECTION("no side_join_bound") {
+        check([](auto& o) { o.side_join_bound = false; });
     }
-    SECTION("join_skip_extended") {
-        check([](auto& o) { o.join_skip_extended = true; });
+    SECTION("no cross_join") {
+        check([](auto& o) { o.cross_join = false; });
     }
-    SECTION("cross_join") {
-        check([](auto& o) { o.cross_join = true; });
+    SECTION("neither, join_skip_extended") {
+        check([](auto& o) {
+            o.side_join_bound = false;
+            o.cross_join = false;
+            o.join_skip_extended = true;
+        });
     }
 }
 
