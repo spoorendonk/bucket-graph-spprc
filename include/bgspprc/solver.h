@@ -368,6 +368,32 @@ public:
         opts_.max_built_paths = k;
     }
 
+    /// The stop request every labelling polls from now on (#325), e.g. for a
+    /// time limit: solve(), enumerate(), label_path_bounds(), and the
+    /// labelling elimination and fixing may need first. None unless set, and
+    /// none again after set_interrupt({}); kept through every solve and
+    /// build(). `Interrupt` (executor.h) has the contract: what its `context`
+    /// points to must live as long as a call may poll it, and `poll` may be
+    /// called from several of the executor's threads at once.
+    ///
+    /// The first true stops the whole solve, which returns paths it has, each
+    /// as valid as any. interrupted() then says so, exact_complete() is false
+    /// and an empty result proves nothing. The next solve is as if the stopped
+    /// one had not run: the stage does not advance, and none of its bounds,
+    /// labels or statistics are kept, while elimination and fixing done
+    /// before stay. One thing is kept: when an exact solve found no path,
+    /// refined the grid and was stopped solving again on it (see solve()),
+    /// the finer grid stays, and that call proves nothing either.
+    /// label_path_bounds() returns std::nullopt, and an
+    /// elimination or fixing whose labelling is stopped does nothing. An
+    /// exception from `poll` leaves the call as one from a resource does.
+    /// BucketGraph::set_interrupt() says how often it is polled, once in
+    /// `poll_every`, and where not.
+    void set_interrupt(Interrupt interrupt, std::chrono::steady_clock::duration poll_every =
+                                                BucketGraph<Pack, Exec>::kPollInterval) {
+        bg_.set_interrupt(interrupt, poll_every);
+    }
+
     /// Solve SPPRC — returns paths of reduced cost below theta().
     /// Runs one stage, current_stage(), and may advance it for the next call:
     /// a new solver starts at Heuristic1, moves to Heuristic2 after a solve
@@ -388,8 +414,9 @@ public:
         auto paths = bg_.solve();
         accumulated_timings_ += bg_.solve_timings();
 
-        // Accumulate stats for A+ criterion during exact pricing
-        if (stage_ == Stage::Exact) {
+        // Accumulate stats for A+ criterion during exact pricing, but not of
+        // a solve the interrupt stopped, which leaves nothing behind (#325).
+        if (stage_ == Stage::Exact && !bg_.interrupted()) {
             total_dom_checks_ += bg_.dominance_checks();
             total_nondom_labels_ += bg_.non_dominated_labels();
             ++exact_pricing_calls_;
@@ -401,16 +428,21 @@ public:
                 bg_.set_stage(stage_);
                 paths = bg_.solve();
                 accumulated_timings_ += bg_.solve_timings();
-                total_dom_checks_ += bg_.dominance_checks();
-                total_nondom_labels_ += bg_.non_dominated_labels();
-                ++exact_pricing_calls_;
+                if (!bg_.interrupted()) {
+                    total_dom_checks_ += bg_.dominance_checks();
+                    total_nondom_labels_ += bg_.non_dominated_labels();
+                    ++exact_pricing_calls_;
+                }
             }
         }
 
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
         memory_cap_hit_ = bg_.memory_cap_hit();
-        update_stage(paths);
+        interrupted_ = bg_.interrupted();
+        if (!interrupted_) {
+            update_stage(paths);
+        }
         return paths;
     }
 
@@ -579,16 +611,15 @@ public:
     }
 
     /// False when the last solve() or enumerate() was an enumeration that
-    /// threw or was cut by one of its caps; true otherwise, which says something only after an
-    /// enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it
-    /// returned every path costing below its bound (the gap, or the theta()
-    /// in force when it ran: a later set_theta() changes theta() but not
-    /// this bound), over the arcs and buckets not eliminated or fixed. See
-    /// BucketGraph::enumeration_complete().
+    /// threw, was interrupted() or was cut by one of its caps; true otherwise, which says something
+    /// only after an enumeration (enumerate(gap), or solve() in Stage::Enumerate): then it returned
+    /// every path costing below its bound (the gap, or the theta() in force when it ran: a later
+    /// set_theta() changes theta() but not this bound), over the arcs and buckets not eliminated or
+    /// fixed. See BucketGraph::enumeration_complete().
     [[nodiscard]] bool enumeration_complete() const { return bg_.enumeration_complete(); }
 
-    /// Whether the last solve() or enumerate() was exact and hit no label
-    /// cap. Its bound is the theta() in force when it ran (a later
+    /// Whether the last solve() or enumerate() was exact, hit no label
+    /// cap and was not interrupted(). Its bound is the theta() in force when it ran (a later
     /// set_theta() changes theta() but not this bound), or `gap` for
     /// enumerate(gap). Exact pricing returns the paths below it that survive dominance (at most
     /// max_paths), not all of them, so an empty result proves no path costs
@@ -611,6 +642,11 @@ public:
     /// (label_cap_hit() is then true too); false after build(). See
     /// BucketGraph::memory_cap_hit().
     [[nodiscard]] bool memory_cap_hit() const { return memory_cap_hit_; }
+
+    /// Whether the interrupt (set_interrupt) stopped the last solve() or
+    /// enumerate(): its paths may miss the best one, and an empty result
+    /// proves nothing. False after build(), and after one that threw.
+    [[nodiscard]] bool interrupted() const { return interrupted_; }
 
     /// Phase timing breakdown accumulated across all solve iterations
     /// (including A+ refinement retries).
@@ -641,6 +677,7 @@ public:
         exact_complete_ = bg_.exact_complete();
         label_cap_hit_ = bg_.label_cap_hit();
         memory_cap_hit_ = bg_.memory_cap_hit();
+        interrupted_ = bg_.interrupted();
         return paths;
     }
 
@@ -701,11 +738,13 @@ private:
             invalidate_proof();
             label_cap_hit_ = false;  // reports the last solve, which the grid no longer has
             memory_cap_hit_ = false;
+            interrupted_ = false;
             throw;
         }
         exact_complete_ = false;
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
+        interrupted_ = false;
         labelled_gap_ = NEG_INF;
     }
 
@@ -726,6 +765,7 @@ private:
         invalidate_proof();
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
+        interrupted_ = false;
     }
 
     /// Label at `gap` when the last solve was exact but its bounds do not
@@ -734,7 +774,9 @@ private:
         if (exact_complete_ && gap > labelled_gap_ && !bg_.bounds_cover_gap(gap, label_based)) {
             labelled_gap_ = NEG_INF;  // a throw takes an earlier labelling's bounds with it
             bg_.label_bounds(gap);
-            labelled_gap_ = gap;
+            if (!bg_.interrupted()) {  // else the next call labels again (#325)
+                labelled_gap_ = gap;
+            }
         }
     }
 
@@ -852,6 +894,7 @@ private:
     bool exact_complete_ = false;
     bool label_cap_hit_ = false;
     bool memory_cap_hit_ = false;
+    bool interrupted_ = false;
     // Largest gap cover_gap labelled at since the last solve, enumerate,
     // build, reset_elimination or update_arc_costs; NEG_INF when none.
     double labelled_gap_ = NEG_INF;

@@ -227,6 +227,8 @@ static std::string_view status_name(DynamicNgStatus s) {
             return "round-limit";
         case DynamicNgStatus::TimeLimit:
             return "time-limit";
+        case DynamicNgStatus::Interrupted:
+            return "interrupted";
     }
     return "unknown";
 }

@@ -86,15 +86,19 @@ cheapest path whatever its cost). It is proof only of an exact solve:
 - **Heuristic stages prove nothing**: their dominance ignores every resource
   but the main ones, and `Heuristic1` keeps one label per bucket. Call
   `set_stage(Stage::Exact)` first.
-- **`exact_complete()`**: the last solve was exact and hit no label cap
-  (`Options::max_scc_labels`, or the memory cap below); when false, a path
-  below `theta` may have been missed. `label_cap_hit()` reports the caps
-  alone.
+- **`exact_complete()`**: the last solve was exact, hit no label cap
+  (`Options::max_scc_labels`, or the memory cap below) and was not stopped by
+  its interrupt; when false, a path below `theta` may have been missed.
+  `label_cap_hit()` reports the caps alone, `interrupted()` a stop.
+- **Interrupt** (opt-in, #325): `set_interrupt()` takes a stop request that
+  long searches poll, for a time limit or a cancel button
+  ([Stopping a solve](#stopping-a-solve)).
 - **Memory cap** (opt-in, #230): `Options::max_label_bytes` stops labelling
   once the label pools' blocks hold that many bytes, rather than leaving the
   kernel to kill the process. The solve then returns the paths it has, and
   `memory_cap_hit()` and `label_cap_hit()` are true, `exact_complete()` false.
-  It counts the pools only, by the blocks they open (`label_pool_bytes()`):
+  It is checked before each 32 labels of a bucket, so each direction may pass
+  its share by what extending that many opens. It counts the pools only, by the blocks they open (`label_pool_bytes()`):
   with `grow_label_blocks` (on by default) a pool also holds the unused rest
   of its current slab, under 256 KB. The grid, the bucket label vectors and
   the join come on top: on the large DIMACS graphs of #230 the pools were
@@ -157,6 +161,44 @@ mode and the number of main resources (the table in
 [the method](internals.md#features)), and a value set always wins.
 `mode_options()` gives what is in force. As a `bool`, an option of these only
 says whether it is set.
+
+## Stopping a solve
+
+One exact solve can take minutes. `set_interrupt()` gives the solver an
+`Interrupt` (`executor.h`), a function it polls while it labels and joins, and
+the first `true` stops the solve:
+
+```cpp
+const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+auto late = [&] { return std::chrono::steady_clock::now() >= deadline; };
+solver.set_interrupt(Interrupt::of(late));  // holds `late` by address
+auto paths = solver.solve();
+if (solver.interrupted()) {
+    // each path is feasible, but a cheaper one may be missing
+}
+solver.set_interrupt({});  // before `late` goes out of scope
+```
+
+- **A stopped solve proves nothing**: `exact_complete()` is false, and so is
+  `enumeration_complete()` after an enumeration. `label_path_bounds()` returns
+  an empty `std::optional`, and an elimination or fixing whose own labelling
+  is stopped does nothing.
+- **It leaves nothing behind**: the stage does not advance, and the next solve
+  is the one it would have been without the stopped one. Arcs eliminated and
+  buckets fixed before stay so. The exception is an exact solve that found no
+  path, refined its bucket grid and was stopped solving again: the finer grid
+  stays.
+- **Threads**: with a parallel executor the function may be called from several
+  threads at once. An exception from it leaves `solve()`.
+- **How soon**: each thread calls the function about every 0.1 s, and once at
+  the start of each solve; `set_interrupt()`'s second argument sets another
+  interval. The solver looks at the clock between groups of 32 labels and
+  between arcs of the join, so where extending one label takes long, a stop
+  waits for the rest of its group. Building the grid, the setup before the
+  first label, bounding a negative cycle by its laps for the completion bounds,
+  removing dominated labels between groups of buckets, pruning backward labels
+  before the join, sorting, elimination and fixing are not polled, so a stop
+  waits for them to end.
 
 ## Cost changes
 
@@ -254,7 +296,8 @@ loads.
 Both calls return an empty `std::optional` when the labels prove nothing.
 `path_bounds()` does so until the next exact solve or labelling after
 `update_arc_costs()`, `build()`, `reset_elimination()`, a heuristic or capped
-solve, or one that threw; `label_path_bounds()` when a label cap cut it. Both
+solve, or one that threw or was stopped by its interrupt; `label_path_bounds()`
+when a label cap cut it or the interrupt stopped it. Both
 throw `std::invalid_argument` for a pack whose `min_domination_cost()` is
 negative, which no built-in resource's is. After `label_path_bounds(gap)` the
 per-solve statistics describe that labelling, and elimination and fixing up to
@@ -436,13 +479,15 @@ Solver<Pack> solver(pv, Pack(NgSetResource<2>(pv.n_vertices, pv.n_arcs, pv.arc_f
                                               pv.arc_to, sets)));
 solver.set_stage(Stage::Exact);  // every round runs at the stage it finds
 auto res = solve_dynamic_ng(solver, sets, {.max_rounds = 50, .time_limit_seconds = 30});
-// res.status: Elementary, NoPath, CannotForbid, RoundLimit or TimeLimit
+// res.status: Elementary, NoPath, CannotForbid, RoundLimit, TimeLimit or Interrupted
 ```
 
 It grows the pack's first `NgPathResource` or `NgSetResource<W>`
 (`growable_ng_t`), on the cycles of every path the solve returns, and leaves
 `sets` as the last solve used them. `Elementary` and `NoPath` answer the
-elementary problem, when that solve was exact (`exact_complete()`). The other
+elementary problem, when that solve was exact (`exact_complete()`).
+`Interrupted`, when the solver's interrupt [stopped a solve](#stopping-a-solve),
+proves nothing. The other
 statuses leave a cycle on the best path, whose cost is then a lower bound:
 `CannotForbid` when every cycle of the best path needs a full set
 (`NgPathResource` keeps 31 entries a set, `kNgSetCapacity`), `RoundLimit` and `TimeLimit` at a limit of
@@ -708,4 +753,7 @@ listed here.
 ```
 
 ```{doxygenstruct} bgspprc::StdThreadExecutor
+```
+
+```{doxygenstruct} bgspprc::Interrupt
 ```

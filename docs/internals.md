@@ -220,11 +220,16 @@ labels, and a bucket with a few leaves most of its block empty.
 - **SIMD**: the dominance scan over a bucket's labels runs on SIMD lanes where
   the standard library has `<experimental/simd>`.
 - **Label cap**: a solve that reaches it in an SCC stops extending there and is
-  not exact.
+  not exact. This cap and the next two stops are checked before each 32 labels
+  of a bucket, not for each label.
 - **Memory cap** (opt-in): once a direction's passes have filled its share of
   the label pools' bytes (all of it, or half each when bidirectional), every
   SCC stops extending, the join runs on the labels made so far, and the solve
   is not exact.
+- **Interrupt** (opt-in): labelling, the completion bounds, the join and the
+  building of paths ask a function the caller set, about every 0.1 s, whether
+  to stop. A stopped solve returns paths it has, is not exact, and drops its
+  labels and bounds ([Stopping a solve](cpp.md#stopping-a-solve)).
 - **Eager dominance** (by default only with two main resources): $L'$ is also
   skipped if a label of a bucket $b'' \preceq b(L')$ dominates it, and once
   inserted it drops the labels it dominates in the buckets
@@ -527,7 +532,7 @@ Every solve returns only paths below the threshold θ.
 |---|---|
 | Heuristic1 | one per bucket, the cheapest |
 | Heuristic2 | dominance on cost and the main resources only |
-| Exact | full dominance; an empty result, unless the label or memory cap cut the solve, proves no path below θ |
+| Exact | full dominance; an empty result, unless the label or memory cap cut the solve or its interrupt stopped it, proves no path below θ |
 | Enumerate | no dominance: every path below the bound, up to the label limit; the bound is the gap of `enumerate(gap)`, or θ for `solve()` at this stage |
 
 `Solver` moves from Heuristic1 to Heuristic2 after an empty solve or the 4th,

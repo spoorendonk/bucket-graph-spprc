@@ -164,6 +164,7 @@ enum class DynamicNgStatus : std::uint8_t {
     CannotForbid,  // no cycle of the best (cyclic) path has room in its sets
     RoundLimit,    // DynamicNgOptions::max_rounds solves, the best still cyclic
     TimeLimit,     // DynamicNgOptions::time_limit_seconds passed, the best still cyclic
+    Interrupted,   // Solver::set_interrupt()'s interrupt stopped a solve: proves nothing
 };
 
 struct DynamicNgOptions {
@@ -399,7 +400,9 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
 /// (CannotForbid: NgPathResource keeps kMaxNgNeighbors entries a set, so the
 /// same path would come back; one forbidden cycle refuses the path), and a
 /// round or time limit (DynamicNgOptions);
-/// a round, once started, runs to its end. Only Elementary and NoPath are
+/// a round, once started, runs to its end, unless the solver's interrupt stops
+/// it (Interrupted: the paths are the stopped solve's, or the elementary path
+/// known before it when it found none). Only Elementary and NoPath are
 /// the elementary answer, and only when the last solve was exact
 /// (Solver::exact_complete()); otherwise the best cost is a lower bound on
 /// the elementary optimum, if that solve was exact, and no bound if not.
@@ -435,11 +438,29 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     }
 
     DynamicNgResult<typename Solver<Pack, Exec>::Path> res;
+    // A stop is final, whatever the interrupt would say to the next solve.
+    const auto stopped = [&] {
+        if (!solver.interrupted()) {
+            return false;
+        }
+        if (res.paths.empty() && bound.path()) {
+            res.paths.assign(1, *bound.path());
+        }
+        res.status = DynamicNgStatus::Interrupted;
+        return true;
+    };
+    if (cutoff && stopped()) {
+        res.theta = bound.cutoff();
+        return res;
+    }
     for (;;) {
         solver.set_stage(stage);
         res.theta = bound.cutoff();
         res.paths = bound.path() ? detail::solve_below(solver, res.theta) : solver.solve();
         ++res.rounds;
+        if (stopped()) {
+            break;
+        }
         // The ng optimum is a lower bound: one that is no less than the
         // elementary path at hand proves that path optimal.
         if (bound.path() && (res.paths.empty() ||

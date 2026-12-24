@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 
 // Executor shape contract. Normative text: the 2026-09-08 comment on
@@ -20,10 +21,21 @@
 // `Solver(pv, pack, opts, Exec executor = {})` -- which takes the executor by
 // value and stores it `[[no_unique_address]]` -- and into each pricer alike.
 //
-// `ThreadPool` keeps the fork-join structure and memory-ordering notes of
-// mcfcg's `thread_pool` (MIT), with workers joined in the destructor rather
-// than detached. A dispatch made while one is running (nested or concurrent)
-// runs inline, and a task's exception is rethrown on the dispatching thread.
+// `ThreadPool` is a fork-join pool: a dispatch wakes the workers, which take
+// task indices from a shared counter alongside the calling thread, and returns
+// once every one of them has run out of indices; a comment in `dispatch` says
+// why the counter's reset may be relaxed. Workers are joined in the destructor
+// rather than detached. A dispatch made while one is running
+// (nested or concurrent) runs inline, and a task's exception is rethrown on
+// the dispatching thread.
+//
+// `Interrupt`, the stop request a pricer polls (flowty/flowty#428), is added
+// to the contract one copy at a time, as decided on flowty/flowty#431:
+// flowty's copy first, then spp-graph's (which pull-rcspp, time-indexed-spp
+// and single-resource-spp name), then bgspprc's. Until a copy has it,
+// flowty's carries it alone, and that copy's adapter passes no stop to its
+// library; flowty's contract_drift_test compares it with each copy that has
+// it.
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +44,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -91,7 +104,7 @@ inline constexpr int kParallelForMinChunk = 512;
 
 /// Fork-join pool, owned by the caller -- typically the BCP core, one per
 /// solve. Workers are created once and joined on destruction; the calling
-/// thread participates as chunk 0 so a core is not left idle.
+/// thread takes tasks too, so a core is not left idle.
 class ThreadPool {
 public:
     /// n_threads counts the calling thread, so n_threads-1 workers are spawned.
@@ -327,6 +340,52 @@ private:
 };
 
 static_assert(Executor<ThreadPoolExecutor>);
+
+/// A stop request, polled by a library during a long search. Off by
+/// default: a null `poll` never asks for a stop, so an unset interrupt costs
+/// the search one branch per poll. Two pointers, trivially copyable: it is
+/// passed by value and allocates nothing.
+///
+/// - **Threads.** `poll` may be called from several of the executor's
+///   threads at once. Whatever it reads (a clock, a flag another thread
+///   sets) is its own to synchronize, e.g. through a `std::atomic<bool>`.
+/// - **The first stop is final.** The first `true` from `poll` stops the
+///   whole search: the library latches it, so every thread stops, and does
+///   not rely on later polls agreeing. A stopped search never answers as
+///   complete.
+/// - **A stopped search proves nothing.** The paths it returns are feasible,
+///   but an empty or short answer is no proof that no column prices out: it
+///   claims no bound and no optimality.
+/// - **A stop leaves nothing behind.** A stopped search leaves the library
+///   usable and keeps nothing the stopped search itself derived: no bounds,
+///   fixings, eliminated arcs or cached labels of its own carry into the next
+///   solve. What the caller gave it before (arcs it eliminated, say) stays.
+/// - **Often enough.** A library polls at points no long stretch of work
+///   lies between: every so many steps of its innermost loops, not once per
+///   phase (one bucket of bgspprc's labelling took 46 s on lc101). A poll
+///   may read a clock, so not on every step either.
+/// - **Lifetime.** Whoever sets one keeps `context` alive while a search
+///   may poll it. An exception from `poll` leaves the search as the
+///   library's other exceptions do.
+struct Interrupt {
+    /// The type of `poll`: named, as a member declared through it is one
+    /// declaration every documentation tool reads alike.
+    using Poll = bool (*)(void* context);
+
+    Poll poll = nullptr;
+    void* context = nullptr;
+
+    /// Whether a stop is asked for now.
+    [[nodiscard]] bool requested() const { return poll != nullptr && poll(context); }
+
+    /// An interrupt that calls `f()`, converted to `bool`. Holds `f` by
+    /// address: `f` must outlive every search that polls it.
+    template <class F>
+    [[nodiscard]] static Interrupt of(F& f) noexcept {
+        return {.poll = [](void* c) { return static_cast<bool>((*static_cast<F*>(c))()); },
+                .context = const_cast<void*>(static_cast<const void*>(std::addressof(f)))};
+    }
+};
 
 // NO free functions taking an Executor as their first argument belong in this
 // header, nor in the namespace of any copy but bgspprc's. bgspprc defines

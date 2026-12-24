@@ -2040,6 +2040,31 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
     }
 }
 
+TEST_CASE("An A+ refinement stopped in its second solve proves nothing (#325)") {
+    for (bool bidir : {false, true}) {
+        CAPTURE(bidir);
+        RefineGraph g(-5.0, 1.0);
+        Solver<EmptyPack> solver(g.pv, EmptyPack{},
+                                 {.bucket_steps = {10.0, 1.0}, .bidirectional = bidir});
+        solver.set_stage(Stage::Exact);
+        solver.build();
+        solver.update_arc_costs(g.rc);
+        const double xi = solver.xi();
+        // True from the refinement on, so the first solve runs to its end.
+        auto refined = [&] { return solver.xi() > 1.5 * xi; };
+        solver.set_interrupt(Interrupt::of(refined));
+        CHECK(solver.solve().empty());
+        REQUIRE(solver.xi() == approx(2.0 * xi));
+        CHECK(solver.interrupted());
+        CHECK_FALSE(solver.exact_complete());
+        CHECK_FALSE(solver.path_bounds().has_value());
+        solver.set_interrupt({});
+        CHECK(solver.solve().empty());
+        CHECK_FALSE(solver.interrupted());
+        CHECK(solver.exact_complete());
+    }
+}
+
 /// RefineGraph's 0 → 1 → 2 paths, which cost 2, and a detour 0 → 3 → 2
 /// costing 6, which fixing and elimination at a gap of 3 rule out.
 struct DetourRefineGraph {

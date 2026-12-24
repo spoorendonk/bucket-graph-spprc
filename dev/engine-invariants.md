@@ -51,10 +51,20 @@ change or call. Check a change to `bucket_graph.h` against both.
   and elimination and fixing at a gap above the solve's `theta` wait for
   `label_bounds(gap)` (#116). After changing a resource through `resource<R>()`
   or borrowed data, call `update_arc_costs()` or `resources_changed()`.
-- **An inexact solve proves nothing.** One cut by a label cap (`at_label_cap`)
+- **An inexact solve proves nothing.** One cut by a label cap (`passes_must_end`)
   or run at a heuristic stage leaves `exact_complete()` false, and elimination
-  and fixing skip it (#115). Clear `memory_cap_hit_` wherever `label_cap_hit_`
-  is cleared.
+  and fixing skip it (#115). Clear `memory_cap_hit_` and `interrupted_`
+  wherever `label_cap_hit_` is cleared.
+- **A stopped solve leaves nothing** (#325). Once `stop_asked()` is true it
+  stays so for the solve, on every thread, and what labelling and the join were
+  making is left half done: read only the labels at the sink after it. Whatever
+  a solve newly keeps for the next one, drop in `forget_stopped_solve()`. A new
+  phase that can run long asks `stop_asked()` with its thread's `PollPace`, in
+  its outermost loop that turns often enough.
+- **No stop check in the label loop** (#325). `process_scc` asks
+  `passes_must_end()`, the caps and the interrupt, before each `kLabelChunk`
+  labels of a bucket. Polls inside the loop cost 1–2% of a GCC build's time
+  even with no interrupt set.
 - **Nor does a throw** (#183, #186). Reset what a solve sets up in
   `abandon_solve()` or at the next solve's start, change bucket or jump arcs
   after `build()` only inside `change_arcs`, and rebuild from `Solver` only

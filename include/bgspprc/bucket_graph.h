@@ -644,9 +644,9 @@ public:
         // Bytes the label pools' blocks may hold in one solve, 0 = no cap
         // (#230). A bidirectional solve gives each direction half, so the
         // direction labelled first cannot starve the other; the seeds and
-        // warm labels are not charged. Checked before each label is
-        // extended, so each direction passes its share by at most one
-        // label's extensions, each of which may open a block of up to 64
+        // warm labels are not charged. Checked before each 32 labels of a
+        // bucket (#325), so each direction passes its share by at most the
+        // extensions of that many, each of which may open a block of up to 64
         // labels in a bucket (label_pool_bytes(); with grow_label_blocks it
         // counts blocks as they open, not the slabs they come from, so each
         // pool also holds up to one uncounted slab rest, under 256 KB). Once
@@ -1331,6 +1331,7 @@ public:
         initial_bucket_arc_count_ = current_bucket_arc_count();
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
+        interrupted_ = false;
         grid_whole_ = true;
         arcs_whole_ = true;
     }
@@ -1530,7 +1531,16 @@ public:
     std::vector<Path> solve() {
         try {
             make_whole();
-            return opts_.bidirectional ? solve_bidirectional() : solve_mono();
+            const double mid = midpoint();
+            const bool mid_known = midpoint_initialized_;
+            auto paths = opts_.bidirectional ? solve_bidirectional() : solve_mono();
+            if (interrupted()) {
+                forget_stopped_solve();
+                // The midpoint may have moved by its label counts.
+                midpoint_.store(mid, std::memory_order_relaxed);
+                midpoint_initialized_ = mid_known;
+            }
+            return paths;
         } catch (...) {
             abandon_solve();
             throw;
@@ -1574,7 +1584,53 @@ public:
         opts_.max_built_paths = k;
     }
 
-    /// False when the last solve() ran Stage::Enumerate and threw or stopped at
+    /// The stop request solve(), label_bounds() and label_path_bounds() poll
+    /// from now on (#325), e.g. for a time limit; none unless set, and none
+    /// again after set_interrupt({}). Kept through every solve and build().
+    /// Interrupt (executor.h) has the contract: what `context` points to must
+    /// live as long as a solve may poll it, and `poll` may be called from
+    /// several of the executor's threads at once.
+    ///
+    /// The first true stops the whole solve, on every thread. It then returns
+    /// paths it has, each as valid as any, but a better one may be missing
+    /// and an empty result proves nothing: interrupted() is true, and
+    /// exact_complete(), bounds_cover_gap() and, after Stage::Enumerate,
+    /// enumeration_complete() are false. The next solve is as if this one had
+    /// not run: its bounds, its labels (save_warm_labels() finds none) and
+    /// its move of the midpoint are dropped, while what the caller did
+    /// before, elimination and fixing among it, stays. An exception from
+    /// `poll` leaves solve() as one from a resource does.
+    ///
+    /// Polled at the start of a solve, and then on each thread once
+    /// `poll_every` has passed since its last poll. The solve looks whether it
+    /// has before each 32 labels of a bucket, after each warm label, at each
+    /// pass of the completion bounds over an SCC, at each arc of the join (with
+    /// join_dominance, each vertex before it), at each path it builds after
+    /// the first 4096, and between these phases. It reads the clock at some of
+    /// these looks only, aiming at a millisecond apart (tens where a crowded
+    /// bucket follows cheap ones), so polls may come that much later; zero
+    /// polls at every look, for tests.
+    ///
+    /// What lies between two looks is not cut, nor is build(), the work before
+    /// the first label (refreshing arc costs, ng reachability), the completion
+    /// bounds' lap bound of a negative cycle, the compaction after each SCC,
+    /// the prune of backward labels before the join, sorting the candidate
+    /// paths, elimination and fixing.
+    void set_interrupt(Interrupt interrupt,
+                       std::chrono::steady_clock::duration poll_every = kPollInterval) {
+        interrupt_ = interrupt;
+        poll_every_ = poll_every;
+    }
+    static constexpr std::chrono::steady_clock::duration kPollInterval =
+        std::chrono::milliseconds(100);
+
+    /// Whether the interrupt (set_interrupt) stopped the last solve(),
+    /// label_bounds() or label_path_bounds(). False after build() until a
+    /// solve, and after one that threw.
+    [[nodiscard]] bool interrupted() const { return interrupted_.load(std::memory_order_relaxed); }
+
+    /// False when the last solve() ran Stage::Enumerate and threw, was stopped
+    /// by its interrupt (interrupted()) or stopped at
     /// one of its caps (max_enum_labels, max_paths, kEnumSccLabelCap); true
     /// otherwise, which says something only after Enumerate. That stage has
     /// no dominance: it keeps every label that can still reach a path below
@@ -1636,14 +1692,14 @@ public:
     ///   is none.
     /// False after a heuristic stage, when an SCC's label cap cut the solve
     /// (label_cap_hit()) or enumeration stopped short
-    /// (enumeration_complete()), after a solve that threw, and before the
+    /// (enumeration_complete()), after a solve that threw or was interrupted(), and before the
     /// first solve after build() or update_arc_costs(). Arc elimination and bucket fixing do
     /// nothing unless labelling was exact_complete(); an Enumerate whose result alone was cut to
     /// max_paths made every label and still allows them, though exact_complete() itself is then
     /// false.
     bool exact_complete() const {
         return solved_ && (solved_stage_ == Stage::Exact || solved_stage_ == Stage::Enumerate) &&
-               !label_cap_hit_.load(std::memory_order_relaxed) && enum_complete_;
+               !label_cap_hit_.load(std::memory_order_relaxed) && enum_complete_ && !interrupted();
     }
 
     /// True when the last solve()'s bounds and labels cover every path
@@ -1745,7 +1801,8 @@ public:
     /// backward label that join across it, or `gap` when none does for less.
     /// They hold for paths below `gap` (PathBounds::valid_below); INF prunes
     /// nothing and gives every least cost. std::nullopt when a label cap
-    /// (max_scc_labels, max_label_bytes) cut the labelling.
+    /// (max_scc_labels, max_label_bytes) cut the labelling or the interrupt
+    /// stopped it (interrupted()).
     ///
     /// It takes the time and memory of a forward and a backward solve without
     /// a midpoint, and forward only also lays the backward arc tables, which
@@ -1754,7 +1811,8 @@ public:
     ///
     /// Leaves behind what label_bounds(gap) does: no paths, stage, theta and
     /// midpoint as they were, elimination and fixing covered up to `gap`, and
-    /// the statistics and exact_complete() of this labelling. Throws as
+    /// the statistics and exact_complete() of this labelling; stopped, only
+    /// what a stopped solve() leaves (set_interrupt). Throws as
     /// path_bounds() does, before labelling, and passes on what a solve()
     /// would, with the same effect.
     [[nodiscard]] std::optional<PathBounds> label_path_bounds(double gap) {
@@ -1775,7 +1833,12 @@ public:
         opts_.theta = gap;
         try {
             make_whole();
-            return label_whole_window();
+            auto bounds = label_whole_window();
+            if (interrupted()) {
+                forget_stopped_solve();
+                return std::nullopt;
+            }
+            return bounds;
         } catch (...) {
             abandon_solve();
             throw;
@@ -1805,7 +1868,8 @@ public:
     /// Keeps the top `fraction` of non-dominated labels by cost, from the
     /// last labelling: after label_bounds(), that one's. A build() since
     /// drops the labels (#236), and then none are saved: save before a
-    /// rebuild to warm-start the solve after it.
+    /// rebuild to warm-start the solve after it. Nor has a labelling the
+    /// interrupt stopped any to save.
     void save_warm_labels(double fraction = 0.7) {
         warm_labels_.clear();
         collect_warm_labels(fw_labels_, fraction);
@@ -2451,12 +2515,160 @@ private:
         invalidate_proof();
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
+        interrupted_ = false;
         if (opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
         parallel_ = false;
         fw_labels_.clear();
         bw_labels_.clear();
+    }
+
+    /// The interrupt stopped a solve or labelling (#325), which must leave
+    /// nothing of its own for the next one: no bounds or proof, and no labels
+    /// (save_warm_labels would keep them).
+    void forget_stopped_solve() noexcept {
+        invalidate_proof();
+        if (opts_.stage == Stage::Enumerate) {
+            enum_complete_ = false;
+        }
+        fw_labels_.clear();
+        bw_labels_.clear();
+    }
+
+    using PollClock = std::chrono::steady_clock;
+
+    /// When one thread last read the clock and polled the interrupt, and at
+    /// how many looks (stop_asked) it reads the clock again. Each thread has
+    /// its own; a copy starts from what its maker knew.
+    struct alignas(64) PollPace {
+        PollClock::time_point read;    // the last clock read
+        PollClock::time_point polled;  // the last poll
+        int stride = 1;                // looks from one clock read to the next
+        int left = 1;                  // looks to the next one
+        // The direction's dominance checks at which labelling reads the clock
+        // whatever `left` says (passes_must_end).
+        int64_t checks_due = kChecksPerRead;
+    };
+    static constexpr int64_t kChecksPerRead = int64_t{1} << 19;
+
+    /// A solve's first look, which polls whenever the last solve did: the
+    /// deadline may have passed since. The threads' paces start from it.
+    [[nodiscard]] bool stop_asked_at_start() {
+        if (interrupt_.poll == nullptr) {
+            return false;
+        }
+        const auto now = PollClock::now();
+        pace_.fill({.read = now, .polled = now});
+        return poll_interrupt();
+    }
+
+    /// Whether this solve is to stop. Without an interrupt it is one branch,
+    /// and with one a call. It belongs in outer loops only (#325).
+    [[nodiscard]] bool stop_asked(PollPace& pace) const {
+        return interrupt_.poll != nullptr && look(pace);
+    }
+
+    /// stop_asked() between two phases, which reads the clock whatever the
+    /// looks before it were.
+    [[nodiscard]] bool stop_asked_between() {
+        pace_[0].left = 1;
+        return stop_asked(pace_[0]);
+    }
+
+    /// stop_asked() with an interrupt set. It reads the clock once in
+    /// `stride` looks and polls when poll_every_ has passed. What lies between
+    /// two looks takes from nanoseconds (labels already extended) to
+    /// milliseconds (labels extended into crowded buckets), so no fixed stride
+    /// is both cheap and prompt: it follows the time the last ones took,
+    /// towards kReadEvery between two reads. kMaxStride is for short solves of
+    /// cheap looks: a read may take over a microsecond, and 256 looks were
+    /// over in 0.12 ms there.
+    [[gnu::noinline]] bool look(PollPace& pace) const {
+        constexpr PollClock::duration kReadEvery = std::chrono::milliseconds(5);
+        constexpr int kMaxStride = 1024;
+        if (interrupted()) {
+            return true;  // whatever a later poll would say, on every thread
+        }
+        if (poll_every_ > PollClock::duration::zero()) {
+            if (--pace.left > 0) {
+                return false;
+            }
+            const auto now = PollClock::now();
+            const auto took = now - pace.read;
+            if (took > kReadEvery) {
+                pace.stride = std::max(1, static_cast<int>(pace.stride * kReadEvery / took));
+            } else if (4 * took < kReadEvery) {
+                pace.stride = std::min(kMaxStride, 4 * pace.stride);
+            }
+            pace.left = pace.stride;
+            pace.read = now;
+            if (now - pace.polled < poll_every_) {
+                return false;
+            }
+            pace.polled = now;
+        }
+        return poll_interrupt();
+    }
+
+    /// Asks the interrupt, and keeps its first true for the rest of the solve.
+    [[nodiscard]] bool poll_interrupt() const {
+        if (!interrupt_.requested()) {
+            return false;
+        }
+        interrupted_.store(true, std::memory_order_relaxed);
+        return true;
+    }
+
+    PollPace& pace_for(Direction dir) { return pace_[dir == Direction::Backward ? 1 : 0]; }
+
+    /// The labels of a bucket process_scc walks between two checks of
+    /// passes_must_end(). It bounds how late a stop comes and how far one
+    /// crowded bucket runs past a cap.
+    static constexpr int kLabelChunk = 32;
+
+    /// How many labels one SCC may insert. Enumeration needs more, since
+    /// dominance is disabled.
+    [[nodiscard]] int scc_label_cap() const {
+        return opts_.stage == Stage::Enumerate ? kEnumSccLabelCap : opts_.max_scc_labels;
+    }
+
+    /// Whether dir's passes over an SCC that has inserted label_count labels
+    /// are to end: at a label cap, or as the interrupt asks. Once true it
+    /// stays so for the SCC. The enumeration caps mark enumeration incomplete
+    /// here; the SCC's own cap and the memory cap mark the solve cut (and
+    /// enumeration incomplete) after the passes, only when they left labels
+    /// unextended. In parallel mode per-direction counters avoid data races,
+    /// and label_cap_hit_ and enum_complete_ are atomic to allow safe
+    /// concurrent writes.
+    ///
+    /// Out of line and asked once a kLabelChunk, never per label: code in the
+    /// label loop slowed every solve by 1-2%, with no interrupt set, through
+    /// how GCC then compiled the loop (#325).
+    [[gnu::noinline]] bool passes_must_end(Direction dir, int label_count) {
+        if ((opts_.max_label_bytes > 0 && over_label_memory(dir)) ||
+            label_count >= scc_label_cap()) {
+            return true;
+        }
+        const auto& dc = counters_for(dir);
+        if (opts_.stage == Stage::Enumerate) {
+            if (dc.total_enum_labels >= opts_.max_enum_labels ||
+                (opts_.max_paths > 0 &&
+                 std::cmp_greater_equal(
+                     dc.enum_sink_labels,
+                     max_path_copies() * static_cast<std::size_t>(opts_.max_paths)))) {
+                enum_complete_.store(false, std::memory_order_relaxed);
+                return true;
+            }
+        }
+        // A stride grown over cheap looks would be too long for the crowded
+        // buckets that may follow, where dominance takes the time.
+        PollPace& pace = pace_for(dir);
+        if (dc.dominance_checks >= pace.checks_due) {
+            pace.checks_due = dc.dominance_checks + kChecksPerRead;
+            pace.left = 1;
+        }
+        return stop_asked(pace);
     }
 
     // Per-direction counters for parallel mode. Separate structs with
@@ -3008,11 +3220,13 @@ private:
             invalidate_proof();
             label_cap_hit_ = false;  // as Solver::rebuild drops it on any throw but a refusal
             memory_cap_hit_ = false;
+            interrupted_ = false;
             throw;
         }
         invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
         label_cap_hit_ = false;  // it reported the old grid's last solve (#190)
         memory_cap_hit_ = false;
+        interrupted_ = false;
 
         int n_total = 0;  // size_grid checked it fits
         for (const auto& nb : n_buckets) {
@@ -5134,47 +5348,15 @@ private:
         }
 
         const bool enumerating = (opts_.stage == Stage::Enumerate);
-        // Enumeration needs more labels per SCC since dominance is disabled.
-        const int scc_cap = enumerating ? kEnumSccLabelCap : opts_.max_scc_labels;
         // Labels of this SCC's earlier passes in a balanced solve, so that
-        // scc_cap holds over all of them.
+        // scc_label_cap() holds over all of them.
         auto& earlier = scc_labels_[dir == Direction::Backward ? 1 : 0];
         int label_count = earlier.empty() ? 0 : earlier[scc_id];
-        bool over_memory = false;  // Options::max_label_bytes stopped this SCC
         auto& dc = counters_for(dir);
         // The bidir cutoff: labels past it are left unextended.
         const double mid = label_limit(dir);
         // Only forward labels are left out: a backward one is the partner.
         const bool cross = crossing_ && dir == Direction::Forward;
-
-        // Check all label caps; the enumeration caps mark enumeration
-        // incomplete on hit. scc_cap marks the solve cut (and enumeration
-        // incomplete) after the passes, only when it left labels unextended.
-        // In parallel mode, per-direction counters avoid data races;
-        // label_cap_hit_ and enum_complete_ are atomic to allow safe
-        // concurrent writes.
-        auto at_label_cap = [&]() -> bool {
-            // Memory first, so a solve both caps stop reports the memory one.
-            if (opts_.max_label_bytes > 0 && over_label_memory(dir)) {
-                over_memory = true;
-                return true;
-            }
-            if (label_count >= scc_cap) {
-                return true;
-            }
-            if (enumerating && dc.total_enum_labels >= opts_.max_enum_labels) {
-                enum_complete_.store(false, std::memory_order_relaxed);
-                return true;
-            }
-            if (enumerating && opts_.max_paths > 0 &&
-                std::cmp_greater_equal(
-                    dc.enum_sink_labels,
-                    max_path_copies() * static_cast<std::size_t>(opts_.max_paths))) {
-                enum_complete_.store(false, std::memory_order_relaxed);
-                return true;
-            }
-            return false;
-        };
 
         // Completion-bound pruning: available in enumerate stage always, in
         // parallel labelling to compensate for lost has_compatible_opposite()
@@ -5198,214 +5380,225 @@ private:
                 if (closed_to(dir).test(bi)) {
                     continue;
                 }
-                if (at_label_cap()) {
-                    break;
-                }
 
                 // Without a column the walk reads none; with one it stays put.
                 const auto& bucket_labels = bl.at(bi).labels;
                 int n_labels = static_cast<int>(bucket_labels.size());
-                for (int li = 0; li < n_labels; ++li) {
-                    auto* label = bucket_labels[li];
-                    if (label->extended || label->dominated) {
-                        continue;
-                    }
-                    // Per label as well, so one crowded bucket cannot run far
-                    // past the memory cap; the bucket loop's check then ends
-                    // the pass.
-                    if (opts_.max_label_bytes > 0 && over_label_memory(dir)) [[unlikely]] {
-                        over_memory = true;
+                // Every check that may end the passes runs here, before a
+                // chunk of labels, and none in the loop over them. Ended, the
+                // later buckets' first checks end their walks too.
+                for (int chunk = 0; chunk < n_labels; chunk += kLabelChunk) {
+                    if (passes_must_end(dir, label_count)) {
                         break;
                     }
+                    const int chunk_end = std::min(chunk + kLabelChunk, n_labels);
+                    for (int li = chunk; li < chunk_end; ++li) {
+                        auto* label = bucket_labels[li];
+                        if (label->extended || label->dominated) {
+                            continue;
+                        }
 
-                    if (past_mid(label, dir, mid)) {
-                        continue;
-                    }
+                        if (past_mid(label, dir, mid)) {
+                            continue;
+                        }
 
-                    if (enumerating) {
-                        // Completion-bound pruning on label before extending
-                        auto& comp = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
-                        if (!comp.empty() && comp[bi] < INF &&
-                            label->cost + comp[bi] >= opts_.theta) {
+                        if (enumerating) {
+                            // Completion-bound pruning on label before extending
+                            auto& comp =
+                                (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
+                            if (!comp.empty() && comp[bi] < INF &&
+                                label->cost + comp[bi] >= opts_.theta) {
+                                label->extended = true;
+                                continue;
+                            }
+                        } else {
+                            // eager_dominance compared L with every label at its
+                            // vertex when the later of the two was inserted (#222).
+                            if (!eager_dominance_active() &&
+                                dominated_in_adjacent_buckets(label, bi, dir, bl)) {
+                                label->dominated = true;
+                                continue;
+                            }
+                            // Completion-bound pruning: pre_filter dropped most
+                            // such labels at birth, but not warm ones nor the
+                            // start label.
+                            if (use_completion_prune && completion[bi] < INF &&
+                                label->cost + completion[bi] >= opts_.theta) {
+                                label->extended = true;
+                                continue;
+                            }
+                        }
+
+                        // A depot tour is single (#123): a label back at the depot
+                        // is a finished path, not a start for another trip. Only
+                        // symmetric mode has bucket arcs out of a depot.
+                        if (pv_.source == pv_.sink && label->vertex == pv_.source &&
+                            !never_left(label, pv_.source)) {
                             label->extended = true;
                             continue;
                         }
-                    } else {
-                        // eager_dominance compared L with every label at its
-                        // vertex when the later of the two was inserted (#222).
-                        if (!eager_dominance_active() &&
-                            dominated_in_adjacent_buckets(label, bi, dir, bl)) {
-                            label->dominated = true;
-                            continue;
-                        }
-                        // Completion-bound pruning: pre_filter dropped most
-                        // such labels at birth, but not warm ones nor the
-                        // start label.
-                        if (use_completion_prune && completion[bi] < INF &&
-                            label->cost + completion[bi] >= opts_.theta) {
-                            label->extended = true;
-                            continue;
-                        }
-                    }
 
-                    // A depot tour is single (#123): a label back at the depot
-                    // is a finished path, not a start for another trip. Only
-                    // symmetric mode has bucket arcs out of a depot.
-                    if (pv_.source == pv_.sink && label->vertex == pv_.source &&
-                        !never_left(label, pv_.source)) {
-                        label->extended = true;
-                        continue;
-                    }
+                        // Exact completion bound pruning (§5): discard fw labels
+                        // past q* that have no θ-compatible bw label.
+                        // Skipped in parallel mode since bw labels aren't available yet.
+                        const bool prune_past_mid = opts_.bidirectional && !opts_.symmetric &&
+                                                    !enumerating && !parallel_ &&
+                                                    dir == Direction::Forward;
 
-                    // Exact completion bound pruning (§5): discard fw labels
-                    // past q* that have no θ-compatible bw label.
-                    // Skipped in parallel mode since bw labels aren't available yet.
-                    const bool prune_past_mid = opts_.bidirectional && !opts_.symmetric &&
-                                                !enumerating && !parallel_ &&
-                                                dir == Direction::Forward;
+                        // Extend along bucket arcs
+                        const auto arcs = std::as_const(bucket_arc_table(dir)).arcs(bi);
 
-                    // Extend along bucket arcs
-                    const auto arcs = std::as_const(bucket_arc_table(dir)).arcs(bi);
+                        // Jump arcs (paper §4.1): extend with resource boost
+                        // Boost: fw → max(q, lb of jump bucket)
+                        //        bw → min(q, bucket_top of jump bucket)
+                        const auto jarcs = std::as_const(jump_arc_table(dir)).arcs(bi);
 
-                    // Jump arcs (paper §4.1): extend with resource boost
-                    // Boost: fw → max(q, lb of jump bucket)
-                    //        bw → min(q, bucket_top of jump bucket)
-                    const auto jarcs = std::as_const(jump_arc_table(dir)).arcs(bi);
+                        // Gate: use batch path when enough arcs to amortize overhead
+                        // and in Exact stage (Heuristic/Enumerate have trivial or no
+                        // dominance).
+                        const bool use_batch =
+                            (arcs.size() + jarcs.size()) >= 4 && opts_.stage == Stage::Exact;
 
-                    // Gate: use batch path when enough arcs to amortize overhead
-                    // and in Exact stage (Heuristic/Enumerate have trivial or no
-                    // dominance).
-                    const bool use_batch =
-                        (arcs.size() + jarcs.size()) >= 4 && opts_.stage == Stage::Exact;
-
-                    // The arcs warm injection extended this label along: its
-                    // child there stands for the one made here, which would
-                    // be a second label of the same walk (#275). On a Pareto
-                    // front of jump arcs the injection took one of several,
-                    // so labelling takes them all, and select_distinct drops
-                    // the repeats.
-                    const bool warm = dir == Direction::Forward && is_warm_parent(label);
-                    const bool warm_jumps =
-                        warm && !multi_jump_front_[0].load(std::memory_order_relaxed);
-                    // Arcs that get no label here: those, and with cross_join
-                    // the ones the join takes this label across.
-                    auto left_out = [&](int arc_id, bool warm_arcs) {
-                        return (warm_arcs && warm_extended(label, arc_id)) ||
-                               (cross && crosses(label, arc_id));
-                    };
-
-                    // Pre-filter lambda shared by both paths: applies midpoint and
-                    // completion-bound pruning on a freshly extended label, and
-                    // gives one it prunes back to the pool.
-                    auto pre_filter = [&](Label<Pack>* new_label) -> bool {
-                        if (!new_label) {
-                            return false;
-                        }
-                        bool keep = true;
-                        if ((drop_below && under_window(new_label->q[0], mid)) ||
-                            (prune_past_mid && past_mid(new_label, dir, mid) &&
-                             !has_compatible_opposite(new_label, opts_.theta))) {
-                            keep = false;
-                        } else if (use_completion_prune) {
-                            int nbi = new_label->bucket;
-                            if (completion[nbi] < INF &&
-                                new_label->cost + completion[nbi] >= opts_.theta) {
-                                keep = false;
-                            }
-                        }
-                        if (!keep) {
-                            release_label(new_label, dir);
-                        }
-                        return keep;
-                    };
-
-                    if (use_batch) {
-                        // Batch path: collect all extended labels, then do fused
-                        // dominance per target bucket.
-                        Label<Pack>* batch_buf[128];
-                        int batch_n = 0;
-
-                        for (const auto& ba : arcs) {
-                            if (left_out(ba.arc_id, warm)) {
-                                continue;
-                            }
-                            auto* L = extend_label(label, ba, dir);
-                            if (!pre_filter(L)) {
-                                continue;
-                            }
-                            batch_buf[batch_n++] = L;
-                            if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
-                                              scc_id);
-                                batch_n = 0;
-                            }
-                        }
-
-                        for (const auto& ja : jarcs) {
-                            if (left_out(ja.arc_id, warm_jumps)) {
-                                continue;
-                            }
-                            auto* L = extend_label(label, ja, dir);
-                            if (!pre_filter(L)) {
-                                continue;
-                            }
-                            batch_buf[batch_n++] = L;
-                            if (batch_n == 128) {
-                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
-                                              scc_id);
-                                batch_n = 0;
-                            }
-                        }
-
-                        // Flush remaining
-                        if (batch_n > 0) {
-                            process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
-                                          scc_id);
-                        }
-                    } else {
-                        // Original sequential path (unchanged).
-                        auto try_insert = [&](Label<Pack>* new_label) {
-                            if (!pre_filter(new_label)) {
-                                return;
-                            }
-                            if (try_insert_label(new_label, new_label->bucket, dir, bl, label_count,
-                                                 bi)) {
-                                if (in_scc(new_label->bucket, dir, scc_id)) {
-                                    changed = true;
-                                }
-                            } else {
-                                release_label(new_label, dir);
-                            }
+                        // The arcs warm injection extended this label along: its
+                        // child there stands for the one made here, which would
+                        // be a second label of the same walk (#275). On a Pareto
+                        // front of jump arcs the injection took one of several,
+                        // so labelling takes them all, and select_distinct drops
+                        // the repeats.
+                        const bool warm = dir == Direction::Forward && is_warm_parent(label);
+                        const bool warm_jumps =
+                            warm && !multi_jump_front_[0].load(std::memory_order_relaxed);
+                        // Arcs that get no label here: those, and with cross_join
+                        // the ones the join takes this label across.
+                        auto left_out = [&](int arc_id, bool warm_arcs) {
+                            return (warm_arcs && warm_extended(label, arc_id)) ||
+                                   (cross && crosses(label, arc_id));
                         };
 
-                        for (const auto& ba : arcs) {
-                            if (!left_out(ba.arc_id, warm)) {
-                                try_insert(extend_label(label, ba, dir));
+                        // Pre-filter lambda shared by both paths: applies midpoint and
+                        // completion-bound pruning on a freshly extended label, and
+                        // gives one it prunes back to the pool.
+                        auto pre_filter = [&](Label<Pack>* new_label) -> bool {
+                            if (!new_label) {
+                                return false;
+                            }
+                            bool keep = true;
+                            if ((drop_below && under_window(new_label->q[0], mid)) ||
+                                (prune_past_mid && past_mid(new_label, dir, mid) &&
+                                 !has_compatible_opposite(new_label, opts_.theta))) {
+                                keep = false;
+                            } else if (use_completion_prune) {
+                                int nbi = new_label->bucket;
+                                if (completion[nbi] < INF &&
+                                    new_label->cost + completion[nbi] >= opts_.theta) {
+                                    keep = false;
+                                }
+                            }
+                            if (!keep) {
+                                release_label(new_label, dir);
+                            }
+                            return keep;
+                        };
+
+                        if (use_batch) {
+                            // Batch path: collect all extended labels, then do fused
+                            // dominance per target bucket.
+                            Label<Pack>* batch_buf[128];
+                            int batch_n = 0;
+
+                            for (const auto& ba : arcs) {
+                                if (left_out(ba.arc_id, warm)) {
+                                    continue;
+                                }
+                                auto* L = extend_label(label, ba, dir);
+                                if (!pre_filter(L)) {
+                                    continue;
+                                }
+                                batch_buf[batch_n++] = L;
+                                if (batch_n == 128) {
+                                    process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
+                                                  bi, scc_id);
+                                    batch_n = 0;
+                                }
+                            }
+
+                            for (const auto& ja : jarcs) {
+                                if (left_out(ja.arc_id, warm_jumps)) {
+                                    continue;
+                                }
+                                auto* L = extend_label(label, ja, dir);
+                                if (!pre_filter(L)) {
+                                    continue;
+                                }
+                                batch_buf[batch_n++] = L;
+                                if (batch_n == 128) {
+                                    process_batch(batch_buf, batch_n, dir, bl, label_count, changed,
+                                                  bi, scc_id);
+                                    batch_n = 0;
+                                }
+                            }
+
+                            // Flush remaining
+                            if (batch_n > 0) {
+                                process_batch(batch_buf, batch_n, dir, bl, label_count, changed, bi,
+                                              scc_id);
+                            }
+                        } else {
+                            // Original sequential path (unchanged).
+                            auto try_insert = [&](Label<Pack>* new_label) {
+                                if (!pre_filter(new_label)) {
+                                    return;
+                                }
+                                if (try_insert_label(new_label, new_label->bucket, dir, bl,
+                                                     label_count, bi)) {
+                                    if (in_scc(new_label->bucket, dir, scc_id)) {
+                                        changed = true;
+                                    }
+                                } else {
+                                    release_label(new_label, dir);
+                                }
+                            };
+
+                            for (const auto& ba : arcs) {
+                                if (!left_out(ba.arc_id, warm)) {
+                                    try_insert(extend_label(label, ba, dir));
+                                }
+                            }
+
+                            for (const auto& ja : jarcs) {
+                                if (!left_out(ja.arc_id, warm_jumps)) {
+                                    try_insert(extend_label(label, ja, dir));
+                                }
                             }
                         }
 
-                        for (const auto& ja : jarcs) {
-                            if (!left_out(ja.arc_id, warm_jumps)) {
-                                try_insert(extend_label(label, ja, dir));
-                            }
-                        }
+                        label->extended = true;
                     }
-
-                    label->extended = true;
                 }
             }
-            if (at_label_cap()) {
+            if (passes_must_end(dir, label_count)) {
                 break;
             }
+        }
+        // Asked to stop (#325), it leaves this SCC neither sorted nor
+        // compacted nor in c_best: the solve then only reads the labels at the
+        // sink, and drops them all.
+        if (interrupted()) {
+            return;
         }
         if (!earlier.empty()) {
             earlier[scc_id] = label_count;
         }
         // The cap counts labels inserted downstream too, so it truncated the
         // solve only if it left a label here that the passes would extend.
-        // Only scc_cap and max_label_bytes set label_cap_hit_
+        // Only scc_label_cap() and max_label_bytes set label_cap_hit_
         // (label_cap_hit()): the enumeration caps already clear enum_complete_.
-        if ((label_count >= scc_cap || over_memory) && has_unextended_label(scc_bs, dir, bl)) {
+        // Memory is asked for by itself, so a solve both caps stop reports the
+        // memory one: a pool never shrinks while a solve labels, so where the
+        // cap ended the passes it still holds.
+        const bool over_memory = opts_.max_label_bytes > 0 && over_label_memory(dir);
+        if ((label_count >= scc_label_cap() || over_memory) &&
+            has_unextended_label(scc_bs, dir, bl)) {
             label_cap_hit_.store(true, std::memory_order_relaxed);
             if (over_memory) {
                 memory_cap_hit_.store(true, std::memory_order_relaxed);
@@ -6105,6 +6298,9 @@ private:
             double cost;
         };
         std::vector<FlatCompletionEdge> flat;
+        // Asked to stop, the pass returns with bounds that prove nothing: the
+        // solve then returns before anything reads them but labels it drops.
+        PollPace pace = pace_for(dir);
 
         // Process SCCs in reverse topological order (from sink toward source).
         // An SCC without inside edges (a lone bucket, no edge to itself)
@@ -6174,6 +6370,11 @@ private:
             // Same order for every edge that can fire, so the same bounds.
             flat.clear();
             for (int iter = 0; iter < max_iters; ++iter) {
+                // Per pass, not per SCC (#325): one SCC may hold the whole grid
+                // and take many.
+                if (stop_asked(pace)) {
+                    return;
+                }
                 changed = false;
                 if (iter == 0) {
                     for (int bi : scc_bs) {
@@ -6909,6 +7110,7 @@ private:
         enum_complete_ = true;
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
+        interrupted_ = false;
         solved_stage_ = opts_.stage;
         solved_ = true;
         crossing_ = false;
@@ -6986,6 +7188,9 @@ private:
         bw_labels_pruned_ = 0;
         reset_release_state(false);
         reset_solve_state();
+        if (stop_asked_at_start()) {
+            return {};
+        }
         const bool bounds_first = opts_.stage == Stage::Enumerate || completion_prune_active();
         if (bounds_first) {
             compute_completion_bounds(Direction::Forward);
@@ -7031,6 +7236,9 @@ private:
         timings_.forward_labeling = Clock_::now() - t_fw_start;
 
         sum_dir_counters();
+        if (stop_asked_between()) {
+            return stopped_paths();
+        }
 
         // Completion bounds for arc elimination (BG2021 §4) and bucket fixing,
         // unless the solve took them first: they read the arcs and the costs,
@@ -7054,6 +7262,17 @@ private:
         timings_.path_extraction = Clock_::now() - t_path_start;
 
         return result;
+    }
+
+    /// What a solve stopped before its join returns: paths of forward labels
+    /// at the sink, of many the cheapest (kUnpolledPaths).
+    std::vector<Path> stopped_paths() {
+        if (bounds_only_) {
+            return {};
+        }
+        std::vector<PathCandidate> candidates;
+        collect_sink_candidates(candidates, fw_labels_);
+        return select_and_realize(candidates);
     }
 
     // ── Bi-directional solve ──
@@ -7183,7 +7402,7 @@ private:
         double bw_total = work(bw_counters_);
         double fw_step = fw_total;
         double bw_step = bw_total;
-        while (fw_end < bw_end) {
+        while (fw_end < bw_end && !interrupted()) {
             const bool alike = fw_step <= kBothFactor * bw_step && bw_step <= kBothFactor * fw_step;
             const bool both =
                 bw_end - fw_end >= 2 && (alike || label_cap_hit_.load(std::memory_order_relaxed));
@@ -7220,6 +7439,9 @@ private:
         bw_pool_.resize(nb, opts_.grow_label_blocks);
         reset_label_storage(bw_labels_);
         reset_solve_state();
+        if (stop_asked_at_start()) {
+            return {};
+        }
 
         const bool run_parallel = labels_in_parallel();
         // A balanced solve labels both directions in turns, so on one thread
@@ -7370,6 +7592,9 @@ private:
         }
 
         sum_dir_counters();
+        if (stop_asked_between()) {
+            return stopped_paths();
+        }
 
         // Completion bounds for arc elimination (BG2021 §4) and bucket fixing.
         auto t_comp_start = Clock_::now();
@@ -7415,6 +7640,9 @@ private:
         timings_.completion_bounds = Clock_::now() - t_comp_start;
         if (bounds_only_) {
             return {};
+        }
+        if (stop_asked_between()) {
+            return stopped_paths();
         }
 
         // A solve the memory cap cut stopped each direction at its share,
@@ -7468,6 +7696,9 @@ private:
         reset_solve_state();
         bw_labels_pruned_ = 0;
         reset_release_state(true);
+        if (stop_asked_at_start()) {
+            return std::nullopt;
+        }
         compute_completion_bounds_both();
         bounds_theta_ = opts_.theta;
         partners_theta_ = opts_.theta;
@@ -7497,7 +7728,7 @@ private:
         }
         parallel_ = false;
         sum_dir_counters();
-        completion_ready_ = exact_complete();
+        completion_ready_ = !stop_asked_between() && exact_complete();
 
         std::optional<PathBounds> out;
         if (completion_ready_) {
@@ -7554,7 +7785,13 @@ private:
             }
         }
         out.through.resize(static_cast<std::size_t>(pv_.n_arcs));
-        executor_.parallel_for(0, pv_.n_arcs, [&](int a) { out.through[a] = least_join(a); });
+        executor_.parallel_for_chunked(0, pv_.n_arcs, [&](int c_begin, int c_end, int /*chunk*/) {
+            // Asked to stop, any value does: label_path_bounds() returns none.
+            PollPace pace = pace_[0];
+            for (int a = c_begin; a < c_end && !stop_asked(pace); ++a) {
+                out.through[a] = least_join(a);
+            }
+        });
         return out;
     }
 
@@ -7711,7 +7948,8 @@ private:
     void mark_dominated_before_join() {
         const int64_t labelling_checks = fw_counters_.dominance_checks;
         const AdjacencyView adj = adj_.view();
-        for (int v = 0; v < pv_.n_vertices; ++v) {
+        // Asked to stop, it leaves the rest unmarked, for a join that stops too.
+        for (int v = 0; v < pv_.n_vertices && !stop_asked(pace_[0]); ++v) {
             // Nothing joins out of the sink, nor out of a finished depot tour,
             // and the source label is extended.
             if (v == pv_.source || v == pv_.sink) {
@@ -7877,6 +8115,7 @@ private:
                 spent.assign(buckets_.size(), 0);
             }
             double bound = opts_.theta;  // a join must cost less than this
+            PollPace pace = pace_[0];
             // The bound, first lowered to the shared one when that is on.
             auto cur_bound = [&] {
                 if (share) {
@@ -7909,7 +8148,8 @@ private:
                     }
                 }
             };
-            for (int a = c_begin; a < c_end; ++a) {
+            // Asked to stop, the chunk keeps the joins it has.
+            for (int a = c_begin; a < c_end && !stop_asked(pace); ++a) {
                 int i = pv_.arc_from[a];
                 int j = pv_.arc_to[a];
                 // No path leaves the sink or enters the source (#124, #125; with
@@ -8295,10 +8535,17 @@ private:
         std::vector<Path> paths;
         paths.reserve(build);
         for (std::size_t i = 0; i < build; ++i) {
+            if (i >= kUnpolledPaths && stop_asked(pace_[0])) {
+                break;
+            }
             paths.push_back(realize_path(candidates[i]));
         }
         return paths;
     }
+
+    /// The cheapest paths a solve builds without asking whether to stop: some
+    /// milliseconds, and what a stopped solve returns at most of those it has.
+    static constexpr std::size_t kUnpolledPaths = 4096;
 
     /// How many paths max_built_paths lets a solve build, 0 = all (#324).
     /// Stage::Enumerate ignores it: an enumeration returns every path.
@@ -8330,7 +8577,7 @@ private:
     /// arcs is skipped, keeping the cheapest (repeats cost the same up to the
     /// rounding of the order they were summed in). max_paths caps the distinct
     /// paths returned, and a distinct one past it marks Enumerate cut. Its
-    /// labelling stops earlier, at max_paths sink labels (at_label_cap),
+    /// labelling stops earlier, at max_paths sink labels (passes_must_end),
     /// which counts repeats, so a cut enumeration may return fewer. Its
     /// max_enum_labels counts every copy too, and copies multiply along a
     /// path through several such fronts, so either cap can clear
@@ -8380,6 +8627,9 @@ private:
         std::vector<Path> paths;
         std::unordered_multimap<std::size_t, std::size_t> seen;  // hash -> paths index
         for (std::size_t i = 0; i < n; ++i) {
+            if (i >= kUnpolledPaths && stop_asked(pace_[0])) {
+                break;
+            }
             const bool full = opts_.max_paths > 0 && std::cmp_equal(paths.size(), opts_.max_paths);
             if (full && opts_.stage != Stage::Enumerate) {
                 break;  // only Enumerate asks whether a distinct one is left
@@ -8979,6 +9229,11 @@ private:
             // labels (release_label): the nodes below extend it all the same,
             // so it may be a parent.
             try_insert_label(L, L->bucket, Direction::Forward, bl, label_count, -1);
+            // Asked to stop (#325), it leaves the rest out: process_scc() then
+            // extends none.
+            if (stop_asked(pace_for(Direction::Forward))) {
+                break;
+            }
             // Only a node at or below this solve's midpoint (in a balanced
             // solve, the forward direction's first limit) becomes a parent,
             // and labelling goes that far or further, so every warm parent in
@@ -8997,8 +9252,16 @@ private:
 
     int total_enum_labels_ = 0;  // global label counter for enumeration
     std::atomic<bool> enum_complete_ = true;
-    std::atomic<bool> label_cap_hit_ = false;   // label_cap_hit()
-    std::atomic<bool> memory_cap_hit_ = false;  // memory_cap_hit()
+    std::atomic<bool> label_cap_hit_ = false;         // label_cap_hit()
+    std::atomic<bool> memory_cap_hit_ = false;        // memory_cap_hit()
+    Interrupt interrupt_;                             // set_interrupt()
+    PollClock::duration poll_every_ = kPollInterval;  // set_interrupt()
+    // interrupted(): the interrupt's first true, for the rest of the solve
+    // (stop_asked, which const scans ask too).
+    mutable std::atomic<bool> interrupted_ = false;
+    // Per direction (fw, bw), its labelling thread's. Between and after the
+    // labelling passes the solve's own thread takes the forward one.
+    std::array<PollPace, 2> pace_{};
     // Pool bytes when each direction's passes began (start_label_memory):
     // [0] forward, [1] backward, each written and read by its own thread.
     std::array<std::size_t, 2> dir_pool_base_{};
