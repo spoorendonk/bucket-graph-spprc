@@ -529,7 +529,7 @@ and tables are its own.
 
 | Arm | Solver | Threads |
 |-----|--------|---------|
-| `t2` | bgspprc on two-word ng sets, `--ng 8 --dynamic-ng --threads 2` | two, pinned |
+| `t2` | bgspprc on two-word ng sets, `--ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2` | two, pinned |
 | `par` | the same without `--threads` | all |
 | `PWBucket` | PathWyse 1.1.0 on the record's files as published, DSSR, both directions at once | two, pinned |
 
@@ -761,9 +761,9 @@ under `DIR/results/{main,long}/`:
 | `status` | `OK` only for a proven elementary optimum: the solver ended normally and says so, and its path, walked through the instance, is elementary, feasible and has its cost. Otherwise `TIMEOUT`; `MEMORY` (killed at the memory limit); `CAPPED` (bgspprc's label or memory cap cut a round, whatever path it has); `CYCLIC` (bgspprc stopped with a cycle on its best path, a lower bound); `BOUND` (PathWyse's `Super optimal`, the same); `NO_PATH` (bgspprc found none); `WRONG` (a claimed optimum, in any repetition, whose path fails the walk or that another repetition beats: `report` exits 1); `ERROR(rc)`, killed by another signal |
 | `cost` | The optimum; empty unless `OK`, as are the two times |
 | `time_s` | Setup and solve with the instance in memory. bgspprc: the CLI's `ms`, the grid and every `--dynamic-ng` round, but not the choice of the first ng sets, which only `wall_s` has. PathWyse: the timer patch's `Setup and solve time`, every DSSR iteration |
-| `solve_s` | bgspprc's `solve_ms`, every round; PathWyse's `PWBucket Time` |
+| `solve_s` | bgspprc's `solve_ms`, every round and the heuristic solve before them; PathWyse's `PWBucket Time` |
 | `wall_s`, `peak_kib` | As in `bgspprc.csv`; the wall time includes reading the instance, and is there for a timeout too |
-| `rounds` | bgspprc's solves, the first and one per growth of the ng sets |
+| `rounds` | bgspprc's solves, the first and one per growth of the ng sets, the heuristic one aside |
 | `tour` | The path, in the file's ids, the last node the depot's copy |
 
 ### Per-row joins (`compute_means.py --rows`)

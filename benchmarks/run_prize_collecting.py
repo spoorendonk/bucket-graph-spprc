@@ -9,7 +9,9 @@ Usage:
 Both solvers solve the elementary problem to a proof, each by its own method,
 on the 96 instances fetch_prize_collecting.sh fetches (PC_MAIN=binding):
 
-  t2         bgspprc on two-word ng sets, --ng 8 --dynamic-ng, two threads
+  t2         bgspprc on two-word ng sets, --ng 8 --dynamic-ng
+             --dynamic-ng-cutoff (each round at the cost of the cheapest
+             elementary path known, #337), two threads
   par        the same on every thread
   PWBucket   PathWyse 1.1.0 on the record's files as published: DSSR, two
              searches at once, with the record's pathwyse.set but for its join
@@ -101,7 +103,9 @@ COLUMNS = [
     "timestamp",
 ]
 
-DYNAMIC = ("--ng", "8", "--dynamic-ng")
+# The cutoff is for one best path, which these instances ask for (#341). It is
+# opt-in in the engine, as with --max-paths above 1 it returns fewer paths.
+DYNAMIC = ("--ng", "8", "--dynamic-ng", "--dynamic-ng-cutoff")
 T2 = rc.Arm("t2", "bgspprc", "bench", (*DYNAMIC, "--threads", "2"))
 PAR = rc.Arm("par", "bgspprc", "bench", DYNAMIC, pinned=False)
 PWBUCKET = rc.Arm("PWBucket", "pathwyse", "pathwyse-patched", ())

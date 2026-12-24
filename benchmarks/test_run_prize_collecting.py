@@ -197,7 +197,8 @@ def test_settings_change_only_their_keys() -> None:
 
 # Both stand-ins take their run's outcome from plan.json, {"ARM NAME": [exit
 # code, output]} with a proof by default, and write a line to calls.txt, with
-# the CPUs and the limit the stand-in taskset and timeout were given.
+# the CPUs and the limit the stand-in taskset and timeout were given, whether
+# PathWyse's join is the changed one, and whether --dynamic-ng-cutoff is there.
 FAKE = """#!{python}
 import json, os, sys
 from pathlib import Path
@@ -209,7 +210,8 @@ settings = Path("pathwyse.set")
 with open(root / "calls.txt", "a") as f:
     given = os.environ.get("FAKE_CPUS", "all"), os.environ["FAKE_LIMIT"]
     joins = settings.read_text().count("bucket_node") if settings.exists() else 0
-    print(arm, name, *given, joins, file=f)
+    cutoffs = sys.argv.count("--dynamic-ng-cutoff")
+    print(arm, name, *given, joins, cutoffs, file=f)
 code, out = json.loads((root / "plan.json").read_text()).get(f"{{arm}} {{name}}", (0, {proof!r}))
 if "--write-path" in sys.argv:
     where = Path(sys.argv[sys.argv.index("--write-path") + 1])
@@ -296,7 +298,8 @@ class Fake:
 
     def calls(self, limit: str = "120s") -> list[tuple[str, str]]:
         """(arm, instance) of each solve since the last call, all with `limit`,
-        the arms' CPUs, and the changed settings for PathWyse."""
+        the arms' CPUs, the changed settings for PathWyse and the cutoff for
+        bgspprc (#341)."""
         path = self.root / "calls.txt"
         lines = path.read_text().splitlines() if path.exists() else []
         path.unlink(missing_ok=True)
@@ -304,7 +307,8 @@ class Fake:
         for line in lines:
             arm, name, *given = line.split()
             cpus = "all" if arm == "par" else "4,5"
-            assert given == [cpus, limit, "1" if arm == "PWBucket" else "0"]
+            changed = ["1", "0"] if arm == "PWBucket" else ["0", "1"]
+            assert given == [cpus, limit, *changed]
             calls.append((arm, name))
         return calls
 
