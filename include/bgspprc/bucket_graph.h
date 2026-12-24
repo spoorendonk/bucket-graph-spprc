@@ -2549,8 +2549,9 @@ private:
         int left = 1;                  // looks to the next one
         int max_stride = kMaxStride;
         // The work at which the clock is read whatever `left` says: the
-        // direction's dominance checks in labelling (passes_must_end), the
-        // edges relaxed in the completion bounds.
+        // direction's dominance checks in labelling (passes_must_end) and in
+        // the dominance before the join, the edges relaxed in the completion
+        // bounds.
         int64_t work_due = kWorkPerRead;
     };
     static constexpr int64_t kWorkPerRead = int64_t{1} << 19;
@@ -7979,7 +7980,17 @@ private:
         const AdjacencyView adj = adj_.view();
         // Asked to stop, it leaves the rest unmarked, for a join that stops too.
         PollPace pace = new_pace(Direction::Forward, kMaxJoinStride);
-        for (int v = 0; v < pv_.n_vertices && !stop_asked(pace); ++v) {
+        pace.work_due = labelling_checks + kWorkPerRead;
+        for (int v = 0; v < pv_.n_vertices; ++v) {
+            // As in passes_must_end(): vertices with few labels grow a stride
+            // that would skip all the crowded ones after them.
+            if (fw_counters_.dominance_checks >= pace.work_due) {
+                pace.work_due = fw_counters_.dominance_checks + kWorkPerRead;
+                pace.left = 1;
+            }
+            if (stop_asked(pace)) {
+                break;
+            }
             // Nothing joins out of the sink, nor out of a finished depot tour,
             // and the source label is extended.
             if (v == pv_.source || v == pv_.sink) {
