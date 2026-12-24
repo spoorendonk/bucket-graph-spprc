@@ -183,7 +183,7 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
         bool BG::Options::* graph;
         bool S::Options::* solver;
         bool refused;       // with cross_join asked for: an error, else no effect
-        bool in_symmetric;  // turns the default off there too
+        bool in_symmetric;  // both hold there too, else in bidirectional mode only
     };
     const std::array excluders = {
         Excluder{"join_dominance", &BG::Options::join_dominance, &S::Options::join_dominance, true,
@@ -219,11 +219,6 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
                 CHECK(unset.cross_join_active() == want.cross_join);
                 auto given = o;
                 given.cross_join = want.cross_join;
-                if (want.cross_join) {
-                    // The option does nothing in this mode: leave it out, as
-                    // balance_midpoint is refused beside the setting.
-                    given.*ex.graph = false;
-                }
                 BG by_hand(f.pv, EmptyPack{}, given);
                 by_hand.build();
                 CHECK(by_hand.solve().size() == paths.size());
@@ -235,7 +230,7 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
                 }
                 o.cross_join = true;
                 so.cross_join = true;
-                if (ex.refused) {
+                if (ex.refused && (ex.in_symmetric || mode == Mode::Bidirectional)) {
                     CHECK_THROWS_AS(BG(f.pv, EmptyPack{}, o), std::invalid_argument);
                     CHECK_THROWS_AS(S(f.pv, EmptyPack{}, so), std::invalid_argument);
                 } else {

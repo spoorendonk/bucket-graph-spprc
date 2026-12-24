@@ -684,10 +684,11 @@ public:
         // cost, whose suboptimal paths may differ; same best cost. A heuristic
         // stage may return others, and with mid_frac 0 the midpoint, which
         // follows the label counts, may move otherwise. No effect in mono or
-        // symmetric mode, in Stage::Enumerate, or in a solve that labels both
-        // directions at once (parallel bidir, balance_midpoint). cross_join
-        // makes next to none of the labels this one drops, so an unset
-        // cross_join is off with it in sequential bidir, whatever the stage.
+        // symmetric mode, or in a solve that labels both directions at once
+        // (parallel bidir, balance_midpoint). cross_join makes next to none of
+        // the labels this one drops, so an unset cross_join is off with it in
+        // sequential bidir, whatever the stage: its only effect in
+        // Stage::Enumerate.
         bool arrival_prune = false;
         // In symmetric mode the join tests a label across an arc once against
         // the cheapest label it could join there, before it walks the head's
@@ -779,7 +780,8 @@ public:
         // fewer of them; in bidirectional mode the backward labels there,
         // which are all made, bound them.
         // Turned on, it is refused with std::invalid_argument in mono mode,
-        // and with join_dominance or balance_midpoint. No effect in the
+        // with join_dominance, and in bidirectional mode with
+        // balance_midpoint. No effect in the
         // heuristic stages, in label_bounds() and label_path_bounds(), or on a
         // view labelled forward only (#271). Left unset, on in bidirectional
         // and symmetric mode (#347), but off with join_dominance or
@@ -997,9 +999,12 @@ private:
             throw std::invalid_argument(
                 "BucketGraph: cross_join needs bidirectional or symmetric mode");
         }
-        if (cross_asked && (opts_.join_dominance || opts_.balance_midpoint)) {
+        // balance_midpoint does nothing in symmetric mode, so there they go
+        // together, as the default has them (excludes_cross_join).
+        if (cross_asked && (opts_.join_dominance || (opts_.balance_midpoint && !opts_.symmetric))) {
             throw std::invalid_argument(
-                "BucketGraph: cross_join does not go with join_dominance or balance_midpoint");
+                "BucketGraph: cross_join does not go with join_dominance or, in bidirectional "
+                "mode, balance_midpoint");
         }
         // Symmetric depot tours come back to the depot, so the depot's arcs
         // lie on cycles, and the arc into it usually consumes nothing.

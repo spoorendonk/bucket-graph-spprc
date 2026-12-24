@@ -103,8 +103,8 @@ Options:
                   label with room for its load, not just any at the next
                   vertex, could complete it under the cutoff; same best cost,
                   fewer labels; only with --no-parallel-bidir or one thread,
-                  where it turns --cross-join's default off; no effect with
-                  --mono or --symmetric
+                  where it turns --cross-join's default off, in --enumerate
+                  too; no effect with --mono or --symmetric
   --join-skip-extended  Have the join pass only once, not once per arc,
                   over the extended labels at the head of a bucket; same
                   paths as with --no-cross-join alone; no effect with --mono
@@ -114,8 +114,8 @@ Options:
                   the arc; same best cost, fewer labels; with --max-paths
                   other than 1 the other paths may differ. Not with --mono,
                   --join-dominance or --balance-midpoint (default: on, off
-                  with those, --join-skip-extended or an --arrival-prune
-                  that has effect)
+                  with those, with --join-skip-extended, and with
+                  --arrival-prune as said there)
   --no-cross-join  Make those labels and join them; the last of the two given
                   wins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first

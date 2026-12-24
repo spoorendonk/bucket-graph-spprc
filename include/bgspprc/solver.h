@@ -169,11 +169,12 @@ public:
         /// returned may differ, in symmetric mode usually for the worse; a
         /// complete enumerate() returns the same paths, and one a cap cut
         /// while labelling may return fewer. Turned on, it refuses mono mode,
-        /// join_dominance and balance_midpoint (std::invalid_argument). Left
+        /// join_dominance and, in bidirectional mode, balance_midpoint
+        /// (std::invalid_argument). Left
         /// unset, on in bidirectional and symmetric mode (#347), but off with
-        /// join_dominance or join_skip_extended, in bidirectional mode with
-        /// balance_midpoint, and with arrival_prune where the two directions
-        /// are not labelled in parallel; all this in every stage.
+        /// join_dominance or join_skip_extended, and in bidirectional mode
+        /// with balance_midpoint, or with arrival_prune unless the two
+        /// directions are labelled in parallel; all this in every stage.
         std::optional<bool> cross_join = std::nullopt;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each

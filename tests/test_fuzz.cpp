@@ -1189,12 +1189,13 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
 /// Whether the solver may refuse the scenario's options with
 /// std::invalid_argument: acyclic_steps where an arc off the source and sink
 /// consumes no main resource 0 (BucketGraph::acyclic_step()), and cross_join
-/// in mono mode or with join_dominance or balance_midpoint, which
+/// in mono mode, with join_dominance or, out of symmetric mode, with balance_midpoint, which
 /// the generator never draws but shrinking reaches.
 bool refusal_expected(const Scenario& sc) {
     const Instance& g = sc.inst;
     const bool mono = !sc.on(kSym) && !sc.on(kBidir);
-    if (sc.on(kCrossJoin) && (mono || sc.on(kJoinDominance) || sc.on(kBalanceMidpoint))) {
+    if (sc.on(kCrossJoin) &&
+        (mono || sc.on(kJoinDominance) || (sc.on(kBalanceMidpoint) && !sc.on(kSym)))) {
         return true;
     }
     if (!sc.on(kAcyclicSteps)) {

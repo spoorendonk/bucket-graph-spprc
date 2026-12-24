@@ -3582,7 +3582,7 @@ TEST_CASE("balance_midpoint: the mono best at a midpoint the solve chose (#328)"
 // Only a bidirectional, asymmetric, exact solve is balanced (#328). In
 // bidirectional mode the option turns cross_join's default off in every stage
 // (#347), so there the two arms set it alike; elsewhere they leave it unset.
-TEST_CASE("balance_midpoint: no effect in other stages, mono and symmetric mode (#328)") {
+TEST_CASE("balance_midpoint: balances no other stage, mono or symmetric solve (#328)") {
     for (int seed = 0; seed < 20; ++seed) {
         CAPTURE(seed);
         RandomTwInstance inst(seed, 1);

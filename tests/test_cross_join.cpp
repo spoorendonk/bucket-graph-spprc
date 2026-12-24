@@ -903,7 +903,10 @@ TEST_CASE("cross_join: refused with some options (#333)") {
     o.join_dominance = true;
     CHECK_THROWS_AS(BG(view.pv, pack, o), std::invalid_argument);
     o.join_dominance = false;
-    o.balance_midpoint = true;
+    o.balance_midpoint = true;  // no effect in symmetric mode
+    CHECK_NOTHROW(BG(view.pv, pack, o));
+    o.symmetric = false;
+    o.bidirectional = true;
     CHECK_THROWS_AS(BG(view.pv, pack, o), std::invalid_argument);
 
     S::Options so;
