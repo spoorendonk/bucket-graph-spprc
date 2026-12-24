@@ -1604,12 +1604,12 @@ public:
     /// Polled at the start of a solve, and then on each thread once
     /// `poll_every` has passed since its last poll. The solve looks whether it
     /// has before each 32 labels of a bucket, after each warm label, at each
-    /// pass of the completion bounds over an SCC, at each arc of the join (with
-    /// join_dominance, each vertex before it), at each path it builds after
-    /// the first 4096, and between these phases. It reads the clock at some of
-    /// these looks only, aiming at a millisecond apart (tens where a crowded
-    /// bucket follows cheap ones), so polls may come that much later; zero
-    /// polls at every look, for tests.
+    /// pass of the completion bounds over an SCC, at each arc the join does not
+    /// skip at once (with join_dominance, each vertex before it), at each path
+    /// it builds after the first 4096, and between these phases. It reads the
+    /// clock at some of these looks only, aiming at 5 ms apart (up to 0.1 s
+    /// seen where crowded buckets follow cheap ones), so polls may come that
+    /// much later; zero polls at every look, for tests.
     ///
     /// What lies between two looks is not cut, nor is build(), the work before
     /// the first label (refreshing arc costs, ng reachability), the completion
@@ -2540,17 +2540,33 @@ private:
 
     /// When one thread last read the clock and polled the interrupt, and at
     /// how many looks (stop_asked) it reads the clock again. Each thread has
-    /// its own; a copy starts from what its maker knew.
+    /// its own, and so has each phase (new_pace).
     struct alignas(64) PollPace {
         PollClock::time_point read;    // the last clock read
         PollClock::time_point polled;  // the last poll
         int stride = 1;                // looks from one clock read to the next
         int left = 1;                  // looks to the next one
-        // The direction's dominance checks at which labelling reads the clock
-        // whatever `left` says (passes_must_end).
-        int64_t checks_due = kChecksPerRead;
+        int max_stride = kMaxStride;
+        // The work at which the clock is read whatever `left` says: the
+        // direction's dominance checks in labelling (passes_must_end), the
+        // edges relaxed in the completion bounds.
+        int64_t work_due = kWorkPerRead;
     };
-    static constexpr int64_t kChecksPerRead = int64_t{1} << 19;
+    static constexpr int64_t kWorkPerRead = int64_t{1} << 19;
+    /// For short solves of cheap looks: a clock read may take over a
+    /// microsecond, and 256 looks were over in 0.12 ms there (#325).
+    static constexpr int kMaxStride = 1024;
+    /// Where one look is a whole arc or vertex of the join, which may take
+    /// milliseconds after many that took none.
+    static constexpr int kMaxJoinStride = 256;
+
+    /// A pace for a phase whose looks are other work than those before it. It
+    /// learns its stride anew: one grown over the last labels of a solve would
+    /// let a join of fewer arcs read no clock at all.
+    [[nodiscard]] PollPace new_pace(Direction dir, int max_stride = kMaxStride) const {
+        const PollPace& last = pace_[dir == Direction::Backward ? 1 : 0];
+        return {.read = last.read, .polled = last.polled, .max_stride = max_stride};
+    }
 
     /// A solve's first look, which polls whenever the last solve did: the
     /// deadline may have passed since. The threads' paces start from it.
@@ -2581,12 +2597,10 @@ private:
     /// two looks takes from nanoseconds (labels already extended) to
     /// milliseconds (labels extended into crowded buckets), so no fixed stride
     /// is both cheap and prompt: it follows the time the last ones took,
-    /// towards kReadEvery between two reads. kMaxStride is for short solves of
-    /// cheap looks: a read may take over a microsecond, and 256 looks were
-    /// over in 0.12 ms there.
+    /// towards kReadEvery between two reads.
     [[gnu::noinline]] bool look(PollPace& pace) const {
         constexpr PollClock::duration kReadEvery = std::chrono::milliseconds(5);
-        constexpr int kMaxStride = 1024;
+        constexpr PollClock::duration kTick{1};
         if (interrupted()) {
             return true;  // whatever a later poll would say, on every thread
         }
@@ -2599,7 +2613,8 @@ private:
             if (took > kReadEvery) {
                 pace.stride = std::max(1, static_cast<int>(pace.stride * kReadEvery / took));
             } else if (4 * took < kReadEvery) {
-                pace.stride = std::min(kMaxStride, 4 * pace.stride);
+                const auto grow = std::min<PollClock::rep>(16, kReadEvery / std::max(took, kTick));
+                pace.stride = std::min(pace.max_stride, pace.stride * static_cast<int>(grow));
             }
             pace.left = pace.stride;
             pace.read = now;
@@ -2664,8 +2679,8 @@ private:
         // A stride grown over cheap looks would be too long for the crowded
         // buckets that may follow, where dominance takes the time.
         PollPace& pace = pace_for(dir);
-        if (dc.dominance_checks >= pace.checks_due) {
-            pace.checks_due = dc.dominance_checks + kChecksPerRead;
+        if (dc.dominance_checks >= pace.work_due) {
+            pace.work_due = dc.dominance_checks + kWorkPerRead;
             pace.left = 1;
         }
         return stop_asked(pace);
@@ -6300,7 +6315,10 @@ private:
         std::vector<FlatCompletionEdge> flat;
         // Asked to stop, the pass returns with bounds that prove nothing: the
         // solve then returns before anything reads them but labels it drops.
-        PollPace pace = pace_for(dir);
+        // Its work says when to read the clock, so its stride has no other limit.
+        PollPace pace = new_pace(dir, static_cast<int>(kWorkPerRead));
+        int64_t relaxed = 0;  // edges so far, in a first pass by the mean degree
+        const int64_t degree = 1 + pv_.n_arcs / std::max(1, pv_.n_vertices);
 
         // Process SCCs in reverse topological order (from sink toward source).
         // An SCC without inside edges (a lone bucket, no edge to itself)
@@ -6371,10 +6389,16 @@ private:
             flat.clear();
             for (int iter = 0; iter < max_iters; ++iter) {
                 // Per pass, not per SCC (#325): one SCC may hold the whole grid
-                // and take many.
+                // and take many, after thousands of a bucket each.
+                if (relaxed >= pace.work_due) {
+                    pace.work_due = relaxed + kWorkPerRead;
+                    pace.left = 1;
+                }
                 if (stop_asked(pace)) {
                     return;
                 }
+                relaxed += iter == 0 ? degree * static_cast<int64_t>(scc_bs.size())
+                                     : static_cast<int64_t>(flat.size());
                 changed = false;
                 if (iter == 0) {
                     for (int bi : scc_bs) {
@@ -7787,7 +7811,7 @@ private:
         out.through.resize(static_cast<std::size_t>(pv_.n_arcs));
         executor_.parallel_for_chunked(0, pv_.n_arcs, [&](int c_begin, int c_end, int /*chunk*/) {
             // Asked to stop, any value does: label_path_bounds() returns none.
-            PollPace pace = pace_[0];
+            PollPace pace = new_pace(Direction::Forward, kMaxJoinStride);
             for (int a = c_begin; a < c_end && !stop_asked(pace); ++a) {
                 out.through[a] = least_join(a);
             }
@@ -7949,7 +7973,8 @@ private:
         const int64_t labelling_checks = fw_counters_.dominance_checks;
         const AdjacencyView adj = adj_.view();
         // Asked to stop, it leaves the rest unmarked, for a join that stops too.
-        for (int v = 0; v < pv_.n_vertices && !stop_asked(pace_[0]); ++v) {
+        PollPace pace = new_pace(Direction::Forward, kMaxJoinStride);
+        for (int v = 0; v < pv_.n_vertices && !stop_asked(pace); ++v) {
             // Nothing joins out of the sink, nor out of a finished depot tour,
             // and the source label is extended.
             if (v == pv_.source || v == pv_.sink) {
@@ -8115,7 +8140,7 @@ private:
                 spent.assign(buckets_.size(), 0);
             }
             double bound = opts_.theta;  // a join must cost less than this
-            PollPace pace = pace_[0];
+            PollPace pace = new_pace(Direction::Forward, kMaxJoinStride);
             // The bound, first lowered to the shared one when that is on.
             auto cur_bound = [&] {
                 if (share) {
@@ -8148,8 +8173,7 @@ private:
                     }
                 }
             };
-            // Asked to stop, the chunk keeps the joins it has.
-            for (int a = c_begin; a < c_end && !stop_asked(pace); ++a) {
+            for (int a = c_begin; a < c_end; ++a) {
                 int i = pv_.arc_from[a];
                 int j = pv_.arc_to[a];
                 // No path leaves the sink or enters the source (#124, #125; with
@@ -8170,6 +8194,11 @@ private:
                 if (vertex_min_c_best_[i] + vertex_min_bw_c_best_[j] + arc_cost + min_dom_cost_ >=
                     cur_bound()) {
                     continue;
+                }
+                // Asked to stop, the chunk keeps the joins it has. Not asked at
+                // an arc skipped above: those take no time (#325).
+                if (stop_asked(pace)) {
+                    break;
                 }
 
                 auto [fw_start, fw_end] = vertex_bucket_range(i);

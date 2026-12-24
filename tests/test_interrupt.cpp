@@ -177,7 +177,7 @@ void check_same_costs(const Paths& paths, const Paths& expected) {
 /// The polls to stop at, of the `n` an unstopped solve makes: each, or of many
 /// the first and last ones and some between, closer together towards both ends:
 /// one phase may have most of the polls, labelling (a poll per 32 labels), the
-/// join (one per arc) or the building of paths (one each, after the first 4096).
+/// join (one per arc it scans) or the building of paths (one each, after the first 4096).
 std::vector<int> stops(int n) {
     std::vector<int> at;
     const int step = std::max(1, n / 16);
@@ -501,6 +501,63 @@ TEST_CASE("Interrupt: polls are the given time apart, but for one at each solve'
             CHECK(reads.polls >= 3);
             CHECK(reads.polls < looks.polls);
         }
+    });
+}
+
+/// Costs nothing, and says when the join has begun.
+struct JoinSeen {
+    using State = int;
+    std::atomic<bool>* seen = nullptr;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*a*/,
+                                         State /*b*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*fw*/,
+                                            State /*bw*/) const {
+        seen->store(true, std::memory_order_relaxed);
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+
+TEST_CASE("Interrupt: a join of fewer arcs than labelling's last stride reads the clock (#325)") {
+    const Graph g(28, 60.0, 1, false);
+    with_executors([&](auto exec) {
+        using Pack = ResourcePack<NgPathResource, JoinSeen>;
+        using BG = BucketGraph<Pack, decltype(exec)>;
+        std::atomic<bool> joining = false;
+        typename BG::Options o;
+        o.bucket_steps = {1.0, 1.0};  // many cheap looks, for a long stride
+        o.theta = 1e9;
+        o.stage = Stage::Exact;
+        o.bidirectional = true;
+        BG bg(g.pv,
+              Pack{NgPathResource(g.pv.n_vertices, g.pv.n_arcs, g.pv.arc_from, g.pv.arc_to, g.ng),
+                   JoinSeen{&joining}},
+              o, exec);
+        bg.build();
+        auto stop = [&] { return joining.load(std::memory_order_relaxed); };
+        bg.set_interrupt(Interrupt::of(stop), std::chrono::nanoseconds(1));
+        const auto paths = bg.solve();
+        CHECK(joining);
+        CHECK(bg.interrupted());
+        CHECK_FALSE(bg.exact_complete());
+        check_paths(bg, paths, o.theta);
+        const auto cut = bg.path_candidates();
+        bg.set_interrupt({});
+        CHECK_FALSE(bg.solve().empty());
+        CHECK(cut < bg.path_candidates());
     });
 }
 

@@ -379,9 +379,10 @@ public:
     /// The first true stops the whole solve, which returns paths it has, each
     /// as valid as any. interrupted() then says so, exact_complete() is false
     /// and an empty result proves nothing. The next solve is as if the stopped
-    /// one had not run: the stage does not advance, and none of its bounds,
-    /// labels or statistics are kept, while elimination and fixing done
-    /// before stay. One thing is kept: when an exact solve found no path,
+    /// one had not run: the stage does not advance, none of its bounds or
+    /// labels are kept, and its counts do not enter the A+ criterion, while
+    /// elimination and fixing done before stay. Its time is in
+    /// solve_timings(). One more thing is kept: when an exact solve found no path,
     /// refined the grid and was stopped solving again on it (see solve()),
     /// the finer grid stays, and that call proves nothing either.
     /// label_path_bounds() returns std::nullopt, and an
