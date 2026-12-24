@@ -119,16 +119,26 @@ struct Field {
     bool detail::ModeOptions::* in_force;
 };
 const std::array kFields = {
-    Field{"cross_join", &BG::Options::cross_join, &S::Options::cross_join,
-          &detail::ModeOptions::cross_join},
-    Field{"side_join_bound", &BG::Options::side_join_bound, &S::Options::side_join_bound,
-          &detail::ModeOptions::side_join_bound},
-    Field{"drop_below_midpoint", &BG::Options::drop_below_midpoint,
-          &S::Options::drop_below_midpoint, &detail::ModeOptions::drop_below_midpoint},
-    Field{"scc_c_best", &BG::Options::scc_c_best, &S::Options::scc_c_best,
-          &detail::ModeOptions::scc_c_best},
-    Field{"skip_batch_sorts", &BG::Options::skip_batch_sorts, &S::Options::skip_batch_sorts,
-          &detail::ModeOptions::skip_batch_sorts},
+    Field{.name = "cross_join",
+          .graph = &BG::Options::cross_join,
+          .solver = &S::Options::cross_join,
+          .in_force = &detail::ModeOptions::cross_join},
+    Field{.name = "side_join_bound",
+          .graph = &BG::Options::side_join_bound,
+          .solver = &S::Options::side_join_bound,
+          .in_force = &detail::ModeOptions::side_join_bound},
+    Field{.name = "drop_below_midpoint",
+          .graph = &BG::Options::drop_below_midpoint,
+          .solver = &S::Options::drop_below_midpoint,
+          .in_force = &detail::ModeOptions::drop_below_midpoint},
+    Field{.name = "scc_c_best",
+          .graph = &BG::Options::scc_c_best,
+          .solver = &S::Options::scc_c_best,
+          .in_force = &detail::ModeOptions::scc_c_best},
+    Field{.name = "skip_batch_sorts",
+          .graph = &BG::Options::skip_batch_sorts,
+          .solver = &S::Options::skip_batch_sorts,
+          .in_force = &detail::ModeOptions::skip_batch_sorts},
 };
 
 }  // namespace
@@ -186,14 +196,26 @@ TEST_CASE("Mode defaults: cross_join gives way to what excludes it (#347)") {
         bool in_symmetric;  // both hold there too, else in bidirectional mode only
     };
     const std::array excluders = {
-        Excluder{"join_dominance", &BG::Options::join_dominance, &S::Options::join_dominance, true,
-                 true},
-        Excluder{"balance_midpoint", &BG::Options::balance_midpoint, &S::Options::balance_midpoint,
-                 true, false},
-        Excluder{"join_skip_extended", &BG::Options::join_skip_extended,
-                 &S::Options::join_skip_extended, false, true},
-        Excluder{"arrival_prune", &BG::Options::arrival_prune, &S::Options::arrival_prune, false,
-                 false},
+        Excluder{.name = "join_dominance",
+                 .graph = &BG::Options::join_dominance,
+                 .solver = &S::Options::join_dominance,
+                 .refused = true,
+                 .in_symmetric = true},
+        Excluder{.name = "balance_midpoint",
+                 .graph = &BG::Options::balance_midpoint,
+                 .solver = &S::Options::balance_midpoint,
+                 .refused = true,
+                 .in_symmetric = false},
+        Excluder{.name = "join_skip_extended",
+                 .graph = &BG::Options::join_skip_extended,
+                 .solver = &S::Options::join_skip_extended,
+                 .refused = false,
+                 .in_symmetric = true},
+        Excluder{.name = "arrival_prune",
+                 .graph = &BG::Options::arrival_prune,
+                 .solver = &S::Options::arrival_prune,
+                 .refused = false,
+                 .in_symmetric = false},
     };
     for (const Mode mode : kModes) {
         for (const int n_main : {1, 2}) {
