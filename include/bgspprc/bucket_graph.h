@@ -5492,8 +5492,12 @@ private:
 
                         // Pre-filter lambda shared by both paths: applies midpoint and
                         // completion-bound pruning on a freshly extended label, and
-                        // gives one it prunes back to the pool.
-                        auto pre_filter = [&](Label<Pack>* new_label) -> bool {
+                        // gives one it prunes back to the pool. Forced inline: it
+                        // runs on every extension, and in the loop over chunks
+                        // GCC leaves it out of line, at 5% more instructions a
+                        // solve (#325).
+                        auto pre_filter = [&](Label<Pack>* new_label)
+                                              __attribute__((always_inline)) -> bool {
                             if (!new_label) {
                                 return false;
                             }
