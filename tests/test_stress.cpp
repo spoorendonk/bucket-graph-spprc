@@ -3595,7 +3595,8 @@ TEST_CASE("balance_midpoint: no effect in other stages, mono and symmetric mode 
                                        .bidirectional = bidir,
                                        .symmetric = symmetric,
                                        .stage = stage,
-                                       .balance_midpoint = balance});
+                                       .balance_midpoint = balance,
+                                       .cross_join = false});  // else on only without balance
             bg.build();
             const auto paths = bg.solve();
             return std::tuple(paths.size(), best_reduced_cost(paths), bg.labels_created(),
@@ -5481,6 +5482,7 @@ TEST_CASE("arrival_prune keeps fewer labels and the same paths (#351)") {
                                                              .bidirectional = true,
                                                              .stage = Stage::Exact};
                         opts.scc_c_best = scc_c_best;
+                        opts.cross_join = false;  // it makes none of the labels in question
                         BucketGraph<EmptyPack> vertex_wide(inst.pv, EmptyPack{}, opts);
                         opts.arrival_prune = true;
                         BucketGraph<EmptyPack> arrival(inst.pv, EmptyPack{}, opts);
@@ -5559,8 +5561,9 @@ TEST_CASE("Solver passes arrival_prune on (#351)") {
     std::array<double, 2> best{};
     const RandomTwInstance inst(3, 1, 14);
     for (const bool on : {false, true}) {
-        Solver<EmptyPack> solver(inst.pv, EmptyPack{},
-                                 {.bucket_steps = {1.0, 0.0}, .theta = -2.0, .arrival_prune = on});
+        Solver<EmptyPack> solver(
+            inst.pv, EmptyPack{},
+            {.bucket_steps = {1.0, 0.0}, .theta = -2.0, .arrival_prune = on, .cross_join = false});
         solver.set_stage(Stage::Exact);
         solver.build();
         best[on] = best_reduced_cost(solver.solve());
@@ -5731,13 +5734,14 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
         pv.n_main_resources = n_main;
 
         const double step = draw(1, 3) * 0.1;
-        for (const double theta : {-12.0, -3.0}) {
-            CAPTURE(seed, symmetric, n_main, step, theta);
+        auto run = [&](double theta, bool cross_join) {
+            CAPTURE(seed, symmetric, n_main, step, theta, cross_join);
             BucketGraph<EmptyPack>::Options opts{.bucket_steps = {step, step},
                                                  .theta = theta,
                                                  .bidirectional = true,
                                                  .symmetric = symmetric,
                                                  .stage = Stage::Exact};
+            opts.cross_join = cross_join;
             BucketGraph<EmptyPack> plain(pv, EmptyPack{}, opts);
             opts.arrival_prune = true;
             opts.arrival_join_bound = true;
@@ -5749,6 +5753,13 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
             found += want.empty() ? 0 : 1;
             off += plain.non_dominated_labels();
             on += bounded.non_dominated_labels();
+        };
+        for (const double theta : {-12.0, -3.0}) {
+            run(theta, false);
+            // With it on, arrival_prune has next to no labels to drop.
+            if (symmetric) {
+                run(theta, true);
+            }
         }
     }
     CAPTURE(found, off, on);
@@ -5780,7 +5791,8 @@ TEST_CASE("join_skip_extended changes no path, with a label cap or without (#349
                        .stage = stage,
                        .max_enum_labels = enum_cap,
                        .max_scc_labels = cap,
-                       .join_skip_extended = on},
+                       .join_skip_extended = on,
+                       .cross_join = false},  // no effect with it
                       exec);
                 bg.build();
                 auto paths = bg.solve();
@@ -7829,7 +7841,8 @@ TEST_CASE("join_dominance: same labelling and optimum, dominated joins left out 
                                                 .symmetric = symmetric,
                                                 .stage = stage,
                                                 .eager_dominance = eager,
-                                                .join_dominance = join_dominance},
+                                                .join_dominance = join_dominance,
+                                                .cross_join = false},  // refused with it
                                                exec);
                     bg.build();
                     bg.update_arc_costs(reduced.data());
@@ -8143,8 +8156,6 @@ TEST_CASE("drop_below_midpoint: same paths from fewer backward labels (#350)") {
         CHECK(dropped[i] > 0);
         CHECK(checks_saved[i] > 0);
     }
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.drop_below_midpoint);
-    CHECK_FALSE(Solver<Pack>::Options{}.drop_below_midpoint);
 }
 
 // A solve the label cap cuts claims nothing with the option either (#350): its

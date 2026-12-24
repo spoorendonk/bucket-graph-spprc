@@ -24,6 +24,14 @@ change or call. Check a change to `bucket_graph.h` against both.
 - An R1C state is in the layout of the vertex it is at: read its bits only
   through `field(cut, vertex)`
   ([rank-1 cut layout](development.md#rank-1-cut-layout)).
+- **Defaults by mode** (#347). An option whose default goes by the mode or the
+  number of main resources is a `std::optional<bool>` in both `Options`,
+  resolved in one place (`resolve_mode_options`) each time a build finds the
+  mode in force (#277). Read `mode_opts_`, never `opts_`: as a `bool` an
+  optional says only whether it is set. A default never makes a constructor
+  throw or takes the effect from an option the caller turned on: one that would
+  goes into `excludes_cross_join`, or its like, with a case in
+  `tests/test_mode_options.cpp`.
 - `Label` has no padding (64 B for an ng or single-standard label, one cache
   line) and a `BucketArc` is 16 B. `static_assert`s hold both: keep them when
   adding a member.

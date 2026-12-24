@@ -121,8 +121,10 @@ struct Options {
     bool balance_midpoint = false;
     // The join's chunks prune by one shared bound (#210).
     bool shared_join_bound = false;
-    // The join skips bw buckets the side resources refuse whole (#336).
-    bool side_join_bound = false;
+    // The join skips bw buckets the side resources refuse whole (#336). This,
+    // cross_join, drop_below_midpoint, scc_c_best and skip_batch_sorts follow
+    // the mode and the main resources when unset (#347).
+    std::optional<bool> side_join_bound = std::nullopt;
     // fw labels past the midpoint pruned at their arrival bucket (#351).
     bool arrival_prune = false;
     // The symmetric join's one test per label and arc (#349).
@@ -130,7 +132,7 @@ struct Options {
     // The join starts each fw bucket after its leading extended labels (#349).
     bool join_skip_extended = false;
     // Joins across the midpoint instead of labels past it (#333, #357).
-    bool cross_join = false;
+    std::optional<bool> cross_join = std::nullopt;
     // Node-wide dominance at insertion (#222); unset follows the grid (#226).
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
@@ -138,7 +140,7 @@ struct Options {
     // Labels dropped by completion bound in sequential exact solves (#318).
     bool completion_prune = false;
     // Backward labels below the midpoint dropped when made (#350).
-    bool drop_below_midpoint = false;
+    std::optional<bool> drop_below_midpoint = std::nullopt;
     // Customers out of a label's reach count as visited in ng dominance (#338).
     bool ng_reachability = false;
     // Release labels dominated before their extension (#231).
@@ -154,9 +156,9 @@ struct Options {
     // Bucket arcs laid at the current costs, no first refresh (#258).
     bool arc_costs_at_build = false;
     // c_best updated from an SCC's own buckets, not its whole vertices (#339).
-    bool scc_c_best = false;
+    std::optional<bool> scc_c_best = std::nullopt;
     // Skip the sorts a batch of new labels does not need (#352).
-    bool skip_batch_sorts = false;
+    std::optional<bool> skip_batch_sorts = std::nullopt;
     // After the solve, fix buckets (--fix) or eliminate bucket arcs
     // (--eliminate) at this gap, or both at the same one, then solve again
     // (#264); none: the step does not run.
@@ -1682,19 +1684,25 @@ Options:
   --side-join-bound  Have the join skip a backward bucket none of whose labels
                   the resources outside the grid let a forward label join;
                   same paths, faster where such a resource refuses most joins
+                  (default: on, off with --mono or --symmetric)
+  --no-side-join-bound  Turn that off; the last of the two given wins
   --arrival-prune  Keep a forward label past the midpoint only if a backward
                   label with room for its load, not just any at the next
                   vertex, could complete it under the cutoff; same best cost,
-                  fewer labels; only with --no-parallel-bidir or one thread
+                  fewer labels; only with --no-parallel-bidir or one thread.
+                  Turns --cross-join's default off, but with --symmetric
   --join-skip-extended  Have the join pass only once, not once per arc,
                   over the extended labels at the head of a bucket; same
-                  paths; no effect with --mono, or in a solve that joins
-                  across the midpoint
+                  paths; no effect with --mono or --cross-join, whose
+                  default it turns off
   --cross-join    In an exact bidirectional solve or enumeration, make no fw
                   label past the midpoint and join the one below it across
-                  the arc (default: off); same best cost, fewer labels; with
-                  --max-paths other than 1 the other paths may differ. Not
-                  with --mono, --join-dominance or --balance-midpoint
+                  the arc; same best cost, fewer labels; with --max-paths
+                  other than 1 the other paths may differ. Not with --mono,
+                  --join-dominance or --balance-midpoint (default: on, off
+                  with those, --join-skip-extended or --arrival-prune)
+  --no-cross-join  Make those labels and join them; the last of the two given
+                  wins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
@@ -1728,11 +1736,14 @@ Options:
                   label at once
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
-                  (default: off); same best cost, fewer dominance checks
-                  where time windows bind. A solve cut by a label or memory
-                  cap may return a costlier path with it. No effect with
-                  --mono, --symmetric, --balance-midpoint, --mid-frac 0, a
-                  heuristic --stage or --enumerate
+                  (default: on with two main resources, off with one); same
+                  best cost, fewer dominance checks where time windows bind.
+                  A solve cut by a label or memory cap may return a costlier
+                  path with it. No effect with --mono, --symmetric,
+                  --balance-midpoint, --mid-frac 0, a heuristic --stage or
+                  --enumerate
+  --no-drop-below-midpoint  Keep those labels with two main resources too; the
+                  last of the two given wins
   --ng-reachability  With --ng, let dominance count a customer a label can no
                   longer reach, within the main resources' windows, as
                   visited by it (default: off); same best cost, fewer labels
@@ -1768,12 +1779,14 @@ Options:
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
   --scc-c-best    After each SCC, update the dominance bounds of its own
-                  buckets only (default: walk every bucket of its vertices,
-                  slow with many buckets a vertex); same results
+                  buckets only (default: on); same results
+  --no-scc-c-best  Walk every bucket of its vertices instead, slow with many
+                  buckets a vertex; the last of the two given wins
   --skip-batch-sorts  Sort the labels one extension makes only where their order
-                  matters (default: always, by bucket and by cost within one);
-                  same results but for the order of ties. No effect with a
-                  heuristic --stage or in enumeration
+                  matters (default: on); same results but for the order of
+                  ties. No effect with a heuristic --stage or in enumeration
+  --no-skip-batch-sorts  Always sort them, by bucket and by cost within one;
+                  the last of the two given wins
   --fix G         After the solve, fix buckets at gap G, then solve again at
                   the same costs and theta, and print the times, the fixed
                   buckets (count and share, and those closed to forward and
@@ -1982,6 +1995,8 @@ static int run_main(int argc, char** argv) {
             opts.shared_join_bound = true;
         } else if (std::strcmp(argv[i], "--side-join-bound") == 0) {
             opts.side_join_bound = true;
+        } else if (std::strcmp(argv[i], "--no-side-join-bound") == 0) {
+            opts.side_join_bound = false;
         } else if (std::strcmp(argv[i], "--arrival-prune") == 0) {
             opts.arrival_prune = true;
         } else if (std::strcmp(argv[i], "--join-skip-extended") == 0) {
@@ -2014,6 +2029,8 @@ static int run_main(int argc, char** argv) {
             opts.completion_prune = true;
         } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
             opts.drop_below_midpoint = true;
+        } else if (std::strcmp(argv[i], "--no-drop-below-midpoint") == 0) {
+            opts.drop_below_midpoint = false;
         } else if (std::strcmp(argv[i], "--ng-reachability") == 0) {
             opts.ng_reachability = true;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
@@ -2022,8 +2039,12 @@ static int run_main(int argc, char** argv) {
             opts.arc_costs_at_build = true;
         } else if (std::strcmp(argv[i], "--scc-c-best") == 0) {
             opts.scc_c_best = true;
+        } else if (std::strcmp(argv[i], "--no-scc-c-best") == 0) {
+            opts.scc_c_best = false;
         } else if (std::strcmp(argv[i], "--skip-batch-sorts") == 0) {
             opts.skip_batch_sorts = true;
+        } else if (std::strcmp(argv[i], "--no-skip-batch-sorts") == 0) {
+            opts.skip_batch_sorts = false;
         } else if (std::strcmp(argv[i], "--mid-frac") == 0 && i + 1 < argc) {
             double frac = 0;
             if (!parse_number(argv[++i], frac) || !(frac >= 0) || !(frac < 1)) {
@@ -2081,6 +2102,8 @@ static int run_main(int argc, char** argv) {
             opts.arrival_join_bound = true;
         } else if (std::strcmp(argv[i], "--cross-join") == 0) {
             opts.cross_join = true;
+        } else if (std::strcmp(argv[i], "--no-cross-join") == 0) {
+            opts.cross_join = false;
         } else if (argv[i][0] == '-') {
             std::println(stderr, "Unknown option: {}", argv[i]);
             return 1;
@@ -2131,7 +2154,8 @@ static int run_main(int argc, char** argv) {
         }
     }
 
-    if (opts.cross_join && (!opts.bidir || opts.join_dominance || opts.balance_midpoint)) {
+    if (opts.cross_join.value_or(false) &&
+        (!opts.bidir || opts.join_dominance || opts.balance_midpoint)) {
         std::println(stderr,
                      "--cross-join joins across a fixed midpoint: drop --mono, --join-dominance "
                      "and --balance-midpoint");

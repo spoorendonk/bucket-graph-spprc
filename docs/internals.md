@@ -50,7 +50,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
-| [Side join bound](#bidirectional-labeling-and-concatenation) | off | `--side-join-bound`; `Options::side_join_bound` |
+| [Side join bound](#bidirectional-labeling-and-concatenation) | on in bidirectional mode, off in symmetric mode | `--side-join-bound`, `--no-side-join-bound`; `Options::side_join_bound` |
 | [Arrival join bound](#bidirectional-labeling-and-concatenation) | off; symmetric mode only | `Options::arrival_join_bound`; `--arrival-join-bound` in a build that reads pricing files |
 | [Join skips extended labels](#bidirectional-labeling-and-concatenation) | off | `--join-skip-extended`; `Options::join_skip_extended` |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
@@ -59,13 +59,13 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
-| [Backward labels below the midpoint](#bidirectional-labeling-and-concatenation) | kept | `--drop-below-midpoint`; `Options::drop_below_midpoint` |
-| [Cross join](#bidirectional-labeling-and-concatenation) | off | `--cross-join`; `Options::cross_join` |
+| [Backward labels below the midpoint](#bidirectional-labeling-and-concatenation) | dropped with two main resources, kept with one | `--drop-below-midpoint`, `--no-drop-below-midpoint`; `Options::drop_below_midpoint` |
+| [Cross join](#bidirectional-labeling-and-concatenation) | on in bidirectional and symmetric mode, unless an option that excludes it is on | `--cross-join`, `--no-cross-join`; `Options::cross_join` |
 | [Executor](#labeling) | CLI: thread pool; library: sequential | `--no-parallel`; `Solver`'s `Exec` |
 | [Eager dominance](#labeling) | on with two main resources, off with one | `--eager-dominance`, `--no-eager-dominance`; `Options::eager_dominance` |
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
-| [c_best over the SCC](#labeling) | off; every bucket of the SCC's vertices is walked | `--scc-c-best`; `Options::scc_c_best` |
-| [Skipped batch sorts](#labeling) | off; every batch of new labels is sorted | `--skip-batch-sorts`; `Options::skip_batch_sorts` |
+| [c_best over the SCC](#labeling) | on | `--scc-c-best`, `--no-scc-c-best`; `Options::scc_c_best` |
+| [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
@@ -80,6 +80,36 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Enumeration](#stages) | off; at most 5000000 labels | `Solver::enumerate(gap)`, `Stage::Enumerate`; `Options::max_enum_labels` |
 | [ng-paths](#ng-paths) | off; the CLI's per format in `--help` | `--ng K`, `--ng-metric`; `NgPathResource` |
 | [Rank-1 cuts](#rank-1-cuts) | none | `R1CResource::set_cuts` |
+
+### Defaults by mode
+
+Five of these, left unset, go by the mode in force and the number of main
+resources (#347). A value set always wins, and `mode_options()` tells what is in
+force.
+
+| Option | Bidirectional, one main resource | Bidirectional, two | Symmetric | Mono |
+|---|---|---|---|---|
+| `cross_join` | on | on | on | off |
+| `side_join_bound` | on | on | off | off |
+| `drop_below_midpoint` | off | on | off | off |
+| `scc_c_best` | on | on | on | on |
+| `skip_batch_sorts` | on | on | on | on |
+
+Their time over that with all five off, as geometric means over the instances
+that take 0.1 s or more without them, timed on a laptop with ng sets of 8 and
+24:
+
+| Mode | Main resources | Instances | ng 8 | ng 24 |
+|---|---|---|---|---|
+| bidirectional, 1 thread | 2 | rcspp | 0.55 | 0.57 |
+| | 2 | prize-collecting | 0.58 | |
+| | 1 | spprclib | 0.83 | 0.70 |
+| bidirectional, 2 threads | 2 | rcspp | 0.62 | 0.59 |
+| | 1 | roberti | 0.93 | 0.95 |
+| | 1 | spprclib | 0.90 | 0.93 |
+| symmetric, 1 thread | 1 | spprclib | 0.71 | 0.34 |
+| mono, 1 thread | 2 | rcspp | 0.97 | |
+| | 1 | spprclib | 0.97 | 0.98 |
 
 ## Bucket graph
 
@@ -212,13 +242,14 @@ labels, and a bucket with a few leaves most of its block empty.
   $b'' \preceq b(L)$ dominates. The labeling and the best cost are the same;
   fewer joins are tried, another path of the best cost may be returned, and
   other paths may drop out.
-- **c_best over the SCC** (`scc_c_best`, opt-in, #339): once an SCC is
+- **c_best over the SCC** (`scc_c_best`, on by default, #339): once an SCC is
   labelled, $c_{\text{best}}$ of its buckets is set from their labels and from
-  the neighbouring lower buckets (backward: higher). By default that step walks
-  every bucket of the SCC's vertices. On a fine grid nearly every bucket is its
-  own SCC, so the walks cost the square of the buckets per vertex; the option
-  visits the SCC's own buckets only. The bounds, labels and paths are the same.
-- **Skipped batch sorts** (`skip_batch_sorts`, opt-in, #352): an exact solve
+  the neighbouring lower buckets (backward: higher). That step visits the SCC's
+  own buckets only. Without the option it walks every bucket of the SCC's
+  vertices, and as on a fine grid nearly every bucket is its own SCC, the walks
+  cost the square of the buckets per vertex. The bounds, labels and paths are
+  the same.
+- **Skipped batch sorts** (`skip_batch_sorts`, on by default, #352): an exact solve
   collects the labels one label's extensions make, sorts them by bucket, and
   inserts those of one bucket together, sorted by cost. The option skips the
   first sort when they are in bucket order already or each is at another
@@ -258,7 +289,8 @@ A backward label past $\mu$ is stored but not extended. One whose resource is
 itself below $\mu$ by more than the join's tolerance (1e-9, for the rounding of
 the two directions) is not joined either: a forward label left to join is past
 $\mu$, and needs a backward one at or above its own resource less that
-tolerance. With `drop_below_midpoint` (opt-in, #350) an exact solve drops such
+tolerance. With `drop_below_midpoint` (#350, on by default with two main
+resources) an exact solve drops such
 a label when it is made, before any dominance check. The other backward labels
 and the best cost are the same. Some forward labels past $\mu$ may go too: one
 is kept only if the least backward cost at a next vertex brings it below
@@ -276,7 +308,7 @@ extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.
 
 A forward label past $\mu$ is made only for that join. With `cross_join`
-(opt-in, #333, #357) an exact solve or an enumeration does not make it: when
+(#333, #357, on by default) an exact solve or an enumeration does not make it: when
 $\max(q_0(L_f) + d_a, l_w)$ is past $\mu$, labeling leaves arc $a$ out and the
 join takes $L_f$ across it, extended or not, to its partner at $w$. The first
 main resource never falls, so a path crosses $\mu$ once and is still joined
@@ -302,7 +334,10 @@ their own cutoff are the partners and stay, it was 13% and 16 to 19%.
   label left unextended may have had its partner past $\mu$. With fewer labels,
   a label cap may not cut it at all.
 - Warm labels are extended again only up to the arc that crosses $\mu$ (#356).
-- `join_dominance` and `balance_midpoint` are refused.
+- `join_dominance` and `balance_midpoint` are refused with it,
+  `join_skip_extended` has no effect, and `arrival_prune` next to none, as it
+  drops labels this option does not make. So where one of them is on (in
+  symmetric mode, one of the first three) the default is off.
 
 ```{pcode}
 \begin{algorithm}
@@ -356,8 +391,9 @@ largest amount of each `SideResources` and `StandardResource` (the smallest in
 symmetric mode), and skips the bucket for a forward label that even that state
 refuses. It only skips joins that would be refused, so the paths and their
 order are the same. It pays where a limit left out of the grid refuses most
-joins, and costs a pass over the buckets read otherwise, so it is off by
-default.
+joins, and costs a pass over the buckets read otherwise. It is on by default in
+bidirectional mode (#347); symmetric mode was not timed with it, and there it
+is off.
 
 The join bounds $L_b$'s cost from below before it reads any label: by the
 least at $w$, then, walking $w$'s buckets, by the least over those left and by
@@ -526,7 +562,10 @@ not do there is no loss, and the best cost is the same. $M$ itself does not
 change: extension and the join read the visited vertices only. The bounds
 $u^r_w - d_r(v, w)$ are computed once per grid and ng sets, one shortest path
 search per vertex and main resource that stops once $N(v)$ is settled. A main
-resource that some arc consumes a negative amount of rules out nobody.
+resource that some arc consumes a negative amount of rules out nobody. The
+option stays off by default (#347): it saves time where time windows bind and
+costs some where a capacity is all there is, and a solve that returns several
+paths may return fewer besides the best one with it.
 
 ## Rank-1 cuts
 

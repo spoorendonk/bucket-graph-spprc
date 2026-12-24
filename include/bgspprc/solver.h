@@ -95,12 +95,14 @@ public:
         /// Before the join tests a backward bucket's labels, ask the pack's
         /// SideResources and StandardResource whether any of them can join
         /// (#336); same paths. For a pack resource that refuses most joins,
-        /// see BucketGraph::Options::side_join_bound.
-        bool side_join_bound = false;
+        /// see BucketGraph::Options::side_join_bound. Left unset, on in
+        /// bidirectional mode and off in symmetric mode (#347).
+        std::optional<bool> side_join_bound = std::nullopt;
         /// Drop a forward label past the midpoint by the backward labels it
         /// could join at the load it arrives with, not by the cheapest at
         /// the vertex (#351): fewer labels, same best cost. Sequential
         /// bidirectional solves only; see BucketGraph::Options::arrival_prune.
+        /// In bidirectional mode an unset cross_join is off with it.
         bool arrival_prune = false;
         /// In symmetric mode, skip a label's join across an arc at once when
         /// the cheapest label it could join there is too costly (#349); same
@@ -109,7 +111,8 @@ public:
         /// The join passes over the extended labels at the head of a forward
         /// bucket once, not once for each arc out of the vertex (#349); same
         /// paths. No effect in mono mode, or with cross_join in an exact or
-        /// enumerating solve. See BucketGraph::Options::join_skip_extended.
+        /// enumerating solve: an unset cross_join is off with it. See
+        /// BucketGraph::Options::join_skip_extended.
         bool join_skip_extended = false;
         /// Bidirectional midpoint on the first main resource (#209). A value
         /// in (0, 1) fixes it at min lb + mid_frac * (max ub - min lb) for
@@ -163,10 +166,12 @@ public:
         /// same best cost. With max_paths other than 1 the other paths
         /// returned may differ, in symmetric mode usually for the worse; a
         /// complete enumerate() returns the same paths, and one a cap cut
-        /// while labelling may return fewer. Refuses mono mode,
-        /// join_dominance and balance_midpoint (std::invalid_argument). Off
-        /// by default.
-        bool cross_join = false;
+        /// while labelling may return fewer. Turned on, it refuses mono mode,
+        /// join_dominance and balance_midpoint (std::invalid_argument). Left
+        /// unset, on in bidirectional and symmetric mode (#347), but off with
+        /// join_dominance, balance_midpoint, join_skip_extended or, in
+        /// bidirectional mode, arrival_prune.
+        std::optional<bool> cross_join = std::nullopt;
         /// An exact solve that does not label its two directions in parallel
         /// computes the completion bounds before labelling and drops each
         /// label that cannot reach a path below theta, as a parallel
@@ -181,8 +186,9 @@ public:
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
         /// Same best cost, fewer dominance checks; a solve a label cap cuts may return fewer paths
         /// or a costlier best one. No effect in mono or symmetric mode, with mid_frac 0 or with
-        /// balance_midpoint. Off by default.
-        bool drop_below_midpoint = false;
+        /// balance_midpoint. Left unset, on in bidirectional mode with two main
+        /// resources and off with one (#347).
+        std::optional<bool> drop_below_midpoint = std::nullopt;
         /// In an exact solve, dominance counts a customer the dominated label
         /// can no longer reach within the main resources' windows as visited
         /// by it (#338; BucketGraph::Options::ng_reachability). Fewer labels
@@ -236,12 +242,12 @@ public:
         /// Updates the bounds dominance and the join prune by from each SCC's
         /// own buckets rather than from every bucket of its vertices (#339;
         /// BucketGraph::Options::scc_c_best): less work on a grid with many
-        /// buckets per vertex. Off by default. The same labels and paths.
-        bool scc_c_best = false;
+        /// buckets per vertex. The same labels and paths. Left unset, on (#347).
+        std::optional<bool> scc_c_best = std::nullopt;
         /// Sorts the labels made in one extension step only where their order
-        /// matters (#352; BucketGraph::Options::skip_batch_sorts). Off by
-        /// default. The same labels and paths, but for the order of ties.
-        bool skip_batch_sorts = false;
+        /// matters (#352; BucketGraph::Options::skip_batch_sorts). The same
+        /// labels and paths, but for the order of ties. Left unset, on (#347).
+        std::optional<bool> skip_batch_sorts = std::nullopt;
     };
 
     /// Standalone: the bucket graph builds and owns the CSR adjacency. The
@@ -277,6 +283,14 @@ public:
     /// the grid's default (#226; BucketGraph::eager_dominance()). The
     /// Heuristic1 and Enumerate stages still skip it.
     [[nodiscard]] bool eager_dominance() const noexcept { return bg_.eager_dominance(); }
+
+    /// The settings in force of cross_join, side_join_bound,
+    /// drop_below_midpoint, scc_c_best and skip_batch_sorts: as set, else the
+    /// default for the mode bidirectional() gives and the number of main
+    /// resources (#347; BucketGraph::mode_options()).
+    [[nodiscard]] const detail::ModeOptions& mode_options() const noexcept {
+        return bg_.mode_options();
+    }
 
     /// Build bucket graph. Call it once, and again after step size changes
     /// or after changing consumptions, windows, arc_base_cost or

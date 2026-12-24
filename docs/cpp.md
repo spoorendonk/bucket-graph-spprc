@@ -133,17 +133,26 @@ reduced cost within 1e-9 relative (rounding apart); for a tour over an arc
 without one, symmetric data is not what the solver was given, and both
 orientations may come back.
 
-`Options::cross_join` (#333, #357, off by default) makes an exact bidirectional
-or symmetric solve create fewer labels, by joining across the arc that crosses
-the midpoint. The best cost is the same, but with `max_paths` other than 1 the
-other paths returned may differ, and in symmetric mode are usually worse, so in
-column generation compare the number of rounds too. A complete `enumerate()`
+`Options::cross_join` (#333, #357, on by default since #347) makes an exact
+bidirectional or symmetric solve create fewer labels, by joining across the arc
+that crosses the midpoint. The best cost is the same, but with `max_paths` other
+than 1 the other paths returned may differ, and in symmetric mode are usually
+worse, so in column generation compare the number of rounds with it set to
+`false` too. A complete `enumerate()`
 returns the same paths with it; one that `max_paths` or a label cap cuts may
 return fewer. In bidirectional mode only the forward direction makes fewer
 labels, so where the two run on threads, try a `mid_frac` a little above 0.5
-with it: at 0.5 the solve still waits for the backward one. A
+with it: at 0.5 the solve still waits for the backward one. Set to `true`, a
 `std::invalid_argument` refuses it in mono mode and with `join_dominance` or
-`balance_midpoint`.
+`balance_midpoint`. Left unset, it is off there, with `join_skip_extended`, and
+in bidirectional mode with `arrival_prune`.
+
+`cross_join`, `side_join_bound`, `drop_below_midpoint`, `scc_c_best` and
+`skip_batch_sorts` are each a `std::optional<bool>`: left unset, they follow the
+mode and the number of main resources (the table in
+[the method](internals.md#features)), and a value set always wins.
+`mode_options()` gives what is in force. As a `bool`, an option of these only
+says whether it is set.
 
 ## Cost changes
 
@@ -519,8 +528,8 @@ loop it refused becomes allowed, call `reset_elimination()` as well as
 A resource may also define `void relax_for_join(Symmetry sym, State& acc,
 const State& s) const`, which widens `acc` so that it refuses a join only
 where both states did: when `concatenation_cost(sym, v, s_fw, acc)` is `INF`,
-so must that of every state merged into `acc` be. With `side_join_bound` on,
-the bidirectional join then asks it about a whole backward bucket before the
+so must that of every state merged into `acc` be. With `side_join_bound`, on
+by default in bidirectional mode, the join then asks it about a whole backward bucket before the
 bucket's labels. `SideResources` and `StandardResource` define it. A type
 derived from one of them with another `concatenation_cost` must keep that
 promise or hide the function.

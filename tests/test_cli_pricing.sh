@@ -216,7 +216,7 @@ for name in vertex arc; do
   for symmetric in "" "--symmetric"; do
     # shellcheck disable=SC2086 # maybe empty
     {
-      off=$(labels $symmetric "$DIR/sym_$name.json")
+      off=$(labels $symmetric --no-cross-join "$DIR/sym_$name.json")
       on=$(labels $symmetric --cross-join "$DIR/sym_$name.json")
     }
     [[ -n $off && -n $on && $on -lt $off ]] ||

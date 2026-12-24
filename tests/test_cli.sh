@@ -606,7 +606,7 @@ same_stat() {
 check_join_dominance() {
   local on off mono eager
   on=$(acyclic_stats --join-dominance) || return 1
-  off=$(acyclic_stats) || return 1
+  off=$(acyclic_stats --no-cross-join) || return 1  # off with the option too
   mono=$(acyclic_stats --join-dominance --mono) || return 1
   eager=$(acyclic_stats --join-dominance --eager-dominance) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
@@ -625,7 +625,7 @@ check_scc_c_best() {
   local on off step
   for step in "" 1; do
     on=$(acyclic_stats ${step:+--steps "$step,0"} --scc-c-best) || return 1
-    off=$(acyclic_stats ${step:+--steps "$step,0"}) || return 1
+    off=$(acyclic_stats ${step:+--steps "$step,0"} --no-scc-c-best) || return 1
     grep -q "cost=-135225.000" <<<"$on" &&
       same_stat n_labels_created "$on" "$off" &&
       same_stat n_non_dominated "$on" "$off" &&
@@ -638,7 +638,7 @@ run_test "--scc-c-best → optimal, the same counts" check_scc_c_best
 check_skip_batch_sorts() {
   local on off
   on=$(acyclic_stats --skip-batch-sorts) || return 1
-  off=$(acyclic_stats) || return 1
+  off=$(acyclic_stats --no-skip-batch-sorts) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
     same_stat n_labels_created "$on" "$off" &&
     same_stat n_non_dominated "$on" "$off" &&
@@ -664,20 +664,24 @@ check_completion_prune() {
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
 
 # --drop-below-midpoint (#350): the same optimum and labels made, fewer kept and
-# compared, on a graph with time windows.
+# compared, on a graph with time windows. On by default there, with two main
+# resources (#347).
 midpoint_stats() {
   "$SOLVER" --ng 8 --threads 1 --stats "$@" \
     "$FIXTURES/midpoint/R209_25_snap436.graph" 2>/dev/null
 }
 check_drop_below_midpoint() {
-  local on off
+  local on off unset
   on=$(midpoint_stats --mid-frac 0.2 --drop-below-midpoint) || return 1
-  off=$(midpoint_stats --mid-frac 0.2) || return 1
+  off=$(midpoint_stats --mid-frac 0.2 --no-drop-below-midpoint) || return 1
+  unset=$(midpoint_stats --mid-frac 0.2) || return 1
   grep -q "cost=-2737.407 " <<<"$on" &&
     grep -q "cost=-2737.407 " <<<"$off" &&
     same_stat n_labels_created "$on" "$off" &&
     [[ $(stat_of n_non_dominated_bw <<<"$on") -lt $(stat_of n_non_dominated_bw <<<"$off") ]] &&
-    [[ $(stat_of n_dominance_checks <<<"$on") -lt $(stat_of n_dominance_checks <<<"$off") ]]
+    [[ $(stat_of n_dominance_checks <<<"$on") -lt $(stat_of n_dominance_checks <<<"$off") ]] &&
+    same_stat n_non_dominated_bw "$on" "$unset" &&
+    same_stat n_dominance_checks "$on" "$unset"
 }
 run_test "--drop-below-midpoint → optimal, fewer bw labels kept" check_drop_below_midpoint
 
@@ -1198,16 +1202,24 @@ run_test "--balance-midpoint with --mono → exit 1" \
 # ── Joins across the midpoint (#357) ──
 
 # The same optimum from fewer labels, one direction at a time and both at once.
+# On by default (#347), but where --join-skip-extended or --arrival-prune is on.
 check_cross_join() {
-  local args f="$FIXTURES/spprclib/B-n45-k6-54.sppcc" off on
+  local args f="$FIXTURES/spprclib/B-n45-k6-54.sppcc" off on unset other
   for args in "--threads 1" "--threads 2" "--threads 1 --mid-frac 0.6" "--threads 1 --max-paths 0"; do
     # shellcheck disable=SC2086  # several options in one string
     {
-      off=$("$SOLVER" --stats --ng 8 $args "$f" 2>/dev/null) || return 1
+      off=$("$SOLVER" --stats --ng 8 $args --no-cross-join "$f" 2>/dev/null) || return 1
       on=$("$SOLVER" --stats --ng 8 $args --cross-join "$f" 2>/dev/null) || return 1
+      unset=$("$SOLVER" --stats --ng 8 $args "$f" 2>/dev/null) || return 1
     }
+    same_stat n_labels_created "$on" "$unset" || return 1
     grep -q "cost=-135225.000" <<<"$off" && grep -q "cost=-135225.000" <<<"$on" || return 1
     [[ $(stat_of n_labels_created <<<"$on") -lt $(stat_of n_labels_created <<<"$off") ]] || return 1
+  done
+  for other in --join-skip-extended --arrival-prune --join-dominance; do
+    off=$("$SOLVER" --stats --ng 8 --threads 1 "$other" --no-cross-join "$f" 2>/dev/null) || return 1
+    unset=$("$SOLVER" --stats --ng 8 --threads 1 "$other" "$f" 2>/dev/null) || return 1
+    same_stat n_labels_created "$off" "$unset" || return 1
   done
 }
 run_test "--cross-join → the same optimum from fewer labels" check_cross_join

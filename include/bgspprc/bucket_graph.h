@@ -306,6 +306,50 @@ inline constexpr std::int64_t kMaxGridBuckets = std::numeric_limits<int>::max();
     return setting.value_or(n_main == 2 && on_in_2d);
 }
 
+/// The options whose default goes by the mode and the number of main resources
+/// (#347), each as a caller set it or left it.
+struct ModeSettings {
+    std::optional<bool> cross_join;
+    std::optional<bool> side_join_bound;
+    std::optional<bool> drop_below_midpoint;
+    std::optional<bool> scc_c_best;
+    std::optional<bool> skip_batch_sorts;
+};
+
+/// The same options in force.
+struct ModeOptions {
+    bool cross_join = false;
+    bool side_join_bound = false;
+    bool drop_below_midpoint = false;
+    bool scc_c_best = false;
+    bool skip_batch_sorts = false;
+};
+
+/// What those defaults go by. `bidirectional` is the mode in force, true in
+/// symmetric mode too, and false on a view labelled forward only (#271).
+struct ModeFacts {
+    bool bidirectional = false;
+    bool symmetric = false;
+    int n_main = 1;
+    /// An option the caller turned on that cross_join refuses or leaves
+    /// without effect: a default must do neither, so cross_join is then off.
+    bool excludes_cross_join = false;
+};
+
+/// The one place that decides these defaults (#347). A setting always wins.
+/// Timed per set in #347, so an option joins or leaves one only by a run.
+[[nodiscard]] constexpr ModeOptions resolve_mode_options(const ModeSettings& set,
+                                                         const ModeFacts& f) noexcept {
+    const bool two_ended = f.bidirectional && !f.symmetric;
+    return {
+        .cross_join = set.cross_join.value_or(f.bidirectional && !f.excludes_cross_join),
+        .side_join_bound = set.side_join_bound.value_or(two_ended),
+        .drop_below_midpoint = set.drop_below_midpoint.value_or(two_ended && f.n_main == 2),
+        .scc_c_best = set.scc_c_best.value_or(true),
+        .skip_batch_sorts = set.skip_batch_sorts.value_or(true),
+    };
+}
+
 /// v with x put before the element at idx (<= v.size()) and the elements at
 /// `drops` (ascending, distinct, < v.size()) taken out, the order otherwise
 /// kept. With drops it is one pass from the first element it moves, and
@@ -627,8 +671,10 @@ public:
         // most joins, as a tight limit left out of the grid does; else it
         // costs a pass over each bucket read, per join chunk, and an earlier
         // extension of the fw label. No effect in mono mode or with a pack
-        // without such a resource.
-        bool side_join_bound = false;
+        // without such a resource. Left unset, on in bidirectional mode and
+        // off in symmetric mode (#347); mode_options() gives the setting in
+        // force.
+        std::optional<bool> side_join_bound = std::nullopt;
         // Sequential bidir keeps a fw label past the midpoint only if the
         // cheapest bw label it could join, across some arc, stays under theta.
         // That label is taken over the arc head's whole vertex; with this on,
@@ -639,7 +685,9 @@ public:
         // stage may return others, and with mid_frac 0 the midpoint, which
         // follows the label counts, may move otherwise. No effect in mono or
         // symmetric mode, in Stage::Enumerate, or in a solve that labels both
-        // directions at once (parallel bidir, balance_midpoint).
+        // directions at once (parallel bidir, balance_midpoint). cross_join
+        // makes next to none of the labels this one drops, so in bidirectional
+        // mode an unset cross_join is off with it.
         bool arrival_prune = false;
         // In symmetric mode the join tests a label across an arc once against
         // the cheapest label it could join there, before it walks the head's
@@ -654,7 +702,8 @@ public:
         // (#349). Below the midpoint that is whole buckets, unless a cap left
         // labels there unextended: those are joined as ever. Same paths in
         // the same order. No effect in mono mode, or in a solve that joins
-        // extended labels too (cross_join in Stage::Exact and Enumerate).
+        // extended labels too (cross_join in Stage::Exact and Enumerate): an
+        // unset cross_join is off with it.
         bool join_skip_extended = false;
         // Bidir midpoint on q[0] (#209). A value in (0, 1) fixes it at
         // min lb + mid_frac * (max ub - min lb) for every solve; the default
@@ -727,11 +776,14 @@ public:
         // midpoint, which have no label, by their completion, so it may fix
         // fewer of them; in bidirectional mode the backward labels there,
         // which are all made, bound them.
-        // Refused with std::invalid_argument in mono mode, and with
-        // join_dominance or balance_midpoint. No effect in the heuristic
-        // stages, in label_bounds() and label_path_bounds(), or on a view
-        // labelled forward only (#271). Off by default.
-        bool cross_join = false;
+        // Turned on, it is refused with std::invalid_argument in mono mode,
+        // and with join_dominance or balance_midpoint. No effect in the
+        // heuristic stages, in label_bounds() and label_path_bounds(), or on a
+        // view labelled forward only (#271). Left unset, on in bidirectional
+        // and symmetric mode (#347), but off with join_dominance,
+        // balance_midpoint, join_skip_extended or, in bidirectional mode,
+        // arrival_prune; mode_options() gives the setting in force.
+        std::optional<bool> cross_join = std::nullopt;
         // A Stage::Exact solve that does not label its two directions in
         // parallel (mono, symmetric, sequential bidirectional) computes the
         // completion bounds before labelling rather than after, and drops
@@ -762,8 +814,9 @@ public:
         // symmetric mode, in the other stages, with mid_frac 0 (the midpoint
         // then moves by the backward labels counted) or with
         // balance_midpoint (which has no midpoint before the labels are
-        // made). Off by default.
-        bool drop_below_midpoint = false;
+        // made). Left unset, on in bidirectional mode with two main resources
+        // and off with one (#347); mode_options() gives the setting in force.
+        std::optional<bool> drop_below_midpoint = std::nullopt;
         // Dominance counts a customer the dominated label can no longer reach
         // within the main resources' windows as visited by it, as no path it
         // may become goes there (#338): fewer labels where the windows bind.
@@ -830,15 +883,15 @@ public:
         // own buckets rather than from every bucket of its vertices (#339),
         // which on a fine grid, where nearly every bucket is its own SCC,
         // costs the square of the buckets per vertex. Same bounds, labels,
-        // checks and paths. Off by default.
-        bool scc_c_best = false;
+        // checks and paths. Left unset, on in every mode (#347).
+        std::optional<bool> scc_c_best = std::nullopt;
         // Labelling sorts the labels one extension step makes by bucket, and
         // those of one bucket by cost, only where that changes something
         // (#352): not a batch in bucket order or with every label at another
         // vertex, nor a group in cost order. Same labels, counts and paths,
         // but for the order of ties. Stage::Exact only, as the batches are.
-        // Off by default.
-        bool skip_batch_sorts = false;
+        // Left unset, on in every mode (#347).
+        std::optional<bool> skip_batch_sorts = std::nullopt;
     };
 
     // Labels one SCC may hold in Stage::Enumerate, which ignores
@@ -903,6 +956,12 @@ public:
         return detail::resolve_eager_dominance(opts_.eager_dominance, n_main_, kEagerDominanceOn2d);
     }
 
+    /// The settings in force of the options whose default goes by the mode
+    /// and the number of main resources (#347): as set, else the default for
+    /// the mode bidirectional() gives. What a setting has no effect on (see
+    /// its comment in Options) it still has none on.
+    [[nodiscard]] const detail::ModeOptions& mode_options() const noexcept { return mode_opts_; }
+
 private:
     static void check_max_built_paths(int k) {
         if (k < 0) {
@@ -927,11 +986,13 @@ private:
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
         check_max_built_paths(opts_.max_built_paths);
-        if (opts_.cross_join && !opts_.symmetric && !opts_.bidirectional) {
+        // Only one asked for: a default gives way (resolve_mode_options).
+        const bool cross_asked = opts_.cross_join.value_or(false);
+        if (cross_asked && !opts_.symmetric && !opts_.bidirectional) {
             throw std::invalid_argument(
                 "BucketGraph: cross_join needs bidirectional or symmetric mode");
         }
-        if (opts_.cross_join && (opts_.join_dominance || opts_.balance_midpoint)) {
+        if (cross_asked && (opts_.join_dominance || opts_.balance_midpoint)) {
             throw std::invalid_argument(
                 "BucketGraph: cross_join does not go with join_dominance or balance_midpoint");
         }
@@ -1026,6 +1087,19 @@ private:
 
     void set_view_setup(ViewSetup&& s) noexcept {
         opts_.bidirectional = s.bidirectional;
+        // By the mode in force, which a build() may change (#277).
+        mode_opts_ = detail::resolve_mode_options(
+            {.cross_join = opts_.cross_join,
+             .side_join_bound = opts_.side_join_bound,
+             .drop_below_midpoint = opts_.drop_below_midpoint,
+             .scc_c_best = opts_.scc_c_best,
+             .skip_batch_sorts = opts_.skip_batch_sorts},
+            {.bidirectional = opts_.bidirectional,
+             .symmetric = opts_.symmetric,
+             .n_main = n_main_,
+             .excludes_cross_join = opts_.join_dominance || opts_.balance_midpoint ||
+                                    opts_.join_skip_extended ||
+                                    (opts_.arrival_prune && !opts_.symmetric)});
         main_nondisposable_ = s.main_nondisposable;
         whole_loads_ = s.whole_loads;
         bw_mid_offset_ = std::move(s.bw_mid_offset);
@@ -1688,7 +1762,7 @@ public:
     /// (Options::cross_join): Stage::Exact or Stage::Enumerate, unless the
     /// view is labelled forward only.
     [[nodiscard]] bool cross_join_active() const noexcept {
-        return opts_.cross_join && opts_.bidirectional &&
+        return mode_opts_.cross_join && opts_.bidirectional &&
                (opts_.stage == Stage::Exact || opts_.stage == Stage::Enumerate) && !bounds_only_;
     }
 
@@ -4584,7 +4658,7 @@ private:
         const auto cheaper = [](const Label<Pack>* a, const Label<Pack>* b) {
             return a->cost < b->cost;
         };
-        if (!opts_.skip_batch_sorts || !std::is_sorted(batch, batch + batch_size, cheaper)) {
+        if (!mode_opts_.skip_batch_sorts || !std::is_sorted(batch, batch + batch_size, cheaper)) {
             std::sort(batch, batch + batch_size, cheaper);
         }
 
@@ -4973,7 +5047,7 @@ private:
         }
 
         // Sort by target bucket index.
-        if (!opts_.skip_batch_sorts || batch_needs_sort(buf, n, dir)) {
+        if (!mode_opts_.skip_batch_sorts || batch_needs_sort(buf, n, dir)) {
             std::sort(buf, buf + n, [](const Label<Pack>* a, const Label<Pack>* b) {
                 return a->bucket < b->bucket;
             });
@@ -5374,7 +5448,7 @@ private:
             }
         }
 
-        if (opts_.scc_c_best) {
+        if (mode_opts_.scc_c_best) {
             propagate_scc_c_best(scc_bs, dir);
             return;
         }
@@ -7024,10 +7098,12 @@ private:
     /// the edge between, and there c_best and the suffix completion bound it.
     /// They dominate no label at or above the midpoint, as that has the
     /// greater q[0]. Exact only: Heuristic1 keeps one label a bucket, which
-    /// may be one of them.
+    /// may be one of them. label_path_bounds() needs every backward label and
+    /// gets it: the drop goes by label_limit(), there -INF.
     [[nodiscard]] bool drop_below_midpoint_active() const {
-        return opts_.drop_below_midpoint && opts_.stage == Stage::Exact && opts_.bidirectional &&
-               !opts_.symmetric && opts_.mid_frac > 0.0 && !opts_.balance_midpoint;
+        return mode_opts_.drop_below_midpoint && opts_.stage == Stage::Exact &&
+               opts_.bidirectional && !opts_.symmetric && opts_.mid_frac > 0.0 &&
+               !opts_.balance_midpoint;
     }
 
     /// Where balance_midpoint's k-th step from the low end of q[0]'s range ends.
@@ -7741,7 +7817,7 @@ private:
             return x.reduced_cost < y.reduced_cost;
         };
 
-        const bool side_bound = Pack::relaxes_for_join && opts_.side_join_bound;
+        const bool side_bound = Pack::relaxes_for_join && mode_opts_.side_join_bound;
 
         // A bound on the bw labels in each bucket the join reads. Symmetric
         // mode reads the raw fw buckets, so there it is their own c_best:
@@ -8651,6 +8727,10 @@ private:
     [[no_unique_address]] Exec executor_;
     detail::EngineAdjacency adj_;
     int n_main_ = 1;
+    // The options with a default by mode, in force: set_view_setup(). Read
+    // these, never opts_: there each is an optional, and as a bool says only
+    // whether it is set.
+    detail::ModeOptions mode_opts_;
     // The depot when the source is also the sink (#110), else -1: read by
     // dominates() on every call, so kept here rather than behind pv_ (#130).
     int shared_depot_ = -1;

@@ -97,19 +97,25 @@ Options:
   --side-join-bound  Have the join skip a backward bucket none of whose labels
                   the resources outside the grid let a forward label join;
                   same paths, faster where such a resource refuses most joins
+                  (default: on, off with --mono or --symmetric)
+  --no-side-join-bound  Turn that off; the last of the two given wins
   --arrival-prune  Keep a forward label past the midpoint only if a backward
                   label with room for its load, not just any at the next
                   vertex, could complete it under the cutoff; same best cost,
-                  fewer labels; only with --no-parallel-bidir or one thread
+                  fewer labels; only with --no-parallel-bidir or one thread.
+                  Turns --cross-join's default off, but with --symmetric
   --join-skip-extended  Have the join pass only once, not once per arc,
                   over the extended labels at the head of a bucket; same
-                  paths; no effect with --mono, or in a solve that joins
-                  across the midpoint
+                  paths; no effect with --mono or --cross-join, whose
+                  default it turns off
   --cross-join    In an exact bidirectional solve or enumeration, make no fw
                   label past the midpoint and join the one below it across
-                  the arc (default: off); same best cost, fewer labels; with
-                  --max-paths other than 1 the other paths may differ. Not
-                  with --mono, --join-dominance or --balance-midpoint
+                  the arc; same best cost, fewer labels; with --max-paths
+                  other than 1 the other paths may differ. Not with --mono,
+                  --join-dominance or --balance-midpoint (default: on, off
+                  with those, --join-skip-extended or --arrival-prune)
+  --no-cross-join  Make those labels and join them; the last of the two given
+                  wins
   --mid-frac F    Fix the bidir midpoint at fraction F in (0, 1) of the first
                   main resource's range (default: 0.5), or with 0 start it
                   in the middle and move it between exact solves (not
@@ -143,11 +149,14 @@ Options:
                   label at once
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
-                  (default: off); same best cost, fewer dominance checks
-                  where time windows bind. A solve cut by a label or memory
-                  cap may return a costlier path with it. No effect with
-                  --mono, --symmetric, --balance-midpoint, --mid-frac 0, a
-                  heuristic --stage or --enumerate
+                  (default: on with two main resources, off with one); same
+                  best cost, fewer dominance checks where time windows bind.
+                  A solve cut by a label or memory cap may return a costlier
+                  path with it. No effect with --mono, --symmetric,
+                  --balance-midpoint, --mid-frac 0, a heuristic --stage or
+                  --enumerate
+  --no-drop-below-midpoint  Keep those labels with two main resources too; the
+                  last of the two given wins
   --ng-reachability  With --ng, let dominance count a customer a label can no
                   longer reach, within the main resources' windows, as
                   visited by it (default: off); same best cost, fewer labels
@@ -183,12 +192,14 @@ Options:
                   first solve does not rewrite them (default: at the base
                   costs, rewritten); same results
   --scc-c-best    After each SCC, update the dominance bounds of its own
-                  buckets only (default: walk every bucket of its vertices,
-                  slow with many buckets a vertex); same results
+                  buckets only (default: on); same results
+  --no-scc-c-best  Walk every bucket of its vertices instead, slow with many
+                  buckets a vertex; the last of the two given wins
   --skip-batch-sorts  Sort the labels one extension makes only where their order
-                  matters (default: always, by bucket and by cost within one);
-                  same results but for the order of ties. No effect with a
-                  heuristic --stage or in enumeration
+                  matters (default: on); same results but for the order of
+                  ties. No effect with a heuristic --stage or in enumeration
+  --no-skip-batch-sorts  Always sort them, by bucket and by cost within one;
+                  the last of the two given wins
   --fix G         After the solve, fix buckets at gap G, then solve again at
                   the same costs and theta, and print the times, the fixed
                   buckets (count and share, and those closed to forward and

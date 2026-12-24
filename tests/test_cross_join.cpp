@@ -912,9 +912,6 @@ TEST_CASE("cross_join: refused with some options (#333)") {
     CHECK_NOTHROW(S(view.pv, pack, so));
     so.join_dominance = true;
     CHECK_THROWS_AS(S(view.pv, pack, so), std::invalid_argument);
-
-    CHECK_FALSE(BG::Options{}.cross_join);
-    CHECK_FALSE(S::Options{}.cross_join);
 }
 
 /// The bucket of vertex v that a load lies in: a vertex's last bucket along a
