@@ -17,6 +17,7 @@
 #include <bgspprc/resource.h>
 #include <bgspprc/resources/ng_path.h>
 #include <bgspprc/resources/ng_set.h>
+#include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
@@ -137,10 +138,41 @@ struct Graph {
     Graph(Graph&&) = delete;
     Graph& operator=(Graph&&) = delete;
 
-    [[nodiscard]] NgPack pack() const {
-        return NgPack{NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, ng)};
+    [[nodiscard]] NgPathResource ng_sets() const {
+        return {pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, ng};
     }
+    [[nodiscard]] NgPack pack() const { return NgPack{ng_sets()}; }
 };
+
+/// Counts the pairs of labels the join tests: first in its pack, it is asked
+/// about each. side_join_bound asks about a whole bucket, but only the
+/// resources that relax for the join, which this does not.
+struct PairCount {
+    using State = char;
+    std::atomic<std::int64_t>* pairs;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc_id*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*s_fw*/,
+                                            State /*s_bw*/) const {
+        pairs->fetch_add(1, std::memory_order_relaxed);
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+static_assert(!RelaxesForJoin<PairCount>);
 
 template <typename Paths>
 std::set<std::pair<double, std::vector<int>>> cost_and_arcs(const Paths& paths) {
@@ -199,7 +231,7 @@ struct Seen {
 
 /// Stops `make()`'s solve at each of its polls (stops()).
 template <typename Make>
-Seen check_stopped_solves(Make make) {
+Seen check_stopped_solves(const Make& make) {
     Seen seen;
     auto fresh = make();
     const double theta = 1e9;
@@ -265,20 +297,26 @@ Seen check_stopped_solves(Make make) {
     return seen;
 }
 
-/// A new graph's maker, its options those `tune` sets.
-template <typename Exec = SequentialExecutor, typename Tune>
-auto maker(const Graph& g, Tune tune, Exec exec = {}) {
-    return [&g, tune, exec] {
-        using BG = BucketGraph<NgPack, Exec>;
+/// A new graph's maker, its pack `pack` and its options those `tune` sets.
+template <typename Pack, typename Exec, typename Tune>
+auto maker_with(const Graph& g, const Pack& pack, Tune tune, Exec exec) {
+    return [&g, pack, tune, exec] {
+        using BG = BucketGraph<Pack, Exec>;
         typename BG::Options o;
         o.bucket_steps = {4.0, 4.0};
         o.theta = 1e9;
         o.stage = Stage::Exact;
         tune(o);
-        auto bg = std::make_unique<BG>(g.pv, g.pack(), o, exec);
+        auto bg = std::make_unique<BG>(g.pv, pack, o, exec);
         bg->build();
         return bg;
     };
+}
+
+/// The same with the graph's ng sets alone.
+template <typename Exec = SequentialExecutor, typename Tune>
+auto maker(const Graph& g, Tune tune, Exec exec = {}) {
+    return maker_with(g, g.pack(), tune, exec);
 }
 
 /// Calls `run` with each executor.
@@ -341,20 +379,54 @@ TEST_CASE("Interrupt: a bidirectional solve stopped at any poll leaves nothing b
     SECTION("join_dominance") {
         check([](auto& o) { o.join_dominance = true; });
     }
-    // Both are on in "plain" (#347).
-    SECTION("no side_join_bound") {
-        check([](auto& o) { o.side_join_bound = false; });
-    }
+    // On in "plain" (#347).
     SECTION("no cross_join") {
         check([](auto& o) { o.cross_join = false; });
     }
-    SECTION("neither, join_skip_extended") {
+    SECTION("no cross_join, join_skip_extended") {
         check([](auto& o) {
-            o.side_join_bound = false;
             o.cross_join = false;
             o.join_skip_extended = true;
         });
     }
+}
+
+TEST_CASE(
+    "Interrupt: a join with side_join_bound stopped at any poll leaves nothing behind (#325)") {
+    // The bound needs a resource outside the grid that relaxes for the join,
+    // which the ng sets do not: here a limit on a path's arcs.
+    using Pack = ResourcePack<PairCount, NgPathResource, StandardResource>;
+    static_assert(Pack::relaxes_for_join);
+    const Graph g(20, 32.0, 1, false);
+    const auto n = static_cast<std::size_t>(g.pv.n_vertices);
+    const std::vector<double> hops(static_cast<std::size_t>(g.pv.n_arcs), 1.0);
+    const std::vector<double> least(n, 0.0);
+    const std::vector<double> most(n, 5.0);
+    with_executors([&](auto exec) {
+        std::array<std::int64_t, 2> pairs{};  // tested in one solve, by the option
+        for (const bool side : {false, true}) {
+            CAPTURE(side);
+            std::atomic<std::int64_t> count{0};
+            const Pack pack{PairCount{&count}, g.ng_sets(),
+                            StandardResource(hops.data(), least.data(), most.data(), g.pv.source,
+                                             g.pv.sink, g.pv.n_arcs)};
+            auto make = maker_with(
+                g, pack,
+                [side](auto& o) {
+                    o.bidirectional = true;
+                    o.side_join_bound = side;
+                },
+                exec);
+            make()->solve();
+            pairs[side ? 1 : 0] = count;
+            const Seen seen = check_stopped_solves(make);
+            CHECK(seen.polls >= 20);
+            CHECK(seen.in_labels);
+            CHECK(seen.in_join);
+            CHECK(seen.with_paths);
+        }
+        CHECK(pairs[1] < pairs[0]);  // the bound skipped some
+    });
 }
 
 TEST_CASE("Interrupt: a join that keeps few paths stops too (#325)") {
