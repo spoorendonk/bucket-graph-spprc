@@ -1607,9 +1607,10 @@ public:
     /// pass of the completion bounds over an SCC, at each arc the join does not
     /// skip at once (with join_dominance, each vertex before it), at each path
     /// it builds after the first 4096, and between these phases. It reads the
-    /// clock at some of these looks only, aiming at 5 ms apart (up to 0.1 s
-    /// seen where crowded buckets follow cheap ones), so polls may come that
-    /// much later; zero polls at every look, for tests.
+    /// clock at some of these looks only, aiming at 5 ms apart. So `poll_every`
+    /// is a target and not a guarantee: in solves of minutes with ng sets of
+    /// 24, up to 0.36 s was measured between two polls at 0.1 s. Zero polls at
+    /// every look, for tests.
     ///
     /// What lies between two looks is not cut, nor is build(), the work before
     /// the first label (refreshing arc costs, ng reachability), the completion

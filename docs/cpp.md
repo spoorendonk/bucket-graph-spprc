@@ -192,13 +192,14 @@ solver.set_interrupt({});  // before `late` goes out of scope
   threads at once. An exception from it leaves `solve()`.
 - **How soon**: each thread calls the function about every 0.1 s, and once at
   the start of each solve; `set_interrupt()`'s second argument sets another
-  interval. The solver looks at the clock between groups of 32 labels and
-  between arcs of the join, so where extending one label takes long, a stop
-  waits for the rest of its group. Building the grid, the setup before the
-  first label, bounding a negative cycle by its laps for the completion bounds,
-  removing dominated labels between groups of buckets, pruning backward labels
-  before the join, sorting, elimination and fixing are not polled, so a stop
-  waits for them to end.
+  interval. The interval is a target, not a guarantee: with large ng sets, in
+  solves of minutes, 0.36 s was measured between two calls. The solver looks at
+  the clock between groups of 32 labels and between arcs of the join, so where
+  extending one label takes long, a stop waits for the rest of its group.
+  Building the grid, the setup before the first label, bounding a negative
+  cycle by its laps for the completion bounds, removing dominated labels
+  between groups of buckets, pruning backward labels before the join, sorting,
+  elimination and fixing are not polled, so a stop waits for them to end.
 
 ## Cost changes
 
