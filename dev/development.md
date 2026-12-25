@@ -364,16 +364,14 @@ The benchmark tables in the README and on the results page come solely from
 `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, committed since #156, so `--check`
 needs them) and joins them in memory; there are no committed
 `comparison_*.csv` files. The pages show the committed runs at
-`PAGE_SHIFT` = 1 s, as first published. #254's runs use `SHIFT` = 0.01 s
-(`--shift 0.01`), which also puts the geometric mean without a shift beside
-each shifted one: set `PAGE_SHIFT` to it when they replace the committed CSVs,
-and update the pages' text on the metric. The superseded tables (`summary`,
-`pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
+`SHIFT` = 0.01 s (#254), with the geometric mean without a shift beside each
+shifted one; the superseded tables (`summary`, `pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
 tables show peak memory too;
 `--rows` dumps the per-row joins for spot-checking, and `--check` fails where
 a page's marked table or claim differs from what it generates now; `--write`
-rewrites them. A claim is a number from runs inside prose (the README's ranges
-against PathWyse and pull labelling, the results page's cost agreement),
+rewrites them. A claim is a number from runs inside prose (the ranges
+against PathWyse and pull labelling, peak memory, 30 threads against two, the
+results page's cost agreement),
 worded by the script so that it stays true whatever the rows say, between
 inline marks on one line; the coverage lines under the pull labelling table
 are a block mark like a table's, empty when every run has a result. Put no other number from runs in prose: point at the table. A materialized join CSV would go stale against `bgspprc.csv`.
@@ -382,10 +380,10 @@ are a block mark like a table's, empty when every run has a result. Put no other
 directory). Canonicalize to a single `rcspp` bucket before grouping by set
 (`compute_means.py` does this via `SET_DISPLAY`). The PathWyse 1.1.0 tables
 take rcspp rows, each directory at its own ng (`pathwyse11_set`), since
-`run_pathwyse.sh` gives PathWyse the files' ng sets (#284); the committed CSVs
-have none yet (#254). Rows of one table must have one resource order
-(`one_order` on the column `first_resource`, #291): a row without it, as the
-committed ones, had capacity first. The superseded PathWyse 0.2.0 tables exclude
+`run_pathwyse.sh` gives PathWyse the files' ng sets (#284). Rows of one table must have one resource order
+(`one_order` on the column `first_resource`, #291): a row without it, as in
+the committed `bgspprc.csv`, had capacity first. The superseded PathWyse 0.2.0 tables exclude
 rcspp (`INCLUDED_SETS = {spprclib, roberti}`), because 0.2.0 builds its own sets,
 which are not a `.graph` file's. rcspp is also compared against the paper
-(`pull_algo_runtimes.csv`).
+(`pull_algo_runtimes.csv`), from `pathwyse-1.1.0/bgspprc.csv`, whose ng 16 rows
+are for that table alone.

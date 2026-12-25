@@ -45,10 +45,12 @@ from compute_means import (
     pathwyse11_agreement,
     pathwyse11_agreement_rcspp,
     pathwyse11_claim,
+    pathwyse11_memory_claim,
     pathwyse11_profile,
     pathwyse11_rows,
     pathwyse11_summary,
     pathwyse11_table,
+    pathwyse11_threads_claim,
     pathwyse_claim,
     pathwyse_table,
     pc_by_class,
@@ -349,7 +351,7 @@ class TestJoinPathwyse11:
         # each line states its solvers' threads
         threads = {k: [c.strip() for c in ln.split("|")][5] for k, ln in lines.items()}
         assert threads[("seq", "bgspprc")] == "1" and threads[("seq", "PWBucket")] == "1"
-        assert threads[("par", "bgspprc")] == "all" and threads[("par", "PWDefault")] == "2"
+        assert threads[("par", "bgspprc")] == "30" and threads[("par", "PWDefault")] == "2"
         err = capsys.readouterr().err
         assert "cost agreement (PWBucket, n=3): eq=1  ne=1  blank=1" in err
         assert "cost agreement (PWDefault, n=3): eq=2  ne=0  blank=1" in err
@@ -426,18 +428,19 @@ class TestJoinPathwyse11:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         # `all` (the default) prints the PathWyse 1.1.0 and pull labelling
-        # tables, from their own CSVs, and neither superseded one.
+        # tables, both from the 1.1.0 run's CSVs, and neither superseded one.
         bg11, pw11 = _pw11_t2_fixture(tmp_path)
-        bg = _write(tmp_path, "bg.csv", BG_HEADER, ["A,ng8,8,para_bidir_vec,-1,1,1.000,t"])
-        paper = _write(tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000"])
-        missing = str(tmp_path / "no-pathwyse-0.2.0.csv")
-        argv = ["compute_means.py", "--bg", str(bg), "--pw", missing, "--paper", str(paper)]
+        with open(bg11, "a") as f:
+            f.write("A,ng8,8,para_bidir_vec,-1,1,1.000,t\n")
+        paper = _write(tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,2.000"])
+        missing = str(tmp_path / "superseded.csv")
+        argv = ["compute_means.py", "--bg", missing, "--pw", missing, "--paper", str(paper)]
         argv += ["--bg11", str(bg11), "--pw11", str(pw11)]
         monkeypatch.setattr(sys, "argv", argv)
         assert main() == 0
         out = capsys.readouterr().out
         assert "### PathWyse 1.1.0 comparison" in out and "| t2   | bgspprc" in out
-        assert "### Paper comparison (rcspp)" in out
+        assert "### Paper comparison (rcspp)" in out and "|  8 | bgspprc  |  **1.000** |" in out
         assert "mode/SIMD" not in out and "Pathwyse comparison" not in out
 
     def test_agreement_claim(self, tmp_path: Path) -> None:
@@ -822,7 +825,7 @@ class TestPathwyse11Profile:
 
 
 class TestOldShift:
-    """At 1 s the tables keep the layout the committed runs were published in."""
+    """At 1 s, the superseded tables' shift, no unshifted mean is shown."""
 
     def test_no_unshifted_mean(self, tmp_path: Path) -> None:
         bg, pw = _pw11_t2_fixture(tmp_path)
@@ -836,15 +839,15 @@ class TestOldShift:
         assert _cells(summary)[0][2:4] == ["**1.000**", "3.000"]
         assert pathwyse11_claim(bg, pw, OLD_SHIFT).startswith("2.00×–7.78× faster")
 
-    def test_the_pages_use_it_unless_told(self, tmp_path: Path) -> None:
+    def test_used_only_when_told(self, tmp_path: Path) -> None:
         bg, pw = _pw11_t2_fixture(tmp_path)
 
         def table(*args: str) -> str:
             cmd = [sys.executable, str(SCRIPT), "pathwyse11", "--bg11", str(bg), "--pw11", str(pw)]
             return subprocess.run([*cmd, *args], capture_output=True, text=True, check=True).stdout
 
-        assert table() == pathwyse11_table(bg, pw, OLD_SHIFT) + "\n"
-        assert table("--shift", "0.01") == pathwyse11_table(bg, pw) + "\n"
+        assert table() == pathwyse11_table(bg, pw) + "\n"
+        assert table("--shift", "1") == pathwyse11_table(bg, pw, OLD_SHIFT) + "\n"
 
     @pytest.mark.parametrize("shift", ["0", "-1", "inf", "nan"])
     def test_a_shift_not_above_zero_is_refused(self, shift: str) -> None:
@@ -886,7 +889,33 @@ class TestPathwyse11Summary:
         # PWBucket: 1 and 1 (both time out on Q), a tie.
         assert claim == (
             "slower than PathWyse 1.1.0 in 1 of 2 cells and tied in 1"
-            " (ratios 0.27×–1.00×), and solves fewer instances in 1 of 2"
+            " (ratios 0.27×–1.00×; PWDefault is faster on spprclib at ng 24),"
+            " and solves fewer instances in 1 of 2"
+        )
+
+    def test_memory_claim(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        with pytest.raises(ValueError, match="peak memory"):
+            pathwyse11_memory_claim(bg, pw)
+        # On `t2`: bgspprc 8 MiB, PWDefault 1 and PWBucket 4.
+        _with_memory(bg, ["1024", "1024", "8192", "8192"])
+        _with_memory(pw, ["1024", "1024", "4096", "4096"])
+        assert pathwyse11_memory_claim(bg, pw) == (
+            "uses 2.00×–8.00× the peak memory of PathWyse 1.1.0 in every cell"
+        )
+
+    def test_memory_claim_mixed(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        _with_memory(bg, ["1024", "1024", "2048", "2048"])
+        _with_memory(pw, ["1024", "1024", "4096", "4096"])
+        assert pathwyse11_memory_claim(bg, pw) == (
+            "uses more peak memory than PathWyse 1.1.0 in 1 of 2 cells (ratios 0.50×–2.00×)"
+        )
+
+    def test_threads_claim(self, tmp_path: Path) -> None:
+        # `par` 0.1 s and `t2` 1 s on both instances: 1.01/0.11.
+        assert pathwyse11_threads_claim(*_pw11_t2_fixture(tmp_path)) == (
+            "9.18× faster than two at every set and ng"
         )
 
 

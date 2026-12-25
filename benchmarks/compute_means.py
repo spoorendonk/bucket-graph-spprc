@@ -13,8 +13,9 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              ⋈ pathwyse.csv (PathWyse 0.2.0, patched) on (instance, ng);
              sgm shift = 1 s. Also prints
              a bgspprc-vs-Pathwyse cost-agreement summary to stderr.
-  rcspp      bgspprc.csv (mode=para_bidir_vec, set∈{ng8,ng16,ng24})
-             ⋈ pull_algo_runtimes.csv (`all_s`) on (instance, ng).
+  rcspp      pathwyse-1.1.0/bgspprc.csv (mode=para_bidir_vec,
+             set∈{ng8,ng16,ng24}) ⋈ pull_algo_runtimes.csv (`all_s`) on
+             (instance, ng). Its ng 16 rows are for this table alone.
   pathwyse11 pathwyse-1.1.0/bgspprc.csv ⋈ pathwyse-1.1.0/pathwyse.csv on
              (instance, set, ng), set∈{spprclib,roberti,ng8,ng16,ng24}:
              bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
@@ -55,7 +56,7 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
 `all` prints the published tables: pathwyse11 and rcspp.
 
 Each row reports `sgm (s)` (shifted geometric mean, `exp(mean(log(t + s))) − s`,
-with `s` = 1 s; `--shift 0.01` is for runs since #254, see `SHIFT`), at another
+with `s` = 0.01 s, or `--shift S`; 1 s in the superseded tables), at another
 shift than 1 s `geo (s)` beside it (the geometric mean without a shift), in the
 pull labelling and superseded tables `mean (s)` (arithmetic mean), and `solved` (count of instances
 completed within the 120 s timeout). Timeouts substitute as 120 s in every mean
@@ -93,10 +94,11 @@ rewrites them instead. A broken mark fails both. Besides the tables above, a
 block `coverage` (the lines on rcspp instances a failed run cuts from the pull
 labelling table, empty when none is) and the claims `pathwyse-claim`,
 `pathwyse11-claim` and `pull-claim` (the README's ranges against PathWyse
-0.2.0, PathWyse 1.1.0 and pull labelling), `pathwyse11-agreement` (the
-results page's cost agreement) and `pathwyse11-agreement-rcspp` (rcspp's, which
-the former leaves out; on no page yet). ctest runs `--check` on
-README.md and docs/results.md.
+0.2.0, PathWyse 1.1.0 and pull labelling), `pathwyse11-memory-claim` and
+`pathwyse11-threads-claim` (the README's on peak memory, and on 30 threads
+against two), `pathwyse11-agreement` (the results page's cost agreement) and
+`pathwyse11-agreement-rcspp` (rcspp's, which the former leaves out). ctest runs
+`--check` on README.md and docs/results.md.
 """
 
 from __future__ import annotations
@@ -156,17 +158,13 @@ RCSPP_NG_GROUPS = (8, 16, 24)
 RCSPP_COLUMNS = ("bgspprc_s", "paper_all_s")
 TIMEOUT = 120.0
 # The shift of the pathwyse11 and rcspp tables' and claims' geometric means, in
-# seconds, for #254's runs: at ng 8 most solves of the PathWyse comparison take
-# under 0.1 s, and 1 s flattens the differences between them.
-# At any shift but OLD_SHIFT the tables show the geometric mean without a shift
-# too.
+# seconds, on the pages and --shift's default (#254): at ng 8 most solves of the
+# PathWyse comparison take under 0.1 s, and 1 s flattens the differences between
+# them. At any shift but OLD_SHIFT the tables show the geometric mean without a
+# shift too.
 SHIFT = 0.01
-# The shift the committed runs were published with, which the superseded tables
-# (summary, pathwyse, modes) keep.
+# The shift of the superseded tables (summary, pathwyse, modes).
 OLD_SHIFT = 1.0
-# What the README and the results page show, and --shift's default: #254 sets
-# it to SHIFT when its runs replace the committed ones.
-PAGE_SHIFT = OLD_SHIFT
 # Row statuses that are results: a solve, or a timeout (scored as unsolved at
 # the time limit). ERROR(rc) and UNPARSED rows are failed runs, not timeouts:
 # scoring one as a timeout would inflate that solver's times, so the tables
@@ -385,12 +383,13 @@ def join_pathwyse(
 # PathWyse's `algo/default/parallel` setting, and every line compares bgspprc
 # against both PathWyse algorithms on the same instances. The last two fields
 # are the threads each side runs on, as the table states them: bgspprc's
-# `para_bidir_vec` takes every hardware thread ("all"), `--threads 2` two
-# with the caller (mode `para_bidir_vec-t2`, #206), and PathWyse's
-# `parallel = 1` runs its forward and backward searches on two.
+# `para_bidir_vec` takes every CPU it may run on, 30 of the machine's 32 in the
+# committed runs (#254), `--threads 2` two with the caller (mode
+# `para_bidir_vec-t2`, #206), and PathWyse's `parallel = 1` runs its forward and
+# backward searches on two.
 PW11_LINES = (
     ("seq", "bidir_vec", "0", "1", "1"),
-    ("par", "para_bidir_vec", "1", "all", "2"),
+    ("par", "para_bidir_vec", "1", "30", "2"),
     ("t2", "para_bidir_vec-t2", "1", "2", "2"),
 )
 PW11_ALGOS = ("PWDefault", "PWBucket")
@@ -952,7 +951,8 @@ def pathwyse11_summary(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> st
 def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     """The README's claim against PathWyse 1.1.0, after "bgspprc is": how its
     sgm compares (`speed_claim`) over the summary's cells, one per (set, ng,
-    PathWyse algorithm), the range of its leads, and where it solves fewer."""
+    PathWyse algorithm), the range of its leads, the cells where PathWyse is
+    faster by name, and where it solves fewer."""
     rows, _ = pathwyse11_rows(bg_path, pw_path)
     cells = [c for c in pathwyse11_cells(rows, shift) if c.line == PW11_README_LINE]
     if not cells:
@@ -961,12 +961,51 @@ def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     speed = speed_claim(leads, "PathWyse 1.1.0", "in", "cell", "cells")
     # A claim that is not the same everywhere names no ratio: give their range.
     if "every" not in speed:
-        speed += f" (ratios {ratio_range(leads)})"
+        lost = [
+            f"{a} is faster on {c.set} at ng {int(c.ng)}"
+            for c in cells
+            for a in PW11_ALGOS
+            if round(1 / c.ratio[a][0], 2) > 1
+        ]
+        speed += f" ({'; '.join([f'ratios {ratio_range(leads)}', *lost])})"
     fewer = sum(1 for c in cells for a in PW11_ALGOS if c.solved["bgspprc"] < c.solved[a])
     joint = ", and" if " and " in speed else " and"
     if not fewer:
         return f"{speed}{joint} solves at least as many instances in each"
     return f"{speed}{joint} solves fewer instances in {fewer} of {len(leads)}"
+
+
+def pathwyse11_memory_claim(bg_path: Path, pw_path: Path) -> str:
+    """The README's claim on peak memory, after "bgspprc": its geometric mean
+    over PathWyse 1.1.0's, over the cells of `pathwyse11_claim`."""
+    rows, _ = pathwyse11_rows(bg_path, pw_path)
+    cells = [c for c in pathwyse11_cells(rows) if c.line == PW11_README_LINE and c.memory]
+    if not cells:
+        raise ValueError("no PathWyse 1.1.0 cells with peak memory")
+    ratios = [c.memory["bgspprc"][0] / c.memory[a][0] for c in cells for a in PW11_ALGOS]
+    more = sum(1 for x in ratios if round(x, 2) > 1)
+    if more == len(ratios):
+        return f"uses {ratio_range(ratios)} the peak memory of PathWyse 1.1.0 in every cell"
+    return (
+        f"uses more peak memory than PathWyse 1.1.0 in {more} of {len(ratios)} cells"
+        f" (ratios {ratio_range(ratios)})"
+    )
+
+
+def pathwyse11_threads_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
+    """The README's claim on threads, after "30 threads are": how bgspprc's sgm
+    on the line `par` compares with that on `t2` (`speed_claim`) per (set,
+    ng)."""
+    rows, _ = pathwyse11_rows(bg_path, pw_path)
+    sgm = {(c.set, c.ng, c.line): c.sgm["bgspprc"] for c in pathwyse11_cells(rows, shift)}
+    leads = [
+        (sgm[(s, ng, "t2")] + shift) / (t + shift)
+        for (s, ng, line), t in sgm.items()
+        if line == "par" and (s, ng, "t2") in sgm
+    ]
+    if not leads:
+        raise ValueError("no PathWyse 1.1.0 cells of both par and t2")
+    return speed_claim(leads, "two", "at", "set and ng", "sets and ng")
 
 
 def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
@@ -2168,10 +2207,10 @@ def main() -> int:
     ap.add_argument(
         "--shift",
         type=float,
-        default=PAGE_SHIFT,
+        default=SHIFT,
         metavar="S",
         help="the pathwyse11 and rcspp tables' and claims' shift in seconds "
-        f"(default: {PAGE_SHIFT:g}, as on the pages; {SHIFT:g} for runs since #254)",
+        f"(default: {SHIFT:g}, as on the pages)",
     )
     args = ap.parse_args()
     shift: float = args.shift
@@ -2217,17 +2256,19 @@ def main() -> int:
 
     # Validate the inputs the chosen table actually reads, with a hint on how to
     # generate each one — beats a raw FileNotFoundError traceback.
-    needed = {"bg": bg}
+    needed = {"bg11": bg11}
     if pages:
-        needed.update(pw=pw, paper=paper, bg11=bg11, pw11=pw11)
-    elif args.table in ("pathwyse11", "pathwyse11-summary", "pathwyse11-profile"):
-        needed = {"bg11": bg11, "pw11": pw11}
-    if args.table in ("summary", "pathwyse"):
-        needed["pw"] = pw
-    if args.table == "all":
-        needed.update(bg11=bg11, pw11=pw11)
-    if args.table in ("rcspp", "all"):
+        needed.update(bg=bg, pw=pw, paper=paper, pw11=pw11)
+    elif args.table == "rcspp":
         needed["paper"] = paper
+    elif args.table == "all":
+        needed.update(pw11=pw11, paper=paper)
+    elif args.table == "modes":
+        needed = {"bg": bg}
+    elif args.table in ("summary", "pathwyse"):
+        needed = {"bg": bg, "pw": pw}
+    else:
+        needed["pw11"] = pw11
     hint = {
         "bg": "generate it with benchmarks/run_benchmarks.sh",
         "pw": "generate it with benchmarks/run_pathwyse.sh --pathwyse 0.2.0",
@@ -2253,11 +2294,13 @@ def main() -> int:
                 "pathwyse11-claim": lambda: pathwyse11_claim(bg11, pw11, shift),
                 "pathwyse11-agreement": lambda: pathwyse11_agreement(bg11, pw11),
                 "pathwyse11-agreement-rcspp": lambda: pathwyse11_agreement_rcspp(bg11, pw11),
-                "rcspp": lambda: rcspp_table(bg, paper, shift),
+                "pathwyse11-memory-claim": lambda: pathwyse11_memory_claim(bg11, pw11),
+                "pathwyse11-threads-claim": lambda: pathwyse11_threads_claim(bg11, pw11, shift),
+                "rcspp": lambda: rcspp_table(bg11, paper, shift),
                 "modes": lambda: modes_table(bg),
-                "coverage": lambda: coverage_lines(bg),
+                "coverage": lambda: coverage_lines(bg11),
                 "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
-                "pull-claim": lambda: pull_claim(bg, paper, shift),
+                "pull-claim": lambda: pull_claim(bg11, paper, shift),
             },
             write=bool(args.write),
         )
@@ -2288,7 +2331,7 @@ def main() -> int:
             )
         elif args.table == "rcspp":
             dump_rows(
-                join_rcspp(bg, paper),
+                join_rcspp(bg11, paper),
                 ["instance", "ng", "bgspprc_s", "bgspprc_status", "paper_all_s", "ratio"],
             )
         else:
@@ -2322,14 +2365,14 @@ def main() -> int:
         print(modes_table(bg))
 
     if args.table == "rcspp":
-        print(rcspp_table(bg, paper, shift))
+        print(rcspp_table(bg11, paper, shift))
 
     # `all`: the published tables, as the pages show them.
     if args.table == "all":
         print("### PathWyse 1.1.0 comparison\n")
         print(pathwyse11_table(bg11, pw11, shift))
         print("\n### Paper comparison (rcspp)\n")
-        print(rcspp_table(bg, paper, shift))
+        print(rcspp_table(bg11, paper, shift))
 
     return 0
 

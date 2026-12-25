@@ -29,7 +29,7 @@ benchmarks/
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
-│                          rerun below; the run of 2026-12-08 is committed)
+│                          rerun below; the run of 2026-12-24/25, #254, is committed)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
 ├── fetch_prize_collecting.sh  download the prize-collecting record by its DOI, convert it
@@ -214,7 +214,7 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift 0.01` is for #254's runs (default 1 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
@@ -263,8 +263,8 @@ axis (`_base` = SIMD disabled build, `_vec` = SIMD enabled); the default mode is
 A `.graph` file has two resources, time and capacity, and ranks neither. The
 first is the one a bidirectional search splits on, so it changes the times, not
 the costs. Since [#291](https://github.com/spoorendonk/bucket-graph-spprc/issues/291)
-it is time for both solvers; before, and so in the committed rcspp rows
-(`bgspprc.csv`), it was capacity.
+it is time for both solvers; before, and so in the rcspp rows of the committed
+`bgspprc.csv` (not `pathwyse-1.1.0/bgspprc.csv`), it was capacity.
 
 `--first-resource time|capacity` on `run_benchmarks.sh` and `run_pathwyse.sh`
 chooses it (`bgspprc-solve` and `convert_to_pathwyse.py` have the same option):
@@ -294,9 +294,9 @@ two orders run at once a `PATHWYSE_CONVERTED_DIR` each.
 
 ```bash
 python3 benchmarks/compute_means.py rcspp
-# Pure in-memory join over bgspprc.csv (mode=para_bidir_vec, rcspp sets) and
-# pull_algo_runtimes.csv (all_s column, all optimizations enabled). Does NOT
-# rerun the solver — refresh bgspprc.csv first via run_benchmarks.sh if needed.
+# Pure in-memory join over pathwyse-1.1.0/bgspprc.csv (mode=para_bidir_vec, rcspp
+# sets) and pull_algo_runtimes.csv (all_s column, all optimizations enabled).
+# Does NOT rerun the solver: --bg11 CSV reads another run's rows.
 #
 # Timeouts on either side are marked "TL" and substituted with 120s (the timeout
 # budget) in the shifted geometric mean — a conservative bound since actual time
@@ -439,39 +439,36 @@ Where no path costs less than 0, bgspprc returns none (cost 0, 0 paths) and
 PathWyse its cheapest; any PathWyse cost that is not negative agrees then
 (F-n72-k4_a at ng 8, and nearly all of rcspp, whose optima are 0: to compare
 two costs there, run `bgspprc-solve` with `--theta 1e-3`).
-The table's `threads` column states each solver's threads per line: `all` is every
-hardware thread (bgspprc's default pool), and PathWyse's `parallel = 1` runs
-its two searches on two.
+The table's `threads` column states each solver's threads per line: bgspprc's
+default pool takes every CPU it may run on, 30 of the machine's 32 in the
+committed run, and PathWyse's `parallel = 1` runs its two searches on two.
 
-The two solvers' `time_s` cover slightly different work. bgspprc's covers
-building the solver (bucket graph included) and solving, after the instance
-and its ng sets are read; PathWyse 1.1.0 prints only its `<algo> Time`, the
-search loop after its own setup (which reads the ng sets). bgspprc's
-interval is the wider one, so the ratios lean, if anything, in PathWyse's
-favour.
+The two solvers' `time_s` cover different work. bgspprc's covers building the
+solver (bucket graph included) and solving, after the instance and its ng sets
+are read; PathWyse 1.1.0 prints only its `<algo> Time`, the search loop after
+its own setup (which reads the ng sets).
 
 `patches/pathwyse-1.1.0-setup-solve-time.patch`, which `run_pathwyse.sh`
 applies, makes PathWyse print the matching time beside its own, as
 `Setup and solve time`: from the instance in memory to the end of the solve,
 setup and preprocessing included, less the read of the ng-set file. It goes to
-the column `setup_solve_s`, which the tables read where the CSV has it; the
-committed ones do not, so their PathWyse times are the narrower `time_s`. A
-PathWyse built without the patch (`--build flags` or `released`) leaves the
-column empty.
+the column `setup_solve_s`, which the tables read where the CSV has it, as the
+committed one does. A PathWyse built without the patch (`--build flags` or
+`released`) leaves the column empty.
 
-The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-08
-([#206](https://github.com/spoorendonk/bucket-graph-spprc/issues/206)):
-bgspprc at c629c6d, ng 8 and 24, the `par` and `t2` lines (PathWyse
-`--parallel 1` only), 120 s, each cell once and unpinned, on the AMD Ryzen 9
-3950X. They replace the 0.2.0 comparison on the README and the results page;
-`pathwyse.csv` and `compute_means.py summary` keep it reproducible.
+The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-24/25
+([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)):
+bgspprc at 422a013, spprclib, roberti and rcspp at ng 8 and 24, the `par` and
+`t2` lines (PathWyse `--parallel 1` only), 120 s, medians of three repetitions,
+GCC 15.2 with the benchmark flags for both solvers, on the AMD Ryzen 9 3950X.
+`bgspprc.csv` there also has `par` on rcspp at ng 16, for the pull labelling
+table alone. The 0.2.0 comparison stays reproducible with `pathwyse.csv` and
+`compute_means.py summary`.
 
 #### The repeated run
 
-`run_comparison.py` makes the run that is to replace those CSVs
-([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)): the
-benchmark builds, rcspp too, a warm-up and three repetitions, the two-thread
-arms pinned to two cores, and the side runs (builds compared, costs on rcspp,
+`run_comparison.py` made those CSVs: the benchmark builds, a warm-up and three
+repetitions, the two-thread arms pinned to two cores, and the side runs (builds compared, costs on rcspp,
 and `rcspp-capacity`: 24 rcspp rows, fixed before any timing, with capacity
 first instead of time, which `report` prints apart from the tables).
 It is cut into jobs of under an hour; `status` lists them in order:
@@ -674,8 +671,8 @@ The tables, their setup and the metric are on the docs site's
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
 shows a table or claim other than the one it generates. The claims are the
-README's ranges against PathWyse and pull labelling and the results page's
-cost agreement, each between inline
+ranges against PathWyse (time and peak memory) and pull labelling, 30 threads
+against two, and the results page's cost agreement, each between inline
 `<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` marks on one
 line; the coverage lines under the pull labelling table are a block mark,
 like a table.

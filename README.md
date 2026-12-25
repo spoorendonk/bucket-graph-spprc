@@ -68,33 +68,32 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 ## Results
 
 <!-- compute_means: pathwyse11-summary -->
-| set      | ng | bgspprc sgm (s) | PWDefault sgm (s) | PWBucket sgm (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) |
-|----------|---:|----------------:|------------------:|-----------------:|---------------------:|--------------------:|----------------------------------------:|
-| spprclib |  8 |       **0.123** |             0.357 |            0.127 |    1.21× (0.98–1.04) |   1.00× (0.98–0.99) |          **44** / **44** / **44** of 44 |
-| spprclib | 24 |       **0.582** |             3.250 |            1.954 |    2.69× (1.12–6.68) |   1.87× (1.12–2.43) |                  **44** / 39 / 43 of 44 |
-| roberti  |  8 |       **0.245** |             0.521 |            0.396 |    1.22× (0.98–1.22) |   1.12× (0.98–1.15) |          **31** / **31** / **31** of 31 |
-| roberti  | 24 |       **2.589** |             9.078 |           18.905 |    2.81× (1.38–6.36) |  5.55× (1.90–15.13) |                  **28** / 26 / 22 of 31 |
+| set      | ng | bgspprc sgm / geo (s) | PWDefault sgm / geo (s) | PWBucket sgm / geo (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) | peak memory, geo (MiB, bgspprc / PWDefault / PWBucket) |
+|----------|---:|----------------------:|------------------------:|-----------------------:|---------------------:|--------------------:|----------------------------------------:|------------------------------------------------------------:|
+| spprclib |  8 |         0.047 / 0.043 |           0.082 / 0.066 |  **0.036** / **0.029** |    1.61× (0.82–1.92) |   0.80× (0.67–0.87) |          **44** / **44** / **44** of 44 |                                           29.3 / 11.5 / 9.0 |
+| spprclib | 24 | **0.167** / **0.149** |           1.419 / 1.332 |          0.848 / 0.787 |   8.07× (3.84–19.09) |   4.85× (3.22–9.19) |                  **44** / 39 / 41 of 44 |                                          41.2 / 25.1 / 20.4 |
+| roberti  |  8 | **0.119** / **0.114** |           0.196 / 0.180 |          0.171 / 0.157 |    1.60× (0.91–1.99) |   1.41× (0.87–1.62) |          **31** / **31** / **31** of 31 |                                          50.3 / 13.5 / 12.0 |
+| roberti  | 24 | **1.153** / **1.098** |           7.361 / 7.298 |        18.635 / 18.516 |   6.34× (4.51–11.16) | 16.03× (9.49–37.34) |                  **28** / 25 / 16 of 31 |                                         106.3 / 46.9 / 41.8 |
+| rcspp    |  8 | **0.054** / **0.045** |           0.063 / 0.046 |          0.076 / 0.060 |    1.15× (0.78–1.51) |   1.36× (0.92–1.88) |          **56** / **56** / **56** of 56 |                                            19.2 / 9.9 / 9.7 |
+| rcspp    | 24 | **0.108** / **0.086** |           0.140 / 0.099 |          0.183 / 0.139 |    1.28× (0.78–1.95) |   1.64× (0.94–2.67) |                  **56** / 52 / 52 of 56 |                                          22.0 / 12.7 / 12.1 |
 
 G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
 reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
 negative cost uses no capacity, and a path may repeat it without end.
 <!-- compute_means: end -->
 
-Setup: the 45 spprclib and 31 Roberti instances, less any that a note under the table names,
-120 s each (a label-capped or crashed solve counts as unsolved at 120 s), AMD Ryzen 9 3950X, 2026-12-08; bgspprc at
-[c629c6d](https://github.com/spoorendonk/bucket-graph-spprc/commit/c629c6d) (`para_bidir_vec`,
-default settings) and PathWyse 1.1.0's two algorithms, both on **two threads** and on the same
-pure ng-relaxation with the same ng sets; ratio above 1: bgspprc faster, q1–q3 the spread of
-the per-instance ratios ([metrics](docs/results.md); the
-[full table](docs/results.md#pathwyse) adds bgspprc on all 32 threads). The Roberti rows
-predate [#303](https://github.com/spoorendonk/bucket-graph-spprc/issues/303): both solvers read
-the distances unrounded, where the files' `EUC_2D` and bgspprc now round them.
+Setup: 45 spprclib, 31 Roberti and 56 Solomon RCSPP instances, less any that a note under the
+table names, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.3.0 at its defaults and PathWyse 1.1.0's
+two algorithms, both on **two threads** and on the same pure ng-relaxation with the same ng sets.
+Times are setup plus solve, medians of three runs, unsolved counted as 120 s; sgm is their
+geometric mean shifted by 0.01 s, geo unshifted; ratio above 1: bgspprc faster, q1–q3 its spread
+over the instances ([setup and full table](docs/results.md)).
 
-At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 7 of 8 cells and tied in 1 (ratios 1.00×–5.55×), and solves at least as many instances in each<!-- compute_means: end -->.
-On 32 threads, v0.2.0 is <!-- compute_means: pull-claim -->1.92×–2.40× slower than parallel pull labelling at every ng<!-- compute_means: end -->
-on the Solomon RCSPP set, by the times Petersen & Spoorendonk (2025) published, not rerun here;
-v0.2.0 split its bidirectional search on capacity there, where the CLI now splits on time.
-[Results](docs/results.md): both comparisons in full and the commands for every table.
+At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 11 of 12 cells and slower in 1 (ratios 0.80×–16.03×; PWBucket is faster on spprclib at ng 8), and solves at least as many instances in each<!-- compute_means: end -->.
+It <!-- compute_means: pathwyse11-memory-claim -->uses 1.64×–4.19× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean,
+and its 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.04×–1.11× slower than two at every set and ng<!-- compute_means: end -->.
+On 30 threads it is <!-- compute_means: pull-claim -->1.07×–1.22× faster than parallel pull labelling at every ng<!-- compute_means: end --> on the Solomon RCSPP set,
+by the times that Petersen & Spoorendonk (2025) published for 32 threads, not rerun here.
 
 Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
 

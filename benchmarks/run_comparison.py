@@ -168,14 +168,11 @@ def published_times() -> dict[tuple[str, str, str], float]:
     """What a solve took every published arm together, warm-up and repetitions,
     by (instance, set, ng), as far as the committed CSVs know."""
     total: dict[tuple[str, str, str], float] = defaultdict(float)
-    for path in (PW11_DIR / "bgspprc.csv", PW11_DIR / "pathwyse.csv", BENCH / "bgspprc.csv"):
+    for path in (PW11_DIR / "bgspprc.csv", PW11_DIR / "pathwyse.csv"):
         with open(path) as f:
             for r in csv.DictReader(f):
-                if path.parent == PW11_DIR or (
-                    r["set"].startswith("ng") and r["mode"] == "para_bidir_vec"
-                ):
-                    time_s = float(r["time_s"]) * len(REPS) if r["cost"] else TIMEOUT
-                    total[(r["instance"], r["set"], r["ng"])] += time_s
+                time_s = float(r["time_s"]) * len(REPS) if r["cost"] else TIMEOUT
+                total[(r["instance"], r["set"], r["ng"])] += time_s
     return total
 
 
