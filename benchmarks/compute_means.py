@@ -977,11 +977,12 @@ def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
 
 def pathwyse11_memory_claim(bg_path: Path, pw_path: Path) -> str:
     """The README's claim on peak memory, after "bgspprc": its geometric mean
-    over PathWyse 1.1.0's, over the cells of `pathwyse11_claim`."""
+    over PathWyse 1.1.0's, over the cells of `pathwyse11_claim`. It speaks of
+    every cell, so one without peak memory is an error."""
     rows, _ = pathwyse11_rows(bg_path, pw_path)
-    cells = [c for c in pathwyse11_cells(rows) if c.line == PW11_README_LINE and c.memory]
-    if not cells:
-        raise ValueError("no PathWyse 1.1.0 cells with peak memory")
+    cells = [c for c in pathwyse11_cells(rows) if c.line == PW11_README_LINE]
+    if not cells or not all(c.memory for c in cells):
+        raise ValueError("no PathWyse 1.1.0 cells, or one without peak memory")
     ratios = [c.memory["bgspprc"][0] / c.memory[a][0] for c in cells for a in PW11_ALGOS]
     more = sum(1 for x in ratios if round(x, 2) > 1)
     if more == len(ratios):

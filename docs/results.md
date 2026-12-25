@@ -12,9 +12,11 @@
 - **Time**: setup plus solve with the instance in memory, for both solvers: the
   median of three runs after a warm-up.
 - **Metric**: sgm, the geometric mean of the times shifted by 0.01 s; geo, the
-  same without a shift; mean, the arithmetic mean. A solve that times out, stops
-  at the label cap or crashes is unsolved and counts as 120 s. mem geo and mem
-  max are the geometric mean and the maximum of the process's peak memory.
+  same without a shift; mean, the arithmetic mean. A solve that times out is
+  unsolved and counts as 120 s. In the PathWyse table so does one that stops at
+  the label cap or crashes; the pull labelling table leaves its instance out and
+  says so. mem geo and mem max are the geometric mean and the maximum of the
+  process's peak memory, the largest of its runs.
 - **Ratio**: PathWyse over bgspprc, the geometric mean of the per-instance
   (PathWyse time + 0.01) / (bgspprc time + 0.01), above 1 where bgspprc is
   faster; q1–q3 is the interquartile range over the instances.
@@ -98,9 +100,9 @@ The 56 Solomon RCSPP instances, bgspprc on 30 threads. The `paper` rows are
 quoted, not rerun: the `all_s` times (parallel, bidirectional and vectorised
 pull labelling) of
 [Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397), §6, on the
-same machine with 32 threads and the same 120 s limit, but with another build
-and their own timer. That difference is in every pair, so the table gives no
-per-instance ratios.
+same machine with 32 threads, but with another build and their own timer. That
+difference is in every pair, so the table gives no per-instance ratios. A quoted
+time above 120 s counts as unsolved, at 120 s.
 
 <!-- compute_means: coverage -->
 <!-- compute_means: end -->

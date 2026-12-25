@@ -164,6 +164,23 @@ def test_spread_balances_the_published_times(monkeypatch: pytest.MonkeyPatch) ->
     assert sum(map(len, rc.spread([*solves, (Path("roberti/new.vrp"), "24")], 2))) == 5
 
 
+def test_published_times_count_every_run_with_its_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "bgspprc.csv").write_text(
+        "instance,set,ng,cost,time_s\nP,roberti,24,-1,1.0\nQ,roberti,24,,\n"
+    )
+    (tmp_path / "pathwyse.csv").write_text(
+        "instance,set,ng,cost,time_s,setup_solve_s\nP,roberti,24,-1,2.0,2.5\nQ,roberti,24,-1,3.0,\n"
+    )
+    monkeypatch.setattr(rc, "PW11_DIR", tmp_path)
+    # Four runs of each solved row, one of a timeout; without `setup_solve_s`, `time_s`.
+    assert rc.published_times() == {
+        ("P", "roberti", "24"): 4 * 1.0 + 4 * 2.5,
+        ("Q", "roberti", "24"): 120.0 + 4 * 3.0,
+    }
+
+
 def test_the_fixed_rows_are_48() -> None:
     assert [len(names.split()) for names in rc.BUILD_ROWS.values()] == [8] * 6
 

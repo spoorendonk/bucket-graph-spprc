@@ -904,6 +904,18 @@ class TestPathwyse11Summary:
             "uses 2.00×–8.00× the peak memory of PathWyse 1.1.0 in every cell"
         )
 
+    def test_no_memory_claim_where_a_cell_has_none(self, tmp_path: Path) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        _with_memory(bg, ["1024", "1024", "8192", "8192"])
+        _with_memory(pw, ["1024", "1024", "4096", "4096"])
+        with open(bg, "a") as f:
+            f.write("P,spprclib,8,para_bidir_vec-t2,-10,1,1.000,t,\n")
+        with open(pw, "a") as f:
+            f.writelines(f"P,spprclib,8,{a},1,OK,-10,3.000,1,t,1024\n" for a in PW11_ALGOS)
+        assert len(_cells(pathwyse11_summary(bg, pw))) == 2
+        with pytest.raises(ValueError, match="one without peak memory"):
+            pathwyse11_memory_claim(bg, pw)
+
     def test_memory_claim_mixed(self, tmp_path: Path) -> None:
         bg, pw = _pw11_t2_fixture(tmp_path)
         _with_memory(bg, ["1024", "1024", "2048", "2048"])

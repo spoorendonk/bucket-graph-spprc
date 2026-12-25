@@ -166,12 +166,14 @@ def every(*cells: Cell) -> list[Solve]:
 
 def published_times() -> dict[tuple[str, str, str], float]:
     """What a solve took every published arm together, warm-up and repetitions,
-    by (instance, set, ng), as far as the committed CSVs know."""
+    by (instance, set, ng), as far as the committed CSVs know. PathWyse's
+    `time_s` leaves its setup out, `setup_solve_s` does not."""
     total: dict[tuple[str, str, str], float] = defaultdict(float)
     for path in (PW11_DIR / "bgspprc.csv", PW11_DIR / "pathwyse.csv"):
         with open(path) as f:
             for r in csv.DictReader(f):
-                time_s = float(r["time_s"]) * len(REPS) if r["cost"] else TIMEOUT
+                once = r.get("setup_solve_s") or r["time_s"]
+                time_s = float(once) * len(REPS) if r["cost"] else TIMEOUT
                 total[(r["instance"], r["set"], r["ng"])] += time_s
     return total
 
