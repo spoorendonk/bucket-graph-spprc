@@ -19,7 +19,9 @@
   process's peak memory, the largest of its runs.
 - **Ratio**: PathWyse over bgspprc, the geometric mean of the per-instance
   (PathWyse time + 0.01) / (bgspprc time + 0.01), above 1 where bgspprc is
-  faster; q1–q3 is the interquartile range over the instances.
+  faster; q1–q3 is the interquartile range over the instances. Between thread
+  counts, and against pull labelling, it is (slower sgm + 0.01) / (faster sgm +
+  0.01).
 
 ## Known issues
 
@@ -40,7 +42,7 @@ are compared with the same PathWyse runs. The setup in full:
 - **Speed**: on two threads, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 11 of 12 cells and slower in 1 (ratios 0.80×–16.03×; PWBucket is faster on spprclib at ng 8), and solves at least as many instances in each<!-- compute_means: end -->.
 - **Memory**: on two threads, bgspprc <!-- compute_means: pathwyse11-memory-claim -->uses 1.64×–4.19× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean.
 - **Threads**: bgspprc's 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.04×–1.11× slower than two at every set and ng<!-- compute_means: end -->.
-- **Costs**: on spprclib and Roberti, <!-- compute_means: pathwyse11-agreement -->bgspprc and PathWyse agree in all 542 comparisons (instance, ng, line, algorithm) where both found an optimum<!-- compute_means: end -->; <!-- compute_means: pathwyse11-agreement-rcspp -->of the 432 comparisons (instance, ng, line, algorithm) on rcspp that both solved, 344 have equal costs, 88 confirm that no path has a negative cost, and 0 disagree<!-- compute_means: end -->. Where no path has a negative cost bgspprc returns none and PathWyse its cheapest, which counts as agreeing.
+- **Costs**: on spprclib and Roberti, <!-- compute_means: pathwyse11-agreement -->bgspprc and PathWyse agree in all 542 comparisons (instance, ng, line, algorithm) where both found an optimum<!-- compute_means: end -->; <!-- compute_means: pathwyse11-agreement-rcspp -->of the 432 comparisons (instance, ng, line, algorithm) on rcspp that both solved, 344 have equal costs, 88 confirm that no path has a negative cost, and 0 disagree<!-- compute_means: end -->. Where no path has a negative cost bgspprc returns none and PathWyse its cheapest, which counts as agreeing. On nearly all of rcspp the optimum is 0 but for rounding, so equal costs there show little.
 
 <!-- compute_means: pathwyse11 -->
 | set      | ng | line | solver    | threads | sgm (s) | geo (s) | solved | ratio | q1–q3       | mem geo (MiB) | mem max (MiB) |

@@ -930,6 +930,16 @@ class TestPathwyse11Summary:
             "9.18× faster than two at every set and ng"
         )
 
+    @pytest.mark.parametrize("mode", ["para_bidir_vec", "para_bidir_vec-t2"])
+    def test_no_threads_claim_where_a_cell_has_one_line(self, tmp_path: Path, mode: str) -> None:
+        bg, pw = _pw11_t2_fixture(tmp_path)
+        with open(bg, "a") as f:
+            f.write(f"P,spprclib,8,{mode},-10,1,1.000,t\n")
+        with open(pw, "a") as f:
+            f.writelines(f"P,spprclib,8,{a},1,OK,-10,3.000,1,t\n" for a in PW11_ALGOS)
+        with pytest.raises(ValueError, match="without both par and t2"):
+            pathwyse11_threads_claim(bg, pw)
+
 
 class TestBgStatus:
     def test_legacy_row_reads_ok_with_a_cost_and_time_else_timeout(self) -> None:

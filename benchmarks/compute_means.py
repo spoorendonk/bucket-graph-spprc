@@ -735,9 +735,10 @@ def pathwyse11_table(
     return "\n".join(lines) + note
 
 
-# What a comparison of costs on rcspp can show. The optimum is 0 on most of its
-# files, where bgspprc returns no path, and PathWyse's cost confirms only that
-# none improves: less than two equal costs do, so it is counted apart.
+# What a comparison of costs on rcspp can show. The optimum is 0 but for rounding
+# on most of its files. Where it is not below 0, bgspprc returns no path, and
+# PathWyse's cost confirms only that none improves: less than two equal costs
+# do, so it is counted apart.
 RCSPP_TAGS = ("equal", "no improving path, confirmed", "different", "unsolved")
 
 
@@ -996,16 +997,16 @@ def pathwyse11_memory_claim(bg_path: Path, pw_path: Path) -> str:
 def pathwyse11_threads_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     """The README's claim on threads, after "30 threads are": how bgspprc's sgm
     on the line `par` compares with that on `t2` (`speed_claim`) per (set,
-    ng)."""
+    ng). It speaks of every one, so one with a single line is an error."""
     rows, _ = pathwyse11_rows(bg_path, pw_path)
-    sgm = {(c.set, c.ng, c.line): c.sgm["bgspprc"] for c in pathwyse11_cells(rows, shift)}
-    leads = [
-        (sgm[(s, ng, "t2")] + shift) / (t + shift)
-        for (s, ng, line), t in sgm.items()
-        if line == "par" and (s, ng, "t2") in sgm
-    ]
-    if not leads:
-        raise ValueError("no PathWyse 1.1.0 cells of both par and t2")
+    sgm: dict[str, dict[tuple[str, str], float]] = {"par": {}, "t2": {}}
+    for c in pathwyse11_cells(rows, shift):
+        if c.line in sgm:
+            sgm[c.line][(c.set, c.ng)] = c.sgm["bgspprc"]
+    par, t2 = sgm["par"], sgm["t2"]
+    if not par or par.keys() != t2.keys():
+        raise ValueError("no PathWyse 1.1.0 cells, or one without both par and t2")
+    leads = [(t2[k] + shift) / (t + shift) for k, t in par.items()]
     return speed_claim(leads, "two", "at", "set and ng", "sets and ng")
 
 

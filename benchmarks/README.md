@@ -437,8 +437,9 @@ The comparison expects equal costs, not just bgspprc ≤ PathWyse:
 `compute_means.py pathwyse11` tallies `eq`/`ne` per algorithm on stderr.
 Where no path costs less than 0, bgspprc returns none (cost 0, 0 paths) and
 PathWyse its cheapest; any PathWyse cost that is not negative agrees then
-(F-n72-k4_a at ng 8, and nearly all of rcspp, whose optima are 0: to compare
-two costs there, run `bgspprc-solve` with `--theta 1e-3`).
+(F-n72-k4_a at ng 8, and some of rcspp). The optimum is 0 but for rounding on
+nearly all of rcspp, so equal costs there show little either: to compare
+two costs, run `bgspprc-solve` with `--theta 1e-3`.
 The table's `threads` column states each solver's threads per line: bgspprc's
 default pool takes every CPU it may run on, 30 of the machine's 32 in the
 committed run, and PathWyse's `parallel = 1` runs its two searches on two.

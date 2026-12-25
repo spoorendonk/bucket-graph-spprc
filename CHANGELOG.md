@@ -40,7 +40,7 @@
 
 ### Documentation
 
-- **New results** (#254): the README and the results page show bgspprc v0.3.0 against PathWyse 1.1.0 on spprclib, Roberti and now the Solomon RCSPP set, and against parallel pull labelling, in place of the runs of 2026-12-08 and of v0.2.0. Both solvers are timed over setup plus solve, built with the same compiler and flags, pinned to two cores, and each time is the median of three runs. The tables add peak memory and the geometric mean without a shift, and the shift is 0.01 s instead of 1 s. The Roberti rows are on rounded distances (#303).
+- **New results** (#254): the README and the results page show bgspprc v0.3.0 against PathWyse 1.1.0 on spprclib, Roberti and now the Solomon RCSPP set, and against parallel pull labelling, in place of the runs of 2026-12-08 and of v0.2.0. Both solvers are timed over setup plus solve, built with the same compiler and flags, their two-thread runs pinned to two cores, and each time is the median of three runs. The tables add peak memory and the geometric mean without a shift, and the shift is 0.01 s instead of 1 s. The Roberti rows are on rounded distances (#303).
 
 ### Tooling
 
