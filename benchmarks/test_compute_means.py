@@ -39,6 +39,7 @@ from compute_means import (
     gap_fix_page,
     gap_fix_shares,
     gap_fix_work,
+    gap_fix_zero_step,
     gap_pay,
     gap_report,
     gap_rows,
@@ -1672,18 +1673,19 @@ def _gap_row(
     shares: tuple[str, str, str] = ("0.1", "5", "10"),
     kib: str = "1024",
     check: str = "ok",
-    kept: str = "7",
+    work: tuple[str, str, str] = ("9", "8", "7"),
 ) -> str:
     """A merged row of run_gap_study.py: the first solve in s, the step's and
     the second solve's in ms; the share fixed (or eliminated) and the buckets
     closed fw and bw of 100 (or the jump arcs' share); the labels the second
-    solve keeps, of the first's 7."""
+    solve creates, compares and keeps, of the first's 9, 8 and 7."""
     t0, step, t1 = times if status == "OK" else ("", "", "")
     fixed, fw, bw = shares
     cells = [instance, ng, arm, status, "0", t0, step, step, t1, "0", check if t0 else ""]
     n_fixed = str(round(100 * float(fixed))) if fixed else ""
-    work = ["9", "9", "8", "8", "7", kept] if t0 else [""] * 6
-    return ",".join([*cells, kib, "100", fixed, fw, bw, fixed, bw, n_fixed, *work])
+    made, compared, kept = work
+    counts = ["9", made, "8", compared, "7", kept] if t0 else [""] * 6
+    return ",".join([*cells, kib, "100", fixed, fw, bw, fixed, bw, n_fixed, *counts])
 
 
 def _gap_dir(tmp_path: Path, study: str, files: dict[str, list[str]]) -> Path:
@@ -1953,7 +1955,7 @@ class TestGapStudy:
                 "par-x0.5": [_gap_row("R101", "par-x0.5", times=dear, shares=("0.08", "0", "9"))],
                 # On two threads: in the ratios and the rows with none fixed.
                 "t2-x1": [
-                    _gap_row("R101", "t2-x1", times=dear, shares=("0.9", "90", "90"), kept="6"),
+                    _gap_row("R101", "t2-x1", times=dear, shares=("0.9", "90", "90")),
                     _gap_row("R201", "t2-x1", times=dear, shares=("0", "0", "0")),
                 ],
                 "gap0/par-x1": [_gap_row("C101", "par-x1", times=cheap)],
@@ -1962,12 +1964,9 @@ class TestGapStudy:
         rows = gap_rows(results, "fix")
         assert gap_fix_shares(rows) == (
             "a median of 2.0–8.0 % of the buckets is fixed, 0.0–1.0 % closed to forward"
-            " and 3.0–9.0 % to backward labels, and no bucket is fixed on 2 of 5 rows"
-            " (instance, ng, gap, threads)"
-        )
-        assert gap_fix_work(rows) == (
-            "the second solve creates, compares and keeps exactly as many labels as the"
-            " first on 4 of 5 rows with a root gap and 1 of 1 rows without"
+            " and 3.0–9.0 % to backward labels; no bucket is fixed on 2 of the 2 rows"
+            " (instance, ng, gap, threads) with wide time windows (the classes ending"
+            " in 2) and on 0 of the 3 rows with tight ones"
         )
         assert gap_pay(rows, "fix", zero=False) == (
             "T0/T1 is 1.00–1.00 over the table's lines with the means' shift and"
@@ -1976,6 +1975,43 @@ class TestGapStudy:
         )
         assert gap_status(rows, "fix").startswith("all 6 rows (instance, ng, gap, threads) ")
         assert gap_fix_shares([r for r in rows if r["gap_group"] == "0"]) == "no row was solved"
+
+    @pytest.mark.parametrize(
+        ("work", "change"),
+        [(("6", "8", "7"), "33.33"), (("9", "10", "7"), "25.00"), (("9", "8", "0"), "100.00")],
+    )
+    def test_fix_work(self, tmp_path: Path, work: tuple[str, str, str], change: str) -> None:
+        """Each count on its own tells the second solve's work from the first's."""
+        cheap, dear = ("0.9", "0.3", "400"), ("0.9", "0.1", "900")
+        results = _gap_dir(
+            tmp_path,
+            "fix",
+            {
+                "par-x1": [_gap_row("R101", "par-x1"), _gap_row("R102", "par-x1", work=work)],
+                "gap0/par-x1": [
+                    _gap_row("C101", "par-x1", times=cheap),
+                    _gap_row("C102", "par-x1", times=cheap, work=work),
+                    _gap_row("C103", "par-x1", times=dear),
+                ],
+            },
+        )
+        rows = gap_rows(results, "fix")
+        said = (
+            "the second solve creates, compares and keeps exactly as many labels as the"
+            " first on 1 of 2 rows with a root gap and 2 of 3 rows without"
+        )
+        assert gap_fix_work(rows) == (
+            f"{said}; on the others no count changes by more than {change} %"
+        )
+        assert gap_fix_work(rows[:1]) == (
+            "the second solve creates, compares and keeps exactly as many labels as the"
+            " first on 1 of 1 rows with a root gap and 0 of 0 rows without"
+        )
+        assert gap_fix_zero_step(rows) == (
+            "T_fix is at most 0.3 ms, and on 1 of the 2 rows below T0 the second"
+            " solve's counts of labels are the first's"
+        )
+        assert gap_fix_zero_step(rows[:2]) == "no row was solved"
 
     def test_fix_verdict_leaves_out_root_gap_0(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

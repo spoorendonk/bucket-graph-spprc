@@ -1866,9 +1866,10 @@ def gap_elim_shares(rows: list[Row]) -> str:
 
 
 def gap_fix_shares(rows: list[Row]) -> str:
-    """A clause: the range over ng and gap of the median share of buckets fixed
-    and closed, on every thread, and the rows with none fixed, all without the
-    rows of root gap 0."""
+    """A clause, without the rows of root gap 0: the range over ng and gap of
+    the median share of buckets fixed and closed, on `par` alone, and the rows
+    of either thread count with none fixed, by the time windows' width (the
+    digit of the Solomon class)."""
     solved = [r for r in rows if r["status"] == "OK" and r["gap_group"] != GAP_ZERO]
     groups = [rs for (_, _, threads, _), rs in gap_groups(solved) if threads == "par"]
     if not groups:
@@ -1879,11 +1880,16 @@ def gap_fix_shares(rows: list[Row]) -> str:
         return f"{min(medians):.1f}–{max(medians):.1f} %"
 
     fixed, forward, backward = (said(share) for _, share in GAP_SHARES["fix"])
-    none = sum(1 for r in solved if int(r["gap_fixed_buckets"]) == 0)
+
+    def none(width: str) -> str:
+        of = [r for r in solved if solomon_class(r["instance"])[-1] == width]
+        return f"{sum(1 for r in of if int(r['gap_fixed_buckets']) == 0)} of the {len(of)} rows"
+
     return (
         f"a median of {fixed} of the buckets is fixed, {forward} closed to forward"
-        f" and {backward} to backward labels, and no bucket is fixed on {none} of"
-        f" {len(solved)} rows {GAP_WORDS['fix'][1]}"
+        f" and {backward} to backward labels; no bucket is fixed on {none('2')}"
+        f" {GAP_WORDS['fix'][1]} with wide time windows (the classes ending in 2)"
+        f" and on {none('1')} with tight ones"
     )
 
 
@@ -1895,18 +1901,50 @@ GAP_WORK = (
 )
 
 
+def same_work(r: Row) -> bool:
+    """Whether the second solve's counts of labels are all the first's."""
+    return all(int(r[a]) == int(r[b]) for a, b in GAP_WORK)
+
+
 def gap_fix_work(rows: list[Row]) -> str:
     """A clause: on how many rows the second solve's counts of labels
-    (GAP_WORK) are all the first's, with a root gap and without."""
+    (GAP_WORK) are all the first's, with a root gap and without, and the most
+    a count changes on the others."""
+    solved = [r for r in rows if r["status"] == "OK"]
 
     def said(zero: bool) -> str:
-        solved = [r for r in rows if r["status"] == "OK" and (r["gap_group"] == GAP_ZERO) == zero]
-        same = sum(1 for r in solved if all(int(r[a]) == int(r[b]) for a, b in GAP_WORK))
-        return f"{same} of {len(solved)} rows"
+        of = [r for r in solved if (r["gap_group"] == GAP_ZERO) == zero]
+        return f"{sum(map(same_work, of))} of {len(of)} rows"
 
+    changes = [
+        abs(int(r[b]) - int(r[a])) / max(int(r[a]), 1)
+        for r in solved
+        if not same_work(r)
+        for a, b in GAP_WORK
+    ]
+    others = ""
+    if changes:
+        others = f"; on the others no count changes by more than {100 * max(changes):.2f} %"
     return (
         "the second solve creates, compares and keeps exactly as many labels as the"
         f" first on {said(zero=False)} with a root gap and {said(zero=True)} without"
+        f"{others}"
+    )
+
+
+def gap_fix_zero_step(rows: list[Row]) -> str:
+    """A clause on the rows of root gap 0: the longest fixing step, and on how
+    many of the rows where it and the second solve took less than the first the
+    second did the same work."""
+    solved = [r for r in rows if r["status"] == "OK" and r["gap_group"] == GAP_ZERO]
+    if not solved:
+        return "no row was solved"
+    times = [(r, gap_times(r, "fix")) for r in solved]
+    paid = [r for r, t in times if t.step + t.t1 < t.t0]
+    return (
+        f"T_fix is at most {1000 * max(t.step for _, t in times):.1f} ms, and on"
+        f" {sum(map(same_work, paid))} of the {len(paid)} rows below T0 the second"
+        " solve's counts of labels are the first's"
     )
 
 
@@ -1940,6 +1978,7 @@ def gap_fix_page() -> dict[str, Callable[[], str]]:
         "gap-fix-status-claim": lambda: gap_status(rows(), "fix"),
         "gap-fix-pay-claim": lambda: gap_pay(rows(), "fix", zero=False),
         "gap-fix-zero-claim": lambda: gap_pay(rows(), "fix", zero=True),
+        "gap-fix-zero-step-claim": lambda: gap_fix_zero_step(rows()),
         "gap-fix-shares-claim": lambda: gap_fix_shares(rows()),
         "gap-fix-work-claim": lambda: gap_fix_work(rows()),
         "gap-fix-verdict-claim": lambda: gap_verdict(with_gap(), "fix"),
