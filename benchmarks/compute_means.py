@@ -38,8 +38,9 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              bgspprc-only; on no page since #156.
   gap-fix, gap-elim
              the bucket fixing (#279) and arc elimination (#265) studies:
-             run_gap_study.py's merged rows under `--gap DIR`, per (ng, gap,
-             threads, arm), each time's geometric mean (shifted by
+             run_gap_study.py's merged rows, the committed ones (gap-study/;
+             elimination's alone so far) or those under `--gap DIR`, per (ng,
+             gap, threads, arm), each time's geometric mean (shifted by
              GAP_SHIFT, and not), their ratios, the shares fixed, closed,
              eliminated or added (median and range, overall and per Solomon
              class), peak memory and the rows whose second solve's cost
@@ -75,7 +76,7 @@ printed as github-flavored markdown, as README.md and docs/results.md show it.
 Usage:
     python3 benchmarks/compute_means.py [TABLE] [--rows] [--shift S]
     python3 benchmarks/compute_means.py rcspp-costs --theta-bg CSV... --theta-pw CSV...
-    python3 benchmarks/compute_means.py gap-fix|gap-elim --gap DIR
+    python3 benchmarks/compute_means.py gap-fix|gap-elim [--gap DIR]
     python3 benchmarks/compute_means.py prize-collecting --pc DIR [--pc-record CSV]
     python3 benchmarks/compute_means.py --check FILE...
     python3 benchmarks/compute_means.py --write FILE...
@@ -97,7 +98,8 @@ labelling table, empty when none is) and the claims `pathwyse-claim`,
 0.2.0, PathWyse 1.1.0 and pull labelling), `pathwyse11-memory-claim` and
 `pathwyse11-threads-claim` (the README's on peak memory, and on 30 threads
 against two), `pathwyse11-agreement` (the results page's cost agreement) and
-`pathwyse11-agreement-rcspp` (rcspp's, which the former leaves out). ctest runs
+`pathwyse11-agreement-rcspp` (rcspp's, which the former leaves out). For the
+elimination study the marks are `gap_elim_page`'s. ctest runs
 `--check` on README.md and docs/results.md.
 """
 
@@ -1461,6 +1463,8 @@ def coverage_lines(csv_path: Path) -> str:
 
 # ── The gap study (#265, #279): run_gap_study.py's merged CSVs ──
 
+# The committed rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv as in DIR/results.
+GAP_DIR = ROOT / "gap-study"
 # The shift of the gap tables' geometric means, in seconds (#298).
 GAP_SHIFT = 0.1
 # The CLI prints its times in ms to one decimal: 0.1 ms, in seconds.
@@ -1629,13 +1633,13 @@ def ratio_cell(num: tuple[float, float], den: tuple[float, float]) -> str:
 GapRun = tuple[str, str, str]  # arm, instance, ng
 
 
-def gap_differences(out: Path, study: str, rows: list[Row]) -> dict[GapRun, list[str]]:
+def gap_differences(out: Path | None, study: str, rows: list[Row]) -> dict[GapRun, list[str]]:
     """Per (arm, instance, ng), the runs whose second solve's cost differs
-    from the first's: every run under DIR/STUDY/RUN/ARM.csv (`out` is DIR),
-    since a merged row keeps one run's `cost_check`, and the merged `rows`
-    themselves."""
+    from the first's: every run under DIR/STUDY/RUN/ARM.csv (`out` is DIR;
+    None for the committed rows, whose runs are not committed), since a merged
+    row keeps one run's `cost_check`, and the merged `rows` themselves."""
     found: dict[GapRun, list[str]] = defaultdict(list)
-    runs = [(p.parent.name, p) for p in sorted((out / study).glob("*/*.csv"))]
+    runs = [(p.parent.name, p) for p in sorted((out / study).glob("*/*.csv"))] if out else []
     for run, path in runs:
         with open(path) as f:
             for r in csv.DictReader(f):
@@ -1647,6 +1651,26 @@ def gap_differences(out: Path, study: str, rows: list[Row]) -> dict[GapRun, list
         if r["status"] == "OK" and r["cost_check"] != "ok" and key not in found:
             found[key].append(f"merged: cost {r['cost']}, then {r['resolve_cost']}")
     return found
+
+
+class GapMeans(NamedTuple):
+    """A group's `means` of each time, and of the step and the second solve
+    together."""
+
+    t0: tuple[float, float]
+    step: tuple[float, float]
+    t1: tuple[float, float]
+    after: tuple[float, float]
+
+
+def gap_means(solved: list[Row], study: str) -> GapMeans:
+    times = [gap_times(r, study) for r in solved]
+    return GapMeans(
+        means([t.t0 for t in times]),
+        means([t.step for t in times]),
+        means([t.t1 for t in times]),
+        means([t.step + t.t1 for t in times]),
+    )
 
 
 def gap_table(rows: list[Row], study: str, differ: dict[GapRun, list[str]]) -> str:
@@ -1676,18 +1700,15 @@ def gap_table(rows: list[Row], study: str, differ: dict[GapRun, list[str]]) -> s
     body = []
     for (ng, gap, threads, variant), rs in gap_groups(rows):
         solved = [r for r in rs if r["status"] == "OK"]
-        times = [gap_times(r, study) for r in solved]
         cells = ["", "", "", "", ""]
-        if times:
-            t0 = means([t.t0 for t in times])
-            t1 = means([t.t1 for t in times])
-            after = means([t.step + t.t1 for t in times])
+        if solved:
+            m = gap_means(solved, study)
             cells = [
-                means_cell(t0),
-                means_cell(means([t.step for t in times])),
-                means_cell(t1),
-                ratio_cell(t0, t1),
-                ratio_cell(after, t0),
+                means_cell(m.t0),
+                means_cell(m.step),
+                means_cell(m.t1),
+                ratio_cell(m.t0, m.t1),
+                ratio_cell(m.after, m.t0),
             ]
         mib = [int(r["peak_kib"]) / 1024 for r in solved if r["peak_kib"]]
         memory = [f"{shifted_geomean(mib, 0.0):.1f}", f"{max(mib):.1f}"] if mib else ["", ""]
@@ -1757,14 +1778,119 @@ GAP_NOTE = (
     " means. A share is the median over the solved rows (min–max), in percent."
     " Memory is the peak of the whole run, over the solved rows. `cost ≠` counts"
     " the rows of which a run's second solve had a cost other than the first's"
-    " (listed below the tables)."
+    " (listed below the tables); of the committed rows, only the run a row keeps"
+    " the costs of."
 )
 
 
-def gap_report(out: Path, study: str) -> str:
+def gap_elim_status(rows: list[Row]) -> str:
+    """A clause: how many of elimination's `rows` were solved, and in how many
+    the run whose costs the row keeps ended its second solve at another cost."""
+    solved = [r for r in rows if r["status"] == "OK"]
+    differ = len(gap_differences(None, "elim", rows))
+    said = "all" if len(solved) == len(rows) else f"{len(solved)} of"
+    costs = "none" if not differ else str(differ)
+    return (
+        f"{said} {len(rows)} rows (instance, ng, gap, arm) finished within"
+        f" {TIMEOUT:g} s; each keeps the costs of one run, and in {costs} of them"
+        " the second solve ended at another cost than the first"
+    )
+
+
+def gap_elim_pay(rows: list[Row], zero: bool) -> str:
+    """A clause on the rows of root gap 0 (`zero`) or the others: the range of
+    the table's ratios over its lines, of the shifted means and of the others,
+    and the rows on which elimination and the second solve together took less
+    than the first."""
+    solved = [r for r in rows if r["status"] == "OK" and (r["gap_group"] == GAP_ZERO) == zero]
+    if not solved:
+        return "no row was solved"
+    lines = [gap_means(rs, "elim") for _, rs in gap_groups(solved)]
+
+    def spans(pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> list[str]:
+        # As in `ratio_cell`, no ratio over a mean of times recorded as 0.
+        found = [[n[i] / d[i] for n, d in pairs if d[i] >= GAP_RESOLUTION / 2] for i in (0, 1)]
+        return [f"{min(of):.2f}–{max(of):.2f}" for of in found if of]
+
+    speedup = spans([(m.t0, m.t1) for m in lines])
+    after = spans([(m.after, m.t0) for m in lines])
+    if len(speedup) < 2 or len(after) < 2:
+        return "the solves were too quick to compare"
+    paid = sum(1 for t in (gap_times(r, "elim") for r in solved) if t.step + t.t1 < t.t0)
+    return (
+        f"T0/T1 is {speedup[0]} over the table's lines with the means' shift and"
+        f" {speedup[1]} without, and T_elim + T1 is {after[0]} and {after[1]} times"
+        f" T0; T_elim + T1 is below T0 on {paid} of {len(solved)} rows (instance, ng,"
+        " gap, arm)"
+    )
+
+
+def gap_elim_verdict(rows: list[Row]) -> str:
+    """A clause: the table's lines on which the step and the second solve
+    together take less than the first, by the shifted means or the others."""
+    solved = [r for r in rows if r["status"] == "OK"]
+    lines = [gap_means(rs, "elim") for _, rs in gap_groups(solved)]
+    paid = sum(1 for m in lines if any(a < t for a, t in zip(m.after, m.t0, strict=True)))
+    return (
+        f"elimination pays for itself on {paid or 'none'} of the table's {len(lines)}"
+        " lines, by either mean"
+    )
+
+
+def gap_elim_shares(rows: list[Row]) -> str:
+    """A clause: the range over ng and gap of the median share of bucket arcs
+    each arm eliminates, on every thread, without the rows of root gap 0."""
+    medians: dict[str, list[float]] = defaultdict(list)
+    solved = [r for r in rows if r["status"] == "OK" and r["gap_group"] != GAP_ZERO]
+    for (_, _, threads, variant), rs in gap_groups(solved):
+        if threads == "par":
+            shares = [float(r["gap_eliminated_share"]) for r in rs]
+            medians[variant].append(100 * statistics.median(shares))
+
+    def said(variant: str) -> str:
+        found = medians[variant]
+        return f"{min(found):.1f}–{max(found):.1f} %" if found else "no share"
+
+    return (
+        f"bound-based elimination removes a median of {said('bound-jumps')} of the"
+        f" bucket arcs with jump arcs and {said('bound-nojumps')} without, label-based"
+        f" {said('label-jumps')} and {said('label-nojumps')}"
+    )
+
+
+def gap_elim_page() -> dict[str, Callable[[], str]]:
+    """The results page's tables and claims on elimination, by mark, from the
+    committed rows, each of which must have a result."""
+
+    def rows() -> list[Row]:
+        found = gap_rows(GAP_DIR, "elim")
+        for r in found:
+            if r["status"] not in RESULT_STATUSES:
+                raise ValueError(
+                    f"no result: {r['mode']} {r['instance']} ng{r['ng']}: {r['status']}"
+                )
+        return found
+
+    def classes(which: int) -> str:
+        return gap_class_table(rows(), "elim", *GAP_SHARES["elim"][which])
+
+    return {
+        "gap-elim": lambda: gap_table(rows(), "elim", gap_differences(None, "elim", rows())),
+        "gap-elim-arcs": lambda: classes(0),
+        "gap-elim-jumps": lambda: classes(1),
+        "gap-elim-status-claim": lambda: gap_elim_status(rows()),
+        "gap-elim-pay-claim": lambda: gap_elim_pay(rows(), zero=False),
+        "gap-elim-zero-claim": lambda: gap_elim_pay(rows(), zero=True),
+        "gap-elim-shares-claim": lambda: gap_elim_shares(rows()),
+        "gap-elim-verdict-claim": lambda: gap_elim_verdict(rows()),
+    }
+
+
+def gap_report(out: Path | None, study: str) -> str:
     """A study's tables (`gap_table`, a `gap_class_table` per share), their
-    notes and the runs whose costs differ; `out` is run_gap_study.py's DIR."""
-    rows = gap_rows(out / "results", study)
+    notes and the runs whose costs differ; `out` is run_gap_study.py's DIR, or
+    None for the committed rows (GAP_DIR)."""
+    rows = gap_rows(out / "results" if out else GAP_DIR, study)
     differ = gap_differences(out, study, rows)
     for r in rows:
         if r["status"] not in RESULT_STATUSES:
@@ -2155,7 +2281,8 @@ def main() -> int:
     ap.add_argument(
         "--gap",
         metavar="DIR",
-        help="gap-fix and gap-elim: run_gap_study.py's --out, whose report merged the rows",
+        help="gap-fix and gap-elim: run_gap_study.py's --out, whose report merged the rows"
+        " (default: the committed ones in gap-study/, elimination's alone so far)",
     )
     ap.add_argument(
         "--pc",
@@ -2222,13 +2349,17 @@ def main() -> int:
     if pages and (args.table or args.rows):
         ap.error("--check and --write take no table and no --rows: they do every mark")
     args.table = args.table or "all"
-    if (args.gap is None) != (args.table not in ("gap-fix", "gap-elim")):
-        ap.error("gap-fix and gap-elim take --gap DIR, and no other table does")
-    if args.gap is not None:
+    gap_study = args.table in ("gap-fix", "gap-elim")
+    if args.gap is not None and not gap_study:
+        ap.error("only gap-fix and gap-elim take --gap DIR")
+    if gap_study:
         if args.rows:
             ap.error("gap-fix and gap-elim take no --rows")
+        if args.gap is None and not (GAP_DIR / args.table.removeprefix("gap-")).is_dir():
+            ap.error(f"{args.table} takes --gap DIR: none of its rows are committed")
         try:
-            print(gap_report(Path(args.gap), args.table.removeprefix("gap-")))
+            out = Path(args.gap) if args.gap is not None else None
+            print(gap_report(out, args.table.removeprefix("gap-")))
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -2260,7 +2391,7 @@ def main() -> int:
     # generate each one — beats a raw FileNotFoundError traceback.
     needed = {"bg11": bg11}
     if pages:
-        needed.update(bg=bg, pw=pw, paper=paper, pw11=pw11)
+        needed.update(bg=bg, pw=pw, paper=paper, pw11=pw11, gap=GAP_DIR)
     elif args.table == "rcspp":
         needed["paper"] = paper
     elif args.table == "all":
@@ -2277,6 +2408,7 @@ def main() -> int:
         "bg11": "generate it with BGSPPRC_CSV=<it> benchmarks/run_benchmarks.sh",
         "pw11": "generate it with benchmarks/run_pathwyse.sh",
         "paper": "checked-in reference data — see benchmarks/README.md",
+        "gap": "the results of benchmarks/run_gap_study.py's report",
     }
     missing = [(k, p) for k, p in needed.items() if not p.exists()]
     if missing:
@@ -2303,6 +2435,7 @@ def main() -> int:
                 "coverage": lambda: coverage_lines(bg11),
                 "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
                 "pull-claim": lambda: pull_claim(bg11, paper, shift),
+                **gap_elim_page(),
             },
             write=bool(args.write),
         )

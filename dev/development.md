@@ -363,7 +363,9 @@ The benchmark tables in the README and on the results page come solely from
 `pathwyse.csv`, `pull_algo_runtimes.csv`, and for the PathWyse 1.1.0 table
 `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, committed since #156, so `--check`
 needs them) and joins them in memory; there are no committed
-`comparison_*.csv` files. The pages show the committed runs at
+`comparison_*.csv` files. The arc elimination tables come from
+`gap-study/elim/`, `run_gap_study.py`'s merged rows, shifted by `GAP_SHIFT` =
+0.1 s (#298). The other tables show the committed runs at
 `SHIFT` = 0.01 s (#254), with the geometric mean without a shift beside each
 shifted one; the superseded tables (`summary`, `pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
 tables show peak memory too;

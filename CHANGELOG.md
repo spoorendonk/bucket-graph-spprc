@@ -40,6 +40,7 @@
 
 ### Documentation
 
+- **Arc elimination at the root gap** (#265): the results page shows what eliminating bucket arcs costs and saves over one more solve at the same costs, on rcspp at ng 8, 16 and 24, from the committed rows in `benchmarks/gap-study/`. `compute_means.py gap-elim` prints the tables, and no longer needs `--gap DIR`.
 - **New results** (#254): the README and the results page show bgspprc v0.3.0 against PathWyse 1.1.0 on spprclib, Roberti and now the Solomon RCSPP set, and against parallel pull labelling, in place of the runs of 2026-12-08 and of v0.2.0. Both solvers are timed over setup plus solve, built with the same compiler and flags, their two-thread runs pinned to two cores, and each time is the median of three runs. The tables add peak memory and the geometric mean without a shift, and the shift is 0.01 s instead of 1 s. The Roberti rows are on rounded distances (#303).
 
 ### Tooling

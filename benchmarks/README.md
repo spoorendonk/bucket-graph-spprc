@@ -43,6 +43,7 @@ benchmarks/
 ├── run_pricing_comparison.py  the same for VRPSolver's pricing files (#278), kept outside the repository
 ├── run_prize_collecting.py  the timed run on the prize-collecting family (#341), PathWyse 1.1.0 beside it
 ├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
+├── gap-study/             its merged rows, elim/ARM.csv and elim/gap0/ARM.csv (run of 2026-12-25, #265)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
@@ -214,7 +215,7 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' stays 0.1 s) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
@@ -663,6 +664,16 @@ xk lock -- python3 benchmarks/run_gap_study.py --out DIR checks
 xk lock -- python3 benchmarks/run_gap_study.py --out DIR fix-ng8   # then elim-ng8, fix-ng24, ...
 python3 benchmarks/run_gap_study.py --out DIR report   # θ = 0 rows apart, in results/STUDY/gap0/
 ```
+
+The committed `gap-study/elim/` is `DIR/results/elim/` of the run of 2026-12-25/26
+([#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265)): bgspprc
+at 422a013 with the benchmark flags, on the AMD Ryzen 9 3950X, `par` on 30
+threads and `t2` pinned to two cores, medians of three repetitions. `report`
+found every run of it, the warm-up included, exact and at equal costs; a merged
+row keeps the verdict of one run. `compute_means.py gap-elim` prints its tables,
+which the results page shows, and `--gap DIR` those of another run. A row has the
+columns of [`bgspprc.csv`](#bgspprccsv) and those of `--csv` with `--eliminate`;
+`mode` is the arm: threads, elimination, jump arcs and the gap as a share of θ.
 
 ## Results
 
