@@ -350,9 +350,10 @@ So over one more solve at the same costs and at this cutoff, with a root gap,
 What it saves over later pricing calls, whose costs differ, was not measured, nor
 was fixing together with arc elimination.
 
-The columns are those of the elimination table, but for the shares, which are of
-the grid's buckets: **% fixed**, and **% closed fw** and **bw**, those closed to
-forward and to backward labels. Two threads (`t2`) ran at every gap.
+The columns are those of the elimination table, without the kind of elimination
+and jump arcs, with T_fix for T_elim, and with other shares, of the grid's
+buckets: **% fixed**, and **% closed fw** and **bw**, those closed to forward and
+to backward labels. Two threads (`t2`) ran at every gap.
 
 <!-- compute_means: gap-fix -->
 | ng | gap | threads | solved |          T0 (s) |       T_fix (s) |          T1 (s) |       T0/T1 | (T_fix+T1)/T0 |        % fixed |    % closed fw |    % closed bw | mem geo (MiB) | mem max (MiB) | cost ≠ |
