@@ -38,13 +38,13 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              bgspprc-only; on no page since #156.
   gap-fix, gap-elim
              the bucket fixing (#279) and arc elimination (#265) studies:
-             run_gap_study.py's merged rows, the committed ones (gap-study/;
-             elimination's alone so far) or those under `--gap DIR`, per (ng,
-             gap, threads, arm), each time's geometric mean (shifted by
-             GAP_SHIFT, and not), their ratios, the shares fixed, closed,
-             eliminated or added (median and range, overall and per Solomon
-             class), peak memory and the rows whose second solve's cost
-             differs. run_gap_study.py's `report` prints them too.
+             run_gap_study.py's merged rows, the committed ones (gap-study/)
+             or those under `--gap DIR`, per (ng, gap, threads, arm), each
+             time's geometric mean (shifted by GAP_SHIFT, and not), their ratios,
+             the shares fixed, closed, eliminated or added (median and range,
+             overall and per Solomon class), peak memory and the rows whose
+             second solve's cost differs. run_gap_study.py's `report` prints
+             them too.
   prize-collecting
              the prize-collecting family (#341): run_prize_collecting.py's
              merged rows under `--pc DIR`, bgspprc's growing ng sets (t2, par)
@@ -99,7 +99,8 @@ labelling table, empty when none is) and the claims `pathwyse-claim`,
 `pathwyse11-threads-claim` (the README's on peak memory, and on 30 threads
 against two), `pathwyse11-agreement` (the results page's cost agreement) and
 `pathwyse11-agreement-rcspp` (rcspp's, which the former leaves out). For the
-elimination study the marks are `gap_elim_page`'s. ctest runs
+elimination study the marks are `gap_elim_page`'s, for the fixing study
+`gap_fix_page`'s. ctest runs
 `--check` on README.md and docs/results.md.
 """
 
@@ -1477,6 +1478,11 @@ GAP_THREADS = ("par", "t2")
 SOLOMON_CLASSES = ("C1", "C2", "R1", "R2", "RC1", "RC2")
 # Per study: the step's time column, in ms, and its name in the tables.
 GAP_STEPS = {"fix": ("fix_ms", "T_fix"), "elim": ("elim_ms", "T_elim")}
+# Per study: the step in the claims' prose, and what tells its rows apart.
+GAP_WORDS = {
+    "fix": ("fixing", "(instance, ng, gap, threads)"),
+    "elim": ("elimination", "(instance, ng, gap, arm)"),
+}
 
 
 class GapArm(NamedTuple):
@@ -1783,29 +1789,30 @@ GAP_NOTE = (
 )
 
 
-def gap_elim_status(rows: list[Row]) -> str:
-    """A clause: how many of elimination's `rows` were solved, and in how many
-    the run whose costs the row keeps ended its second solve at another cost."""
+def gap_status(rows: list[Row], study: str) -> str:
+    """A clause: how many of a study's `rows` were solved, and in how many the
+    run whose costs the row keeps ended its second solve at another cost."""
     solved = [r for r in rows if r["status"] == "OK"]
-    differ = len(gap_differences(None, "elim", rows))
+    differ = len(gap_differences(None, study, rows))
     said = "all" if len(solved) == len(rows) else f"{len(solved)} of"
     costs = "none" if not differ else str(differ)
     return (
-        f"{said} {len(rows)} rows (instance, ng, gap, arm) finished within"
+        f"{said} {len(rows)} rows {GAP_WORDS[study][1]} finished within"
         f" {TIMEOUT:g} s; each keeps the costs of one run, and in {costs} of them"
         " the second solve ended at another cost than the first"
     )
 
 
-def gap_elim_pay(rows: list[Row], zero: bool) -> str:
+def gap_pay(rows: list[Row], study: str, zero: bool) -> str:
     """A clause on the rows of root gap 0 (`zero`) or the others: the range of
     the table's ratios over its lines, of the shifted means and of the others,
-    and the rows on which elimination and the second solve together took less
-    than the first."""
+    and the rows on which the step and the second solve together took less than
+    the first."""
+    step = GAP_STEPS[study][1]
     solved = [r for r in rows if r["status"] == "OK" and (r["gap_group"] == GAP_ZERO) == zero]
     if not solved:
         return "no row was solved"
-    lines = [gap_means(rs, "elim") for _, rs in gap_groups(solved)]
+    lines = [gap_means(rs, study) for _, rs in gap_groups(solved)]
 
     def spans(pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> list[str]:
         # As in `ratio_cell`, no ratio over a mean of times recorded as 0.
@@ -1816,24 +1823,24 @@ def gap_elim_pay(rows: list[Row], zero: bool) -> str:
     after = spans([(m.after, m.t0) for m in lines])
     if len(speedup) < 2 or len(after) < 2:
         return "the solves were too quick to compare"
-    paid = sum(1 for t in (gap_times(r, "elim") for r in solved) if t.step + t.t1 < t.t0)
+    paid = sum(1 for t in (gap_times(r, study) for r in solved) if t.step + t.t1 < t.t0)
     return (
         f"T0/T1 is {speedup[0]} over the table's lines with the means' shift and"
-        f" {speedup[1]} without, and T_elim + T1 is {after[0]} and {after[1]} times"
-        f" T0; T_elim + T1 is below T0 on {paid} of {len(solved)} rows (instance, ng,"
-        " gap, arm)"
+        f" {speedup[1]} without, and {step} + T1 is {after[0]} and {after[1]} times"
+        f" T0; {step} + T1 is below T0 on {paid} of {len(solved)} rows"
+        f" {GAP_WORDS[study][1]}"
     )
 
 
-def gap_elim_verdict(rows: list[Row]) -> str:
+def gap_verdict(rows: list[Row], study: str) -> str:
     """A clause: the table's lines on which the step and the second solve
     together take less than the first, by the shifted means or the others."""
     solved = [r for r in rows if r["status"] == "OK"]
-    lines = [gap_means(rs, "elim") for _, rs in gap_groups(solved)]
+    lines = [gap_means(rs, study) for _, rs in gap_groups(solved)]
     paid = sum(1 for m in lines if any(a < t for a, t in zip(m.after, m.t0, strict=True)))
     return (
-        f"elimination pays for itself on {paid or 'none'} of the table's {len(lines)}"
-        " lines, by either mean"
+        f"{GAP_WORDS[study][0]} pays for itself on {paid or 'none'} of the table's"
+        f" {len(lines)} lines, by either mean"
     )
 
 
@@ -1858,18 +1865,93 @@ def gap_elim_shares(rows: list[Row]) -> str:
     )
 
 
-def gap_elim_page() -> dict[str, Callable[[], str]]:
-    """The results page's tables and claims on elimination, by mark, from the
-    committed rows, each of which must have a result."""
+def gap_fix_shares(rows: list[Row]) -> str:
+    """A clause: the range over ng and gap of the median share of buckets fixed
+    and closed, on every thread, and the rows with none fixed, all without the
+    rows of root gap 0."""
+    solved = [r for r in rows if r["status"] == "OK" and r["gap_group"] != GAP_ZERO]
+    groups = [rs for (_, _, threads, _), rs in gap_groups(solved) if threads == "par"]
+    if not groups:
+        return "no row was solved"
+
+    def said(share: Callable[[Row], float]) -> str:
+        medians = [100 * statistics.median([share(r) for r in rs]) for rs in groups]
+        return f"{min(medians):.1f}–{max(medians):.1f} %"
+
+    fixed, forward, backward = (said(share) for _, share in GAP_SHARES["fix"])
+    none = sum(1 for r in solved if int(r["gap_fixed_buckets"]) == 0)
+    return (
+        f"a median of {fixed} of the buckets is fixed, {forward} closed to forward"
+        f" and {backward} to backward labels, and no bucket is fixed on {none} of"
+        f" {len(solved)} rows {GAP_WORDS['fix'][1]}"
+    )
+
+
+# The first solve's counts of labels and the second's, which fixing can lower.
+GAP_WORK = (
+    ("n_labels_created", "resolve_labels_created"),
+    ("n_dominance_checks", "resolve_dominance_checks"),
+    ("n_non_dominated", "resolve_non_dominated"),
+)
+
+
+def gap_fix_work(rows: list[Row]) -> str:
+    """A clause: on how many rows the second solve's counts of labels
+    (GAP_WORK) are all the first's, with a root gap and without."""
+
+    def said(zero: bool) -> str:
+        solved = [r for r in rows if r["status"] == "OK" and (r["gap_group"] == GAP_ZERO) == zero]
+        same = sum(1 for r in solved if all(int(r[a]) == int(r[b]) for a, b in GAP_WORK))
+        return f"{same} of {len(solved)} rows"
+
+    return (
+        "the second solve creates, compares and keeps exactly as many labels as the"
+        f" first on {said(zero=False)} with a root gap and {said(zero=True)} without"
+    )
+
+
+def gap_page_rows(study: str) -> list[Row]:
+    """A study's committed rows, each of which must have a result."""
+    found = gap_rows(GAP_DIR, study)
+    for r in found:
+        if r["status"] not in RESULT_STATUSES:
+            raise ValueError(f"no result: {r['mode']} {r['instance']} ng{r['ng']}: {r['status']}")
+    return found
+
+
+def gap_fix_page() -> dict[str, Callable[[], str]]:
+    """The results page's tables and claims on fixing, by mark, from the
+    committed rows."""
 
     def rows() -> list[Row]:
-        found = gap_rows(GAP_DIR, "elim")
-        for r in found:
-            if r["status"] not in RESULT_STATUSES:
-                raise ValueError(
-                    f"no result: {r['mode']} {r['instance']} ng{r['ng']}: {r['status']}"
-                )
-        return found
+        return gap_page_rows("fix")
+
+    def with_gap() -> list[Row]:
+        return [r for r in rows() if r["gap_group"] != GAP_ZERO]
+
+    def classes(which: int) -> str:
+        return gap_class_table(rows(), "fix", *GAP_SHARES["fix"][which])
+
+    return {
+        "gap-fix": lambda: gap_table(rows(), "fix", gap_differences(None, "fix", rows())),
+        "gap-fix-fixed": lambda: classes(0),
+        "gap-fix-closed-fw": lambda: classes(1),
+        "gap-fix-closed-bw": lambda: classes(2),
+        "gap-fix-status-claim": lambda: gap_status(rows(), "fix"),
+        "gap-fix-pay-claim": lambda: gap_pay(rows(), "fix", zero=False),
+        "gap-fix-zero-claim": lambda: gap_pay(rows(), "fix", zero=True),
+        "gap-fix-shares-claim": lambda: gap_fix_shares(rows()),
+        "gap-fix-work-claim": lambda: gap_fix_work(rows()),
+        "gap-fix-verdict-claim": lambda: gap_verdict(with_gap(), "fix"),
+    }
+
+
+def gap_elim_page() -> dict[str, Callable[[], str]]:
+    """The results page's tables and claims on elimination, by mark, from the
+    committed rows."""
+
+    def rows() -> list[Row]:
+        return gap_page_rows("elim")
 
     def classes(which: int) -> str:
         return gap_class_table(rows(), "elim", *GAP_SHARES["elim"][which])
@@ -1878,11 +1960,11 @@ def gap_elim_page() -> dict[str, Callable[[], str]]:
         "gap-elim": lambda: gap_table(rows(), "elim", gap_differences(None, "elim", rows())),
         "gap-elim-arcs": lambda: classes(0),
         "gap-elim-jumps": lambda: classes(1),
-        "gap-elim-status-claim": lambda: gap_elim_status(rows()),
-        "gap-elim-pay-claim": lambda: gap_elim_pay(rows(), zero=False),
-        "gap-elim-zero-claim": lambda: gap_elim_pay(rows(), zero=True),
+        "gap-elim-status-claim": lambda: gap_status(rows(), "elim"),
+        "gap-elim-pay-claim": lambda: gap_pay(rows(), "elim", zero=False),
+        "gap-elim-zero-claim": lambda: gap_pay(rows(), "elim", zero=True),
         "gap-elim-shares-claim": lambda: gap_elim_shares(rows()),
-        "gap-elim-verdict-claim": lambda: gap_elim_verdict(rows()),
+        "gap-elim-verdict-claim": lambda: gap_verdict(rows(), "elim"),
     }
 
 
@@ -2282,7 +2364,7 @@ def main() -> int:
         "--gap",
         metavar="DIR",
         help="gap-fix and gap-elim: run_gap_study.py's --out, whose report merged the rows"
-        " (default: the committed ones in gap-study/, elimination's alone so far)",
+        " (default: the committed ones in gap-study/)",
     )
     ap.add_argument(
         "--pc",
@@ -2436,6 +2518,7 @@ def main() -> int:
                 "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
                 "pull-claim": lambda: pull_claim(bg11, paper, shift),
                 **gap_elim_page(),
+                **gap_fix_page(),
             },
             write=bool(args.write),
         )

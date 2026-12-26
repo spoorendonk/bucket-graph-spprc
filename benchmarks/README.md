@@ -43,7 +43,7 @@ benchmarks/
 ├── run_pricing_comparison.py  the same for VRPSolver's pricing files (#278), kept outside the repository
 ├── run_prize_collecting.py  the timed run on the prize-collecting family (#341), PathWyse 1.1.0 beside it
 ├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
-├── gap-study/             its merged rows, elim/ARM.csv and elim/gap0/ARM.csv (run of 2026-12-25, #265)
+├── gap-study/             its merged rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv, STUDY elim (#265) or fix (#279) (run of 2026-12-25)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
@@ -665,15 +665,18 @@ xk lock -- python3 benchmarks/run_gap_study.py --out DIR fix-ng8   # then elim-n
 python3 benchmarks/run_gap_study.py --out DIR report   # θ = 0 rows apart, in results/STUDY/gap0/
 ```
 
-The committed `gap-study/elim/` is `DIR/results/elim/` of the run of 2026-12-25/26
-([#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265)): bgspprc
+The committed `gap-study/elim/` and `gap-study/fix/` are `DIR/results/elim/` and
+`DIR/results/fix/` of the run of 2026-12-25/26
+([#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265),
+[#279](https://github.com/spoorendonk/bucket-graph-spprc/issues/279)): bgspprc
 at 422a013 with the benchmark flags, on the AMD Ryzen 9 3950X, `par` on 30
 threads and `t2` pinned to two cores, medians of three repetitions. `report`
 found every run of it, the warm-up included, exact and at equal costs; a merged
-row keeps the verdict of one run. `compute_means.py gap-elim` prints its tables,
-which the results page shows, and `--gap DIR` those of another run. A row has the
-columns of [`bgspprc.csv`](#bgspprccsv) and those of `--csv` with `--eliminate`;
-`mode` is the arm: threads, elimination, jump arcs and the gap as a share of θ.
+row keeps the verdict of one run. `compute_means.py gap-elim` and `gap-fix` print
+the tables, which the results page shows, and `--gap DIR` those of another run. A
+row has the columns of [`bgspprc.csv`](#bgspprccsv) and those of `--csv` with
+`--eliminate` or `--fix`; `mode` is the arm: threads, for elimination its kind
+and jump arcs, and the gap as a share of θ.
 
 ## Results
 

@@ -329,6 +329,118 @@ Jump arcs added, likewise:
 | 24 | 0   | label-jumps |  11.1 (0.6–31.0) |   5.0 (3.7–19.9) | 27.2 (27.2–27.2) |                |                 |                |
 <!-- compute_means: end -->
 
+## Bucket fixing
+
+The same question for fixing buckets, on its own: the instances, the gaps θ and
+the protocol are those of [arc elimination](#arc-elimination), with fixing at
+the gap (T_fix) in place of elimination. A bucket is fixed when no path of
+reduced cost within the gap can pass through it, and closed to forward labels
+once every later bucket of its vertex is fixed too, to backward labels once every
+earlier one is. Labelling keeps out of closed buckets only. Fixing adds no jump
+arcs, so there is no run without them.
+
+- **Second solve**: with a root gap, <!-- compute_means: gap-fix-pay-claim -->T0/T1 is 0.98–1.02 over the table's lines with the means' shift and 0.96–1.06 without, and T_fix + T1 is 1.94–2.11 and 2.48–2.66 times T0; T_fix + T1 is below T0 on 0 of 690 rows (instance, ng, gap, threads)<!-- compute_means: end -->.
+- **Labels**: <!-- compute_means: gap-fix-work-claim -->the second solve creates, compares and keeps exactly as many labels as the first on 690 of 690 rows with a root gap and 94 of 98 rows without<!-- compute_means: end -->. On the other 4, all C103, it keeps 1 to 4 labels fewer. Where the counts are equal, fixing saved no labelling, and T0/T1 away from 1 is not its doing.
+- **Buckets fixed**: with a root gap, per ng and gap, <!-- compute_means: gap-fix-shares-claim -->a median of 0.0–2.4 % of the buckets is fixed, 0.0–0.0 % closed to forward and 0.0–2.3 % to backward labels, and no bucket is fixed on 342 of 690 rows (instance, ng, gap, threads)<!-- compute_means: end -->. Those are the rows of the classes ending in 2, with wide time windows.
+- **Root gap 0**: on those instances, <!-- compute_means: gap-fix-zero-claim -->T0/T1 is 0.93–1.04 over the table's lines with the means' shift and 0.99–1.09 without, and T_fix + T1 is 0.96–1.08 and 0.92–1.02 times T0; T_fix + T1 is below T0 on 66 of 98 rows (instance, ng, gap, threads)<!-- compute_means: end -->. The rows below T0 are no saving either, as the counts of labels show. Fixing takes at most 0.2 ms there: the first solve's cutoff is above the gap, so its bounds serve. At the other gaps T_fix includes labelling again, up to the gap.
+- **Checks**: <!-- compute_means: gap-fix-status-claim -->all 788 rows (instance, ng, gap, threads) finished within 120 s; each keeps the costs of one run, and in none of them the second solve ended at another cost than the first<!-- compute_means: end -->.
+
+So over one more solve at the same costs and at this cutoff, with a root gap,
+<!-- compute_means: gap-fix-verdict-claim -->fixing pays for itself on none of the table's 18 lines, by either mean<!-- compute_means: end -->.
+What it saves over later pricing calls, whose costs differ, was not measured, nor
+was fixing together with arc elimination.
+
+The columns are those of the elimination table, but for the shares, which are of
+the grid's buckets: **% fixed**, and **% closed fw** and **bw**, those closed to
+forward and to backward labels. Two threads (`t2`) ran at every gap.
+
+<!-- compute_means: gap-fix -->
+| ng | gap | threads | solved |          T0 (s) |       T_fix (s) |          T1 (s) |       T0/T1 | (T_fix+T1)/T0 |        % fixed |    % closed fw |    % closed bw | mem geo (MiB) | mem max (MiB) | cost ≠ |
+|----|-----|---------|-------:|----------------:|----------------:|----------------:|------------:|--------------:|---------------:|---------------:|---------------:|--------------:|--------------:|-------:|
+| 8  | 1   | par     |  40/40 | 0.1028 / 0.0569 | 0.1394 / 0.0832 | 0.1030 / 0.0567 | 1.00 / 1.00 |   2.08 / 2.48 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          24.2 |          82.3 |      0 |
+| 8  | 1   | t2      |  40/40 | 0.0923 / 0.0474 | 0.1297 / 0.0746 | 0.0907 / 0.0448 | 1.02 / 1.06 |   2.10 / 2.54 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          24.4 |          75.1 |      0 |
+| 8  | 1/2 | par     |  40/40 | 0.1015 / 0.0564 | 0.1379 / 0.0829 | 0.1036 / 0.0573 | 0.98 / 0.99 |   2.11 / 2.50 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          24.0 |          81.4 |      0 |
+| 8  | 1/2 | t2      |  40/40 | 0.0921 / 0.0473 | 0.1293 / 0.0737 | 0.0907 / 0.0447 | 1.02 / 1.06 |   2.10 / 2.52 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          24.4 |          75.1 |      0 |
+| 8  | 1/4 | par     |  40/40 | 0.1009 / 0.0558 | 0.1383 / 0.0821 | 0.1029 / 0.0557 | 0.98 / 1.00 |   2.11 / 2.49 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          24.2 |          81.7 |      0 |
+| 8  | 1/4 | t2      |  40/40 | 0.0921 / 0.0473 | 0.1290 / 0.0734 | 0.0905 / 0.0447 | 1.02 / 1.06 |   2.10 / 2.52 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          24.3 |          75.1 |      0 |
+| 8  | 0   | par     |  16/16 | 0.0191 / 0.0125 | 0.0001 / 0.0001 | 0.0194 / 0.0125 | 0.99 / 1.00 |   1.02 / 1.01 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          13.5 |          32.5 |      0 |
+| 8  | 0   | t2      |  16/16 | 0.0160 / 0.0096 | 0.0000 / 0.0000 | 0.0154 / 0.0087 | 1.04 / 1.09 |   0.96 / 0.92 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          14.2 |          33.4 |      0 |
+| 16 | 1   | par     |  40/40 | 0.1804 / 0.0828 | 0.2513 / 0.1273 | 0.1809 / 0.0815 | 1.00 / 1.02 |   2.00 / 2.54 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          26.6 |         169.8 |      0 |
+| 16 | 1   | t2      |  40/40 | 0.1701 / 0.0706 | 0.2418 / 0.1178 | 0.1687 / 0.0670 | 1.01 / 1.05 |   1.99 / 2.64 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          26.9 |         154.8 |      0 |
+| 16 | 1/2 | par     |  40/40 | 0.1800 / 0.0817 | 0.2508 / 0.1292 | 0.1816 / 0.0818 | 0.99 / 1.00 |   2.00 / 2.60 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          26.7 |         170.8 |      0 |
+| 16 | 1/2 | t2      |  40/40 | 0.1701 / 0.0705 | 0.2413 / 0.1168 | 0.1688 / 0.0670 | 1.01 / 1.05 |   1.99 / 2.63 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          26.8 |         153.9 |      0 |
+| 16 | 1/4 | par     |  40/40 | 0.1799 / 0.0806 | 0.2509 / 0.1266 | 0.1817 / 0.0802 | 0.99 / 1.00 |   2.00 / 2.59 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          26.6 |         173.0 |      0 |
+| 16 | 1/4 | t2      |  40/40 | 0.1704 / 0.0707 | 0.2413 / 0.1162 | 0.1689 / 0.0670 | 1.01 / 1.06 |   1.99 / 2.62 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          26.8 |         151.7 |      0 |
+| 16 | 0   | par     |  16/16 | 0.0492 / 0.0186 | 0.0001 / 0.0001 | 0.0498 / 0.0188 | 0.99 / 0.99 |   1.01 / 1.02 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          14.7 |          59.1 |      0 |
+| 16 | 0   | t2      |  16/16 | 0.0439 / 0.0144 | 0.0000 / 0.0000 | 0.0435 / 0.0134 | 1.01 / 1.07 |   0.99 / 0.93 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          15.4 |          57.2 |      0 |
+| 24 | 1   | par     |  35/35 | 0.1748 / 0.0748 | 0.2429 / 0.1170 | 0.1780 / 0.0739 | 0.98 / 1.01 |   1.97 / 2.57 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          25.4 |         197.9 |      0 |
+| 24 | 1   | t2      |  35/35 | 0.1660 / 0.0629 | 0.2353 / 0.1066 | 0.1644 / 0.0594 | 1.01 / 1.06 |   1.95 / 2.66 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          25.6 |         180.8 |      0 |
+| 24 | 1/2 | par     |  35/35 | 0.1740 / 0.0724 | 0.2436 / 0.1153 | 0.1785 / 0.0753 | 0.98 / 0.96 |   1.98 / 2.66 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          25.4 |         203.2 |      0 |
+| 24 | 1/2 | t2      |  35/35 | 0.1660 / 0.0629 | 0.2347 / 0.1051 | 0.1645 / 0.0595 | 1.01 / 1.06 |   1.94 / 2.64 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          25.5 |         178.1 |      0 |
+| 24 | 1/4 | par     |  35/35 | 0.1750 / 0.0739 | 0.2436 / 0.1155 | 0.1784 / 0.0748 | 0.98 / 0.99 |   1.97 / 2.59 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          25.5 |         204.3 |      0 |
+| 24 | 1/4 | t2      |  35/35 | 0.1660 / 0.0631 | 0.2346 / 0.1048 | 0.1647 / 0.0596 | 1.01 / 1.06 |   1.94 / 2.63 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          25.6 |         173.9 |      0 |
+| 24 | 0   | par     |  17/17 | 0.0258 / 0.0165 | 0.0001 / 0.0001 | 0.0276 / 0.0163 | 0.93 / 1.01 |   1.08 / 1.00 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          14.0 |          33.1 |      0 |
+| 24 | 0   | t2      |  17/17 | 0.0224 / 0.0128 | 0.0000 / 0.0000 | 0.0216 / 0.0119 | 1.04 / 1.08 |   0.97 / 0.93 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          14.9 |          34.0 |      0 |
+<!-- compute_means: end -->
+
+Buckets fixed by Solomon class, on 30 threads: the median and the range, in
+percent.
+
+<!-- compute_means: gap-fix-fixed -->
+| ng | gap |             C1 |             C2 |             R1 |            R2 |           RC1 |           RC2 |
+|----|-----|---------------:|---------------:|---------------:|--------------:|--------------:|--------------:|
+| 8  | 1   |                |  0.0 (0.0–0.0) |  2.4 (2.2–8.8) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 8  | 1/2 |                |  0.0 (0.0–0.0) |  2.8 (2.3–9.8) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 8  | 1/4 |                |  0.0 (0.0–0.0) | 2.8 (2.5–10.9) | 0.0 (0.0–0.0) | 3.3 (2.4–5.6) | 0.0 (0.0–0.0) |
+| 8  | 0   | 4.9 (2.7–30.3) | 0.0 (0.0–12.0) |  6.2 (6.2–6.2) |               |               |               |
+| 16 | 1   |  4.4 (4.4–4.4) |  0.0 (0.0–0.0) |  2.5 (2.2–8.8) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 16 | 1/2 |  4.4 (4.4–4.4) |  0.0 (0.0–0.0) |  2.8 (2.2–9.8) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 16 | 1/4 |  4.4 (4.4–4.4) |  0.0 (0.0–0.0) | 2.8 (2.5–11.1) | 0.0 (0.0–0.0) | 3.2 (2.4–5.5) | 0.0 (0.0–0.0) |
+| 16 | 0   | 5.6 (2.7–27.4) | 0.0 (0.0–15.2) |  5.9 (5.9–5.9) |               |               |               |
+| 24 | 1   |                |                |  2.4 (2.2–9.8) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 24 | 1/2 |                |                | 2.8 (2.3–10.8) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 24 | 1/4 |                |                | 2.8 (2.5–11.2) | 0.0 (0.0–0.0) | 3.4 (2.4–5.5) | 0.0 (0.0–0.0) |
+| 24 | 0   | 4.6 (2.8–28.0) |  0.0 (0.0–2.8) |  6.2 (6.2–6.2) |               |               |               |
+<!-- compute_means: end -->
+
+Closed to forward labels, likewise:
+
+<!-- compute_means: gap-fix-closed-fw -->
+| ng | gap |             C1 |            C2 |            R1 |            R2 |           RC1 |           RC2 |
+|----|-----|---------------:|--------------:|--------------:|--------------:|--------------:|--------------:|
+| 8  | 1   |                | 0.0 (0.0–0.0) | 0.0 (0.0–3.4) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 8  | 1/2 |                | 0.0 (0.0–0.0) | 0.3 (0.0–3.7) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 8  | 1/4 |                | 0.0 (0.0–0.0) | 0.3 (0.1–3.9) | 0.0 (0.0–0.0) | 0.2 (0.0–1.4) | 0.0 (0.0–0.0) |
+| 8  | 0   |  0.8 (0.1–9.5) | 0.0 (0.0–4.6) | 1.0 (1.0–1.0) |               |               |               |
+| 16 | 1   |  0.1 (0.1–0.1) | 0.0 (0.0–0.0) | 0.3 (0.0–3.5) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 16 | 1/2 |  0.1 (0.1–0.1) | 0.0 (0.0–0.0) | 0.3 (0.0–3.5) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 16 | 1/4 |  0.1 (0.1–0.1) | 0.0 (0.0–0.0) | 0.3 (0.1–3.6) | 0.0 (0.0–0.0) | 0.2 (0.0–1.3) | 0.0 (0.0–0.0) |
+| 16 | 0   |  1.5 (0.1–8.8) | 0.0 (0.0–6.3) | 0.9 (0.9–0.9) |               |               |               |
+| 24 | 1   |                |               | 0.0 (0.0–3.4) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 24 | 1/2 |                |               | 0.3 (0.0–3.8) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) |
+| 24 | 1/4 |                |               | 0.3 (0.1–3.8) | 0.0 (0.0–0.0) | 0.3 (0.0–1.2) | 0.0 (0.0–0.0) |
+| 24 | 0   | 0.6 (0.0–12.1) | 0.0 (0.0–0.8) | 1.2 (1.2–1.2) |               |               |               |
+<!-- compute_means: end -->
+
+Closed to backward labels:
+
+<!-- compute_means: gap-fix-closed-bw -->
+| ng | gap |             C1 |            C2 |            R1 |            R2 |           RC1 |           RC2 |
+|----|-----|---------------:|--------------:|--------------:|--------------:|--------------:|--------------:|
+| 8  | 1   |                | 0.0 (0.0–0.0) | 2.4 (2.2–5.4) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 8  | 1/2 |                | 0.0 (0.0–0.0) | 2.5 (2.2–6.1) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 8  | 1/4 |                | 0.0 (0.0–0.0) | 2.5 (2.3–7.0) | 0.0 (0.0–0.0) | 3.0 (2.4–4.2) | 0.0 (0.0–0.0) |
+| 8  | 0   | 4.3 (2.7–20.9) | 0.0 (0.0–7.4) | 3.8 (3.8–3.8) |               |               |               |
+| 16 | 1   |  4.2 (4.2–4.2) | 0.0 (0.0–0.0) | 2.4 (2.2–5.3) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 16 | 1/2 |  4.2 (4.2–4.2) | 0.0 (0.0–0.0) | 2.5 (2.2–6.2) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 16 | 1/4 |  4.2 (4.2–4.2) | 0.0 (0.0–0.0) | 2.5 (2.3–7.5) | 0.0 (0.0–0.0) | 3.0 (2.4–4.2) | 0.0 (0.0–0.0) |
+| 16 | 0   | 4.2 (2.6–18.6) | 0.0 (0.0–8.8) | 3.7 (3.7–3.7) |               |               |               |
+| 24 | 1   |                |               | 2.4 (2.2–6.4) | 0.0 (0.0–0.0) | 2.7 (2.2–3.3) | 0.0 (0.0–0.0) |
+| 24 | 1/2 |                |               | 2.5 (2.2–7.0) | 0.0 (0.0–0.0) | 2.8 (2.2–3.8) | 0.0 (0.0–0.0) |
+| 24 | 1/4 |                |               | 2.5 (2.3–7.4) | 0.0 (0.0–0.0) | 3.1 (2.4–4.2) | 0.0 (0.0–0.0) |
+| 24 | 0   | 4.3 (2.8–15.9) | 0.0 (0.0–2.0) | 3.9 (3.9–3.9) |               |               |               |
+<!-- compute_means: end -->
+
 ## Reproduce
 
 ```bash
@@ -339,8 +451,9 @@ python3 benchmarks/compute_means.py pathwyse11
 python3 benchmarks/compute_means.py pathwyse11 --rows
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
-# Arc elimination tables
+# Arc elimination and bucket fixing tables
 python3 benchmarks/compute_means.py gap-elim
+python3 benchmarks/compute_means.py gap-fix
 # Check every marked table and claim on the README and this page
 python3 benchmarks/compute_means.py --check README.md docs/results.md
 # Rewrite them from the CSVs after a rerun
@@ -349,8 +462,8 @@ python3 benchmarks/compute_means.py --write README.md docs/results.md
 benchmarks/fetch_instances.sh
 # Rerun both comparisons, job by job (hours): status lists the jobs
 python3 benchmarks/run_comparison.py --out DIR status
-# Rerun the elimination study, likewise; its tables come from the report,
-# and this page's from DIR/results/elim copied to benchmarks/gap-study/elim
+# Rerun the elimination and fixing studies, likewise; their tables come from the
+# report, and this page's from DIR/results/{elim,fix} copied to benchmarks/gap-study
 python3 benchmarks/run_gap_study.py --out DIR status
 python3 benchmarks/run_gap_study.py --out DIR report
 ```

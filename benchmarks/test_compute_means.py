@@ -35,13 +35,16 @@ from compute_means import (
     gap_class_table,
     gap_differences,
     gap_elim_page,
-    gap_elim_pay,
     gap_elim_shares,
-    gap_elim_status,
-    gap_elim_verdict,
+    gap_fix_page,
+    gap_fix_shares,
+    gap_fix_work,
+    gap_pay,
     gap_report,
     gap_rows,
+    gap_status,
     gap_table,
+    gap_verdict,
     instance_ranges,
     join_pathwyse,
     join_pathwyse11,
@@ -1654,7 +1657,9 @@ class TestInlineAndWrite:
 GAP_HEADER = (
     "instance,ng,mode,status,cost,solve_s,fix_ms,elim_ms,resolve_ms,resolve_cost,cost_check,"
     "peak_kib,n_buckets,gap_fixed_share,gap_closed_fw_buckets,gap_closed_bw_buckets,"
-    "gap_eliminated_share,gap_jump_share"
+    "gap_eliminated_share,gap_jump_share,gap_fixed_buckets,n_labels_created,"
+    "resolve_labels_created,n_dominance_checks,resolve_dominance_checks,n_non_dominated,"
+    "resolve_non_dominated"
 )
 
 
@@ -1667,14 +1672,18 @@ def _gap_row(
     shares: tuple[str, str, str] = ("0.1", "5", "10"),
     kib: str = "1024",
     check: str = "ok",
+    kept: str = "7",
 ) -> str:
     """A merged row of run_gap_study.py: the first solve in s, the step's and
     the second solve's in ms; the share fixed (or eliminated) and the buckets
-    closed fw and bw of 100 (or the jump arcs' share)."""
+    closed fw and bw of 100 (or the jump arcs' share); the labels the second
+    solve keeps, of the first's 7."""
     t0, step, t1 = times if status == "OK" else ("", "", "")
     fixed, fw, bw = shares
     cells = [instance, ng, arm, status, "0", t0, step, step, t1, "0", check if t0 else ""]
-    return ",".join([*cells, kib, "100", fixed, fw, bw, fixed, bw])
+    n_fixed = str(round(100 * float(fixed))) if fixed else ""
+    work = ["9", "9", "8", "8", "7", kept] if t0 else [""] * 6
+    return ",".join([*cells, kib, "100", fixed, fw, bw, fixed, bw, n_fixed, *work])
 
 
 def _gap_dir(tmp_path: Path, study: str, files: dict[str, list[str]]) -> Path:
@@ -1855,7 +1864,7 @@ class TestGapStudy:
         assert (
             "| 8  | 1   | t2      | label       | jumps     |    1/1 |" in capsys.readouterr().out
         )
-        # No committed rows of fixing here.
+        # No rows of fixing under this GAP_DIR.
         monkeypatch.setattr(sys, "argv", ["compute_means.py", "gap-fix"])
         with pytest.raises(SystemExit):
             main()
@@ -1886,30 +1895,30 @@ class TestGapStudy:
         )
         rows = gap_rows(results, "elim")
         # A group's times are equal, so its mean is that time, shifted or not.
-        assert gap_elim_pay(rows, zero=False) == (
+        assert gap_pay(rows, "elim", zero=False) == (
             "T0/T1 is 1.00–2.25 over the table's lines with the means' shift and"
             " 1.00–2.25 without, and T_elim + T1 is 0.89–1.44 and 0.89–1.44 times T0;"
             " T_elim + T1 is below T0 on 4 of 6 rows (instance, ng, gap, arm)"
         )
         # Shifted by 0.1 s, T0 is √(1 · 0.2) − 0.1 and T1 √(1 · 0.15) − 0.1;
         # unshifted, √(0.9 · 0.1) and √(0.9 · 0.05).
-        assert gap_elim_pay(rows, zero=True) == (
+        assert gap_pay(rows, "elim", zero=True) == (
             "T0/T1 is 1.21–1.21 over the table's lines with the means' shift and"
             " 1.41–1.41 without, and T_elim + T1 is 1.42–1.42 and 1.47–1.47 times T0;"
             " T_elim + T1 is below T0 on 0 of 2 rows (instance, ng, gap, arm)"
         )
         # The two lines of `cheap` rows.
-        assert gap_elim_verdict(rows) == (
+        assert gap_verdict(rows, "elim") == (
             "elimination pays for itself on 2 of the table's 4 lines, by either mean"
         )
-        assert gap_elim_verdict([r for r in rows if r["gap_group"] == "0"]) == (
+        assert gap_verdict([r for r in rows if r["gap_group"] == "0"], "elim") == (
             "elimination pays for itself on none of the table's 1 lines, by either mean"
         )
         assert gap_elim_shares(rows) == (
             "bound-based elimination removes a median of 10.0–30.0 % of the bucket"
             " arcs with jump arcs and no share without, label-based no share and no share"
         )
-        assert gap_elim_status(rows) == (
+        assert gap_status(rows, "elim") == (
             "all 8 rows (instance, ng, gap, arm) finished within 120 s; each keeps the"
             " costs of one run, and in none of them the second solve ended at another"
             " cost than the first"
@@ -1923,22 +1932,86 @@ class TestGapStudy:
             _gap_row("R103", arm, times=("0.0", "0.0", "0.0")),
         ]
         rows = gap_rows(_gap_dir(tmp_path, "elim", {arm: merged}), "elim")
-        assert gap_elim_status(rows) == (
+        assert gap_status(rows, "elim") == (
             "2 of 3 rows (instance, ng, gap, arm) finished within 120 s; each keeps the"
             " costs of one run, and in 1 of them the second solve ended at another"
             " cost than the first"
         )
-        assert gap_elim_pay(rows[2:], zero=False) == "the solves were too quick to compare"
-        assert gap_elim_pay(rows, zero=True) == "no row was solved"
+        assert gap_pay(rows[2:], "elim", zero=False) == "the solves were too quick to compare"
+        assert gap_pay(rows, "elim", zero=True) == "no row was solved"
 
-    def test_page_refuses_a_row_without_a_result(
+    def test_fix_claims(self, tmp_path: Path) -> None:
+        cheap, dear = ("0.9", "400", "400"), ("0.9", "400", "900")
+        results = _gap_dir(
+            tmp_path,
+            "fix",
+            {
+                "par-x1": [
+                    _gap_row("R101", "par-x1", times=dear, shares=("0.04", "2", "6")),
+                    _gap_row("R201", "par-x1", times=dear, shares=("0", "0", "0")),
+                ],
+                "par-x0.5": [_gap_row("R101", "par-x0.5", times=dear, shares=("0.08", "0", "9"))],
+                # On two threads: in the ratios and the rows with none fixed.
+                "t2-x1": [
+                    _gap_row("R101", "t2-x1", times=dear, shares=("0.9", "90", "90"), kept="6"),
+                    _gap_row("R201", "t2-x1", times=dear, shares=("0", "0", "0")),
+                ],
+                "gap0/par-x1": [_gap_row("C101", "par-x1", times=cheap)],
+            },
+        )
+        rows = gap_rows(results, "fix")
+        assert gap_fix_shares(rows) == (
+            "a median of 2.0–8.0 % of the buckets is fixed, 0.0–1.0 % closed to forward"
+            " and 3.0–9.0 % to backward labels, and no bucket is fixed on 2 of 5 rows"
+            " (instance, ng, gap, threads)"
+        )
+        assert gap_fix_work(rows) == (
+            "the second solve creates, compares and keeps exactly as many labels as the"
+            " first on 4 of 5 rows with a root gap and 1 of 1 rows without"
+        )
+        assert gap_pay(rows, "fix", zero=False) == (
+            "T0/T1 is 1.00–1.00 over the table's lines with the means' shift and"
+            " 1.00–1.00 without, and T_fix + T1 is 1.44–1.44 and 1.44–1.44 times T0;"
+            " T_fix + T1 is below T0 on 0 of 5 rows (instance, ng, gap, threads)"
+        )
+        assert gap_status(rows, "fix").startswith("all 6 rows (instance, ng, gap, threads) ")
+        assert gap_fix_shares([r for r in rows if r["gap_group"] == "0"]) == "no row was solved"
+
+    def test_fix_verdict_leaves_out_root_gap_0(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        arm = "par-bound-jumps-x1"
-        results = _gap_dir(tmp_path, "elim", {arm: [_gap_row("R101", arm, status="ERROR")]})
+        results = _gap_dir(
+            tmp_path,
+            "fix",
+            {
+                "par-x1": [_gap_row("R101", "par-x1", times=("0.9", "400", "900"))],
+                "gap0/par-x1": [_gap_row("C101", "par-x1")],
+            },
+        )
+        assert gap_verdict(gap_rows(results, "fix"), "fix") == (
+            "fixing pays for itself on 1 of the table's 2 lines, by either mean"
+        )
         monkeypatch.setattr(compute_means, "GAP_DIR", results)
-        for make in gap_elim_page().values():
-            with pytest.raises(ValueError, match="no result: par-bound-jumps-x1 R101"):
+        assert gap_fix_page()["gap-fix-verdict-claim"]() == (
+            "fixing pays for itself on none of the table's 1 lines, by either mean"
+        )
+
+    @pytest.mark.parametrize(
+        ("study", "arm", "page"),
+        [("elim", "par-bound-jumps-x1", gap_elim_page), ("fix", "par-x1", gap_fix_page)],
+    )
+    def test_page_refuses_a_row_without_a_result(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        study: str,
+        arm: str,
+        page: Callable[[], dict[str, Callable[[], str]]],
+    ) -> None:
+        results = _gap_dir(tmp_path, study, {arm: [_gap_row("R101", arm, status="ERROR")]})
+        monkeypatch.setattr(compute_means, "GAP_DIR", results)
+        for make in page().values():
+            with pytest.raises(ValueError, match=f"no result: {arm} R101"):
                 make()
 
 
