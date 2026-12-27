@@ -3,6 +3,7 @@ order on stand-ins, what stops it, and that no file name reaches a log."""
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -58,9 +59,10 @@ with open(out, "w", newline="") as f:
 out.with_suffix(".build.txt").write_text("benchmark flags: yes\\n")
 """
 
-# Stands in for the CLI in the validations: one route, its cost the reference
-# (or the reference plus `plan.json`'s offset for the file's stem), a CSV row,
-# and a line on stderr that names the file.
+# Stands in for the CLI in the validations: the version line on stderr, one
+# route, its cost the reference (or the reference plus `plan.json`'s offset for
+# the file's stem), a CSV row, and a line on stderr that names the file. The
+# offset 99 fails the solve.
 FAKE_SOLVER = """#!{python}
 import json, sys
 from pathlib import Path
@@ -68,6 +70,9 @@ from pathlib import Path
 args = sys.argv[1:]
 path = Path(args[-1])
 plan = json.loads((Path(__file__).parent / "plan.json").read_text())
+print("bgspprc 0.0.0 (stand-in) [cut states: 1 words]", file=sys.stderr)
+if plan.get(path.stem) == 99:
+    sys.exit(f"{{path}}: failed")
 ref = json.loads(path.read_text())["reference"]["best_reduced_cost"]
 cost = ref + plan.get(path.stem, 0.0)
 # A file whose reference is past the cutoff (the offset 10) has no route.
@@ -96,6 +101,21 @@ def load_instance(path):
 
 def evaluate(instance, route):
     return True, instance, ""
+"""
+
+# Stands in for systemd-run: it refuses as many calls as failures.txt beside it
+# says, as on a user manager that refuses connections, and runs the others.
+FAKE_LAUNCHER = """#!{python}
+import os, sys
+from pathlib import Path
+
+failures = Path(__file__).parent / "failures.txt"
+left = int(failures.read_text())
+if left:
+    failures.write_text(str(left - 1))
+    sys.exit("Failed to connect to user scope bus via local transport: Connection refused")
+command = sys.argv[sys.argv.index("--") + 1 :]
+os.execv(command[0], command)
 """
 
 MEMORY = ("arc", "vertex", "none")
@@ -329,6 +349,64 @@ def test_a_stopped_validation_goes_on_where_it_was(fake: Fake) -> None:
     assert fake.run("validate-arcs") == 0
     lines = (fake.out / "validate" / "arcs.jsonl").read_text().splitlines()
     assert len(lines) == len(fake.stems)
+
+
+@pytest.fixture
+def failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stand-in systemd-run on PATH: the file with the calls it refuses."""
+    launcher = tmp_path / "bin" / "systemd-run"
+    launcher.parent.mkdir()
+    launcher.write_text(FAKE_LAUNCHER.format(python=sys.executable))
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", str(launcher.parent), prepend=os.pathsep)
+    monkeypatch.setattr(prc, "LAUNCH_WAIT", 0.0)
+    path = launcher.parent / "failures.txt"
+    path.write_text("0")
+    return path
+
+
+def _verdicts(fake: Fake) -> list[str]:
+    path = fake.out / "validate" / "grid.jsonl"
+    return [json.loads(line)["verdict"] for line in path.read_text().splitlines()]
+
+
+def test_a_failed_launch_is_tried_again(
+    fake: Fake, failures: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    failures.write_text("1")
+    assert fake.run("validate-grid", "--memory", "1G") == 0
+    assert _verdicts(fake) == ["pass"] * len(fake.stems)
+    out, _ = capsys.readouterr()
+    assert out.count("f000 launch failed, trying again") == 1
+    assert "Connection refused" in fake.logs()
+
+
+def test_a_launch_that_keeps_failing_stops_the_job_and_records_nothing(
+    fake: Fake, failures: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    failures.write_text(str(prc.LAUNCH_TRIES))
+    assert fake.run("validate-grid", "--memory", "1G") == 1
+    assert failures.read_text() == "0"
+    assert _verdicts(fake) == []
+    _, err = capsys.readouterr()
+    assert f"f000: the launch of the solver failed {prc.LAUNCH_TRIES} times" in err
+    assert "systemd-run" in err and "Connection refused" in err
+    assert "secret" not in err
+    # The same command goes on from there.
+    assert fake.run("validate-grid", "--memory", "1G") == 0
+    assert _verdicts(fake) == ["pass"] * len(fake.stems)
+
+
+def test_a_solver_that_fails_is_recorded_and_not_tried_again(
+    fake: Fake, failures: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    fake.plan(**{"secret-arc-first-2": 99})
+    assert fake.run("validate-grid", "--memory", "1G") == 1
+    assert sorted(_verdicts(fake)) == ["FAIL error"] + ["pass"] * (len(fake.stems) - 1)
+    assert "launch failed" not in capsys.readouterr().out
 
 
 def test_a_stopped_block_leaves_a_continuation(fake: Fake) -> None:

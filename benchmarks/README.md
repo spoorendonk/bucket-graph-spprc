@@ -501,7 +501,10 @@ and its errors name a file by its id in `DIR/files.json`. The jobs are `build`,
 `checks` (with `--digests`, the files' `shasum -a 256`), `validate-arcs`,
 `validate-grid`, `validate-sym-grid` (every route through the package's
 checker; any failure stops the plan) and `block-01` to `block-20`, which stop
-at 15 h (`--over-15h` goes on); `--help` has the rest.
+at 15 h (`--over-15h` goes on); `--help` has the rest. A validation whose call
+never reached the solver, as when `systemd-run` cannot connect, is tried again a
+few times and then stops with an error that names the launch, with no verdict
+recorded: give the same command again.
 
 | Arm | Threads | Options |
 |-----|---------|---------|

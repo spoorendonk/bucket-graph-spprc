@@ -30,7 +30,10 @@ The jobs, in the order to run them:
                  whole arcs and the reference on the file's grid
                  (--bucket-arcs --file-step), there also with --symmetric.
                  Results in DIR/validate/; any file that does not pass exits
-                 1, and the blocks do not start
+                 1, and the blocks do not start. A call that never reached
+                 the solver (systemd-run failed) is tried again, 5 times in
+                 all, and then stops the job with nothing recorded: give the
+                 same command again
   block-01 ... block-20
                  the timed comparison: `par` on every thread and `t1` on one
                  (--cpu), the same on the file's grid (`par-grid`,
@@ -83,6 +86,11 @@ MAX_PATHS = "150"
 DEFAULT_THETA = -1e-6  # the CLI's cutoff
 GRID = ("--bucket-arcs", "--file-step")
 SYM_GRID = ("--symmetric", *GRID)
+# The CLI's version line, on stderr before it reads a file: without it a call
+# did not reach the solver.
+BANNER = re.compile(r"^bgspprc \S+ \(", re.MULTILINE)
+LAUNCH_TRIES = 5
+LAUNCH_WAIT = 5.0  # seconds between two tries
 
 
 def pricing(name: str, *args: str, pinned: bool = True) -> rc.Arm:
@@ -476,6 +484,29 @@ def csv_row(stdout: str) -> dict[str, str] | None:
     return None
 
 
+def launch(
+    run: PricingRun, e: Entry, name: str, command: list[str]
+) -> tuple[float, tuple[int | None, str, str]]:
+    """One file's call, tried again while it does not reach the solver: when
+    the call that did started, and its result."""
+    why = ""
+    for i in range(LAUNCH_TRIES):
+        if i:
+            print(f"{e.id} launch failed, trying again in {LAUNCH_WAIT:.0f} s", flush=True)
+            time.sleep(LAUNCH_WAIT)
+        start = time.monotonic()
+        code, stdout, stderr = run.capture(name, command, SECONDS)
+        if BANNER.search(stderr):
+            return start, (code, stdout, stderr)
+        said = (stdout + stderr).strip().splitlines()
+        why = f"timed out at {SECONDS} s" if code is None else f"exit code {code}"
+        why += f": {said[-1]}" if said else ""
+    raise rc.JobError(
+        f"{e.id}: the launch of the solver failed {LAUNCH_TRIES} times, so nothing is"
+        f" recorded for it (`{command[0]}`, {why})"
+    )
+
+
 def verdict(
     run: PricingRun, e: Entry, name: str, checker: Any, result: tuple[int | None, str, str]
 ) -> dict[str, Any]:
@@ -554,12 +585,11 @@ def validate(run: PricingRun, name: str) -> int:
             command = [*run.limits(), str(run.solver("bench")), "--max-paths", MAX_PATHS]
             command += [*VALIDATIONS[name], "--csv", "--write-routes", str(routes)]
             command += ["--theta", "1"] if e.call == "last" else []
-            start = time.monotonic()
             # No routes of an earlier call are read, and none is left behind.
             routes_file = routes / f"{Path(e.name).stem}.routes.json"
             routes_file.unlink(missing_ok=True)
             try:
-                result = run.capture(name, [*command, str(run.path(e))], SECONDS)
+                start, result = launch(run, e, name, [*command, str(run.path(e))])
                 found = verdict(run, e, name, checker, result)
             finally:
                 routes_file.unlink(missing_ok=True)
