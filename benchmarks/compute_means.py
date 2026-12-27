@@ -2051,6 +2051,7 @@ PC_INSTANCES = 96
 PC_ARMS = ("t2", "par", "PWBucket")
 PC_OPTIMA = ROOT / "prize_collecting_optima.csv"
 PC_RECORD = ROOT / "instances" / "prize_collecting" / "PC_results.csv"
+PC_DIR = ROOT / "prize-collecting"  # the committed run's {main,long}/ARM.csv
 PC_SHIFT = 0.1  # seconds
 PC_TOLERANCE = 1e-3 + 1e-9  # the costs are whole numbers, printed to 0.001
 PC_PROFILE = (1, 2, 5, 10, 100)
@@ -2228,6 +2229,58 @@ def pc_tables(results: Path) -> str:
         (f"By class, times shifted by {PC_SHIFT:g} s", pc_by_class(main)),
     ]
     return "\n\n".join(f"{title}:\n\n{table}" for title, table in parts)
+
+
+def pc_claim(results: Path) -> str:
+    """The headline, t2 against PWBucket: what each proves at the main pass's
+    limit and by the end of the long pass, and their shifted means over the
+    rows both prove."""
+    main, long = pc_rows(results, "main"), pc_rows(results, "long")
+    pair = ("t2", "PWBucket")
+    if not main["t2"] or main["t2"].keys() != main["PWBucket"].keys():
+        raise ValueError(f"t2 and PWBucket lack rows of the same instances in {results / 'main'}")
+    proven = {a: pc_proven(main[a]) for a in pair}
+    total = len(main["t2"])
+    limit = next(iter(main["t2"].values()))["limit_s"]
+    counts = [len(proven[a]) for a in pair]
+    text = f"bgspprc proves {counts[0]} of the {total} optima in {limit} s and PathWyse {counts[1]}"
+    long_limit = next((r["limit_s"] for a in pair for r in long[a].values()), "")
+    if long_limit:
+        late = [len(proven[a] | pc_proven(long[a])) for a in pair]
+        text += f"; with {long_limit} s, {late[0]} and {late[1]}"
+    if both := sorted(proven["t2"] & proven["PWBucket"]):
+        ours, theirs = (
+            shifted_geomean([float(main[a][n]["time_s"]) for n in both], PC_SHIFT) for a in pair
+        )
+        text += (
+            f". On the {len(both)} that both prove in {limit} s, the mean times (geometric,"
+            f" shifted by {PC_SHIFT:g} s) are {ours:.3f} s and {theirs:.3f} s"
+        )
+    return text
+
+
+def pc_class_claim(results: Path) -> str:
+    """The classes where t2's shifted mean is below PWBucket's, over the rows
+    both prove, and those where it is not."""
+    main = pc_rows(results, "main")
+    both = pc_proven(main["t2"]) & pc_proven(main["PWBucket"])
+    if not both:
+        raise ValueError(f"no row that t2 and PWBucket both prove in {results / 'main'}")
+    faster: list[str] = []
+    slower: list[str] = []
+    for key, title in PC_CLASSES:
+        for value in sorted({pc_class(n)[key] for n in both}, key=int):
+            names = sorted(n for n in both if pc_class(n)[key] == value)
+            ours, theirs = (
+                shifted_geomean([float(main[a][n]["time_s"]) for n in names], PC_SHIFT)
+                for a in ("t2", "PWBucket")
+            )
+            shown = f"{'with' if value == '1' else 'without'} {title}"
+            if key != "tw":
+                shown = f"at {title} {value}"
+            (faster if ours < theirs else slower).append(shown)
+    parts = [("faster", faster), ("not faster", slower)]
+    return "; ".join(f"{name} {', '.join(found)}" for name, found in parts if found)
 
 
 def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
@@ -2558,6 +2611,9 @@ def main() -> int:
                 "pull-claim": lambda: pull_claim(bg11, paper, shift),
                 **gap_elim_page(),
                 **gap_fix_page(),
+                "prize-collecting": lambda: pc_tables(PC_DIR),
+                "prize-collecting-claim": lambda: pc_claim(PC_DIR),
+                "prize-collecting-class-claim": lambda: pc_class_claim(PC_DIR),
             },
             write=bool(args.write),
         )

@@ -64,7 +64,9 @@ from compute_means import (
     pathwyse_claim,
     pathwyse_table,
     pc_by_class,
+    pc_claim,
     pc_class,
+    pc_class_claim,
     pc_counts,
     pc_means,
     pc_memory,
@@ -2171,6 +2173,41 @@ class TestPrizeCollecting:
         ]
         assert lines[0][3:] == ["1", "2", "0", "0", "", ""]
         assert lines[1][3:] == ["1", "1", "1", "1", "0.900", "1.900"]
+
+    def test_claim(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        counts = "bgspprc proves 2 of the 3 optima in 120 s and PathWyse 1"
+        means = (
+            "On the 1 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s)"
+            " are 0.900 s and 1.900 s"
+        )
+        assert pc_claim(results) == f"{counts}; with 600 s, 2 and 2. {means}"
+        for arm in ("t2", "PWBucket"):
+            (results / "long" / f"{arm}.csv").unlink()
+        assert pc_claim(results) == f"{counts}. {means}"
+        path = results / "main" / "PWBucket.csv"
+        path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
+        with pytest.raises(ValueError, match="lack rows of the same instances"):
+            pc_claim(results)
+        path.unlink()
+        with pytest.raises(ValueError, match="lack rows of the same instances"):
+            pc_claim(results)
+
+    def test_class_claim(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        path = results / "main" / "PWBucket.csv"
+        path.write_text(
+            path.read_text().replace(f"{PC_OPEN},120,BOUND,,,", f"{PC_OPEN},120,OK,-10,1.9,")
+        )
+        # EASY takes 0.9 s and 1.9 s, OPEN 3.9 s and 1.9 s: at node limit 8, which
+        # both have, the shifted means tie at 1.9 s, and a tie is not faster.
+        assert pc_class_claim(results) == (
+            "faster with time windows, at capacity 25, at size 50;"
+            " not faster without time windows, at node limit 8, at capacity 40, at size 100"
+        )
+        path.unlink()
+        with pytest.raises(ValueError, match="no row that t2 and PWBucket both prove"):
+            pc_class_claim(results)
 
     def test_costs(self, tmp_path: Path) -> None:
         results = _pc_dir(tmp_path)

@@ -96,6 +96,87 @@ so each lap makes a path cheaper. The elementary problem has an optimum, and so
 has the relaxation with sets ranked by distance (`--ng-metric distance`), which
 bgspprc solves at ng 8 and 24.
 
+## Prize-collecting instances
+
+The 96 instances of Basso, Minoli and Salani
+([doi:10.5281/zenodo.22097942](https://doi.org/10.5281/zenodo.22097942),
+CC BY 4.0): graphs of 50 or 100 nodes with no positive arc cost, a capacity,
+a limit on the nodes of a path and, in half of them, time windows. Unlike in the
+section above, both solvers prove optima of the elementary problem, each by its
+own method:
+
+- **bgspprc** grows its ng sets until the best path is elementary: `--ng 8
+  --dynamic-ng --dynamic-ng-cutoff` on two-word ng sets. Of the capacity and the
+  node limit, the one that allows fewer nodes on a path is the first main
+  resource. `t2` is on two threads, `par` on 30.
+- **PathWyse 1.1.0** runs PWBucket with DSSR on two threads, with the settings
+  published with the instances but for the join: `bucket_node` in place of
+  `ordered`, as it was faster on all 12 instances of a
+  [rough comparison](https://github.com/spoorendonk/bucket-graph-spprc/issues/340),
+  one run each on a shared machine.
+
+An instance the warm-up did not prove in 120 s runs once more, not three times.
+What `t2` and `PWBucket` leave unproven then gets one run of 600 s, which counts
+in no mean. Here sgm is shifted by 0.1 s, and the means of the times are only over
+the instances that both prove.
+
+The machine's kernel was updated between the two passes: the runs at 120 s are on
+Linux 7.0.0-48 and those at 600 s on 7.0.0-56, so the counts at the two limits,
+side by side below, are from different kernels. All times and memory peaks are from
+the first.
+
+- **Proofs and speed**: on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 85 of the 96 optima in 120 s and PathWyse 86; with 600 s, 89 and 88. On the 85 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.568 s and 0.668 s<!-- compute_means: end -->.
+- **By class**, over the instances that both prove in 120 s, `t2` against `PWBucket` by sgm is <!-- compute_means: prize-collecting-class-claim -->faster without time windows, at node limit 8, at capacity 40, at size 100; not faster with time windows, at node limit 18, at capacity 25, at size 50<!-- compute_means: end -->.
+
+<!-- compute_means: prize-collecting -->
+Proven elementary optima:
+
+| arm      | proven in 120 s | no windows | windows | proven in 600 s | no windows | windows | the others at 120 s |
+|----------|----------------:|-----------:|--------:|----------------:|-----------:|--------:|--------------------:|
+| t2       |           85/96 |      37/48 |   48/48 |           89/96 |      41/48 |   48/48 |          11 TIMEOUT |
+| par      |           85/96 |      37/48 |   48/48 |                 |            |         |          11 TIMEOUT |
+| PWBucket |           86/96 |      38/48 |   48/48 |           88/96 |      40/48 |   48/48 |          10 TIMEOUT |
+
+Times in seconds, geometric means shifted by 0.1 s and not:
+
+| arm | rows both prove | time            | arm sgm 0.1 s | PWBucket | ratio | arm geo | PWBucket | ratio |
+|-----|-----------------|-----------------|--------------:|---------:|------:|--------:|---------:|------:|
+| t2  | 85              | setup and solve |         0.568 |    0.668 |  1.18 |   0.401 |    0.469 |  1.17 |
+| t2  | 85              | wall            |         0.595 |    0.693 |  1.16 |   0.442 |    0.515 |  1.17 |
+| par | 85              | setup and solve |         0.628 |    0.668 |  1.06 |   0.464 |    0.469 |  1.01 |
+| par | 85              | wall            |         0.662 |    0.693 |  1.05 |   0.512 |    0.515 |  1.01 |
+
+Instances proven within a factor of the faster arm's time:
+
+| arms          | arm      | ≤ 1× | ≤ 2× | ≤ 5× | ≤ 10× | ≤ 100× | proven |
+|---------------|----------|-----:|-----:|-----:|------:|-------:|-------:|
+| t2, PWBucket  | t2       |  47% |  53% |  80% |   85% |    89% |    89% |
+| t2, PWBucket  | PWBucket |  43% |  60% |  72% |   78% |    90% |    90% |
+| par, PWBucket | par      |  44% |  52% |  78% |   84% |    89% |    89% |
+| par, PWBucket | PWBucket |  46% |  61% |  74% |   83% |    90% |    90% |
+
+Peak memory:
+
+| arm      | geo MiB, 85 rows all prove | max of them | max of all |
+|----------|---------------------------:|------------:|-----------:|
+| t2       |                         40 |         172 |        358 |
+| par      |                         54 |         599 |        836 |
+| PWBucket |                         19 |         130 |        195 |
+
+By class, times shifted by 0.1 s:
+
+| class        |     | instances | t2 proven | par proven | PWBucket proven | both | t2 sgm | PWBucket sgm |
+|--------------|-----|----------:|----------:|-----------:|----------------:|-----:|-------:|-------------:|
+| time windows | no  |        48 |        37 |         37 |              38 |   37 |  0.967 |        1.446 |
+| time windows | yes |        48 |        48 |         48 |              48 |   48 |  0.365 |        0.348 |
+| node limit   | 8   |        48 |        48 |         48 |              48 |   48 |  0.151 |        0.535 |
+| node limit   | 18  |        48 |        37 |         37 |              38 |   37 |  2.270 |        0.882 |
+| capacity     | 25  |        48 |        47 |         47 |              47 |   47 |  0.447 |        0.271 |
+| capacity     | 40  |        48 |        38 |         38 |              39 |   38 |  0.755 |        1.789 |
+| size         | 50  |        48 |        44 |         44 |              45 |   44 |  0.333 |        0.310 |
+| size         | 100 |        48 |        41 |         41 |              41 |   41 |  0.963 |        1.404 |
+<!-- compute_means: end -->
+
 ## Parallel pull labelling
 
 The 56 Solomon RCSPP instances, bgspprc on 30 threads. The `paper` rows are
@@ -450,6 +531,9 @@ python3 benchmarks/compute_means.py pathwyse11-summary
 python3 benchmarks/compute_means.py pathwyse11
 # PathWyse and bgspprc times and costs per instance, as CSV
 python3 benchmarks/compute_means.py pathwyse11 --rows
+# Prize-collecting tables, and their costs against the record's (fetched first)
+benchmarks/fetch_prize_collecting.sh
+python3 benchmarks/compute_means.py prize-collecting --pc benchmarks/prize-collecting
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
 # Arc elimination and bucket fixing tables

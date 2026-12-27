@@ -95,6 +95,10 @@ and its 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.04×–
 On 30 threads it is <!-- compute_means: pull-claim -->1.07×–1.22× faster than parallel pull labelling at every ng<!-- compute_means: end --> on the Solomon RCSPP set,
 by the times that Petersen & Spoorendonk (2025) published for 32 threads, not rerun here.
 
+On [prize-collecting instances](docs/results.md#prize-collecting-instances), solved to a proven elementary
+optimum on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 85 of the 96 optima in 120 s and PathWyse 86; with 600 s, 89 and 88. On the 85 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.568 s and 0.668 s<!-- compute_means: end -->.
+The runs of 600 s are on a later kernel than those of 120 s.
+
 Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
 
 ## Usage

@@ -334,6 +334,10 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(rc, "check_memory", lambda: "stubbed")
     monkeypatch.setattr(rc, "check_pinning", lambda cpus: None)
     monkeypatch.setattr(cm, "PC_INSTANCES", 3)
+    # The names are the family's, the costs are not: the committed optima would differ.
+    optima = tmp_path / "optima.csv"
+    optima.write_text("instance,objective\n")
+    monkeypatch.setattr(cm, "PC_OPTIMA", optima)
     return f
 
 

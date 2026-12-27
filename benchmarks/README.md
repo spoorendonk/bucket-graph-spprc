@@ -30,6 +30,7 @@ benchmarks/
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
 │                          rerun below; the run of 2026-12-24/25, #254, is committed)
+├── prize-collecting/      the prize-collecting run's merged rows, {main,long}/ARM.csv (#341)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
 ├── fetch_prize_collecting.sh  download the prize-collecting record by its DOI, convert it
@@ -88,8 +89,8 @@ has its own DOI and licence, so nothing of it is committed here; cite it:
 > [doi:10.5281/zenodo.22097942](https://doi.org/10.5281/zenodo.22097942),
 > CC BY 4.0.
 
-It holds 96 instances on Loggi graphs, 50 or 100 nodes each, with every arc
-cost negative, two capacities and a node limit, and time windows besides in
+It holds 96 instances on Loggi graphs, 50 or 100 nodes each, with no positive
+arc cost, two capacities and a node limit, and time windows besides in
 the `tw1` half. `PC_results.csv` gives the optimum and a tour of the 83 that
 PathWyse solved within 10 minutes. `fetch_prize_collecting.sh` resolves the
 DOI, checks each file's md5 against the record, unpacks it under
@@ -536,7 +537,7 @@ and tables are its own.
 time limit of its own (`timeout` decides, for both solvers), no data
 collection, no solution file, and `algo/default/join/type = bucket_node`, which
 PathWyse's `SUGGESTED_SETTINGS.md` gives for `PWBucket`, in place of
-`ordered`: an untimed comparison of the two joins is on
+`ordered`: a rough comparison of the two joins is on
 [#340](https://github.com/spoorendonk/bucket-graph-spprc/issues/340).
 
 ```bash
@@ -561,6 +562,15 @@ the tables on them. `report` exits 1 when a proven cost differs from
 optimum's path does not have its cost or repetitions disagree, and lists the
 optima that neither file has. Its rows are described
 [below](#prize-collecting-rows).
+
+The committed `prize-collecting/` is `DIR/results/` of the run of 2026-12-26/27:
+bgspprc at 422a013 on two-word ng sets and PathWyse 1.1.0 with the timer patch,
+both built with GCC 15.2 and the benchmark flags, on the AMD Ryzen 9 3950X at
+nice 10, `par` on 30 threads, `t2` and `PWBucket` pinned to two cores. `warmup`
+and `main` ran on Linux 7.0.0-48 and `long`, all 21 solves of it, on 7.0.0-56,
+after a kernel update; `long` gives counts only. `compute_means.py
+prize-collecting --pc benchmarks/prize-collecting` prints its tables, which the
+results page shows, and checks its costs.
 
 ### Fixing and elimination at the root gap (rcspp)
 
