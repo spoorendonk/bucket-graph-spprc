@@ -494,7 +494,9 @@ auto res = solve_dynamic_ng(solver, sets, {.max_rounds = 50, .time_limit_seconds
 It grows the pack's first `NgPathResource` or `NgSetResource<W>`
 (`growable_ng_t`), on the cycles of every path the solve returns, and leaves
 `sets` as the last solve used them. `Elementary` and `NoPath` answer the
-elementary problem, when that solve was exact (`exact_complete()`).
+elementary problem, when that solve was exact (`exact_complete()`). An
+elementary path that ties with a cyclic best one is enough for `Elementary`,
+and comes back first.
 `Interrupted`, when the solver's interrupt [stopped a solve](#stopping-a-solve),
 proves nothing. The other
 statuses leave a cycle on the best path, whose cost is then a lower bound:
@@ -513,6 +515,15 @@ gives up every path costing more than the known one, so with `max_paths` other
 than 1 the solve returns fewer paths. `res.theta` is the last round's cutoff;
 the solver gets its own `theta` back. The CLI's option is
 `--dynamic-ng-cutoff`.
+
+Each round asks the solver for `grow_paths` paths (`DynamicNgOptions`, 100 by
+default) and grows the sets by the cycles of them all, while the caller still
+gets no more than `max_paths` and `max_built_paths` allow. That takes fewer
+rounds over larger sets to the same optimum; which of equal-cost paths come
+back may differ. A set of `NgPathResource` may reach its 31 entries sooner and
+end in `CannotForbid`. `grow_paths = 0` turns it off: a round then learns from
+the paths the caller gets alone, at `max_paths = 1` the best one. The CLI's
+option is `--dynamic-ng-paths`.
 
 ## Rank-1 cuts
 

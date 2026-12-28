@@ -47,7 +47,8 @@ public:
         bool no_jump_arcs = false;
         /// Concurrent forward and backward labeling (requires a parallel executor).
         bool parallel_bidir = true;
-        /// Most paths a solve returns; 0 = unlimited.
+        /// Most paths a solve returns; 0 = unlimited. The initial count:
+        /// set_max_paths() changes it between solves (#364).
         int max_paths = 0;
         /// Most paths a solve builds and returns, from all those it found in
         /// cost order; 0 = all (#324). Alone it does not prune the search's
@@ -379,6 +380,21 @@ public:
         bg_.set_max_built_paths(k);
         opts_.max_built_paths = k;
     }
+
+    /// The count in force: Options::max_built_paths, or the last set_max_built_paths().
+    [[nodiscard]] int max_built_paths() const noexcept { return opts_.max_built_paths; }
+
+    /// Options::max_paths of the next solve() or enumerate(), 0 = unlimited
+    /// (#364). Takes effect there, without a rebuild: that returns what it
+    /// would had the solver been constructed with `k`. What the last solve
+    /// proved stays.
+    void set_max_paths(int k) {
+        bg_.set_max_paths(k);
+        opts_.max_paths = k;
+    }
+
+    /// The count in force: Options::max_paths, or the last set_max_paths().
+    [[nodiscard]] int max_paths() const noexcept { return opts_.max_paths; }
 
     /// The stop request every labelling polls from now on (#325), e.g. for a
     /// time limit: solve(), enumerate(), label_path_bounds(), and the

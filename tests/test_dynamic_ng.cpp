@@ -483,7 +483,7 @@ struct FuseResource {
 
 }  // namespace
 
-TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage and ng sets the caller's (#337)") {
+TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage, path limits and ng sets (#337, #364)") {
     using S = Solver<ResourcePack<NgPathResource, FuseResource>>;
     const Graph g = cycle_graph();
     const ProblemView& pv = g.pv;
@@ -498,21 +498,23 @@ TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage and ng sets the caller'
             make_resource_pack(
                 NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets),
                 FuseResource{&left}),
-            {.theta = 5.0, .completion_prune = true});
+            {.max_paths = 1, .theta = 5.0, .completion_prune = true});
         s.build();
         s.set_stage(Stage::Exact);
         left = at;
         try {
-            solve_dynamic_ng(s, sets, {.elementary_cutoff = true});
+            solve_dynamic_ng(s, sets, {.elementary_cutoff = true, .grow_paths = 5});
             done = true;
         } catch (const std::bad_alloc&) {
             CHECK(s.current_stage() == Stage::Exact);
             CHECK(s.theta() == 5.0);
+            CHECK(s.max_paths() == 1);
+            CHECK(s.max_built_paths() == 0);
             const bool none = sets == Sets(5);
             ++(none ? empty : grown);
             // At the caller's sets and theta: laps while the sets are empty.
             const auto paths = s.solve();
-            REQUIRE(!paths.empty());
+            REQUIRE(paths.size() == 1);
             CHECK(paths[0].reduced_cost == approx(none ? -80.0 : -20.0));
         }
     }
@@ -630,5 +632,179 @@ TEST_CASE("solve_dynamic_ng: brute-force elementary optima under elementary_cuto
     for (const bool bidir : {false, true}) {
         check_random_elementary<NgPathResource>(bidir, true);
         check_random_elementary<NgSetResource<1>>(bidir, true);
+    }
+}
+
+TEST_CASE("solve_dynamic_ng: grow_paths takes fewer rounds, returns the caller's count (#364)") {
+    using R = NgPathResource;
+    struct Limits {
+        int max_paths;
+        int max_built;
+        bool prune = false;
+    };
+    for (const bool bidir : {false, true}) {
+        for (const bool cutoff : {false, true}) {
+            for (const auto& [max_paths, max_built, prune] :
+                 {Limits{.max_paths = 1, .max_built = 0}, Limits{.max_paths = 0, .max_built = 1},
+                  Limits{.max_paths = 0, .max_built = 2, .prune = true},
+                  Limits{.max_paths = 3, .max_built = 2}, Limits{.max_paths = 0, .max_built = 0}}) {
+                CAPTURE(bidir, cutoff, max_paths, max_built, prune);
+                int rounds_off = 0;
+                int rounds_on = 0;
+                for (unsigned seed = 1; seed <= 40; ++seed) {
+                    CAPTURE(seed);
+                    std::mt19937 rng(seed);
+                    const Graph g = random_graph(rng);
+                    const Sets sets = random_sets(rng, g.n);
+                    const double want = brute_force_elementary(g);
+                    const ProblemView& pv = g.pv;
+                    const auto solver = [&](const Sets& from) {
+                        return Solver<DynPack<R>>(
+                            pv,
+                            make_resource_pack(
+                                R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, from)),
+                            {.bidirectional = bidir,
+                             .max_paths = max_paths,
+                             .max_built_paths = max_built,
+                             .prune_to_built_paths = prune,
+                             .theta = 1e9});
+                    };
+                    auto off = solver(sets);
+                    off.set_stage(Stage::Exact);
+                    Sets off_sets = sets;
+                    rounds_off += solve_dynamic_ng(off, off_sets,
+                                                   {.elementary_cutoff = cutoff, .grow_paths = 0})
+                                      .rounds;
+
+                    auto s = solver(sets);
+                    s.set_stage(Stage::Exact);
+                    Sets grown = sets;
+                    const auto res =
+                        solve_dynamic_ng(s, grown, {.elementary_cutoff = cutoff});  // on by default
+                    rounds_on += res.rounds;
+                    CHECK(s.max_paths() == max_paths);
+                    CHECK(s.max_built_paths() == max_built);
+                    if (want == INF) {
+                        CHECK(res.status == DynamicNgStatus::NoPath);
+                        CHECK(res.paths.empty());
+                        continue;
+                    }
+                    CHECK(res.status == DynamicNgStatus::Elementary);
+                    REQUIRE(!res.paths.empty());
+                    CHECK(res.paths[0].reduced_cost == approx(want));
+                    CHECK(is_elementary(res.paths[0].vertices));
+                    if (!cutoff) {
+                        // As many paths, at the same costs, as one solve over
+                        // the last sets gives at the caller's limits.
+                        auto fresh = solver(grown);
+                        fresh.set_stage(Stage::Exact);
+                        const auto paths = fresh.solve();
+                        REQUIRE(res.paths.size() == paths.size());
+                        for (std::size_t k = 0; k < paths.size(); ++k) {
+                            CHECK(res.paths[k].reduced_cost == approx(paths[k].reduced_cost));
+                        }
+                    } else if (max_paths > 0 || max_built > 0) {
+                        CHECK(std::cmp_less_equal(res.paths.size(), max_built > 0 ? max_built : 1));
+                    }
+                }
+                // Where every path comes back anyway the option does nothing.
+                if (max_paths == 0 && max_built == 0) {
+                    CHECK(rounds_on == rounds_off);
+                } else if (max_paths == 1 || max_built == 1) {
+                    // From two or three paths on, the gain here is too small
+                    // to hold on every standard library's draws.
+                    CHECK(rounds_on < rounds_off);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("solve_dynamic_ng: grow_paths leaves an enumeration's max_paths alone (#364)") {
+    const Graph g = cycle_graph();
+    const ProblemView& pv = g.pv;
+    Sets sets(5);
+    Solver<DynPack<NgPathResource>> s(
+        pv,
+        make_resource_pack(NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+        {.max_paths = 1, .theta = 1e9});
+    s.set_stage(Stage::Enumerate);
+    const auto res = solve_dynamic_ng(s, sets, {.max_rounds = 1, .grow_paths = 50});
+    CHECK(res.paths.size() == 1);
+    CHECK_FALSE(s.enumeration_complete());  // cut at one path, and says so
+}
+
+TEST_CASE("solve_dynamic_ng: an elementary path that ties with a cyclic best one ends it (#364)") {
+    using R = NgPathResource;
+    int behind = 0;  // rounds whose elementary best path came after a cyclic one
+    for (unsigned seed = 1; seed <= 1000; ++seed) {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        const Graph g = random_graph(rng);
+        const ProblemView& pv = g.pv;
+        const Sets sets(static_cast<std::size_t>(g.n));
+        const auto solver = [&](int max_paths) {
+            return Solver<DynPack<R>>(
+                pv, make_resource_pack(R(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+                {.max_paths = max_paths, .theta = 1e9});
+        };
+        // The one round's own paths, before the cut to the caller's one.
+        auto all = solver(100);
+        all.set_stage(Stage::Exact);
+        const auto paths = all.solve();
+        if (paths.empty()) {
+            continue;
+        }
+        const bool tied = std::ranges::any_of(paths, [&](const auto& p) {
+            return p.reduced_cost <= paths[0].reduced_cost && is_elementary(p.vertices);
+        });
+        behind += tied && !is_elementary(paths[0].vertices) ? 1 : 0;
+
+        auto s = solver(1);
+        s.set_stage(Stage::Exact);
+        Sets grown = sets;
+        const auto res = solve_dynamic_ng(s, grown, {.max_rounds = 1, .grow_paths = 100});
+        REQUIRE(res.paths.size() == 1);
+        CHECK(res.paths[0].reduced_cost == paths[0].reduced_cost);
+        CHECK((res.status == DynamicNgStatus::Elementary) == tied);
+        CHECK(is_elementary(res.paths[0].vertices) == tied);
+        if (tied) {
+            CHECK(res.paths[0].reduced_cost == approx(brute_force_elementary(g)));
+        }
+    }
+    CHECK(behind > 0);
+}
+
+TEST_CASE("Solver::set_max_paths gives the next solve what a construction with K gives (#364)") {
+    const Graph g = cycle_graph();
+    const ProblemView& pv = g.pv;
+    const Sets sets(5);
+    for (const bool bidir : {false, true}) {
+        const auto solver = [&](int max_paths) {
+            return Solver<DynPack<NgPathResource>>(
+                pv,
+                make_resource_pack(
+                    NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets)),
+                {.bidirectional = bidir, .max_paths = max_paths, .theta = 1e9});
+        };
+        auto s = solver(0);
+        s.set_stage(Stage::Exact);
+        CHECK(s.max_paths() == 0);
+        REQUIRE(s.solve().size() > 3);
+        for (const int k : {1, 3, 2, 0}) {
+            CAPTURE(bidir, k);
+            s.set_max_paths(k);
+            CHECK(s.max_paths() == k);
+            CHECK(s.exact_complete());
+            auto built = solver(k);
+            built.set_stage(Stage::Exact);
+            const auto want = built.solve();
+            const auto got = s.solve();
+            REQUIRE(got.size() == want.size());
+            CHECK((k == 0 || std::cmp_equal(got.size(), k)));
+            for (std::size_t i = 0; i < got.size(); ++i) {
+                CHECK(got[i].reduced_cost == approx(want[i].reduced_cost));
+            }
+        }
     }
 }

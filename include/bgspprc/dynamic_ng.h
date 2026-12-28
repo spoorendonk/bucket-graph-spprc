@@ -181,6 +181,16 @@ struct DynamicNgOptions {
     /// every path costing more than that bound, so with max_paths other than 1 fewer paths come
     /// back, the best among them. Stage::Exact only; at another stage it does nothing.
     bool elementary_cutoff = false;
+    /// > 0: each round asks the solver for this many paths and grows the sets
+    /// by the cycles of them all, though the caller gets no more than the
+    /// solver's max_paths and max_built_paths allow (#364). 0 turns it off: a
+    /// round then learns from the paths the caller would get alone, the best
+    /// one at max_paths = 1. Fewer rounds over larger sets, same optimum;
+    /// which of equal-cost paths come back may differ. No effect where the
+    /// solver returns as many paths anyway, nor at Stage::Enumerate, whose
+    /// max_paths cuts the labelling. Sets that fill up sooner
+    /// (kNgSetCapacity) may end in CannotForbid where fewer would not.
+    int grow_paths = 100;
 };
 
 template <typename Path>
@@ -343,14 +353,76 @@ private:
     std::optional<Path> path_;
 };
 
-/// One solve at `theta`, the solver's own put back after it, a throw included.
+/// `own` paths at most, 0 (or less) all of them, raised to `wanted`.
+[[nodiscard]] constexpr int raised_limit(int own, int wanted) {
+    return own > 0 ? std::max(own, wanted) : own;
+}
+
+/// One solve that returns up to `wanted` paths where max_paths or
+/// max_built_paths allows fewer (DynamicNgOptions::grow_paths), both put back
+/// after it, a throw included.
 template <typename Pack, Executor Exec>
-std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& solver,
-                                                           double theta) {
+std::vector<typename Solver<Pack, Exec>::Path> solve_for(Solver<Pack, Exec>& solver, int wanted) {
+    if (solver.current_stage() == Stage::Enumerate) {
+        return solver.solve();
+    }
+    const int own = solver.max_paths();
+    const int own_built = solver.max_built_paths();
+    const auto put_back = [&] {
+        solver.set_max_paths(own);
+        solver.set_max_built_paths(own_built);
+    };
+    solver.set_max_paths(raised_limit(own, wanted));
+    solver.set_max_built_paths(raised_limit(own_built, wanted));
+    try {
+        auto paths = solver.solve();
+        put_back();
+        return paths;
+    } catch (...) {
+        put_back();
+        throw;
+    }
+}
+
+/// Drops the paths past those the solver's own max_paths and max_built_paths
+/// allow, which solve_for() may have added at the end.
+template <typename Pack, Executor Exec>
+void keep_own_count(const Solver<Pack, Exec>& solver,
+                    std::vector<typename Solver<Pack, Exec>::Path>& paths) {
+    if (solver.current_stage() == Stage::Enumerate) {
+        return;
+    }
+    for (const int own : {solver.max_paths(), solver.max_built_paths()}) {
+        if (own > 0 && std::cmp_greater(paths.size(), own)) {
+            paths.resize(static_cast<std::size_t>(own));
+        }
+    }
+}
+
+/// Whether a cheapest path of a solve's (cheapest first, not empty) is
+/// elementary: the first of those is moved to the front, past the cyclic ones
+/// it ties with, whose cost it proves the elementary optimum.
+template <typename Path>
+bool elementary_first(std::vector<Path>& paths) {
+    const double best = paths[0].reduced_cost;
+    const auto it = std::ranges::find_if(paths, [best](const Path& p) {
+        return p.reduced_cost <= best && is_elementary(p.vertices);
+    });
+    if (it == paths.end()) {
+        return false;
+    }
+    std::rotate(paths.begin(), it, it + 1);
+    return true;
+}
+
+/// One solve_for() at `theta`, the solver's own put back after it, a throw included.
+template <typename Pack, Executor Exec>
+std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& solver, double theta,
+                                                           int wanted) {
     const double own = solver.theta();
     solver.set_theta(theta);
     try {
-        auto paths = solver.solve();
+        auto paths = solve_for(solver, wanted);
         solver.set_theta(own);
         return paths;
     } catch (...) {
@@ -359,11 +431,11 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_below(Solver<Pack, Exec>& s
     }
 }
 
-/// One Heuristic1 solve over `sets` filled up to the capacity (fill_ng_sets),
+/// One Heuristic1 solve_for() over `sets` filled up to the capacity (fill_ng_sets),
 /// the solver's stage and ng resource put back after it, a throw included.
 template <typename Pack, Executor Exec>
 std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
-    Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>& sets) {
+    Solver<Pack, Exec>& solver, const std::vector<std::vector<int>>& sets, int wanted) {
     using R = growable_ng_t<Pack>;
     const ProblemView& pv = solver.view();
     const Stage own = solver.current_stage();
@@ -376,7 +448,7 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
     };
     exchange(Stage::Heuristic1);
     try {
-        auto paths = solver.solve();
+        auto paths = solve_for(solver, wanted);
         exchange(own);
         return paths;
     } catch (...) {
@@ -391,13 +463,14 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
 /// (set_ng_sets), then solves, at the stage the solver is at, until the best
 /// path returned is elementary: after a solve whose best path has a cycle,
 /// grow_ng_sets adds the entries that forbid the cycles of every path
-/// returned and solves again, with no rebuild of the grid. `sets` is left as
-/// the last solve used them.
+/// that solve found, DynamicNgOptions::grow_paths of them where the solver
+/// returns fewer, and solves again, with no rebuild of the grid. `sets` is
+/// left as the last solve used them.
 ///
-/// It stops on the first of: an elementary best path (Elementary), none
-/// (NoPath), a best path none of whose cycles a set has room to forbid
-/// (CannotForbid: NgPathResource keeps kMaxNgNeighbors entries a set, so the
-/// same path would come back; one forbidden cycle refuses the path), and a
+/// It stops on the first of: an elementary best path (Elementary; one that
+/// ties with a cyclic best path counts, and comes back first), none (NoPath), a best path none of
+/// whose cycles a set has room to forbid (CannotForbid: NgPathResource keeps kMaxNgNeighbors
+/// entries a set, so the same path would come back; one forbidden cycle refuses the path), and a
 /// round or time limit (DynamicNgOptions);
 /// a round, once started, runs to its end, unless the solver's interrupt stops
 /// it (Interrupted: the paths are the stopped solve's, or the elementary path
@@ -411,8 +484,8 @@ std::vector<typename Solver<Pack, Exec>::Path> solve_filled(
 /// DynamicNgResult::theta the last one's, which is what exact_complete() then
 /// speaks for; the solver keeps its own theta. Elimination or fixing at a gap
 /// above it labels again first, as after any such solve (Solver::set_theta()).
-/// After a throw the solver is at its own theta and stage, and the pack holds
-/// `sets`.
+/// After a throw the solver is at its own theta, stage and path limits, and
+/// the pack holds `sets`.
 template <typename Pack, Executor Exec>
 DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     Solver<Pack, Exec>& solver, std::vector<std::vector<int>>& sets,
@@ -433,7 +506,7 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     detail::ElementaryBound<Pack, Exec> bound(solver.theta());
     set_ng_sets(solver, sets);
     if (cutoff) {
-        bound.offer(solver, detail::solve_filled(solver, sets));
+        bound.offer(solver, detail::solve_filled(solver, sets, opts.grow_paths));
     }
 
     DynamicNgResult<typename Solver<Pack, Exec>::Path> res;
@@ -455,7 +528,8 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
     for (;;) {
         solver.set_stage(stage);
         res.theta = bound.cutoff();
-        res.paths = bound.path() ? detail::solve_below(solver, res.theta) : solver.solve();
+        res.paths = bound.path() ? detail::solve_below(solver, res.theta, opts.grow_paths)
+                                 : detail::solve_for(solver, opts.grow_paths);
         ++res.rounds;
         if (stopped()) {
             break;
@@ -473,7 +547,7 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
             res.status = DynamicNgStatus::NoPath;
             break;
         }
-        if (is_elementary(res.paths[0].vertices)) {
+        if (detail::elementary_first(res.paths)) {
             res.status = DynamicNgStatus::Elementary;
             break;
         }
@@ -504,6 +578,7 @@ DynamicNgResult<typename Solver<Pack, Exec>::Path> solve_dynamic_ng(
         set_ng_sets(solver, sets);
     }
     solver.set_stage(stage);
+    detail::keep_own_count(solver, res.paths);
     return res;
 }
 

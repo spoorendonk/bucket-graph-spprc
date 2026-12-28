@@ -618,7 +618,7 @@ public:
         // BG2021 §6.3: initial maximum number of buckets per vertex; 25 up to
         // v0.2.0 (#224). On a 2D grid, about √ξ per main resource.
         double xi = 100.0;
-        int max_paths = 0;  // 0 = unlimited
+        int max_paths = 0;  // 0 = unlimited; set_max_paths() changes it between solves (#364)
         // Paths a solve builds, from the candidates sorted by reduced cost
         // (#324): with K > 0 only the K cheapest are realized (their arc
         // lists walked and allocated) and returned, 0 = all of them. Unlike
@@ -1634,6 +1634,10 @@ public:
         check_max_built_paths(k);
         opts_.max_built_paths = k;
     }
+    /// Options::max_paths of the next solve(), 0 = unlimited (#364). Only the
+    /// join and the selection of paths read it, and Stage::Enumerate's
+    /// labelling, so the grid, the labels and what the last solve proved all stay.
+    void set_max_paths(int k) { opts_.max_paths = k; }
 
     /// The stop request solve(), label_bounds() and label_path_bounds() poll
     /// from now on (#325), e.g. for a time limit; none unless set, and none

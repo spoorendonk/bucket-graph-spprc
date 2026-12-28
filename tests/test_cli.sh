@@ -204,6 +204,27 @@ run_test "--dynamic-ng-cutoff without --dynamic-ng → exit 1" \
   expect_exit_and_output 1 "bounds --dynamic-ng" \
   "$SOLVER" --ng 1 --dynamic-ng-cutoff "$FIXTURES/cycle.sppg"
 
+check_dynamic_ng_paths() {
+  local out
+  out=$("$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-paths 100 "$FIXTURES/cycle.sppg" 2>&1) || return 1
+  grep -q "cost=-20.000  paths=1 " <<<"$out" &&
+    grep -q "dynamic_ng: .*status=elementary" <<<"$out"
+}
+run_test "--dynamic-ng-paths 100 cycle.sppg → the elementary optimum, one path (#364)" \
+  check_dynamic_ng_paths
+
+run_test "--dynamic-ng-paths without --dynamic-ng → exit 1" \
+  expect_exit_and_output 1 "grows --dynamic-ng" \
+  "$SOLVER" --ng 1 --dynamic-ng-paths 100 "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng-paths -1 → exit 1" \
+  expect_exit_and_output 1 "Invalid dynamic-ng-paths" \
+  "$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-paths -1 "$FIXTURES/cycle.sppg"
+
+run_test "--dynamic-ng-paths 0 → grown by the best path alone (#364)" \
+  expect_exit_and_output 0 "rounds=2  entries_added=3  status=elementary" \
+  "$SOLVER" --ng 1 --dynamic-ng --dynamic-ng-paths 0 "$FIXTURES/cycle.sppg"
+
 run_test "--dynamic-ng --ng 0 → exit 1" \
   expect_exit_and_output 1 "drop --ng 0" "$SOLVER" --ng 0 --dynamic-ng "$FIXTURES/cycle.sppg"
 

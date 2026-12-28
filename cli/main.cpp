@@ -170,9 +170,10 @@ struct Options {
     bool enumerate = false;              // --enumerate: then enumerate the paths below the gap
     // Grow the ng sets on the best path's cycles until it is elementary (#310).
     bool dynamic_ng = false;
-    int dynamic_ng_rounds = 0;        // > 0: at most this many solves
-    double dynamic_ng_seconds = 0.0;  // > 0: no new round after this long
-    bool dynamic_ng_cutoff = false;   // rounds at an elementary path's cost (#337)
+    int dynamic_ng_rounds = 0;            // > 0: at most this many solves
+    double dynamic_ng_seconds = 0.0;      // > 0: no new round after this long
+    bool dynamic_ng_cutoff = false;       // rounds at an elementary path's cost (#337)
+    std::optional<int> dynamic_ng_paths;  // paths a round grows by, 0 = those returned (#364)
 
     /// The gap of --fix or --eliminate (run_main refuses two); none: neither.
     [[nodiscard]] std::optional<double> gap() const { return fix ? fix : eliminate; }
@@ -596,10 +597,12 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     if constexpr (kGrowable) {
         if (opts.dynamic_ng) {
             std::vector<std::vector<int>> sets = *ng_sets;
-            auto grown = solve_dynamic_ng(solver, sets,
-                                          {.max_rounds = opts.dynamic_ng_rounds,
-                                           .time_limit_seconds = opts.dynamic_ng_seconds,
-                                           .elementary_cutoff = opts.dynamic_ng_cutoff});
+            auto grown = solve_dynamic_ng(
+                solver, sets,
+                {.max_rounds = opts.dynamic_ng_rounds,
+                 .time_limit_seconds = opts.dynamic_ng_seconds,
+                 .elementary_cutoff = opts.dynamic_ng_cutoff,
+                 .grow_paths = opts.dynamic_ng_paths.value_or(DynamicNgOptions{}.grow_paths)});
             paths = std::move(grown.paths);
             r.dynamic_ng = {.on = true,
                             .rounds = grown.rounds,
@@ -1628,6 +1631,12 @@ Options:
                   global ng set build, or a limit below) warns that the
                   cost is a lower bound. Prints the rounds, the entries
                   added and why it stopped
+  --dynamic-ng-paths N  Grow the sets of --dynamic-ng by the cycles of the N
+                  cheapest paths of each round (default: 100), or of those
+                  --max-paths returns where they are more: same optimum from
+                  fewer rounds. --max-paths still sets how many are returned.
+                  0 turns it off: by those --max-paths returns alone, at its
+                  default the best one
   --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
   --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
                   (default: no limit)
@@ -1931,6 +1940,14 @@ static int run_main(int argc, char** argv) {
             opts.dynamic_ng = true;
         } else if (std::strcmp(argv[i], "--dynamic-ng-cutoff") == 0) {
             opts.dynamic_ng_cutoff = true;
+        } else if (std::strcmp(argv[i], "--dynamic-ng-paths") == 0 && i + 1 < argc) {
+            int n = 0;
+            if (!parse_number(argv[++i], n) || n < 0) {
+                std::println(stderr, "Invalid dynamic-ng-paths: {} (expected an integer >= 0)",
+                             argv[i]);
+                return 1;
+            }
+            opts.dynamic_ng_paths = n;
         } else if (std::strcmp(argv[i], "--dynamic-ng-rounds") == 0 && i + 1 < argc) {
             if (!parse_number(argv[++i], opts.dynamic_ng_rounds) || opts.dynamic_ng_rounds <= 0) {
                 std::println(stderr, "Invalid dynamic-ng-rounds: {} (expected a positive integer)",
@@ -2207,6 +2224,10 @@ static int run_main(int argc, char** argv) {
     }
     if (opts.dynamic_ng_cutoff && !opts.dynamic_ng) {
         std::println(stderr, "--dynamic-ng-cutoff bounds --dynamic-ng's rounds: give it");
+        return 1;
+    }
+    if (opts.dynamic_ng_paths && !opts.dynamic_ng) {
+        std::println(stderr, "--dynamic-ng-paths grows --dynamic-ng's sets: give it");
         return 1;
     }
     if (opts.dynamic_ng && opts.stage != Stage::Exact) {

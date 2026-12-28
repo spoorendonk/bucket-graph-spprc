@@ -36,6 +36,12 @@ Options:
                   global ng set build, or a limit below) warns that the
                   cost is a lower bound. Prints the rounds, the entries
                   added and why it stopped
+  --dynamic-ng-paths N  Grow the sets of --dynamic-ng by the cycles of the N
+                  cheapest paths of each round (default: 100), or of those
+                  --max-paths returns where they are more: same optimum from
+                  fewer rounds. --max-paths still sets how many are returned.
+                  0 turns it off: by those --max-paths returns alone, at its
+                  default the best one
   --dynamic-ng-rounds N  Stop --dynamic-ng after N solves (default: no limit)
   --dynamic-ng-seconds S  Start no --dynamic-ng round after S seconds
                   (default: no limit)
