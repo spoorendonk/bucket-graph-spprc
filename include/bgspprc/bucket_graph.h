@@ -8288,7 +8288,10 @@ private:
                     while (rest != nullptr && rest->parent_arc < 0) {
                         rest = rest->parent;
                     }
-                    return rest == nullptr ? 0 : (x == nullptr ? -1 : 1);
+                    if (rest == nullptr) {
+                        return 0;
+                    }
+                    return x == nullptr ? -1 : 1;
                 }
                 if (x->parent_arc < 0) {
                     x = x->parent;
