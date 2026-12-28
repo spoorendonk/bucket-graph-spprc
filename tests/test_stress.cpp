@@ -7991,7 +7991,8 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     // and bidir with balance_midpoint, on one thread and on two.
     std::array<int64_t, 6> saved{};
     std::array<int64_t, 6> saved_heuristic{};
-    int same_mid = 0;  // balanced solves the prune left the midpoint of
+    // Balanced solves the prune dropped labels of but left the midpoint of.
+    int same_mid = 0;
     auto run = [&]<typename Exec>(Exec exec, int mode, bool parallel, bool balance = false) {
         const bool bidir = mode > 0;
         const bool symmetric = mode == 2;
@@ -8068,7 +8069,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     CHECK((balance || on.mid == off.mid));
                     if (on.mid == off.mid) {
                         CHECK(on.arcs == off.arcs);
-                        same_mid += static_cast<int>(balance);
+                        same_mid += static_cast<int>(balance && on.created < off.created);
                     }
                     // Fewer labels in all, not in each solve: a bucket whose
                     // bound is INF is never pruned, so a pruned label's
