@@ -352,6 +352,7 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                     opts.completion_prune = false;
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
+                    opts.early_completion_prune = false;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
                     opts.early_completion_prune = true;
                     BucketGraph<EmptyPack> early(inst.pv, EmptyPack{}, opts);
@@ -968,6 +969,7 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
                     opts.completion_prune = false;
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
+                    opts.early_completion_prune = false;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
                     opts.early_completion_prune = true;
                     BucketGraph<EmptyPack> early(inst.pv, EmptyPack{}, opts);

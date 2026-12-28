@@ -235,7 +235,7 @@ solver.set_interrupt({});  // before `late` goes out of scope
   leave). Elimination and fixing at a gap above `theta` then need labels at
   the gap: `Solver` makes them first, `BucketGraph` does nothing until
   `label_bounds()`.
-- `Options::early_completion_prune` (#374, off by default) tests that bound
+- `Options::early_completion_prune` (#374, on by default) tests that bound
   before a label is built as well, from its parent's cost and the arc's. It
   saves building labels that would be dropped at once, over the bucket arcs a
   filter leaves as over whole arcs. An exact solve returns the same paths (with

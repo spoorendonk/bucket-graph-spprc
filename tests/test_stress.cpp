@@ -8238,8 +8238,8 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
         CHECK(saved[arm][1] > 0);
         CHECK(jumps[arm] > 0);
     }
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.early_completion_prune);
-    CHECK_FALSE(Solver<Pack>::Options{}.early_completion_prune);
+    CHECK(BucketGraph<Pack>::Options{}.early_completion_prune);
+    CHECK(Solver<Pack>::Options{}.early_completion_prune);
 }
 
 // Without completion_prune it does nothing, nor in an enumeration, which has

@@ -67,7 +67,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [c_best over the SCC](#labeling) | on | `--scc-c-best`, `--no-scc-c-best`; `Options::scc_c_best` |
 | [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration and `label_path_bounds()` | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
-| [Early completion prune](#completion-bounds-fixing-and-elimination) | off | `--early-completion-prune`; `Options::early_completion_prune` |
+| [Early completion prune](#completion-bounds-fixing-and-elimination) | on, with completion prune | `--early-completion-prune`, `--no-early-completion-prune`; `Options::early_completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -497,7 +497,7 @@ $c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
   bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
   elimination or fixing at a larger gap needs labels at that gap first
   (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
-- **Early completion prune** (`early_completion_prune`, off by default, #374).
+- **Early completion prune** (`early_completion_prune`, on by default, #374).
   Before $L$ is extended along a bucket arc $(b, a, b')$, it skips the arc when
   $c(L) + \bar c_a + \mathrm{fw}(b') \ge \theta$ for a finite $\mathrm{fw}(b')$
   (backward: $\mathrm{bw}(b')$). The new label lands in $b'$ or

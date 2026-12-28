@@ -850,9 +850,9 @@ public:
         // differ by dead ends, and max_label_bytes may cut it later. It saves
         // time where most labels built are dropped at once, over the bucket
         // arcs a filter leaves as over whole arcs. Acts where completion_prune
-        // does and in label_path_bounds(), so not in Stage::Enumerate. Off by
-        // default.
-        bool early_completion_prune = false;
+        // does and in label_path_bounds(), so not in Stage::Enumerate. In the
+        // heuristic stages other paths may come back. On by default.
+        bool early_completion_prune = true;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS
         // (under_window): it is never extended, and the join pairs a forward

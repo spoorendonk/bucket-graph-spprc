@@ -670,24 +670,27 @@ check_completion_prune() {
 }
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
 
-# --early-completion-prune (#374): the same labels kept and compared, fewer
-# built, and nothing without the completion prune.
+# --early-completion-prune (#374), the default: the same labels kept and
+# compared, fewer built, and nothing without the completion prune.
 check_early_completion_prune() {
-  local mode threads on off none
+  local mode threads on off unset none
   for mode in "" --mono; do
     for threads in 1 2; do
       on=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
-        --early-completion-prune) || return 1
-      off=$(prune_stats --threads "$threads" ${mode:+"$mode"}) || return 1
+        --no-early-completion-prune --early-completion-prune) || return 1
+      off=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
+        --early-completion-prune --no-early-completion-prune) || return 1
+      unset=$(prune_stats --threads "$threads" ${mode:+"$mode"}) || return 1
       grep -q "cost=-135225.000" <<<"$on" || return 1
       [[ $(non_dominated <<<"$on") == "$(non_dominated <<<"$off")" ]] || return 1
       same_stat n_dominance_checks "$on" "$off" || return 1
+      same_stat n_labels_created "$on" "$unset" || return 1
       [[ $(stat_of n_labels_created <<<"$on") -lt $(stat_of n_labels_created <<<"$off") ]] ||
         return 1
     done
   done
   on=$(prune_stats --mono --no-completion-prune --early-completion-prune) || return 1
-  none=$(prune_stats --mono --no-completion-prune) || return 1
+  none=$(prune_stats --mono --no-completion-prune --no-early-completion-prune) || return 1
   same_stat n_labels_created "$on" "$none"
 }
 run_test "--early-completion-prune → the same labels kept, fewer built" \

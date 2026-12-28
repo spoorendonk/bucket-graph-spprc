@@ -140,7 +140,7 @@ struct Options {
     // Labels dropped by completion bound (#318), at any thread count (#371).
     bool completion_prune = true;
     // That bound tested before a label is built too (#374).
-    bool early_completion_prune = false;
+    bool early_completion_prune = true;
     // Backward labels below the midpoint dropped when made (#350).
     std::optional<bool> drop_below_midpoint = std::nullopt;
     // Customers out of a label's reach count as visited in ng dominance (#338).
@@ -1741,11 +1741,13 @@ Options:
   --no-completion-prune  Keep those labels, but in --enumerate; the last of
                   the two given wins
   --early-completion-prune  Test that bound before a label is built too, from
-                  its parent's cost and the arc's (default: off); fewer labels
+                  its parent's cost and the arc's (default: on); fewer labels
                   built (--stats: n_labels_created), same paths from an exact
                   solve; with --balance-midpoint perhaps others beside the
                   best, with --bucket-arcs perhaps others the list allows. No
                   effect with --no-completion-prune or --enumerate
+  --no-early-completion-prune  Test it only once a label is built; the last of
+                  the two given wins
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same
@@ -2044,6 +2046,8 @@ static int run_main(int argc, char** argv) {
             opts.completion_prune = false;
         } else if (std::strcmp(argv[i], "--early-completion-prune") == 0) {
             opts.early_completion_prune = true;
+        } else if (std::strcmp(argv[i], "--no-early-completion-prune") == 0) {
+            opts.early_completion_prune = false;
         } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
             opts.drop_below_midpoint = true;
         } else if (std::strcmp(argv[i], "--no-drop-below-midpoint") == 0) {

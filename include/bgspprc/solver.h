@@ -191,9 +191,9 @@ public:
         /// paths from an exact solve, but with balance_midpoint, whose midpoint
         /// may move, others beside the best, and with a bucket arc filter what
         /// completion_prune keeps; a heuristic stage may return others. No
-        /// effect without completion_prune, but in label_path_bounds(). Off by
+        /// effect without completion_prune, but in label_path_bounds(). On by
         /// default.
-        bool early_completion_prune = false;
+        bool early_completion_prune = true;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
