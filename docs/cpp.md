@@ -247,6 +247,15 @@ solver.set_interrupt({});  // before `late` goes out of scope
   with `mid_frac` 0, it may take another midpoint, and a `Solver` may refine its
   grid at another solve, and so return other paths beside the best); a heuristic
   stage may return others. `labels_created()` counts the labels built, so it falls.
+- `Options::completion_from_backward` (#376, on by default) tightens that bound
+  for the forward labels of a bidirectional solve that labels backward first
+  (one thread, no `balance_midpoint`): it takes it from the backward labels,
+  which respect ng sets, cuts and dominance, not from the arcs alone. An exact
+  solve returns the same paths, with the exceptions above; one that a label or
+  memory cap cuts, or a heuristic stage, may return others.
+  `completion_bounds()`, elimination and fixing keep the bounds from the arcs,
+  but with fewer forward labels the last two may remove more buckets and arcs,
+  none of them on a path below the gap.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.
@@ -381,7 +390,10 @@ of equal cost are ordered by their arcs. What goes by label counts may differ: a
 midpoint that moves (`mid_frac` 0) and when a `Solver` refines its grid, and
 with them the paths beside the best one and which of equal-cost ones come back.
 So may the paths with `arrival_prune`, which turns `cross_join` off where the
-two directions are not labelled in parallel. The parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
+two directions are not labelled in parallel. With a bucket arc filter they may
+differ too, each within the filter's promise, as `completion_from_backward` acts
+only where one thread labels backward first.
+The parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
 each side's label compaction calls `parallel_for` on the same executor.
 In bidirectional mode `build()` and a solve's setup call `parallel_invoke` too,
 one direction a task (`Options::concurrent_setup`, on by default); in symmetric

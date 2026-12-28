@@ -46,6 +46,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   - `arc_bound_exceeds` and `least_arc_bounds` (#302);
   - the join's tests in `collect_concat_candidates` and those of `least_join`
     (#302), and its first bucket `k_lo` and `arrival_bw_c_best` (#351);
+  - the labels and arcs the join takes, and those `least_partner_join` counts
+    (#376): a join it leaves out makes the bound too high and loses paths;
   - the `EPS` of `past_mid`, of the join and of `drop_below_midpoint`'s
     `under_window` (#350);
   - `over_bound` in `process_scc`, before a label is built, and `pre_filter`'s
@@ -56,7 +58,7 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **One setting at every thread count** (#371). What a solve does by default
   never goes by the thread count or the executor, but where the order of the
   work forces it: a direction reads the other's labels (`prune_past_mid`,
-  `arrival_prune`) only once that one is done.
+  `arrival_prune`, `completion_from_backward`) only once that one is done.
 
 ## What a solve proves
 
@@ -129,7 +131,8 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **One order of paths** (#361). `CandidateOrder` settles every tie, in the join's
   heaps and in the sorts, by what the paths are, never by when they were found.
   So the paths a limit returns are the first of the unlimited solve's, at any
-  thread count (`tests/test_tie_order.cpp`). A search that prunes by a kept
+  thread count (`tests/test_tie_order.cpp`) but for the exceptions
+  `docs/cpp.md`, Executors, lists. A search that prunes by a kept
   path's cost must still reach a join of that very cost: prune only above it,
   with a pad for the rounding of the bound (`set_bound` in the join). The pad
   assumes that no `concatenation_cost` is negative; none in the library is.
@@ -206,6 +209,9 @@ change or call. Check a change to `bucket_graph.h` against both.
   bucket of its vertex included (`for_each_completion_edge`).
   They count no resource's cost, so none may be negative on extension (the
   `Resource` concept, #374).
-  `completion_bounds_pass` reads nothing that labelling makes: a solve computes
-  the bounds once, before labelling, in every mode (#365). A `NEG_INF` completion
+  `completion_bounds()` holds nothing that labelling makes: a solve computes
+  these bounds once, before labelling, in every mode (#365). The forward ones
+  `completion_from_backward` takes from the backward labels are kept apart, in
+  `fw_partner_completion_` (#376): they hold for one solve's labels and `theta`,
+  and only `process_scc` may read them. A `NEG_INF` completion
   makes bound sums NaN: compare through `bound_exceeds`.

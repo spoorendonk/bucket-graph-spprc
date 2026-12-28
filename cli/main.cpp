@@ -141,6 +141,8 @@ struct Options {
     bool completion_prune = true;
     // That bound tested before a label is built too (#374).
     bool early_completion_prune = true;
+    // Forward labels held against the finished backward ones (#376).
+    bool completion_from_backward = true;
     // Backward labels below the midpoint dropped when made (#350).
     std::optional<bool> drop_below_midpoint = std::nullopt;
     // Customers out of a label's reach count as visited in ng dominance (#338).
@@ -327,6 +329,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .cross_join = opts.cross_join,
         .completion_prune = opts.completion_prune,
         .early_completion_prune = opts.early_completion_prune,
+        .completion_from_backward = opts.completion_from_backward,
         .drop_below_midpoint = opts.drop_below_midpoint,
         .ng_reachability = opts.ng_reachability,
         .release_dominated = opts.release_dominated,
@@ -1766,6 +1769,14 @@ Options:
                   --no-completion-prune or --enumerate
   --no-early-completion-prune  Test it only once a label is built; the last of
                   the two given wins
+  --completion-from-backward  Where a bidirectional solve labels backward first
+                  (--threads 1), take the forward labels' bound from the
+                  backward labels (default: on); fewer forward labels, same
+                  paths from an exact solve but as --early-completion-prune
+                  says. No effect with --mono, --symmetric,
+                  --balance-midpoint, --no-completion-prune or --enumerate
+  --no-completion-from-backward  Take it from the arcs alone; the last of the
+                  two given wins
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same
@@ -2083,6 +2094,10 @@ static int run_main(int argc, char** argv) {
             opts.early_completion_prune = true;
         } else if (std::strcmp(argv[i], "--no-early-completion-prune") == 0) {
             opts.early_completion_prune = false;
+        } else if (std::strcmp(argv[i], "--completion-from-backward") == 0) {
+            opts.completion_from_backward = true;
+        } else if (std::strcmp(argv[i], "--no-completion-from-backward") == 0) {
+            opts.completion_from_backward = false;
         } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
             opts.drop_below_midpoint = true;
         } else if (std::strcmp(argv[i], "--no-drop-below-midpoint") == 0) {

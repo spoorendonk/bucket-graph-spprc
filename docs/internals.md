@@ -68,6 +68,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration and `label_path_bounds()` | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
 | [Early completion prune](#completion-bounds-fixing-and-elimination) | on, with completion prune | `--early-completion-prune`, `--no-early-completion-prune`; `Options::early_completion_prune` |
+| [Completion from backward labels](#completion-bounds-fixing-and-elimination) | on, with completion prune | `--completion-from-backward`, `--no-completion-from-backward`; `Options::completion_from_backward` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -512,6 +513,20 @@ compute $\mathrm{bw}$ (#372).
   lower, and no resource lowers a cost, so the prune above would drop it, or it
   is a dead end (an infinite bound), which the prune leaves. A jump arc takes
   the $b'$ its jump bucket's corner leads to.
+- **Completion from backward labels** (`completion_from_backward`, on by
+  default, #376). Where a bidirectional solve labels backward first, the two
+  prunes above hold a forward label against $T(b)$, the least it still adds
+  before it is a finished path or joined with a backward label that exists.
+  One more pass computes it as $\mathrm{fw}$, over the bucket and jump arcs
+  that make a label, from other start values: 0 at the sink, and at $b$ the
+  least $\bar c_a + c_{\text{best}}^{\mathrm{bw}}(b')$ over the arcs $a$ that the
+  join may take a label of $b$ across, $b'$ being the first bucket its scan
+  reads, plus the pack's `min_domination_cost()`, negative where a join may
+  lower the cost. Where $\mathrm{fw}(b)$ is finite and
+  larger, $T(b)$ is that. No label with $c(L) + T(b) \ge \theta$ is part of a path the solve
+  returns. $T$ holds only for this solve's labels, so elimination and fixing
+  read $\mathrm{fw}$; the forward $c_{\text{best}}$ they also read may rise, so
+  they may remove more.
 - **Path bounds** (#302). `path_bounds()` returns the values above: per vertex
   $p$ and, towards the sink, its counterpart from the backward side, as steps
   over the buckets; per arc the least $p + \bar c_a + \mathrm{fw}(b')$ over its

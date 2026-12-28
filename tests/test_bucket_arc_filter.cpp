@@ -322,6 +322,8 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
     // jump arcs its graphs had.
     std::array<int64_t, 2> saved_early{};
     std::array<int64_t, 2> jumps_early{};
+    // Labels completion_from_backward saves on top of both (#376).
+    int64_t saved_partner = 0;
     for (int trial = 0; trial < 150; ++trial) {
         const Instance inst(6 + (trial % 3), 9 + (trial % 4), rng);
         Intervals fw_iv(inst.n_arcs());
@@ -351,13 +353,16 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                     auto opts = options(step, bidir, no_jump);
                     opts.theta = o.strict + 0.5;
                     opts.completion_prune = false;
+                    opts.completion_from_backward = false;
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
                     opts.early_completion_prune = false;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
                     opts.early_completion_prune = true;
                     BucketGraph<EmptyPack> early(inst.pv, EmptyPack{}, opts);
-                    for (auto* g : {&plain, &pruned, &early}) {
+                    opts.completion_from_backward = true;
+                    BucketGraph<EmptyPack> partner(inst.pv, EmptyPack{}, opts);
+                    for (auto* g : {&plain, &pruned, &early, &partner}) {
                         g->set_bucket_arc_filter(
                             BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                         g->build();
@@ -391,6 +396,16 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                             CHECK(e.best == approx(p.best));
                         }
                         saved_early[static_cast<std::size_t>(bidir)] += p.labels - e.labels;
+                        const Result b = solve(partner, inst);
+                        CHECK(b.best >= o.whole - 1e-9);
+                        CHECK(b.best <= o.strict + 1e-9);
+                        if (round == 0) {
+                            // What it drops is in no path under theta the join
+                            // could make, by the filter or not.
+                            CHECK(b.best <= e.best + 1e-9);
+                        }
+                        saved_partner += e.labels - b.labels;
+                        cut(partner, opts.theta, round % 2 == 0);
                         cut(pruned, opts.theta, round % 2 == 0);
                         cut(early, opts.theta, round % 2 == 0);
                     }
@@ -399,6 +414,7 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
         }
     }
     CHECK(checked > 300);
+    CHECK(saved_partner > 0);
     for (const std::size_t k : {0, 1}) {
         CAPTURE(k);
         CHECK(labels_saved[k] > 0);

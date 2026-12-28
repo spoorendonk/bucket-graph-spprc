@@ -195,6 +195,17 @@ public:
         /// effect without completion_prune, but in label_path_bounds(). On by
         /// default.
         bool early_completion_prune = true;
+        /// A bidirectional solve that labels backward first, so on one thread,
+        /// holds its forward labels against what the backward labels it then
+        /// has leave possible, a tighter bound than completion_prune's from the
+        /// arcs alone (#376; BucketGraph::Options::completion_from_backward):
+        /// fewer forward labels. The same paths from an exact solve, but for
+        /// what early_completion_prune says; a solve a label cap cuts, or a
+        /// heuristic stage, may return others. No effect without
+        /// completion_prune, in enumeration, in mono or symmetric mode, with
+        /// the directions labelled at once or with balance_midpoint, or once a
+        /// cap cut the backward side. On by default.
+        bool completion_from_backward = true;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
@@ -886,6 +897,7 @@ private:
             .cross_join = o.cross_join,
             .completion_prune = o.completion_prune,
             .early_completion_prune = o.early_completion_prune,
+            .completion_from_backward = o.completion_from_backward,
             .drop_below_midpoint = o.drop_below_midpoint,
             .ng_reachability = o.ng_reachability,
             .release_dominated = o.release_dominated,

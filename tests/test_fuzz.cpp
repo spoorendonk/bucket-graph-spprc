@@ -104,6 +104,7 @@ enum Opt : uint8_t {
     kCrossJoin,  // not in mono mode (#333, #357)
     kCompletionPrune,
     kEarlyCompletionPrune,
+    kCompletionFromBackward,
     kDropBelowMidpoint,
     kNgReachability,
     kReleaseDominated,
@@ -176,6 +177,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "cross_join", .values = {0, 1, -1}},
         {.name = "completion_prune", .values = {1, 0}},
         {.name = "early_completion_prune", .values = {1, 0}},
+        {.name = "completion_from_backward", .values = {1, 0}},
         {.name = "drop_below_midpoint", .values = {0, 1, -1}},
         {.name = "ng_reachability", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
@@ -1180,6 +1182,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.cross_join = sc.choice(kCrossJoin);
     o.completion_prune = sc.on(kCompletionPrune);
     o.early_completion_prune = sc.on(kEarlyCompletionPrune);
+    o.completion_from_backward = sc.on(kCompletionFromBackward);
     o.drop_below_midpoint = sc.choice(kDropBelowMidpoint);
     o.ng_reachability = sc.on(kNgReachability);
     o.release_dominated = sc.on(kReleaseDominated);
@@ -1366,6 +1369,7 @@ private:
         to.cross_join = from.cross_join;
         to.completion_prune = from.completion_prune;
         to.early_completion_prune = from.early_completion_prune;
+        to.completion_from_backward = from.completion_from_backward;
         to.drop_below_midpoint = from.drop_below_midpoint;
         to.ng_reachability = from.ng_reachability;
         to.release_dominated = from.release_dominated;

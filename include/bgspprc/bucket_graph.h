@@ -552,7 +552,7 @@ struct SolveTimings {
     /// pools' and columns' resets, c_best's reset, the initial and warm
     /// labels, and the completion bounds, which every solve computes before
     /// labelling (#365); in sequential bidir also the time between the bw and
-    /// fw passes.
+    /// fw passes, the pass of completion_from_backward (#376) included.
     Duration setup{};
     Duration forward_labeling{};
     Duration backward_labeling{};  // bidir only
@@ -855,6 +855,25 @@ public:
         // label_path_bounds(), so not in Stage::Enumerate. In the heuristic
         // stages other paths may come back. On by default.
         bool early_completion_prune = true;
+        // A bidirectional solve that labels backward first takes the bound
+        // completion_prune holds a forward label against from the backward
+        // labels it then has (#376): the least the label still adds before it
+        // is at the sink or joined with one of them (take_partner_completion()),
+        // where the bound from the arcs alone knows no ng set, cut or
+        // dominance. Fewer forward labels, for one more pass over the bucket
+        // arcs, timed as setup. An exact solve returns the same paths, with
+        // the exceptions early_completion_prune names; one that a label cap
+        // cuts on the forward side may return others, as its join
+        // also reads labels left unextended below the midpoint, which the
+        // bound does not count, and in the heuristic stages others may come
+        // back. completion_bounds(), elimination and fixing keep the bounds
+        // from the arcs, but the least costs of the forward labels, which the
+        // last two read too, may rise: they then remove more. Acts where
+        // completion_prune does, but not in mono or symmetric mode, which have
+        // no backward labels, nor where the two directions are labelled at once
+        // (parallel bidir, balance_midpoint), nor after a cap cut the backward
+        // side. On by default.
+        bool completion_from_backward = true;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS
         // (under_window): it is never extended, and the join pairs a forward
@@ -2431,6 +2450,7 @@ public:
             fixing_theta_ = INF;
             fw_completion_.clear();
             bw_completion_.clear();
+            drop_partner_completion();
             completion_ready_ = false;
             clear_jump_arcs(Direction::Forward);
             clear_jump_arcs(Direction::Backward);
@@ -5655,8 +5675,9 @@ private:
         const bool cross = crossing_ && dir == Direction::Forward;
 
         // Completion-bound pruning (completion_prune, #318); Enumerate has
-        // its own below.
-        const auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
+        // its own below. Forward after backward, by what the backward labels
+        // leave possible (completion_from_backward, #376).
+        const auto& completion = prune_completion(dir);
         const bool use_completion_prune = prune_by_completion_ && !completion.empty();
         // The same before the label is built (early_completion_prune, #374).
         const bool prune_early = use_completion_prune && opts_.early_completion_prune;
@@ -5784,10 +5805,13 @@ private:
                         // bound is no lower (completion_bounds_pass ends with a sweep
                         // over each vertex), and costs no less than this sum, added up
                         // in extend_label's order: rounding too leaves true here true
-                        // there, but where the bound is INF. Such a label is a dead
-                        // end, which pre_filter keeps and nothing needs. A jump
-                        // bucket's own bound would not do for the sum: it has the arc
-                        // in it.
+                        // there, but where the bound from the arcs is INF. Such a label
+                        // is a dead end by the arcs, which pre_filter may keep and
+                        // nothing needs. (take_partner_completion()'s bound can be
+                        // lower there than in to_bucket, whose own holds all the same:
+                        // it is the larger of two that each cover the later buckets.)
+                        // A jump bucket's own bound would not do for the sum: it has
+                        // the arc in it.
                         auto over_bound = [&](const auto& arc) {
                             const double rest = completion[arc.to_bucket];
                             return rest < INF && label->cost + arc.cost + rest >= opts_.theta;
@@ -6327,6 +6351,133 @@ private:
         return edges;
     }
 
+    /// What completion_bounds_pass relaxes for the bounds from the arcs alone:
+    /// 0 at the terminal, and every move for_each_completion_edge has.
+    struct ArcCompletion {
+        const BucketGraph& g;
+        Direction dir;
+
+        [[nodiscard]] double seed(int bi) const {
+            const int terminal = (dir == Direction::Forward) ? g.pv_.sink : g.pv_.source;
+            return g.buckets_[bi].vertex == terminal ? 0.0 : INF;
+        }
+        template <typename F>
+        void for_each_edge(int bi, F&& f) const {
+            g.for_each_completion_edge(bi, dir, std::forward<F>(f));
+        }
+    };
+
+    /// The same for take_partner_completion(), forward: a bucket starts from
+    /// the best join of a label in it, and an edge is a move that makes a label.
+    struct PartnerCompletion {
+        const BucketGraph& g;
+        // Whether no bucket past the crossing holds a label but the source's:
+        // every arc there is left to the join. A jump arc may land past it, as
+        // crosses() goes by the plain landing value. The source's own bound
+        // there is never read, as a label past the midpoint skips the prunes,
+        // but it is kept a bound.
+        bool none_past_crossing;
+
+        [[nodiscard]] double seed(int bi) const {
+            const Bucket& b = g.buckets_[bi];
+            if (none_past_crossing && b.vertex != g.pv_.source &&
+                b.lb[0] > g.cross_limit_[b.vertex]) {
+                return INF;
+            }
+            return g.least_partner_join(bi);
+        }
+        template <typename F>
+        void for_each_edge(int bi, F&& f) const {
+            g.for_each_labelled_edge(bi, std::forward<F>(f));
+        }
+    };
+
+    /// A lower bound on what the join adds to a forward label in bucket bi,
+    /// over the arcs it may take one across; 0 at the sink, whose labels are
+    /// finished paths. Needs the backward labelling done.
+    ///
+    /// The join takes a label left unextended across every arc, and with
+    /// crossing_ any label across an arc that crosses(). The first is past the
+    /// midpoint and no arc here consumes a negative q[0] (least_consumption_in),
+    /// so either way the label lands at the midpoint or later, and the backward
+    /// labels are read from there on: for the least load in bi that does, by
+    /// arrival_bw_c_best(), whose pad is the join's own. It walks the view's
+    /// arcs, not bi's bucket arcs, as the join reads no elimination or filter.
+    [[nodiscard]] double least_partner_join(int bi) const {
+        const Bucket& b = buckets_[bi];
+        const int v = b.vertex;
+        if (v == pv_.sink) {
+            return 0.0;
+        }
+        const double mid = labelled_mid_;
+        const double q_hi = b.ub[0] + join_pad(v, 0, b.ub[0]);
+        const bool holds_unextended = q_hi > mid;
+        double least = INF;
+        for (const int a : adj_.view().outgoing(v)) {
+            const int j = pv_.arc_to[a];
+            const double d = pv_.arc_resource[0][a];
+            const bool joined =
+                holds_unextended ||
+                (crossing_ && std::max(q_hi + d, pv_.vertex_lb[0][j]) > cross_limit_[j]);
+            if (!joined || never_labelled(a) || (j == v && self_loop_refused(v))) {
+                continue;
+            }
+            const double cost =
+                (reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a]) + min_dom_cost_;
+            if (cost + vertex_min_bw_c_best_[j] >= least) {
+                continue;
+            }
+            std::array<double, 2> q = {b.lb[0], b.lb[1]};
+            q[0] = std::max(q[0], mid - d);
+            least = std::min(least, cost + arrival_bw_c_best(q, a));
+        }
+        return least;
+    }
+
+    /// Calls f as for_each_completion_edge does, for the moves that make a
+    /// forward label out of one in bucket bi: its bucket and jump arcs, unless
+    /// no label of bi is extended or each one would cross the midpoint, and the
+    /// jumps to the next bucket of its vertex, as a label may land past an
+    /// arc's to_bucket. A jump arc leads where a bucket arc of a later bucket
+    /// of the vertex does, which bi's jumps reach, so the SCC order holds for
+    /// it too. bi's least load decides: its labels have no less
+    /// (bucket_axis_offset).
+    template <typename F>
+    void for_each_labelled_edge(int bi, F&& f) const {
+        const Bucket& b = buckets_[bi];
+        if (!over_window(b.lb[0], labelled_mid_)) {
+            const bool no_loop = self_loop_refused(b.vertex);
+            const auto take = [&](const auto& arc, const double* res) {
+                const int j = pv_.arc_to[arc.arc_id];
+                if ((no_loop && j == b.vertex) ||
+                    (crossing_ &&
+                     std::max(b.lb[0] + res[0], pv_.vertex_lb[0][j]) > cross_limit_[j])) {
+                    return;
+                }
+                f(arc.to_bucket, arc.cost, res);
+            };
+            for_each_live_arc(
+                bi, Direction::Forward,
+                [&](const BucketArc& ba, const detail::VertexArc& va) { take(ba, va.d.data()); });
+            for (const auto& ja : fw_jump_arcs_.arcs(bi)) {
+                take(ja, ja.resource);
+            }
+        }
+        const CompletionJumps next = completion_jumps(bi, Direction::Forward);
+        for (int j = 0; j < next.n_jumps; ++j) {
+            f(next.jumps[j], 0.0, nullptr);
+        }
+    }
+
+    /// Whether the pack refuses the self-loop at v (self_loop_refused_, #246).
+    [[nodiscard]] bool self_loop_refused(int v) const {
+        if constexpr (may_refuse_self_loops_) {
+            return self_loop_refused_[v] != 0;
+        } else {
+            return false;
+        }
+    }
+
     /// Finite completion bounds for an SCC holding a negative cycle (#121);
     /// false, leaving them to NEG_INF, when no main resource bounds the laps.
     ///
@@ -6349,8 +6500,9 @@ private:
     /// Σc' + λΣd ≥ dist'(b) + λ (span(b) + d_max), the bound kept. With two
     /// main resources each one gives a valid bound; take the one whose
     /// worst lap term λ (max span + d_max) is smallest in magnitude.
+    template <typename Edges>
     bool lap_bounded_completion(int scc, const std::vector<int>& scc_bs, Direction dir,
-                                std::vector<double>& completion) {
+                                const Edges& edges, std::vector<double>& completion) {
         const auto& bucket_scc =
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
         const bool fw = (dir == Direction::Forward);
@@ -6373,7 +6525,7 @@ private:
                 }
                 lo = std::min(lo, buckets_[bi].lb[r]);
                 hi = std::max(hi, buckets_[bi].ub[r]);
-                for_each_completion_edge(bi, dir, [&](int to, double cost, const double* res) {
+                edges.for_each_edge(bi, [&](int to, double cost, const double* res) {
                     if (res == nullptr || bucket_scc[to] != scc) {
                         return;
                     }
@@ -6403,7 +6555,7 @@ private:
             return false;
         }
 
-        lap_shortest_paths(scc, scc_bs, dir, best_r, best_lambda, completion);
+        lap_shortest_paths(scc, scc_bs, dir, edges, best_r, best_lambda, completion);
         for (int bi : scc_bs) {
             if (completion[bi] < INF) {
                 const double span =
@@ -6436,17 +6588,19 @@ private:
     /// dist'(b) for lap_bounded_completion: the cost-to-go from b with arcs
     /// inside the SCC priced c' = c − λ·d[r] ≥ 0 and arcs out of it at c plus
     /// their target's completion, which is settled (a later SCC in the
-    /// topological order). Each bucket is seeded with its best exit (0 at the
-    /// terminal), then Dijkstra runs over the reversed inside arcs: c' ≥ 0
-    /// makes that exact in O(E log V), where Bellman-Ford took |SCC| passes
-    /// over every arc and was most of compute_completion_bounds (#121).
-    /// c' is clamped at 0, so a rounding-level negative c' cannot reopen a
-    /// settled bucket; the bound moves by that rounding only.
-    void lap_shortest_paths(int scc, const std::vector<int>& scc_bs, Direction dir, int r,
-                            double lambda, std::vector<double>& completion) {
+    /// topological order). Each bucket is seeded with its best exit or its
+    /// edges' own seed (0 at the terminal), then Dijkstra runs over the
+    /// reversed inside arcs: c' ≥ 0 makes that exact in O(E log V), where
+    /// Bellman-Ford took |SCC| passes over every arc and was most of
+    /// compute_completion_bounds (#121). c' is clamped at 0, so a
+    /// rounding-level negative c' cannot reopen a settled bucket; the bound
+    /// moves by that rounding only.
+    template <typename Edges>
+    void lap_shortest_paths(int scc, const std::vector<int>& scc_bs, Direction dir,
+                            const Edges& edges, int r, double lambda,
+                            std::vector<double>& completion) {
         const auto& bucket_scc =
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
-        const int terminal = (dir == Direction::Forward) ? pv_.sink : pv_.source;
         const int n = static_cast<int>(scc_bs.size());
         auto& s = completion_scratch(dir);
         if (s.lap_local.size() != buckets_.size()) {
@@ -6460,13 +6614,11 @@ private:
         // c') pairs of the arcs into it. Exits seed the source's distance.
         s.lap_rev_start.assign(n + 1, 0);
         s.lap_rev.clear();
-        s.lap_dist.assign(n, INF);
+        s.lap_dist.resize(n);
         for (int i = 0; i < n; ++i) {
             const int bi = scc_bs[i];
-            if (buckets_[bi].vertex == terminal) {
-                s.lap_dist[i] = 0.0;
-            }
-            for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
+            s.lap_dist[i] = edges.seed(bi);
+            edges.for_each_edge(bi, [&](int to, double cost, const double*) {
                 if (bucket_scc[to] == scc) {
                     ++s.lap_rev_start[s.lap_local[to] + 1];
                 } else if (completion[to] < INF) {
@@ -6480,7 +6632,7 @@ private:
         s.lap_rev.resize(s.lap_rev_start[n]);
         s.lap_rev_fill.assign(s.lap_rev_start.begin(), s.lap_rev_start.end() - 1);
         for (int i = 0; i < n; ++i) {
-            for_each_completion_edge(scc_bs[i], dir, [&](int to, double cost, const double* res) {
+            edges.for_each_edge(scc_bs[i], [&](int to, double cost, const double* res) {
                 if (bucket_scc[to] != scc) {
                     return;
                 }
@@ -6627,17 +6779,19 @@ private:
     /// refusals, which it reads as they are. Outside a solve nothing drops
     /// what a stop leaves half done: pass may_stop false.
     void completion_bounds_pass(Direction dir, bool may_stop = true) {
-        int nb = static_cast<int>(buckets_.size());
-        auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
-        completion.assign(nb, INF);
-        auto& s = completion_scratch(dir);
+        completion_bounds_pass(dir, ArcCompletion{*this, dir},
+                               (dir == Direction::Forward) ? fw_completion_ : bw_completion_,
+                               may_stop);
+    }
 
-        // Terminal buckets: cost-to-go = 0
-        int terminal = (dir == Direction::Forward) ? pv_.sink : pv_.source;
-        auto [t_start, t_end] = vertex_bucket_range(terminal);
-        for (int bi = t_start; bi < t_end; ++bi) {
-            completion[bi] = 0.0;
-        }
+    /// The pass itself, into `completion`: a bucket's bound is the least of
+    /// its seed and, over its edges, the edge's cost plus the bound of the
+    /// bucket it leads to (ArcCompletion, PartnerCompletion).
+    template <typename Edges>
+    void completion_bounds_pass(Direction dir, const Edges& edges, std::vector<double>& completion,
+                                bool may_stop = true) {
+        completion.assign(buckets_.size(), INF);
+        auto& s = completion_scratch(dir);
 
         auto& scc_topo = (dir == Direction::Forward) ? fw_scc_topo_order_ : bw_scc_topo_order_;
         auto& scc_buckets = (dir == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
@@ -6693,6 +6847,7 @@ private:
             bool has_cycle = false;
             const int max_iters = static_cast<int>(scc_bs.size()) + 1;
             for (int bi : scc_bs) {
+                completion[bi] = edges.seed(bi);
                 s.parent[bi] = -1;
             }
 
@@ -6752,7 +6907,7 @@ private:
                 changed = false;
                 if (iter == 0) {
                     for (int bi : scc_bs) {
-                        for_each_completion_edge(bi, dir, [&](int to, double cost, const double*) {
+                        edges.for_each_edge(bi, [&](int to, double cost, const double*) {
                             if (multi ? bucket_scc[to] == scc : to == bi) {
                                 flat.push_back({bi, to, cost});
                             }
@@ -6773,7 +6928,7 @@ private:
                 // the check, every SCC holding one ran all |scc| + 1 passes
                 // to show it (#121).
                 if (iter == max_iters - 1 || parent_cycle(s, scc, scc_bs, bucket_scc)) {
-                    if (!lap_bounded_completion(scc, scc_bs, dir, completion)) {
+                    if (!lap_bounded_completion(scc, scc_bs, dir, edges, completion)) {
                         for (int bi : scc_bs) {
                             completion[bi] = NEG_INF;
                         }
@@ -6842,6 +6997,84 @@ private:
                 }
             }
         });
+    }
+
+    /// Between the backward and the forward labelling of a solve that does one
+    /// after the other: fw_partner_completion_, what process_scc holds a forward
+    /// label against (completion_from_backward, #376). T(b) is a lower bound on
+    /// what a label in bucket b still adds to its cost before it is part of a
+    /// candidate, which is a forward label at the sink, or a join with a
+    /// backward label that exists.
+    ///
+    /// Take a candidate made from a label L in b. Either L is at the sink (0),
+    /// or the join takes L itself (least_partner_join: bw_c_best_ covers the
+    /// buckets the join's scan reads, and min_dom_cost_ bounds what the pack
+    /// adds across the arc and at the join), or the candidate is made from a
+    /// label that L was extended to. That one is in the to_bucket of one of b's
+    /// bucket or jump arcs or later at its vertex, where T is no lower, and
+    /// costs at least the arc more, as no resource lowers a cost on extension
+    /// (Resource, #374). So by induction cost(L) + T(b) is at most the cost of
+    /// every candidate L is part of, and at theta or above L is in no path the
+    /// solve returns. Nothing here goes over all paths, so neither the slack of
+    /// dominance nor a backward label dropped at theta or below the midpoint
+    /// needs an allowance: what does not exist is in no candidate.
+    ///
+    /// c_best stays what elimination and fixing need: for a path P under theta,
+    /// the forward label at b is P's own or one that dominates it, and the rest
+    /// of P has an existing backward label at the crossing, or one that
+    /// dominates it, so that label's candidate is under theta as well, but for
+    /// the drift exact_complete() names. They read the bounds from the arcs,
+    /// fw_completion_, which are left as they are: these hold for this theta's
+    /// backward labels alone.
+    ///
+    /// A cap that cut the backward side also cuts the forward one as a rule,
+    /// and the join then reads labels left unextended below the midpoint, which
+    /// least_partner_join does not count: such a solve keeps the bounds from
+    /// the arcs. One cut on the forward side alone may lose paths by it, and
+    /// exact_complete() is false.
+    void take_partner_completion() {
+        if (!opts_.completion_from_backward || !prune_by_completion_ ||
+            label_cap_hit_.load(std::memory_order_relaxed) || interrupted()) {
+            return;
+        }
+        const int nb = n_buckets();
+        assert(fw_completion_.size() == buckets_.size());  // take_completion_bounds()
+        bool jumps = false;
+        for (int bi = 0; bi < nb && !jumps; ++bi) {
+            jumps = fw_jump_arcs_.size(bi) > 0;
+        }
+        completion_bounds_pass(
+            Direction::Forward,
+            PartnerCompletion{.g = *this, .none_past_crossing = crossing_ && !jumps},
+            fw_partner_completion_);
+        if (interrupted()) {
+            return;
+        }
+        for (int bi = 0; bi < nb; ++bi) {
+            // Both are bounds, so the larger is. INF from the arcs says only
+            // that no bucket arc leads on, which the join does not go by.
+            double& t = fw_partner_completion_[bi];
+            if (fw_completion_[bi] < INF) {
+                t = std::max(t, fw_completion_[bi]);
+            }
+            // Nothing comes of a label here, yet the prunes let INF be.
+            t = std::min(t, kNoCandidate);
+        }
+        partner_completion_ready_ = true;
+    }
+
+    /// The bounds process_scc's completion prunes hold a label of `dir` against.
+    [[nodiscard]] const std::vector<double>& prune_completion(Direction dir) const {
+        if (dir == Direction::Backward) {
+            return bw_completion_;
+        }
+        return partner_completion_ready_ ? fw_partner_completion_ : fw_completion_;
+    }
+
+    /// Gives up take_partner_completion()'s bounds.
+    void drop_partner_completion() {
+        fw_partner_completion_.clear();
+        partner_completion_ready_ = false;
     }
 
     // ── Label-based arc elimination (Section 4.2) ──
@@ -6937,21 +7170,22 @@ private:
                 return false;
             }
             return !opts_.arrival_prune ||
-                   base + arrival_bw_c_best(L, arc_id) + min_dom_cost_ < theta;
+                   base + arrival_bw_c_best(L->q, arc_id) + min_dom_cost_ < theta;
         });
     }
 
-    /// The least cost of a bw label the join would test against L across
-    /// arc_id, or less; INF when L arrives past the head's window. One read:
+    /// The least cost of a bw label the join would test against a fw label of
+    /// load q or more across arc_id, or less; INF when it arrives past the
+    /// head's window. One read:
     /// bw_c_best_ covers the buckets above its own on both axes, so its value
     /// where the join's scan starts (k_lo in collect_concat_candidates, with
     /// the same pad) bounds every bucket of that scan. Needs the bw labelling
     /// done, and bw_c_best_ as it left it.
-    double arrival_bw_c_best(const Label<Pack>* L, int arc_id) const {
+    double arrival_bw_c_best(const std::array<double, 2>& load, int arc_id) const {
         const int j = pv_.arc_to[arc_id];
         std::array<int, 2> k = {0, 0};
         for (int r = 0; r < n_main_; ++r) {
-            const double q = std::max(L->q[r] + pv_.arc_resource[r][arc_id], pv_.vertex_lb[r][j]);
+            const double q = std::max(load[r] + pv_.arc_resource[r][arc_id], pv_.vertex_lb[r][j]);
             const double least = q - join_pad(j, r, q);
             if (least > pv_.vertex_ub[r][j]) {
                 return INF;
@@ -7497,6 +7731,7 @@ private:
         solved_stage_ = opts_.stage;
         solved_ = true;
         crossing_ = false;
+        partner_completion_ready_ = false;
         prune_by_completion_ = opts_.completion_prune && opts_.stage != Stage::Enumerate;
     }
 
@@ -7586,6 +7821,7 @@ private:
         // consumptions left (#277): no backward labels or bounds here.
         bw_pool_.resize(0);
         bw_completion_.clear();
+        drop_partner_completion();
         bw_labels_pruned_ = 0;
         reset_release_state(false);
         reset_solve_state();
@@ -7939,6 +8175,7 @@ private:
             }
             setup_from = Clock_::now();
             timings_.backward_labeling = setup_from - t_bw_start;
+            take_partner_completion();
         }
 
         // Forward labeling (common to sequential-bidir and symmetric paths)
@@ -8122,6 +8359,7 @@ private:
         bw_labels_.clear();
         bw_pool_.resize(0);
         drop_backward_tables();
+        drop_partner_completion();
     }
 
     /// The least costs label_whole_window()'s labels give.
@@ -9502,6 +9740,14 @@ private:
     std::vector<double> bw_c_best_;
     std::vector<double> fw_completion_;  // forward cost-to-go (b → sink)
     std::vector<double> bw_completion_;  // backward cost-to-go (b → source)
+    // What a forward label in b still adds before it is part of a candidate,
+    // by this solve's backward labels, and whether process_scc goes by it
+    // (take_partner_completion).
+    std::vector<double> fw_partner_completion_;
+    bool partner_completion_ready_ = false;
+    // Its bound where no candidate comes of a label: over any theta but INF,
+    // and finite, as the completion prunes let INF be.
+    static constexpr double kNoCandidate = std::numeric_limits<double>::max() / 4;
     // c_best and bw_c_best (before the bw post-pass prune) as fixing and
     // elimination read them (save_c_best_bounds).
     std::vector<double> c_best_bound_;

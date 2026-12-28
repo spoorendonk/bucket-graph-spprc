@@ -164,6 +164,14 @@ Options:
                   --no-completion-prune or --enumerate
   --no-early-completion-prune  Test it only once a label is built; the last of
                   the two given wins
+  --completion-from-backward  Where a bidirectional solve labels backward first
+                  (--threads 1), take the forward labels' bound from the
+                  backward labels (default: on); fewer forward labels, same
+                  paths from an exact solve but as --early-completion-prune
+                  says. No effect with --mono, --symmetric,
+                  --balance-midpoint, --no-completion-prune or --enumerate
+  --no-completion-from-backward  Take it from the arcs alone; the last of the
+                  two given wins
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same

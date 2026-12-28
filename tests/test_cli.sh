@@ -738,6 +738,29 @@ check_early_completion_prune() {
 run_test "--early-completion-prune → the same labels kept, fewer built" \
   check_early_completion_prune
 
+# --completion-from-backward (#376): the same optimum from fewer labels built
+# where backward is labelled first, on one thread, and nothing on two.
+check_completion_from_backward() {
+  local threads on off unset
+  for threads in 1 2; do
+    on=$(prune_stats --threads "$threads" \
+      --no-completion-from-backward --completion-from-backward) || return 1
+    off=$(prune_stats --threads "$threads" \
+      --completion-from-backward --no-completion-from-backward) || return 1
+    unset=$(prune_stats --threads "$threads") || return 1
+    grep -q "cost=-135225.000" <<<"$on" || return 1
+    same_stat n_labels_created "$on" "$unset" || return 1
+    if [[ "$threads" == 1 ]]; then
+      [[ $(stat_of n_labels_created <<<"$on") -lt $(stat_of n_labels_created <<<"$off") ]] ||
+        return 1
+    else
+      same_stat n_labels_created "$on" "$off" || return 1
+    fi
+  done
+}
+run_test "--completion-from-backward → optimal, fewer labels built on one thread" \
+  check_completion_from_backward
+
 # --drop-below-midpoint (#350): the same optimum and labels made, fewer kept and
 # compared, on a graph with time windows. On by default there, with two main
 # resources (#347).

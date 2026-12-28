@@ -340,9 +340,11 @@ TEST_CASE("cross_join bidir: the paths without it and of a brute force, each onc
                 for (const double step : {1.0 / unit, 7.0 / unit}) {
                     for (const double mid_frac : {0.0, 0.3, 0.5, 0.7}) {
                         CAPTURE(shape.n_main, seed, step, mid_frac);
+                        const bool from_backward = seed % 4 < 2;  // #376
                         auto set = [&](auto& o) {
                             o.bucket_steps = {step, shape.n_main == 2 ? step : 0.0};
                             o.mid_frac = mid_frac;
+                            o.completion_from_backward = from_backward;
                         };
                         const Solved off = solve(in, pack, false, set, exec);
                         const Solved on = solve(in, pack, true, set, exec);
@@ -357,7 +359,9 @@ TEST_CASE("cross_join bidir: the paths without it and of a brute force, each onc
                         if (shape.full_ng) {
                             CHECK(same_paths(on.paths, brute_force(in)));
                         }
-                        CHECK(on.created <= off.created);
+                        // That bound counts the joins of either mode, so one may
+                        // prune a label the other keeps.
+                        CHECK((from_backward || on.created <= off.created));
                         created_off += off.created;
                         created_on += on.created;
                         paths += on.paths.size();

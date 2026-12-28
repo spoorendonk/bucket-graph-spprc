@@ -8463,6 +8463,342 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
     }
 }
 
+// completion_from_backward holds a forward label against the joins the backward
+// labels leave it, and no candidate below theta has a label that drops (#376).
+// So an exact solve returns the same paths, from fewer forward labels, and the
+// bounds elimination and fixing read stay those of the arcs.
+TEST_CASE("completion_from_backward: the same paths from fewer forward labels (#376)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    std::array<std::array<int64_t, 2>, 2> saved{};  // by cross_join; before, after elimination
+    int64_t jumps = 0;
+    int several = 0;  // solves with a path beside the best
+    for (int seed = 0; seed < 30; ++seed) {
+        const PruneInstance in(seed, 1 + seed % 2, false);
+        for (const bool cross : {false, true}) {
+            CAPTURE(seed, cross);
+            auto graph = [&](bool from_backward, double theta) {
+                auto bg = std::make_unique<BucketGraph<Pack>>(
+                    in.pv, in.pack(),
+                    BucketGraph<Pack>::Options{.bucket_steps = in.steps,
+                                               .theta = theta,
+                                               .bidirectional = true,
+                                               .stage = Stage::Exact,
+                                               .cross_join = cross,
+                                               .completion_from_backward = from_backward});
+                bg->build();
+                bg->update_arc_costs(in.reduced.data());
+                return bg;
+            };
+            const double best = best_reduced_cost(graph(false, 1e9)->solve());
+            if (!(best < INF)) {
+                continue;
+            }
+            ++found;
+            for (const double over : {0.5, 5.0, 20.0}) {
+                CAPTURE(over);
+                const double theta = best + over;
+                auto off = graph(false, theta);
+                auto on = graph(true, theta);
+                const auto want = off->solve();
+                const auto got = on->solve();
+                CHECK(on->exact_complete());
+                check_cost_of_paths(*on, got, false);
+                REQUIRE(got.size() == want.size());
+                for (std::size_t i = 0; i < got.size(); ++i) {
+                    CHECK(got[i].arcs == want[i].arcs);
+                    CHECK(got[i].reduced_cost == want[i].reduced_cost);
+                }
+                for (const Direction d : {Direction::Forward, Direction::Backward}) {
+                    CHECK(std::ranges::equal(on->completion_bounds(d), off->completion_bounds(d)));
+                }
+                CHECK(on->non_dominated_labels(Direction::Backward) ==
+                      off->non_dominated_labels(Direction::Backward));
+                saved[cross ? 1 : 0][0] += off->labels_created() - on->labels_created();
+
+                // Elimination by either kind of bound, then fixing, on the
+                // labels each solve left: every path below theta stays.
+                for (auto* bg : {off.get(), on.get()}) {
+                    if (seed % 4 > 1) {
+                        bg->eliminate_arcs_label_based(theta);
+                    } else {
+                        bg->eliminate_arcs(theta);
+                    }
+                    bg->fix_buckets(theta);
+                }
+                jumps += on->n_jump_arcs();
+                for (auto* bg : {off.get(), on.get()}) {
+                    const auto left = bg->solve();
+                    REQUIRE(left.size() == want.size());
+                    for (std::size_t i = 0; i < left.size(); ++i) {
+                        CHECK(left[i].arcs == want[i].arcs);
+                    }
+                }
+                several += want.size() > 1 ? 1 : 0;
+                saved[cross ? 1 : 0][1] += off->labels_created() - on->labels_created();
+            }
+        }
+    }
+    CHECK(found > 30);
+    CHECK(jumps > 0);
+    CHECK(several > 30);
+    for (const auto& by_cross : saved) {
+        CHECK(by_cross[0] > 0);
+        CHECK(by_cross[1] > 0);
+    }
+}
+
+TEST_CASE("completion_from_backward: only where backward is labelled first (#376)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    auto run = [&]<typename Exec>(Exec exec, int mode, bool balance, Stage stage, bool prune) {
+        for (int seed = 0; seed < 10; ++seed) {
+            CAPTURE(mode, balance, prune, seed, static_cast<int>(stage));
+            const PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            auto solve = [&](bool from_backward, double theta, Stage at) {
+                BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                           {.bucket_steps = in.steps,
+                                            .theta = theta,
+                                            .bidirectional = mode > 0,
+                                            .symmetric = mode == 2,
+                                            .stage = at,
+                                            .balance_midpoint = balance,
+                                            .completion_prune = prune,
+                                            .completion_from_backward = from_backward},
+                                           exec);
+                bg.build();
+                bg.update_arc_costs(in.reduced.data());
+                const auto paths = bg.solve();
+                return std::tuple(paths.size(), best_reduced_cost(paths), bg.labels_created(),
+                                  bg.dominance_checks());
+            };
+            const double best = std::get<1>(solve(false, 1e9, Stage::Exact));
+            if (best < INF) {
+                ++found;
+                CHECK(solve(true, best + 5.0, stage) == solve(false, best + 5.0, stage));
+            }
+        }
+    };
+    run(SequentialExecutor{}, 0, false, Stage::Exact, true);
+    run(SequentialExecutor{}, 2, false, Stage::Exact, true);
+    run(StdThreadExecutor{}, 1, false, Stage::Exact, true);
+    run(SequentialExecutor{}, 1, true, Stage::Exact, true);
+    run(SequentialExecutor{}, 1, false, Stage::Exact, false);
+    run(SequentialExecutor{}, 1, false, Stage::Enumerate, true);
+    CHECK(found > 40);
+}
+
+// The join then takes labels left unextended below the midpoint, which the
+// bounds from the backward labels do not count (take_partner_completion()).
+// One bucket a vertex, as a cap cuts only an SCC of several buckets.
+TEST_CASE("completion_from_backward: no effect once a cap cut the backward side (#376)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int cut = 0;
+    int64_t saved = 0;  // labels, where no cap cuts
+    for (int seed = 0; seed < 20; ++seed) {
+        const PruneInstance in(seed, 1 + seed % 2, false);
+        // The best cost, the labels made, and those left backward.
+        auto solve = [&](bool from_backward, double theta, int cap) {
+            BucketGraph<Pack> bg(in.pv, in.pack(),
+                                 {.bucket_steps = {100.0, seed % 2 == 1 ? 100.0 : 0.0},
+                                  .theta = theta,
+                                  .bidirectional = true,
+                                  .stage = Stage::Exact,
+                                  .max_scc_labels = cap,
+                                  .completion_from_backward = from_backward});
+            bg.build();
+            bg.update_arc_costs(in.reduced.data());
+            const double best = best_reduced_cost(bg.solve());
+            return std::tuple(best, bg.labels_created(),
+                              bg.non_dominated_labels(Direction::Backward));
+        };
+        constexpr int kNoCap = 500000;
+        const double theta = std::get<0>(solve(false, 1e9, kNoCap)) + 5.0;
+        if (!(theta < INF)) {
+            continue;
+        }
+        const auto [best, made, whole] = solve(false, theta, kNoCap);
+        saved += made - std::get<1>(solve(true, theta, kNoCap));
+        for (const int cap : {1, 2, 4, 8, 16}) {
+            CAPTURE(seed, cap);
+            const auto off = solve(false, theta, cap);
+            if (std::get<2>(off) < whole) {
+                ++cut;
+                CHECK(solve(true, theta, cap) == off);
+            }
+        }
+    }
+    CHECK(cut > 10);
+    CHECK(saved > 0);
+}
+
+TEST_CASE("Solver passes completion_from_backward on (#376)") {
+    using Pack = ResourcePack<NgPathResource>;
+    std::array<int64_t, 2> labels{};
+    for (int seed = 0; seed < 5; ++seed) {
+        CAPTURE(seed);
+        const PruneInstance in(seed, 1, false);
+        auto solve = [&](bool on, double theta) {
+            Solver<Pack> solver(
+                in.pv, in.pack(),
+                {.bucket_steps = in.steps, .theta = theta, .completion_from_backward = on});
+            solver.set_stage(Stage::Exact);
+            solver.build();
+            solver.update_arc_costs(in.reduced);
+            const double best = best_reduced_cost(solver.solve());
+            return std::pair(best, solver.labels_created());
+        };
+        const double best = solve(false, 1e9).first;
+        for (const bool on : {false, true}) {
+            const auto [cost, created] = solve(on, best + 0.5);
+            CHECK(cost == approx(best));
+            labels[on] += created;
+        }
+    }
+    CHECK(labels[1] < labels[0]);
+    CHECK(BucketGraph<Pack>::Options{}.completion_from_backward);
+    CHECK(Solver<Pack>::Options{}.completion_from_backward);
+}
+
+namespace {
+
+/// A charge for the first arc of a kind on a path. Each half pays it, and the
+/// join gives one back: a concatenation cost below 0, though no extension
+/// lowers a cost.
+struct ChargeOnceResource {
+    using State = bool;
+    const char* charged;  // by arc
+    double charge;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return false; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int arc_id) const {
+        const bool now = charged[arc_id] != 0;
+        return {s || now, (now && !s) ? charge : 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State s1,
+                                         State s2) const {
+        return (s2 && !s1) ? charge : 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State s_fw,
+                                            State s_bw) const {
+        return (s_fw && s_bw) ? -charge : 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return -charge; }
+};
+
+/// A path 0 -> 1 -> ... of these consumptions, each arc at cost -1, in one
+/// window [0, horizon] but for the source, which opens at source_lb.
+struct LinePath {
+    std::vector<int> from, to;
+    std::vector<double> cost, use, lb, ub;
+    std::array<const double*, 1> use_p{}, lb_p{}, ub_p{};
+    ProblemView pv;
+
+    LinePath(std::vector<double> consumption, double horizon, double source_lb = 0.0)
+        : cost(consumption.size(), -1.0),
+          use(std::move(consumption)),
+          lb(use.size() + 1, 0.0),
+          ub(use.size() + 1, horizon) {
+        lb[0] = source_lb;
+        for (int a = 0; a < static_cast<int>(use.size()); ++a) {
+            from.push_back(a);
+            to.push_back(a + 1);
+        }
+        use_p = {use.data()};
+        lb_p = {lb.data()};
+        ub_p = {ub.data()};
+        pv.n_vertices = static_cast<int>(lb.size());
+        pv.source = 0;
+        pv.sink = pv.n_vertices - 1;
+        pv.n_arcs = static_cast<int>(use.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = cost.data();
+        pv.n_resources = 1;
+        pv.n_main_resources = 1;
+        pv.arc_resource = use_p.data();
+        pv.vertex_lb = lb_p.data();
+        pv.vertex_ub = ub_p.data();
+    }
+    LinePath(const LinePath&) = delete;
+    LinePath& operator=(const LinePath&) = delete;
+    LinePath(LinePath&&) = delete;
+    LinePath& operator=(LinePath&&) = delete;
+    ~LinePath() = default;
+};
+
+/// The one path of `line`, at `best`, is found by a theta just over it,
+/// whatever the step, the midpoint and cross_join.
+template <typename Pack>
+void check_line_kept(const LinePath& line, const Pack& pack, double best,
+                     std::initializer_list<double> steps) {
+    for (const bool on : {false, true}) {
+        for (const bool cross : {false, true}) {
+            for (const double step : steps) {
+                for (const double mid : {0.1, 0.3, 0.5, 0.7, 0.75, 0.9}) {
+                    CAPTURE(on, cross, step, mid);
+                    BucketGraph<Pack> bg(line.pv, pack,
+                                         {.bucket_steps = {step, 0.0},
+                                          .theta = best + 1e-3,
+                                          .bidirectional = true,
+                                          .stage = Stage::Exact,
+                                          .mid_frac = mid,
+                                          .cross_join = cross,
+                                          .completion_from_backward = on});
+                    bg.build();
+                    const auto paths = bg.solve();
+                    REQUIRE(paths.size() == 1);
+                    CHECK(paths[0].reduced_cost == approx(best));
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("completion_from_backward: a partner a rounding error under the edge (#376)") {
+    // As for arrival_prune (#351): 0.1 + 0.2 joins 0.7 - 0.4, a bucket below.
+    REQUIRE(0.1 + 0.2 > 0.3);
+    REQUIRE(0.7 - 0.4 < 0.3);
+    const LinePath line({0.1, 0.2, 0.4}, 0.7);
+    check_line_kept(line, EmptyPack{}, -3.0, {0.3, 0.1, 0.7});
+}
+
+// This only shows that the path stays. What the join's crossing arcs add to the
+// source's bound can not lose it: past the midpoint the start label skips the
+// prunes, and before it a prune only leaves the label unextended, which the join
+// takes across an arc that crosses all the same.
+TEST_CASE("completion_from_backward: a source that opens past the midpoint (#376)") {
+    const LinePath line({10.0, 10.0, 10.0}, 100.0, 60.0);
+    check_line_kept(line, EmptyPack{}, -3.0, {5.0, 100.0});
+}
+
+TEST_CASE("completion_from_backward: a window that closes before the midpoint (#376)") {
+    // With the midpoint at 75 and cross_join, the label at 1 has a load of 70
+    // and its one arc lands at 80, so it is left to the join. No bucket of 1
+    // reaches the midpoint, so at a step of 5 the bound of the label's bucket is
+    // the join across that arc alone.
+    LinePath line({10.0, 10.0, 10.0}, 100.0, 60.0);
+    line.ub[1] = 72.0;
+    check_line_kept(line, EmptyPack{}, -3.0, {5.0, 100.0});
+}
+
+TEST_CASE("completion_from_backward: a join that lowers the cost (#376)") {
+    // Both halves pay the charge of 2, and the join gives one back.
+    const std::vector<char> charged(4, 1);
+    const LinePath line({10.0, 10.0, 10.0, 10.0}, 40.0);
+    check_line_kept(
+        line, make_resource_pack(ChargeOnceResource{.charged = charged.data(), .charge = 2.0}),
+        -2.0, {5.0, 40.0});
+}
+
 // Two kinds of labelling prune by the bounds whatever the option says (#371):
 // enumeration and label_path_bounds(). Off, they make the labels they make on.
 TEST_CASE("completion_prune off: enumeration and path bounds prune all the same (#371)") {
@@ -8598,7 +8934,9 @@ TEST_CASE("completion_prune: the same labels at 1, 2 and 4 threads (#371)") {
 // Elimination and fixing at a gap over theta do on one thread what they do on
 // two (#371): nothing on a BucketGraph until label_bounds(), then the same
 // arcs and buckets, and a Solver labels at the gap itself. Bidirectionally also
-// by labels, whose partners the solve drops at theta.
+// by labels, whose partners the solve drops at theta. completion_from_backward
+// acts on one thread alone: with it fewer forward labels are left, so their
+// least costs may rise and one thread remove more (#376).
 TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
     using Pack = ResourcePack<NgPathResource>;
     struct Reduced {
@@ -8608,6 +8946,7 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
     };
     std::array<int64_t, 4> arcs{};
     int buckets = 0;
+    int more = 0;  // buckets by completion_from_backward
     ThreadPool pool(1);
     for (const int arm : {0, 1, 2, 3}) {  // mono, bidir, symmetric, bidir by labels
         const bool by_labels = arm == 3;
@@ -8638,13 +8977,14 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
             }
             const double theta = best + 0.5;
             const double gap = best + 3.0;
-            auto on_graph = [&]<typename Exec>(Exec exec) {
+            auto on_graph = [&]<typename Exec>(Exec exec, bool from_backward) {
                 BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
                                            {.bucket_steps = in.steps,
                                             .theta = theta,
                                             .bidirectional = mode > 0,
                                             .symmetric = mode == 2,
-                                            .stage = Stage::Exact},
+                                            .stage = Stage::Exact,
+                                            .completion_from_backward = from_backward},
                                            exec);
                 bg.build();
                 bg.update_arc_costs(in.reduced.data());
@@ -8663,12 +9003,13 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
                 out.best = best_reduced_cost(bg.solve());
                 return out;
             };
-            auto on_solver = [&]<typename Exec>(Exec exec) {
+            auto on_solver = [&]<typename Exec>(Exec exec, bool from_backward) {
                 Solver<Pack, Exec> solver(in.pv, in.pack(),
                                           {.bucket_steps = in.steps,
                                            .bidirectional = mode > 0,
                                            .symmetric = mode == 2,
-                                           .theta = theta},
+                                           .theta = theta,
+                                           .completion_from_backward = from_backward},
                                           exec);
                 solver.set_stage(Stage::Exact);
                 solver.build();
@@ -8682,12 +9023,25 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
                 return out;
             };
             const std::array<Reduced, 4> got = {
-                on_graph(SequentialExecutor{}), on_graph(ThreadPoolExecutor(pool)),
-                on_solver(SequentialExecutor{}), on_solver(ThreadPoolExecutor(pool))};
+                on_graph(SequentialExecutor{}, false), on_graph(ThreadPoolExecutor(pool), true),
+                on_solver(SequentialExecutor{}, false), on_solver(ThreadPoolExecutor(pool), true)};
             for (const Reduced& r : got) {
                 CHECK(r.arcs == got[0].arcs);
                 CHECK(r.buckets == got[0].buckets);
                 CHECK(r.best == approx(best).epsilon(1e-9));
+            }
+            const Reduced graph = on_graph(SequentialExecutor{}, true);
+            const Reduced solver = on_solver(SequentialExecutor{}, true);
+            CHECK(graph.arcs == solver.arcs);
+            CHECK(graph.buckets == solver.buckets);
+            CHECK(graph.arcs >= got[0].arcs);
+            CHECK(graph.buckets >= got[0].buckets);
+            CHECK(graph.best == approx(best).epsilon(1e-9));
+            CHECK(solver.best == approx(best).epsilon(1e-9));
+            more += graph.buckets - got[0].buckets;
+            if (mode != 1) {
+                CHECK(graph.arcs == got[0].arcs);
+                CHECK(graph.buckets == got[0].buckets);
             }
             arcs[arm] += got[0].arcs;
             buckets += got[0].buckets;
@@ -8696,6 +9050,7 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
     CHECK(std::ranges::all_of(arcs, [](int64_t n) { return n > 0; }));
     CHECK(arcs[3] > arcs[1]);  // by labels it takes more
     CHECK(buckets > 0);
+    CHECK(more > 0);
 }
 
 // Backward labels below the midpoint are dropped when made (#350): the same
