@@ -309,6 +309,7 @@ if(BGSPPRC_BUILD_TESTS)
         tests/test_cross_join.cpp
         tests/test_cross_join_bidir.cpp
         tests/test_interrupt.cpp
+        tests/test_enum_cap.cpp
         tests/test_grid_size.cpp
         tests/test_mode_options.cpp
         tests/test_small_instance.cpp

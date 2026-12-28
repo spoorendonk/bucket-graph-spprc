@@ -80,7 +80,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
 | [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta`, `Solver::set_theta` |
 | [Stages](#stages) | CLI: exact; library: Heuristic1 | `--stage`; `Solver::set_stage` |
-| [Enumeration](#stages) | off; at most 5000000 labels | `Solver::enumerate(gap)`, `Stage::Enumerate`; `Options::max_enum_labels` |
+| [Enumeration](#stages) | off; at most 5000000 labels | `Solver::enumerate(gap)`, `Stage::Enumerate`; `Options::max_enum_labels`, `Options::max_enum_paths` |
 | [ng-paths](#ng-paths) | off; the CLI's per format in `--help` | `--ng K`, `--ng-metric`; `NgPathResource` |
 | [Rank-1 cuts](#rank-1-cuts) | none | `R1CResource::set_cuts` |
 
@@ -405,6 +405,15 @@ of them. With the shared join bound on and more than one thread, the
 chunks prune by the least of those bounds over all chunks as well. The paths
 and their order are the same, but how many joins are kept may vary from run to
 run. It is off by default.
+
+An enumeration with `max_enum_paths` set to $K$ (#381) keeps every join, and the
+chunks count them together, 256 at a time: once there are more than $K$ ($2K$ in
+symmetric mode, where a tour is joined once an orientation), the forward labels
+at the sink included, each chunk stops, and no path is returned. What the join
+holds is then at most $K$ (or $2K$) candidates and 256 for each chunk. It
+returns every path or none, so which joins came first does not matter, and the
+result is the same at any number of threads. An enumeration whose labeling was
+cut is not joined.
 
 A join is tested on the main resources and on cost first, and on the pack's
 resources last, label by label. With the side join bound on, a chunk keeps for

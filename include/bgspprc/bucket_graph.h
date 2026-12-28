@@ -672,6 +672,23 @@ public:
         bool parallel_bidir = true;  // concurrent fw/bw labeling (requires parallel executor)
         Stage stage = Stage::Exact;
         int max_enum_labels = 5000000;  // safety cap on total labels during enumeration
+        // Most paths a Stage::Enumerate solve may find, 0 = no cap (#381); no
+        // other stage reads it. For a caller that wants every path below
+        // theta or none: with it set an enumeration returns them all, or, once
+        // anything has cut it (enumeration_complete() false), none. Past
+        // the cap it stops where it is, in labelling or in the join, and where
+        // labelling was cut, by this or another cap, there is no join. An
+        // enumeration of exactly this many paths is complete. With max_paths
+        // set too the smaller is the cap, which then keeps no cheapest paths.
+        // It bounds memory: the join's threads together gather at most this
+        // many candidates, twice that in symmetric mode, whose tours come once
+        // an orientation, and kJoinBatch more a thread, before they are copied
+        // together, sorted and built. In symmetric mode the cap is on tours.
+        // On a 2D grid with a multi-jump front a path found twice may count
+        // twice, so there fewer paths than the cap may cut it. A negative value
+        // throws std::invalid_argument. set_max_enum_paths() changes it between
+        // solves.
+        int max_enum_paths = 0;
         // Labels one SCC may hold outside enumeration. A solve that reaches it
         // stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
@@ -1075,6 +1092,13 @@ private:
         }
     }
 
+    static void check_max_enum_paths(int k) {
+        if (k < 0) {
+            throw std::invalid_argument(
+                "BucketGraph: max_enum_paths must be 0 (no cap) or positive");
+        }
+    }
+
     void check_options_and_view() {
         // Symmetric mode is the depot convention: single depot tours from a
         // source that is also the sink (#126).
@@ -1092,6 +1116,7 @@ private:
             throw std::invalid_argument("BucketGraph: symmetric mode needs mid_frac 0 or 0.5");
         }
         check_max_built_paths(opts_.max_built_paths);
+        check_max_enum_paths(opts_.max_enum_paths);
         // Only one asked for: a default gives way (resolve_mode_options).
         const bool cross_asked = opts_.cross_join.value_or(false);
         if (cross_asked && !opts_.symmetric && !opts_.bidirectional) {
@@ -1633,6 +1658,9 @@ public:
                 midpoint_.store(mid, std::memory_order_relaxed);
                 midpoint_initialized_ = mid_known;
             }
+            if (enumeration_void()) {
+                paths = {};
+            }
             return paths;
         } catch (...) {
             abandon_solve();
@@ -1690,6 +1718,14 @@ public:
     /// join and the selection of paths read it, and Stage::Enumerate's
     /// labelling, so the grid, the labels and what the last solve proved all stay.
     void set_max_paths(int k) { opts_.max_paths = k; }
+    /// Options::max_enum_paths of the next solve() in Stage::Enumerate, 0 = no
+    /// cap (#381). No other stage reads it, and the grid and what the last
+    /// solve proved stay. A negative value throws std::invalid_argument and
+    /// leaves the cap as it was.
+    void set_max_enum_paths(int k) {
+        check_max_enum_paths(k);
+        opts_.max_enum_paths = k;
+    }
 
     /// The stop request solve(), label_bounds() and label_path_bounds() poll
     /// from now on (#325), e.g. for a time limit; none unless set, and none
@@ -1739,8 +1775,8 @@ public:
 
     /// False when the last solve() ran Stage::Enumerate and threw, was stopped
     /// by its interrupt (interrupted()) or stopped at
-    /// one of its caps (max_enum_labels, max_paths, kEnumSccLabelCap); true
-    /// otherwise, which says something only after Enumerate. That stage has
+    /// one of its caps (max_enum_labels, max_paths, max_enum_paths,
+    /// kEnumSccLabelCap); true otherwise, which says something only after Enumerate. That stage has
     /// no dominance: it keeps every label that can still reach a path below
     /// theta, so an uncut one is exhaustive. Its result is every path the
     /// pack's resources admit that costs below theta and uses no arc or
@@ -1759,7 +1795,7 @@ public:
     /// paths. A cap reached only by labels inserted into later SCCs cuts
     /// nothing and leaves it false. False after build() until a solve, and
     /// after a solve that threw (exact_complete() is false then); the
-    /// enumeration caps (max_enum_labels, max_paths) are
+    /// enumeration caps (max_enum_labels, max_paths, max_enum_paths) are
     /// enumeration_complete() alone. Options::max_label_bytes cuts a solve
     /// the same way and sets it too (memory_cap_hit()).
     bool label_cap_hit() const { return label_cap_hit_.load(std::memory_order_relaxed); }
@@ -2811,11 +2847,17 @@ private:
         }
         const auto& dc = counters_for(dir);
         if (opts_.stage == Stage::Enumerate) {
-            if (dc.total_enum_labels >= opts_.max_enum_labels ||
-                (opts_.max_paths > 0 &&
-                 std::cmp_greater_equal(
-                     dc.enum_sink_labels,
-                     max_path_copies() * static_cast<std::size_t>(opts_.max_paths)))) {
+            const std::size_t cap = enum_candidate_cap();
+            // Under max_enum_paths the direction's work is for nothing once
+            // either one was cut, and exactly the cap's paths are no cut.
+            const bool too_many =
+                cap > 0 ? std::cmp_greater(dc.enum_sink_paths, cap) ||
+                              !enum_complete_.load(std::memory_order_relaxed)
+                        : opts_.max_paths > 0 &&
+                              std::cmp_greater_equal(
+                                  dc.enum_sink_labels,
+                                  max_path_copies() * static_cast<std::size_t>(opts_.max_paths));
+            if (dc.total_enum_labels >= opts_.max_enum_labels || too_many) {
                 enum_complete_.store(false, std::memory_order_relaxed);
                 return true;
             }
@@ -2837,8 +2879,9 @@ private:
         int64_t non_dominated_labels = 0;
         int total_enum_labels = 0;
         int enum_sink_labels = 0;
-        int label_count = 0;     // labels inserted (for midpoint balancing)
-        int64_t scc_passes = 0;  // passes process_scc made over its SCCs (#221)
+        int enum_sink_paths = 0;  // fw: those collect_sink_candidates will take (#381)
+        int label_count = 0;      // labels inserted (for midpoint balancing)
+        int64_t scc_passes = 0;   // passes process_scc made over its SCCs (#221)
         // Labels an insertion found dominated after they were marked extended
         // (#221): extended for nothing, or pruned (a prune marks them too).
         int64_t dominated_after_extension = 0;
@@ -2857,6 +2900,7 @@ private:
             non_dominated_labels = 0;
             total_enum_labels = 0;
             enum_sink_labels = 0;
+            enum_sink_paths = 0;
             label_count = 0;
             scc_passes = 0;
             dominated_after_extension = 0;
@@ -5370,6 +5414,9 @@ private:
             ++dc.total_enum_labels;
             if (buckets_[actual_bi].vertex == pv_.sink) {
                 ++dc.enum_sink_labels;
+                if (dir == Direction::Forward && new_label->cost < opts_.theta) {
+                    ++dc.enum_sink_paths;
+                }
             }
             return true;
         }
@@ -8139,6 +8186,10 @@ private:
             return {};
         }
 
+        if (enumeration_void()) {
+            return {};
+        }
+
         // Path extraction
         auto t_path_start = Clock_::now();
         std::vector<PathCandidate> candidates;
@@ -8152,7 +8203,7 @@ private:
     /// What a solve stopped before its join returns: paths of forward labels
     /// at the sink, of many the cheapest (kUnpolledPaths).
     std::vector<Path> stopped_paths() {
-        if (bounds_only_) {
+        if (bounds_only_ || enumeration_void()) {
             return {};
         }
         std::vector<PathCandidate> candidates;
@@ -8518,6 +8569,11 @@ private:
             adjust_midpoint();
         }
 
+        // The labelling was cut, and the caller wants every path or none.
+        if (enumeration_void()) {
+            return {};
+        }
+
         // Concatenation
         std::vector<PathCandidate> candidates;
         candidates.reserve(1024);
@@ -8525,12 +8581,22 @@ private:
         if (join_dominance_active()) {
             mark_dominated_before_join();
         }
+        // Under max_enum_paths the sink's paths count before the first join.
+        const bool sinks_first = enum_path_cap() > 0;
+        if (sinks_first) {
+            collect_sink_candidates(candidates, fw_labels_);
+        }
         const std::size_t left_out = collect_concat_candidates(candidates);
         timings_.concatenation = Clock_::now() - t_concat_start;
+        if (enumeration_void()) {
+            return {};
+        }
 
         // Path extraction (sink candidates + sorting + realization)
         auto t_path_start = Clock_::now();
-        collect_sink_candidates(candidates, fw_labels_);
+        if (!sinks_first) {
+            collect_sink_candidates(candidates, fw_labels_);
+        }
         auto result = select_and_realize(candidates, left_out);
         timings_.path_extraction = Clock_::now() - t_path_start;
 
@@ -8940,7 +9006,9 @@ private:
     }
 
     /// Appends the joins under theta to candidates and returns how many more
-    /// it left out (see `keep` below), for select_and_realize.
+    /// it left out (see `keep` below), for select_and_realize. Under
+    /// max_enum_paths those already in candidates count too, and past the cap
+    /// it appends none and marks the enumeration cut.
     std::size_t collect_concat_candidates(std::vector<PathCandidate>& candidates) {
         Symmetry sym = opts_.symmetric ? Symmetry::Symmetric : Symmetry::Asymmetric;
 
@@ -8980,8 +9048,12 @@ private:
         const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
                                  multi_jump_front_[1].load(std::memory_order_relaxed);
         const int limit = path_limit();
-        const std::size_t keep =
-            (limit > 0 && !multi_front) ? max_path_copies() * static_cast<std::size_t>(limit) : 0;
+        // Under max_enum_paths (#381) a chunk keeps every join, and counts
+        // them towards the cap for all chunks, kJoinBatch at a time.
+        const std::size_t cap = enum_candidate_cap();
+        const std::size_t keep = (limit > 0 && !multi_front && cap == 0)
+                                     ? max_path_copies() * static_cast<std::size_t>(limit)
+                                     : 0;
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
         // Opt-in (#210): the chunks also prune by the least of their heaps'
         // worst costs. A chunk whose heap is full at cost B holds `keep`
@@ -8995,6 +9067,10 @@ private:
             std::atomic<double> v;
         } shared{.v{INF}};
         std::atomic<double>& shared_last = shared.v;
+        struct alignas(64) SharedCount {
+            std::atomic<std::size_t> v;
+        } shared_count{.v{candidates.size()}};
+        std::atomic<std::size_t>& gathered = shared_count.v;
         constexpr CandidateOrder kOrder;
 
         const bool side_bound = Pack::relaxes_for_join && mode_opts_.side_join_bound;
@@ -9024,6 +9100,7 @@ private:
         executor_.parallel_for_chunked(0, n_arcs, [&](int c_begin, int c_end, int chunk_idx) {
             std::vector<PathCandidate> local;
             std::size_t dropped = 0;
+            std::size_t counted = 0;  // of local, in gathered
             JoinRelaxations relaxed;
             if (side_bound) {
                 relaxed.slot.assign(buckets_.size(), JoinRelaxations::kUnread);
@@ -9071,6 +9148,15 @@ private:
                     local.push_back(c);
                     if (keep > 0) {
                         std::ranges::push_heap(local, kOrder);
+                    } else if (cap > 0 && local.size() - counted == kJoinBatch) {
+                        counted = local.size();
+                        if (gathered.fetch_add(kJoinBatch, std::memory_order_relaxed) + kJoinBatch >
+                            cap) {
+                            // Nothing costs less than these: every test
+                            // against them skips the rest of the chunk.
+                            last = -INF;
+                            bound = -INF;
+                        }
                     }
                 } else {
                     ++dropped;
@@ -9123,6 +9209,10 @@ private:
                 // Asked to stop, the chunk keeps the joins it has. Not asked at
                 // an arc skipped above: those take no time (#325).
                 if (stop_asked(pace)) {
+                    break;
+                }
+                // Another chunk may have passed the cap.
+                if (cap > 0 && gathered.load(std::memory_order_relaxed) > cap) {
                     break;
                 }
 
@@ -9416,6 +9506,11 @@ private:
         for (const auto& chunk : chunk_candidates) {
             total += chunk.size();
         }
+        if (cap > 0 && total > cap) {
+            path_candidates_ = static_cast<int64_t>(total);
+            enum_complete_ = false;
+            return 0;
+        }
         candidates.reserve(total);
         for (auto& chunk : chunk_candidates) {
             candidates.insert(candidates.end(), std::make_move_iterator(chunk.begin()),
@@ -9506,10 +9601,41 @@ private:
                                                : static_cast<std::size_t>(opts_.max_built_paths);
     }
 
+    /// The joins a chunk gathers before it counts them towards max_enum_paths,
+    /// so that the threads do not meet at the count for each.
+    static constexpr std::size_t kJoinBatch = 256;
+
+    /// The distinct paths this solve may find under max_enum_paths (#381), with
+    /// max_paths the smaller of the two; 0 = no such cap, or another stage.
+    [[nodiscard]] int enum_path_cap() const {
+        if (opts_.stage != Stage::Enumerate || opts_.max_enum_paths == 0) {
+            return 0;
+        }
+        return opts_.max_paths > 0 ? std::min(opts_.max_paths, opts_.max_enum_paths)
+                                   : opts_.max_enum_paths;
+    }
+
+    /// enum_path_cap() in candidates: more of them are more paths than it
+    /// allows, repeats of a multi-jump front aside.
+    [[nodiscard]] std::size_t enum_candidate_cap() const {
+        return max_path_copies() * static_cast<std::size_t>(enum_path_cap());
+    }
+
+    /// Whether this solve is an enumeration under max_enum_paths that was cut
+    /// or stopped, and so returns no path.
+    [[nodiscard]] bool enumeration_void() const {
+        return enum_path_cap() > 0 &&
+               (!enum_complete_.load(std::memory_order_relaxed) || interrupted());
+    }
+
     /// The K the join and the sort are pruned to, 0 = none: max_paths, or
     /// with prune_to_built_paths the smaller of it and max_built_paths (#332),
-    /// which Stage::Enumerate ignores. Prune by this, never by max_paths alone.
+    /// which Stage::Enumerate ignores, or enum_path_cap(). Prune by this, never
+    /// by max_paths alone.
     [[nodiscard]] int path_limit() const {
+        if (const int cap = enum_path_cap(); cap > 0) {
+            return cap;
+        }
         const int built = opts_.prune_to_built_paths ? static_cast<int>(built_paths_cap()) : 0;
         if (built == 0) {
             return opts_.max_paths;
@@ -9576,13 +9702,15 @@ private:
             return h;
         };
         const std::size_t built_cap = built_paths_cap();
+        // An enumeration's own cap where it has one (#381).
+        const int most = opts_.stage == Stage::Enumerate ? limit : opts_.max_paths;
         std::vector<Path> paths;
         std::unordered_multimap<std::size_t, std::size_t> seen;  // hash -> paths index
         for (std::size_t i = 0; i < n; ++i) {
             if (i >= kUnpolledPaths && stop_asked(pace_[0])) {
                 break;
             }
-            const bool full = opts_.max_paths > 0 && std::cmp_equal(paths.size(), opts_.max_paths);
+            const bool full = most > 0 && std::cmp_equal(paths.size(), most);
             if (full && opts_.stage != Stage::Enumerate) {
                 break;  // only Enumerate asks whether a distinct one is left
             }
@@ -9611,7 +9739,7 @@ private:
             paths.push_back(std::move(p));
             // max_built_paths counts distinct paths, so a repeat skipped
             // above never leaves fewer (#324). Apart from `full`, which is
-            // max_paths' and also asks Enumerate whether one is left.
+            // max_paths' (or max_enum_paths') and also asks Enumerate whether one is left.
             if (built_cap > 0 && paths.size() == built_cap) {
                 break;
             }

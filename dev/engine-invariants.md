@@ -141,6 +141,12 @@ change or call. Check a change to `bucket_graph.h` against both.
   path's cost must still reach a join of that very cost: prune only above it,
   with a pad for the rounding of the bound (`set_bound` in the join). The pad
   assumes that no `concatenation_cost` is negative; none in the library is.
+- **All paths or none under `max_enum_paths`** (#381). Whatever cuts such an
+  enumeration clears `enum_complete_` or sets `interrupted_`, and
+  `enumeration_void()` then empties the result. Never return some of them: which
+  joins came before the cap depends on the threads. Count candidates against
+  `enum_candidate_cap()`, which allows a tour both its orientations, and
+  distinct paths against `enum_path_cap()`.
 - **Joining across the midpoint** (`cross_join`, #333, #357). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
   twice. Warm injection asks it too, and leaves such an arc to the join (#356).

@@ -90,6 +90,7 @@ enum Opt : uint8_t {
     kPruneToBuiltPaths,
     kMaxSccLabels,
     kMaxEnumLabels,
+    kMaxEnumPaths,
     kMaxLabelBytes,
     kSharedJoinBound,
     kSideJoinBound,
@@ -164,6 +165,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "prune_to_built_paths", .values = {0, 1}},
         {.name = "max_scc_labels", .values = {500000, 3, 30}},
         {.name = "max_enum_labels", .values = {5000000, 10, 100}},
+        {.name = "max_enum_paths", .values = {0, 1, 5, 1000}},
         {.name = "max_label_bytes", .values = {0, 2048, 32768}},
         {.name = "shared_join_bound", .values = {0, 1}},
         {.name = "side_join_bound", .values = {0, 1, -1}},
@@ -1165,6 +1167,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.max_built_paths = static_cast<int>(sc.opt(kMaxBuiltPaths));
     o.prune_to_built_paths = sc.on(kPruneToBuiltPaths);
     o.max_enum_labels = static_cast<int>(sc.opt(kMaxEnumLabels));
+    o.max_enum_paths = static_cast<int>(sc.opt(kMaxEnumPaths));
     o.max_scc_labels = static_cast<int>(sc.opt(kMaxSccLabels));
     o.max_label_bytes = static_cast<std::size_t>(sc.opt(kMaxLabelBytes));
     o.shared_join_bound = sc.on(kSharedJoinBound);
@@ -1358,6 +1361,7 @@ private:
         to.prune_to_built_paths = from.prune_to_built_paths;
         to.theta = from.theta;
         to.max_enum_labels = from.max_enum_labels;
+        to.max_enum_paths = from.max_enum_paths;
         to.max_scc_labels = from.max_scc_labels;
         to.max_label_bytes = from.max_label_bytes;
         to.shared_join_bound = from.shared_join_bound;
@@ -1418,8 +1422,8 @@ private:
     }
 
     /// Elimination or fixing at `gap` keeps every path below it, if the
-    /// last solve was exact or an enumeration cut only to max_paths, which
-    /// made every label (else it does nothing).
+    /// last solve was exact or an enumeration cut only to max_paths (or
+    /// max_enum_paths), which made every label (else it does nothing).
     void protect_below(double gap, bool was_complete) {
         ++stats().eliminations;
         if (!was_complete && !cut_to_max_paths_) {
@@ -1576,8 +1580,17 @@ private:
         const bool complete = solver.exact_complete();
         const bool capped = solver.label_cap_hit();
         const auto max_paths = static_cast<int64_t>(sc_.opt(kMaxPaths));
-        cut_to_max_paths_ = stage == Stage::Enumerate && !complete && !capped && max_paths > 0 &&
-                            std::cmp_equal(paths.size(), max_paths);
+        const auto enum_paths = static_cast<int64_t>(sc_.opt(kMaxEnumPaths));
+        // Under max_enum_paths the result does not say what cut it.
+        cut_to_max_paths_ =
+            stage == Stage::Enumerate && !complete && !capped &&
+            (enum_paths > 0 || (max_paths > 0 && std::cmp_equal(paths.size(), max_paths)));
+        if (stage == Stage::Enumerate && enum_paths > 0 &&
+            (complete ? std::cmp_greater(paths.size(), enum_paths) : !paths.empty())) {
+            return Failure{.kind = "max_enum_paths",
+                           .message = std::format("{} paths, complete {}, max_enum_paths {}",
+                                                  paths.size(), complete, enum_paths)};
+        }
         // (e) What the solve says of itself.
         if (solver.memory_cap_hit() && !capped) {
             return Failure{.kind = "status", .message = "memory_cap_hit without label_cap_hit"};

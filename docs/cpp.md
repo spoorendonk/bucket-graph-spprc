@@ -105,6 +105,18 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   45–66% of the peak with blocks of 64 labels (`grow_label_blocks` off), and
   are a smaller share with growing blocks, which took them to 0.36× on
   #229's rows (#235).
+- **Every path within the gap, or none** (opt-in, #381):
+  `Options::max_enum_paths`, or `set_max_enum_paths()` before an
+  `enumerate(gap)`, caps the paths of an enumeration alone; the solves of the
+  other stages do not read it. A gap that holds more paths than that ends the
+  enumeration at the cap, with `enumeration_complete()` false and no paths
+  returned; exactly that many are complete. So the cap bounds the memory of the
+  join, over all its threads, where a wide gap can hold hundreds of millions of
+  paths over few labels. With it set, an enumeration that `max_enum_labels`,
+  another cap or the interrupt cut returns no paths either, and does not join.
+  With `max_paths` set too the smaller is the cap. In symmetric mode it counts
+  tours. With two main resources a path may be found more than once, and each
+  time counts, so there fewer paths than the cap may end the enumeration.
 - **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
   label dominated before it was extended back to the pool, and
   `release_parents` (#240, on by default since #248) also one that was

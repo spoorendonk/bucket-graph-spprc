@@ -74,6 +74,19 @@ public:
         /// Cap on an enumeration's total labels, per direction
         /// (enumeration_complete()).
         int max_enum_labels = 5000000;
+        /// Most paths an enumeration may find, 0 = no cap (#381); solves of
+        /// the other stages do not read it. For a caller that wants every path
+        /// within the gap or none: with it set, an enumeration that finds more,
+        /// or is cut or interrupted in any other way, returns no path and
+        /// enumeration_complete() is false. It stops at the cap, in labelling
+        /// or in the join, whose memory over all threads the cap then bounds,
+        /// and does not join at all once labelling was cut. Exactly this
+        /// many paths are still complete. With max_paths set too the smaller is
+        /// the cap. A tour and its reverse in symmetric mode count once;
+        /// see BucketGraph::Options::max_enum_paths for the paths that may
+        /// count twice. A negative value throws std::invalid_argument. The
+        /// initial cap: set_max_enum_paths() changes it between solves.
+        int max_enum_paths = 0;
         /// Labels one SCC may hold outside enumeration. A solve that reaches it
         /// stops extending there and is no longer exact (exact_complete()).
         int max_scc_labels = 500000;
@@ -417,6 +430,20 @@ public:
     /// The count in force: Options::max_paths, or the last set_max_paths().
     [[nodiscard]] int max_paths() const noexcept { return opts_.max_paths; }
 
+    /// Options::max_enum_paths of the next enumerate(), or solve() in
+    /// Stage::Enumerate; 0 = no cap (#381). Takes effect there, without a
+    /// rebuild: that returns what it would had the solver been constructed
+    /// with `k`. No other solve reads it, and what the last one proved stays.
+    /// A negative value throws std::invalid_argument and leaves the cap as it
+    /// was.
+    void set_max_enum_paths(int k) {
+        bg_.set_max_enum_paths(k);
+        opts_.max_enum_paths = k;
+    }
+
+    /// The cap in force: Options::max_enum_paths, or the last set_max_enum_paths().
+    [[nodiscard]] int max_enum_paths() const noexcept { return opts_.max_enum_paths; }
+
     /// The stop request every labelling polls from now on (#325), e.g. for a
     /// time limit: solve(), enumerate(), label_path_bounds(), and the
     /// labelling elimination and fixing may need first. None unless set, and
@@ -711,6 +738,8 @@ public:
     [[nodiscard]] Stage current_stage() const { return stage_; }
 
     /// Path enumeration within gap; the next solve() prices at theta() again.
+    /// With max_enum_paths() set it returns every such path or none
+    /// (enumeration_complete()).
     std::vector<Path> enumerate(double gap) {
         // Restores even when solve() throws, or every later solve would price
         // up to the gap (#183).
@@ -890,6 +919,7 @@ private:
             .parallel_bidir = o.parallel_bidir,
             .stage = Stage::Exact,
             .max_enum_labels = o.max_enum_labels,
+            .max_enum_paths = o.max_enum_paths,
             .max_scc_labels = o.max_scc_labels,
             .max_label_bytes = o.max_label_bytes,
             .shared_join_bound = o.shared_join_bound,
