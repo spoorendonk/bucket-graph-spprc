@@ -2643,12 +2643,27 @@ TEST_CASE("Symmetric: no backward labels generated") {
     sym.build();
     sym.solve();
 
-    // Backward bucket arcs still exist (needed for elimination/fixing)
-    int bw_arcs = 0;
-    for (int i = 0; i < sym.n_buckets(); ++i) {
-        bw_arcs += static_cast<int>(sym.bucket_arcs(i, Direction::Backward).size());
-    }
-    CHECK(bw_arcs > 0);
+    // Nor any backward arcs, until elimination needs them (#372). The counts
+    // take them along either way.
+    const auto bw_arcs = [&sym] {
+        int64_t n = 0;
+        for (int i = 0; i < sym.n_buckets(); ++i) {
+            n += std::ssize(sym.bucket_arcs(i, Direction::Backward));
+        }
+        return n;
+    };
+    CHECK(bw_arcs() == 0);
+    CHECK(sym.completion_bounds(Direction::Backward).empty());
+    const auto all = sym.n_bucket_arcs();
+    CHECK(sym.eliminated_bucket_arcs() == 0);
+    sym.eliminate_arcs(1e9);
+    CHECK(bw_arcs() > 0);
+    CHECK(sym.n_bucket_arcs() + sym.eliminated_bucket_arcs() == all);
+
+    sym.reset_elimination();
+    CHECK(bw_arcs() == 0);
+    CHECK(sym.eliminated_bucket_arcs() == 0);
+    CHECK(sym.n_bucket_arcs() == all);
 }
 
 TEST_CASE("Symmetric: path validity") {
@@ -4828,6 +4843,62 @@ TEST_CASE("Elimination and its reset that throw prove nothing until a solve comp
         bg->build();
         return bg;
     });
+}
+
+TEST_CASE("A throw while symmetric mode lays its backward side leaves none (#372)") {
+    const SymmetricGraph g;
+    Fuse fuse;
+    using BG = BucketGraph<EmptyPack, FuseIndexExecutor>;
+    const auto make = [&] {
+        auto bg = std::make_unique<BG>(
+            g.pv, EmptyPack{},
+            BG::Options{.bucket_steps = {5.0, 1.0}, .theta = 1e9, .symmetric = true},
+            FuseIndexExecutor{{&fuse}});
+        bg->build();
+        return bg;
+    };
+    auto fresh = make();
+    const auto paths = fresh->solve();
+    REQUIRE(!paths.empty());
+    check_throwing_eliminations(fuse, paths[0].reduced_cost + 0.5, make);
+
+    // Bounds and fixing leave the solve's proof as it was.
+    const auto through = [](BG& bg) {
+        const auto bounds = bg.path_bounds();
+        return bounds ? bounds->through : std::vector<double>{};
+    };
+    const auto expected = through(*fresh);
+    REQUIRE(!expected.empty());
+    int throws = 0;
+    for (const bool fixing : {false, true}) {
+        for (int at = 1;; ++at) {
+            CAPTURE(fixing, at);
+            auto bg = make();
+            bg->solve();
+            const auto n = bg->n_bucket_arcs();
+            fuse.left = at;
+            bool threw = false;
+            try {
+                if (fixing) {
+                    bg->fix_buckets(1e8);
+                } else {
+                    static_cast<void>(bg->path_bounds());
+                }
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            fuse.left = 0;
+            CHECK(bg->n_bucket_arcs() == n);
+            CHECK(bg->eliminated_bucket_arcs() == 0);
+            CHECK(bg->n_fixed_buckets() == 0);
+            CHECK(through(*bg) == expected);
+            if (!threw) {
+                break;
+            }
+            ++throws;
+        }
+    }
+    CHECK(throws > 0);
 }
 
 TEST_CASE("Solver: an elimination or reset that throws leaves no claim (#186)") {

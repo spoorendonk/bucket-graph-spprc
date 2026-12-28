@@ -199,7 +199,8 @@ solver.set_interrupt({});  // before `late` goes out of scope
   Building the grid, the setup before the first label, bounding a negative
   cycle by its laps for the completion bounds, removing dominated labels
   between groups of buckets, pruning backward labels before the join, sorting,
-  elimination and fixing are not polled, so a stop waits for them to end.
+  elimination, fixing and `path_bounds()` are not polled, so a stop waits for
+  them to end.
 
 ## Cost changes
 

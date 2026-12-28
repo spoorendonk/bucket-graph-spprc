@@ -243,7 +243,8 @@ public:
         /// once rather than one after the other (#257;
         /// BucketGraph::Options::concurrent_setup). Off by default. The same
         /// SCCs, bounds and paths. No effect in mono mode or with the
-        /// default SequentialExecutor.
+        /// default SequentialExecutor, and in symmetric mode only on
+        /// label_path_bounds() (#372).
         bool concurrent_setup = false;
         /// Lays the bucket arcs at the current costs rather than the base
         /// costs, so the first solve after a build does not rewrite them
@@ -495,7 +496,7 @@ public:
     /// The bounds elimination and fixing work with, as the last solve or
     /// labelling left them, without labelling (BucketGraph::path_bounds,
     /// #302); std::nullopt when they prove nothing.
-    [[nodiscard]] std::optional<PathBounds> path_bounds() const { return bg_.path_bounds(); }
+    [[nodiscard]] std::optional<PathBounds> path_bounds() { return bg_.path_bounds(); }
 
     /// Labels both directions over the whole window at `gap` and returns the
     /// least costs per vertex and arc (BucketGraph::label_path_bounds, #302).
@@ -801,7 +802,6 @@ private:
 
         double avg_ratio =
             static_cast<double>(total_dom_checks_) / std::max(total_nondom_labels_, int64_t{1});
-        double arcs_per_vertex = static_cast<double>(bg_.non_fixed_arc_count()) / pv_.n_vertices;
 
         // Reset accumulators for next convergence cycle
         total_dom_checks_ = 0;
@@ -815,7 +815,14 @@ private:
             return false;
         }
 
-        if (avg_ratio > 500.0 && arcs_per_vertex < 10000.0) {
+        // The arcs are counted last: in symmetric mode that takes a pass, and
+        // with a caller's filter lays the backward side, whose jump arcs
+        // count too (#372).
+        const auto arcs_per_vertex = [this] {
+            bg_.lay_filtered_backward();
+            return static_cast<double>(bg_.non_fixed_arc_count()) / pv_.n_vertices;
+        };
+        if (avg_ratio > 500.0 && arcs_per_vertex() < 10000.0) {
             bg_.double_xi();
             try {
                 bg_.build();

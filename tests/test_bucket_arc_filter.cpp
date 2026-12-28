@@ -15,6 +15,7 @@
 #include <bgspprc/bucket_graph.h>
 #include <bgspprc/executor_thread.h>
 #include <bgspprc/resource.h>
+#include <bgspprc/solver.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
@@ -1062,8 +1063,191 @@ TEST_CASE("bucket arc filter: symmetric mode mirrors the other direction's inter
             mirrored.push_back(4.0 - l);
         }
         std::ranges::sort(mirrored);
+        // The backward arcs are laid when something needs them (#372).
+        bg.set_stage(Stage::Exact);
+        bg.solve();
+        REQUIRE(bg.path_bounds().has_value());
         CHECK(keeping(bg, 0, Direction::Backward) == mirrored);
     }
+}
+
+TEST_CASE("bucket arc filter: the arcs laid are those left of all, in their order (#372)") {
+    std::mt19937 rng(372);
+    int refused = 0;
+    int laid = 0;
+    for (int trial = 0; trial < 30; ++trial) {
+        const SymmetricInstance inst(5, 9, rng);
+        Intervals fw_iv(inst.n_arcs());
+        Intervals bw_iv(inst.n_arcs());
+        std::uniform_int_distribution<int> half_d(0, static_cast<int>(2 * inst.Q));
+        for (auto* list : {&fw_iv, &bw_iv}) {
+            for (auto& intervals : *list) {
+                const double a = 0.5 * half_d(rng);
+                const double b = 0.5 * half_d(rng);
+                intervals.emplace_back(std::min(a, b), std::max(a, b));
+            }
+        }
+        const OwnedIntervals fw(fw_iv);
+        const OwnedIntervals bw(bw_iv);
+        for (const bool symmetric : {false, true}) {
+            CAPTURE(trial, symmetric);
+            auto opts = options(2.5, true, false);
+            opts.symmetric = symmetric;
+            BucketGraph<EmptyPack> all(inst.pv, EmptyPack{}, opts);
+            BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
+            bg.set_bucket_arc_filter(BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
+            for (auto* graph : {&all, &bg}) {
+                graph->set_stage(Stage::Exact);
+                graph->build();
+                // Counted before the backward side is laid, and after.
+                const auto n = graph->n_bucket_arcs();
+                graph->solve();
+                REQUIRE(graph->path_bounds().has_value());
+                CHECK(graph->n_bucket_arcs() == n);
+                CHECK(graph->eliminated_bucket_arcs() == 0);
+            }
+            // Whether one of the intervals meets the bucket's loads.
+            const auto meets = [&](const auto& intervals, const Bucket& b, bool mirrored) {
+                return std::ranges::any_of(intervals, [&](const auto& iv) {
+                    const double lo = mirrored ? inst.Q - iv.second : iv.first;
+                    const double hi = mirrored ? inst.Q - iv.first : iv.second;
+                    return hi >= b.lb[0] && (lo < b.ub[0] || (lo <= b.ub[0] && b.ub[0] >= inst.Q));
+                });
+            };
+            for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+                const auto& own = dir == Direction::Forward ? fw_iv : bw_iv;
+                const auto& other = dir == Direction::Forward ? bw_iv : fw_iv;
+                REQUIRE(all.n_buckets() == bg.n_buckets());
+                for (int bi = 0; bi < all.n_buckets(); ++bi) {
+                    std::vector<std::pair<int, int>> expected;
+                    for (const auto& ba : all.bucket_arcs(bi, dir)) {
+                        bool allowed = meets(own[ba.arc_id], all.bucket(bi), false);
+                        for (int a = 0; a < inst.n_arcs() && symmetric; ++a) {
+                            allowed = allowed || (inst.from[a] == inst.to[ba.arc_id] &&
+                                                  inst.to[a] == inst.from[ba.arc_id] &&
+                                                  meets(other[a], all.bucket(bi), true));
+                        }
+                        if (allowed) {
+                            expected.emplace_back(ba.arc_id, ba.to_bucket);
+                        }
+                        refused += allowed ? 0 : 1;
+                    }
+                    std::vector<std::pair<int, int>> found;
+                    for (const auto& ba : bg.bucket_arcs(bi, dir)) {
+                        found.emplace_back(ba.arc_id, ba.to_bucket);
+                    }
+                    CHECK(found == expected);
+                    laid += static_cast<int>(found.size());
+                }
+            }
+        }
+    }
+    CHECK(refused > 100);
+    CHECK(laid > 100);
+}
+
+TEST_CASE("bucket arc filter: a backward side laid late has the solve's costs (#372)") {
+    // The caller overwrites its costs in place after the solve: the backward
+    // bucket and jump arcs label_path_bounds() then lays and labels over must
+    // not take them, as the forward ones do not.
+    std::mt19937 rng(3720);
+    std::size_t jumps = 0;
+    for (int trial = 0; trial < 10; ++trial) {
+        const SymmetricInstance inst(5, 9, rng);
+        Intervals fw_iv(inst.n_arcs());
+        std::uniform_int_distribution<int> low_d(0, 4);
+        for (auto& intervals : fw_iv) {
+            const double low = low_d(rng);
+            intervals.emplace_back(low, low + 5.0);
+        }
+        const OwnedIntervals iv(fw_iv);
+        std::vector<double> costs = inst.cost;
+        for (double& c : costs) {
+            c -= 0.5;  // unlike the base costs
+        }
+        const std::vector<double> solved_at = costs;
+        auto opts = options(2.5, true, false);
+        opts.symmetric = true;
+        BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
+        bg.set_bucket_arc_filter(BucketArcFilter{.forward = iv.view(), .backward = iv.view()});
+        bg.set_stage(Stage::Exact);
+        bg.update_arc_costs(costs.data());
+        bg.build();
+        bg.solve();
+        std::ranges::fill(costs, 1e3);
+        CHECK(bg.label_path_bounds(5.0).has_value());
+        for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+            CAPTURE(trial, dir);
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                for (const auto& ba : bg.bucket_arcs(bi, dir)) {
+                    CHECK(ba.cost == solved_at[ba.arc_id]);
+                }
+                for (const auto& ja : bg.jump_arcs(bi, dir)) {
+                    CHECK(ja.cost == solved_at[ja.arc_id]);
+                }
+            }
+        }
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            jumps += bg.jump_arcs(bi, Direction::Backward).size();
+        }
+    }
+    CHECK(jumps > 0);
+}
+
+TEST_CASE("bucket arc filter: A+ counts the backward jump arcs of symmetric mode (#372)") {
+    // Parallel edges between the depot and one customer. The lists keep the
+    // lowest and the highest of four buckets a vertex, so each direction has
+    // two bucket arcs and two jump arcs per edge and vertex: 8 with the
+    // backward jump arcs and 6 without, either side of A+'s 10000 a vertex.
+    constexpr int64_t kArcs = 2800;  // two an edge
+    std::mt19937 rng(3721);
+    SymmetricInstance inst(2, 10.0, rng);
+    inst.from.clear();
+    inst.to.clear();
+    while (inst.n_arcs() < kArcs) {
+        inst.from.insert(inst.from.end(), {0, 1});
+        inst.to.insert(inst.to.end(), {1, 0});
+    }
+    inst.cost.assign(kArcs, 1.0);  // no path below theta: A+ is asked
+    inst.load.assign(kArcs, 1.0);
+    inst.res[0] = inst.load.data();
+    inst.pv.n_arcs = inst.n_arcs();
+    inst.pv.arc_from = inst.from.data();
+    inst.pv.arc_to = inst.to.data();
+    inst.pv.arc_base_cost = inst.cost.data();
+    const OwnedIntervals iv(Intervals(kArcs, {{0.0, 2.0}, {8.0, 10.0}}));
+    const BucketArcFilter filter{.forward = iv.view(), .backward = iv.view()};
+
+    auto opts = options(2.5, true, false);
+    opts.symmetric = true;
+    opts.theta = -1e-6;
+    opts.completion_prune = false;  // else too few checks to refine
+    BucketGraph<EmptyPack> bg(inst.pv, EmptyPack{}, opts);
+    bg.set_bucket_arc_filter(filter);
+    bg.set_stage(Stage::Exact);
+    bg.build();
+    bg.lay_filtered_backward();  // nothing before a solve
+    CHECK(bg.non_fixed_arc_count() == 6 * kArcs);
+    CHECK(bg.solve().empty());
+    CHECK(bg.non_fixed_arc_count() == 6 * kArcs);
+    // The ratio A+ asks for first.
+    CHECK(bg.dominance_checks() > 500 * bg.non_dominated_labels());
+    bg.lay_filtered_backward();
+    CHECK(bg.non_fixed_arc_count() == 8 * kArcs);
+
+    Solver<EmptyPack> solver(inst.pv, EmptyPack{},
+                             {.bucket_steps = opts.bucket_steps,
+                              .bidirectional = true,
+                              .symmetric = true,
+                              .theta = opts.theta,
+                              .completion_prune = false});
+    solver.set_bucket_arc_filter(filter);
+    solver.set_stage(Stage::Exact);
+    solver.build();
+    const double xi = solver.xi();
+    CHECK(solver.solve().empty());
+    CHECK(solver.exact_complete());
+    CHECK(solver.xi() == xi);  // over the 10000: no refinement
 }
 
 TEST_CASE("bucket arc filter: a route under the capacity survives repeated elimination (#317)") {

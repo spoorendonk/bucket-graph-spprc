@@ -928,7 +928,8 @@ public:
         // directions' completion bounds in a bidirectional solve, at once
         // under the executor's parallel_invoke rather than one after the
         // other (#257). Same SCCs, bounds and paths. No effect in mono mode
-        // or with SequentialExecutor.
+        // or with SequentialExecutor, and in symmetric mode only on
+        // label_path_bounds() (#372).
         bool concurrent_setup = false;
         // Lays the bucket arcs at the current costs (the reduced costs
         // update_arc_costs() last passed, else the base costs) rather than
@@ -1343,14 +1344,14 @@ public:
         // build_buckets released the old grid's arc tables, and each
         // build_bucket_arcs below sizes its direction's for the new one.
         clear_multi_jump_fronts();  // the new buckets have no jump arcs
+        drop_backward_tables();
         build_bucket_arcs(Direction::Forward);
-        filter_bucket_arcs(Direction::Forward);
         lap(build_timings_.bucket_arcs);
-        if (concurrent_setup_active()) {
+        const bool lay_backward = opts_.bidirectional && !backward_on_demand();
+        if (lay_backward && !opts_.symmetric && concurrent_setup_active()) {
             // Each direction's SCCs read only the bucket arc tables and
             // write only that direction's SCC vectors (#257).
             build_bucket_arcs(Direction::Backward);
-            filter_bucket_arcs(Direction::Backward);
             lap(build_timings_.bucket_arcs);
             executor_.parallel_invoke([this] { compute_sccs(Direction::Forward); },
                                       [this] { compute_sccs(Direction::Backward); });
@@ -1358,28 +1359,23 @@ public:
         } else {
             compute_sccs(Direction::Forward);
             lap(build_timings_.sccs);
-            if (opts_.bidirectional) {
+            if (lay_backward) {
                 build_bucket_arcs(Direction::Backward);
-                filter_bucket_arcs(Direction::Backward);
                 lap(build_timings_.bucket_arcs);
                 compute_sccs(Direction::Backward);
                 lap(build_timings_.sccs);
-            } else {
-                // The last build may have been bidirectional (#277).
-                bw_scc_buckets_.clear();
-                bw_scc_topo_order_.clear();
-                bw_bucket_scc_id_.clear();
-                bw_scc_vertices_.clear();
             }
         }
+        backward_laid_ = lay_backward;
         // build_buckets released all four arc tables and each direction built
         // here laid its bucket arcs at the current costs, with no jump arcs:
         // nothing is left at stale costs (#258).
         if (opts_.arc_costs_at_build) {
+            keep_costs_for_backward();
             arc_costs_dirty_ = false;
         }
         midpoint_initialized_ = false;
-        initial_bucket_arc_count_ = current_bucket_arc_count();
+        initial_bucket_arc_count_ = laid_bucket_arc_count();
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
         interrupted_ = false;
@@ -1449,12 +1445,11 @@ public:
         if (!arc_costs_dirty_) {
             return;
         }
+        keep_costs_for_backward();
         arc_costs_dirty_ = false;
         // Slots past a bucket's count too: they are never read, and one pass
         // over each array is cheaper than one range per bucket.
-        const auto refresh = [&](auto& arc) {
-            arc.cost = reduced_costs_ ? reduced_costs_[arc.arc_id] : pv_.arc_base_cost[arc.arc_id];
-        };
+        const auto refresh = [&](auto& arc) { arc.cost = current_costs()[arc.arc_id]; };
         std::ranges::for_each(fw_bucket_arcs_.slots(), refresh);
         std::ranges::for_each(bw_bucket_arcs_.slots(), refresh);
         std::ranges::for_each(fw_jump_arcs_.slots(), refresh);
@@ -1603,8 +1598,13 @@ public:
     const Bucket& bucket(int i) const { return buckets_[i]; }
     const std::vector<Bucket>& buckets() const { return buckets_; }
     /// Bucket i's live bucket arcs in `dir`, in adjacency order: empty for a
-    /// direction not built (backward outside bidir). Valid until the next
-    /// build, elimination or reset_elimination().
+    /// direction not built (backward outside bidir). Symmetric mode labels
+    /// forward only, so there the backward side (arcs, SCCs and completion
+    /// bounds) is empty until elimination, fixing, path_bounds() or
+    /// label_path_bounds() first needs it after a build or
+    /// reset_elimination() (#372); a caller's filter with no_jump_arcs has
+    /// the arcs and SCCs laid at once. Valid until the next of those calls,
+    /// build or reset_elimination().
     std::span<const BucketArc> bucket_arcs(int i, Direction dir) const {
         const auto& t = bucket_arc_table(dir);
         return i >= 0 && i < t.n_buckets() ? t.arcs(i) : std::span<const BucketArc>{};
@@ -1810,11 +1810,15 @@ public:
     /// Throws std::invalid_argument for a pack whose min_domination_cost() is
     /// negative: a label may then be dominated by a costlier one, so the
     /// labels left bound no part of a path.
-    [[nodiscard]] std::optional<PathBounds> path_bounds() const {
+    ///
+    /// Not const: symmetric mode may first have to lay its backward side
+    /// (bucket_arcs()). A throw there is passed on and changes nothing.
+    [[nodiscard]] std::optional<PathBounds> path_bounds() {
         check_labels_bound_paths();
         if (!completion_ready_) {
             return std::nullopt;
         }
+        need_backward_bounds();
         PathBounds out;
         out.n_main = n_main_;
         out.valid_below = bounds_theta_;
@@ -1993,7 +1997,8 @@ public:
     /// built: 0 on an acyclic grid (acyclic_steps). A lone bucket with an
     /// edge to itself (a self-loop arc consuming under the step) is not
     /// counted, though its completion bound is relaxed as a cycle (#244).
-    /// Backward ones exist only in bidirectional mode.
+    /// Backward ones exist only in bidirectional mode, and in symmetric mode
+    /// only once laid (bucket_arcs()).
     int n_cyclic_sccs(Direction d) const {
         const auto& sccs = (d == Direction::Forward) ? fw_scc_buckets_ : bw_scc_buckets_;
         return static_cast<int>(
@@ -2002,7 +2007,8 @@ public:
 
     /// Each bucket's SCC id in d's bucket graph, as last built, and the SCCs
     /// in the order labelling visits them (#257). Backward ones exist only
-    /// in bidirectional mode.
+    /// in bidirectional mode, and in symmetric mode only once laid
+    /// (bucket_arcs()).
     [[nodiscard]] std::span<const int> bucket_scc_ids(Direction d) const {
         return (d == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
     }
@@ -2012,7 +2018,8 @@ public:
 
     /// Each bucket's completion bound in d, as the last solve computed it
     /// (#257): a lower bound on the cost from it to the sink (fw) or the
-    /// source (bw); empty until a solve computes it.
+    /// source (bw); empty until a solve computes it. Symmetric mode computes
+    /// the backward ones only when something reads them (bucket_arcs()).
     [[nodiscard]] std::span<const double> completion_bounds(Direction d) const {
         return (d == Direction::Forward) ? fw_completion_ : bw_completion_;
     }
@@ -2060,17 +2067,20 @@ public:
     /// Number of bucket arcs eliminated since last build: the engine's own,
     /// as build() counts the arcs only after the caller's filter (#288).
     int64_t eliminated_bucket_arcs() const {
-        return initial_bucket_arc_count_ - current_bucket_arc_count();
+        return initial_bucket_arc_count_ - laid_bucket_arc_count();
     }
 
     /// Bucket arcs left, jump arcs not counted, of both directions in bidir
     /// (the forward ones in mono): those of the last build less
     /// eliminated_bucket_arcs().
-    int64_t n_bucket_arcs() const { return current_bucket_arc_count(); }
+    /// While symmetric mode has no backward arcs laid (see bucket_arcs()) it
+    /// counts those it would lay, which takes a pass over the grid's arcs.
+    int64_t n_bucket_arcs() const { return laid_bucket_arc_count() + unlaid_bucket_arc_count(); }
 
-    /// Jump arcs in place, of the same directions. Only elimination makes
-    /// them, anew each time: fix_buckets() adds none, and
-    /// Options::no_jump_arcs leaves none.
+    /// Jump arcs in place, of the same directions. Only elimination and a
+    /// caller's filter make them, elimination anew each time: fix_buckets()
+    /// adds none, and Options::no_jump_arcs leaves none. Symmetric mode has
+    /// backward ones only once that side is laid (bucket_arcs()).
     int64_t n_jump_arcs() const {
         int64_t count = 0;
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
@@ -2083,9 +2093,12 @@ public:
     }
 
     /// Count of bucket arcs (including jump arcs) of the buckets labels may
-    /// still enter, both directions.
+    /// still enter, both directions, with those symmetric mode has not laid
+    /// as n_bucket_arcs() counts them: no bucket is closed before they are.
+    /// The backward jump arcs a caller's filter makes there count once laid:
+    /// after a solve, lay_filtered_backward() sees to that.
     int64_t non_fixed_arc_count() const {
-        int64_t count = 0;
+        int64_t count = unlaid_bucket_arc_count();
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
             if (!closed_to(Direction::Forward).test(bi)) {
                 count += static_cast<int64_t>(fw_bucket_arcs_.size(bi)) + fw_jump_arcs_.size(bi);
@@ -2095,6 +2108,17 @@ public:
             }
         }
         return count;
+    }
+
+    /// In symmetric mode with a caller's filter, lays the backward side if it
+    /// is still to be laid (bucket_arcs()), so that n_jump_arcs() and
+    /// non_fixed_arc_count() are whole. Only after a solve that is
+    /// exact_complete(), whose costs it takes; else, and in any other mode or
+    /// without a filter, where they are whole already, it does nothing.
+    void lay_filtered_backward() {
+        if (bucket_arc_filter_ && exact_complete()) {
+            lay_backward_if_missing();
+        }
     }
 
     /// Current ξ (BG2021 §6.3): the initial value times 2 per A+ doubling. It
@@ -2259,6 +2283,7 @@ public:
             return;
         }
         change_arcs([&] {
+            need_backward_bounds();  // before the forward arcs change
             int nb = static_cast<int>(buckets_.size());
             eliminate_and_repair(Direction::Forward, [&] {
                 executor_.parallel_for(0, nb, [&](int bi) {
@@ -2300,8 +2325,8 @@ public:
 
         change_arcs([&] {
             // Phase 1: compute jump arcs (needed by BucketArcElimination)
-            obtain_jump_arcs(Direction::Forward);
-            obtain_jump_arcs(Direction::Backward);
+            obtain_jump_arcs(Direction::Forward, current_costs());
+            obtain_jump_arcs(Direction::Backward, current_costs());
 
             // Phase 2: forward elimination, then its jump arcs again
             eliminate_and_repair(Direction::Forward,
@@ -2331,11 +2356,13 @@ public:
     /// Returns number of newly fixed buckets. When the executor throws, the
     /// buckets fixed before it stay fixed, each proven at theta, and are
     /// counted in n_fixed_buckets(), but close none until the next call; the
-    /// exception is passed on (#190).
+    /// exception is passed on (#190). One while symmetric mode lays its
+    /// backward side (bucket_arcs()) fixes none.
     int fix_buckets(double theta) {
         if (!bounds_cover_gap(theta)) {
             return 0;
         }
+        need_backward_bounds();
         fixing_theta_ = theta;
         const int newly_fixed = mark_fixed_buckets(theta);
         close_buckets();
@@ -2396,10 +2423,11 @@ public:
             clear_jump_arcs(Direction::Backward);
             clear_multi_jump_fronts();
             build_bucket_arcs(Direction::Forward);
-            filter_bucket_arcs(Direction::Forward);
-            if (opts_.bidirectional) {
+            if (backward_on_demand()) {
+                drop_backward_tables();
+                initial_bucket_arc_count_ = laid_bucket_arc_count();
+            } else if (opts_.bidirectional) {
                 build_bucket_arcs(Direction::Backward);
-                filter_bucket_arcs(Direction::Backward);
             }
         });
     }
@@ -2944,8 +2972,8 @@ private:
         jump_arc_table(dir).reset(bucket_arc_table(dir).n_buckets());
     }
 
-    /// Total bucket arc count (excluding jump arcs), both directions.
-    int64_t current_bucket_arc_count() const {
+    /// Bucket arcs in the tables (excluding jump arcs), both directions.
+    int64_t laid_bucket_arc_count() const {
         int64_t count = 0;
         for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
             count += fw_bucket_arcs_.size(bi);
@@ -2954,6 +2982,103 @@ private:
             }
         }
         return count;
+    }
+
+    /// The bucket arcs lay_backward_if_missing() would lay now, 0 once laid.
+    int64_t unlaid_bucket_arc_count() const {
+        // Between set_bucket_arc_filter() and the build that reads it, the
+        // grid is not whole and its tables are all there is to count.
+        if (backward_laid_ || !grid_whole_ || !backward_on_demand()) {
+            return 0;
+        }
+        const FilterIntervals filter = filter_intervals(Direction::Backward);
+        int64_t count = 0;
+        for (int bi = 0; bi < static_cast<int>(buckets_.size()); ++bi) {
+            for_each_bucket_arc(bi, Direction::Backward, filter,
+                                [&](int, int, const std::array<double, 2>&) { ++count; });
+        }
+        return count;
+    }
+
+    // ── The backward side in symmetric mode (#372) ──
+    //
+    // Such a solve labels forward only, and its join reads forward labels, so
+    // the backward arcs, SCCs and completion bounds serve elimination, fixing
+    // and path bounds alone. They are laid when one of those first asks.
+
+    /// Whether build() leaves the backward side to need_backward_bounds() and
+    /// label_path_bounds(). Not with a filter and no_jump_arcs, whose repair
+    /// puts arcs back that only laying them all tells, for the counts too.
+    [[nodiscard]] bool backward_on_demand() const {
+        return opts_.bidirectional && opts_.symmetric &&
+               !(bucket_arc_filter_ && opts_.no_jump_arcs);
+    }
+
+    /// The arc costs in force: the reduced ones, or without them the base ones.
+    [[nodiscard]] const double* current_costs() const {
+        return reduced_costs_ != nullptr ? reduced_costs_ : pv_.arc_base_cost;
+    }
+
+    /// Wherever the forward arcs take the current costs, before
+    /// arc_costs_dirty_ is cleared: copies them for the backward side, if it is
+    /// still to be laid. The caller may overwrite its array after a solve and
+    /// still eliminate or fix before update_arc_costs().
+    void keep_costs_for_backward() {
+        if (backward_on_demand() && !backward_laid_) {
+            backward_costs_.assign(current_costs(), current_costs() + pv_.n_arcs);
+        }
+    }
+
+    /// Lays the backward arcs and SCCs build() left out, at the costs the
+    /// forward ones have (keep_costs_for_backward()): call it once those are
+    /// refreshed. A throw leaves none.
+    void lay_backward_if_missing() {
+        if (backward_laid_ || !opts_.bidirectional) {
+            return;
+        }
+        try {
+            lay_bucket_arcs(Direction::Backward, backward_costs_.data());
+            compute_sccs(Direction::Backward);
+        } catch (...) {
+            drop_backward_tables();
+            throw;
+        }
+        backward_laid_ = true;
+        for (int bi = 0; bi < n_buckets(); ++bi) {
+            initial_bucket_arc_count_ += bw_bucket_arcs_.size(bi);
+        }
+    }
+
+    /// Before anything reads bw_completion_ after a solve whose proof stands:
+    /// in symmetric mode, computes what the solve left out, over the arcs it
+    /// ran on, so call it before those change. The solve's refusals
+    /// (self_loop_refused_) and costs still hold, or its proof would not. An
+    /// interrupt does not stop it: bounds left half done would prove nothing.
+    void need_backward_bounds() {
+        if (!opts_.bidirectional || !bw_completion_.empty()) {
+            return;
+        }
+        lay_backward_if_missing();
+        try {
+            completion_bounds_pass(Direction::Backward, false);
+        } catch (...) {
+            bw_completion_.clear();
+            throw;
+        }
+    }
+
+    /// No backward arcs, SCCs or completion bounds, and their arrays freed or
+    /// empty.
+    void drop_backward_tables() noexcept {
+        backward_laid_ = false;
+        bw_completion_.clear();
+        bw_bucket_arcs_.release();
+        bw_jump_arcs_.release();
+        multi_jump_front_[1].store(false, std::memory_order_relaxed);
+        bw_scc_buckets_.clear();
+        bw_scc_topo_order_.clear();
+        bw_bucket_scc_id_.clear();
+        bw_scc_vertices_.clear();
     }
 
     // ── SoA label storage ──
@@ -3466,105 +3591,180 @@ private:
 
     // ── Bucket arc generation ──
 
+    /// Lays direction dir's bucket arcs, without those the caller's filter
+    /// refuses (#288), and makes up for the refused ones as the engine's own
+    /// elimination does.
     void build_bucket_arcs(Direction dir) {
-        int nb = static_cast<int>(buckets_.size());
         // The arcs below start at the base costs, or with arc_costs_at_build
         // at the current ones: either way the next solve refreshes them, or
         // it labels at the base costs instead of the reduced ones (#175),
         // unless build() clears this once every table is laid (#258).
         arc_costs_dirty_ = true;
-        const bool at_current_costs = opts_.arc_costs_at_build && reduced_costs_ != nullptr;
+        lay_bucket_arcs(dir, opts_.arc_costs_at_build ? current_costs() : pv_.arc_base_cost);
+    }
+
+    /// build_bucket_arcs() at `costs`, one per arc.
+    void lay_bucket_arcs(Direction dir, const double* costs) {
+        const FilterIntervals filter = filter_intervals(dir);
+        if (filter.on && opts_.no_jump_arcs) {
+            // The repair puts refused arcs back, so they are laid first.
+            fill_bucket_arcs(dir, costs, {});
+            eliminate_and_repair(dir, [&] {
+                auto& table = bucket_arc_table(dir);
+                executor_.parallel_for(0, n_buckets(), [&](int bi) {
+                    const double top = bucket_top(bi, 0);
+                    table.erase_if(bi, [&](const BucketArc& ba) {
+                        return !filter.allows(ba.arc_id, buckets_[bi].lb[0], top);
+                    });
+                });
+            });
+            return;
+        }
+        fill_bucket_arcs(dir, costs, filter);
+        if (filter.on) {
+            obtain_jump_arcs(dir, costs);
+        }
+    }
+
+    /// ArcIntervals with its own arrays.
+    struct MirroredIntervals {
+        std::vector<int> begin;
+        std::vector<double> lo;
+        std::vector<double> hi;
+    };
+
+    /// The caller's filter as one direction reads it (filter_intervals()).
+    struct FilterIntervals {
+        bool on = false;
+        ArcIntervals intervals;  // the caller's arrays, or those of `mirrored`
+        MirroredIntervals mirrored;
+
+        /// Whether a bucket with loads [lb, top] of the first main resource
+        /// keeps arc a: one of the arc's intervals meets them.
+        [[nodiscard]] bool allows(int a, double lb, double top) const {
+            for (int k = intervals.begin[a]; k < intervals.begin[a + 1]; ++k) {
+                if (intervals.lo[k] <= top && intervals.hi[k] >= lb) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    /// Direction dir's filter, off without one. Move it, never copy it: its
+    /// spans may point into its own arrays, which a move keeps in place.
+    FilterIntervals filter_intervals(Direction dir) const {
+        FilterIntervals out;
+        if (!bucket_arc_filter_) {
+            return out;
+        }
+        const bool fw = dir == Direction::Forward;
+        const ArcIntervals& own = fw ? bucket_arc_filter_->forward : bucket_arc_filter_->backward;
+        const ArcIntervals& other = fw ? bucket_arc_filter_->backward : bucket_arc_filter_->forward;
+        out.on = true;
+        out.intervals = own;
+        if (opts_.symmetric) {
+            out.mirrored = with_mirrored_intervals(dir, own, other);
+            out.intervals = {
+                .begin = out.mirrored.begin, .lo = out.mirrored.lo, .hi = out.mirrored.hi};
+        }
+        return out;
+    }
+
+    /// Calls f(a, other_v, q_target) for each arc bucket bi has in direction
+    /// dir, in adjacency order: those that fit the windows and that `filter`,
+    /// if on, allows. One rule for counting the arcs and for laying them.
+    template <typename F>
+    void for_each_bucket_arc(int bi, Direction dir, const FilterIntervals& filter, F&& f) const {
+        const Bucket& b = buckets_[bi];
+        const int v = b.vertex;
+        // No label leaves a depot that is only the empty path, in either
+        // direction; with no bucket arc it gets no jump arc either.
+        if (depot_is_empty_path() && v == pv_.source) {
+            return;
+        }
+        // The label of b that gets furthest backward: an extension of any
+        // other lands in the target's bucket or in one its jumps reach.
+        std::array<double, 2> top{};
+        for (int r = 0; r < n_main_ && dir == Direction::Backward; ++r) {
+            top[r] = bucket_top(bi, r);
+        }
+        const double filter_top = filter.on ? bucket_top(bi, 0) : 0.0;
+        for (int a : adjacency(dir)(v)) {
+            // An s-t path ends where it first reaches the sink (#124) and
+            // leaves the source once (#125): outside symmetric mode no label,
+            // forward or backward, takes an arc out of the sink or into the
+            // source. Symmetric mode keeps its depot tours (#123).
+            if (never_labelled(a) || (filter.on && !filter.allows(a, b.lb[0], filter_top))) {
+                continue;
+            }
+            int other_v = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
+            std::array<double, 2> q_target{};
+            bool feasible = true;
+            for (int r = 0; r < n_main_; ++r) {
+                double d = pv_.arc_resource[r][a];
+                if (dir == Direction::Forward) {
+                    q_target[r] = std::max(b.lb[r] + d, pv_.vertex_lb[r][other_v]);
+                    if (over_window(q_target[r], pv_.vertex_ub[r][other_v])) {
+                        feasible = false;
+                        break;
+                    }
+                } else {
+                    // Whether the arc fits is read from ub, not the top: a
+                    // backward load a rounding error under the forward one
+                    // still joins it (is_theta_compatible's EPS), and its
+                    // path keeps its arcs here though the label is cut, so
+                    // the completion bounds cover it.
+                    const double lb_o = pv_.vertex_lb[r][other_v];
+                    const double ub_o = pv_.vertex_ub[r][other_v];
+                    if (under_window(std::min(b.ub[r] - d, ub_o), lb_o)) {
+                        feasible = false;
+                        break;
+                    }
+                    q_target[r] = std::max(std::min(top[r] - d, ub_o), lb_o);
+                }
+            }
+            if (feasible) {
+                f(a, other_v, q_target);
+            }
+        }
+    }
+
+    /// Makes direction dir's table of the bucket arcs `filter` allows, with no
+    /// jump arcs.
+    void fill_bucket_arcs(Direction dir, const double* costs, const FilterIntervals& filter) {
+        const int nb = n_buckets();
         // This clears dir's jump arcs, so their front flag goes too.
         multi_jump_front_[dir == Direction::Forward ? 0 : 1].store(false,
                                                                    std::memory_order_relaxed);
-
-        // Outer loop over buckets: each bucket independently scans arcs at its
-        // vertex, making the iteration data-race-free and parallelizable.
-        const auto arcs_by_vertex = adjacency(dir);
-
         auto& table = bucket_arc_table(dir);
         table.reset(nb);
         clear_jump_arcs(dir);
 
-        // An s-t path ends where it first reaches the sink (#124) and leaves
-        // the source once (#125): outside symmetric mode no label, forward or
-        // backward, takes an arc out of the sink or into the source.
-        // Symmetric mode keeps its depot tours (#123).
-        const auto off_path = [&](int a) { return never_labelled(a); };
-        // Calls f(a, other_v, q_target) for each arc bucket bi has, in
-        // adjacency order.
-        const auto for_each_feasible = [&](int bi, auto&& f) {
-            const Bucket& b = buckets_[bi];
-            const int v = b.vertex;
-            // No label leaves a depot that is only the empty path, in either
-            // direction; with no bucket arc it gets no jump arc either.
-            if (depot_is_empty_path() && v == pv_.source) {
-                return;
-            }
-            // The label of b that gets furthest backward: an extension of any
-            // other lands in the target's bucket or in one its jumps reach.
-            std::array<double, 2> top{};
-            for (int r = 0; r < n_main_ && dir == Direction::Backward; ++r) {
-                top[r] = bucket_top(bi, r);
-            }
-            for (int a : arcs_by_vertex(v)) {
-                if (off_path(a)) {
-                    continue;
-                }
-                int other_v = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
-                std::array<double, 2> q_target{};
-                bool feasible = true;
-                for (int r = 0; r < n_main_; ++r) {
-                    double d = pv_.arc_resource[r][a];
-                    if (dir == Direction::Forward) {
-                        q_target[r] = std::max(b.lb[r] + d, pv_.vertex_lb[r][other_v]);
-                        if (over_window(q_target[r], pv_.vertex_ub[r][other_v])) {
-                            feasible = false;
-                            break;
-                        }
-                    } else {
-                        // Whether the arc fits is read from ub, not the top: a
-                        // backward load a rounding error under the forward one
-                        // still joins it (is_theta_compatible's EPS), and its
-                        // path keeps its arcs here though the label is cut, so
-                        // the completion bounds cover it.
-                        const double lb_o = pv_.vertex_lb[r][other_v];
-                        const double ub_o = pv_.vertex_ub[r][other_v];
-                        if (under_window(std::min(b.ub[r] - d, ub_o), lb_o)) {
-                            feasible = false;
-                            break;
-                        }
-                        q_target[r] = std::max(std::min(top[r] - d, ub_o), lb_o);
-                    }
-                }
-                if (feasible) {
-                    f(a, other_v, q_target);
-                }
-            }
-        };
-
         // Count each bucket's arcs, lay the table out, then fill each range:
-        // the same arcs in the same order as one vector per bucket (#237). A
-        // throw leaves every bucket without arcs.
+        // the same arcs in the same order as one vector per bucket (#237).
+        // Each bucket scans its own vertex's arcs, so both loops are free of
+        // data races. A throw leaves every bucket without arcs.
         const typename detail::ArcTable<BucketArc>::ClearCountsOnThrow no_partial_table(table);
         executor_.parallel_for(0, nb, [&](int bi) {
             int count = 0;
-            for_each_feasible(bi, [&](int, int, const std::array<double, 2>&) { ++count; });
+            for_each_bucket_arc(bi, dir, filter,
+                                [&](int, int, const std::array<double, 2>&) { ++count; });
             table.set_count(bi, count);
         });
         table.lay_out();
         executor_.parallel_for(0, nb, [&](int bi) {
             const auto range = table.arcs(bi);
             BucketArc* out = range.data();
-            for_each_feasible(bi, [&](int a, int other_v, const std::array<double, 2>& q_target) {
-                BucketArc ba;
-                ba.to_bucket = vertex_bucket_index(other_v, q_target);
-                ba.arc_id = a;
-                // Refreshed before each solve while arc_costs_dirty_.
-                ba.cost = at_current_costs ? reduced_costs_[a] : pv_.arc_base_cost[a];
-                assert(out < range.data() + range.size());  // as counted
-                *out++ = ba;
-            });
+            for_each_bucket_arc(
+                bi, dir, filter, [&](int a, int other_v, const std::array<double, 2>& q_target) {
+                    BucketArc ba;
+                    ba.to_bucket = vertex_bucket_index(other_v, q_target);
+                    ba.arc_id = a;
+                    ba.cost = costs[a];  // refreshed before each solve while arc_costs_dirty_
+                    assert(out < range.data() + range.size());  // as counted
+                    *out++ = ba;
+                });
             assert(out == range.data() + range.size());
         });
     }
@@ -3654,7 +3854,9 @@ private:
     /// same-vertex bucket b' that still has the bucket arc for a.
     /// During extension, the label's resource is boosted to b'.lb (fw) / the
     /// largest a label of b' has (bw, bucket_top).
-    void obtain_jump_arcs(Direction dir) {
+    /// `costs` has one per arc: those the bucket arcs have, where a solve does
+    /// not refresh both first (lay_backward_if_missing()).
+    void obtain_jump_arcs(Direction dir, const double* costs) {
         auto& multi_front = multi_jump_front_[dir == Direction::Forward ? 0 : 1];
         multi_front.store(false, std::memory_order_relaxed);
         clear_jump_arcs(dir);
@@ -3700,7 +3902,7 @@ private:
             ja.to_vertex = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
             ja.to_bucket = corner_target(jump_bucket, a, ja.to_vertex, dir);
             ja.real_cost = pv_.arc_base_cost[a];
-            ja.cost = reduced_costs_ ? reduced_costs_[a] : ja.real_cost;
+            ja.cost = costs[a];
             ja.resource[0] = pv_.arc_resource[0][a];
             ja.resource[1] = (n_main_ >= 2) ? pv_.arc_resource[1][a] : 0.0;
             return ja;
@@ -3868,51 +4070,8 @@ private:
         } else {
             eliminate();
         }
-        obtain_jump_arcs(dir);
+        obtain_jump_arcs(dir, current_costs());
     }
-
-    /// Drops the bucket arcs of direction dir the caller's filter refuses
-    /// (#288), right after build_bucket_arcs(dir), and repairs as the
-    /// engine's own elimination does. Nothing without a filter. Every site
-    /// that lays bucket arcs calls it next, or the refused arcs are back.
-    void filter_bucket_arcs(Direction dir) {
-        if (!bucket_arc_filter_) {
-            return;
-        }
-        const bool fw = dir == Direction::Forward;
-        const ArcIntervals& own = fw ? bucket_arc_filter_->forward : bucket_arc_filter_->backward;
-        const ArcIntervals& other = fw ? bucket_arc_filter_->backward : bucket_arc_filter_->forward;
-        ArcIntervals intervals = own;
-        MirroredIntervals both;
-        if (opts_.symmetric) {
-            both = with_mirrored_intervals(dir, own, other);
-            intervals = {.begin = both.begin, .lo = both.lo, .hi = both.hi};
-        }
-        auto& table = bucket_arc_table(dir);
-        const int nb = static_cast<int>(buckets_.size());
-        eliminate_and_repair(dir, [&] {
-            executor_.parallel_for(0, nb, [&](int bi) {
-                const double lb = buckets_[bi].lb[0];
-                const double top = bucket_top(bi, 0);
-                table.erase_if(bi, [&](const BucketArc& ba) {
-                    const int a = ba.arc_id;
-                    for (int k = intervals.begin[a]; k < intervals.begin[a + 1]; ++k) {
-                        if (intervals.lo[k] <= top && intervals.hi[k] >= lb) {
-                            return false;
-                        }
-                    }
-                    return true;
-                });
-            });
-        });
-    }
-
-    /// ArcIntervals with its own arrays.
-    struct MirroredIntervals {
-        std::vector<int> begin;
-        std::vector<double> lo;
-        std::vector<double> hi;
-    };
 
     /// The filter's intervals of direction dir for symmetric mode (#317): an
     /// arc's own, then the other direction's (`other`) over every arc back,
@@ -6366,8 +6525,9 @@ private:
     }
 
     /// compute_completion_bounds without the refresh of the self-loop
-    /// refusals, which it reads as they are.
-    void completion_bounds_pass(Direction dir) {
+    /// refusals, which it reads as they are. Outside a solve nothing drops
+    /// what a stop leaves half done: pass may_stop false.
+    void completion_bounds_pass(Direction dir, bool may_stop = true) {
         int nb = static_cast<int>(buckets_.size());
         auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
         completion.assign(nb, INF);
@@ -6485,7 +6645,7 @@ private:
                     pace.work_due = relaxed + kWorkPerRead;
                     pace.left = 1;
                 }
-                if (stop_asked(pace)) {
+                if (may_stop && stop_asked(pace)) {
                     return;
                 }
                 relaxed += iter == 0 ? degree * static_cast<int64_t>(scc_bs.size())
@@ -7240,14 +7400,16 @@ private:
     }
 
     /// Before labelling, the completion bounds of the directions the solve
-    /// labels, for the prunes, elimination (BG2021 §4) and bucket fixing:
+    /// labels, for the prunes, elimination (BG2021 §4) and bucket fixing
+    /// (which in symmetric mode ask need_backward_bounds() for the others):
     /// they read the arcs and the costs, nothing labelling makes, so one pass
     /// serves all three (#365).
     void take_completion_bounds() {
-        if (opts_.bidirectional) {
+        if (opts_.bidirectional && !opts_.symmetric) {
             compute_completion_bounds_both();
         } else {
             compute_completion_bounds(Direction::Forward);
+            bw_completion_.clear();  // need_backward_bounds() computes this solve's
         }
         if (prune_by_completion_ || opts_.stage == Stage::Enumerate) {
             bounds_theta_ = opts_.theta;  // c_best misses the labels pruned (#116)
@@ -7788,11 +7950,13 @@ private:
         if (!opts_.bidirectional) {
             // Unfiltered (#288): a suffix the caller's lists refuse only
             // lowers a bound, and the backward lists need not be there.
-            build_bucket_arcs(Direction::Backward);
+            arc_costs_dirty_ = true;
+            fill_bucket_arcs(Direction::Backward, pv_.arc_base_cost, {});
             compute_sccs(Direction::Backward);
         }
         refresh_arc_costs();
-        ng_reach_on_ = false;  // its backward limits are made only for bidir
+        lay_backward_if_missing();  // nothing outside symmetric mode
+        ng_reach_on_ = false;       // its backward limits are made only for bidir
 
         const int nb = n_buckets();
         pool_.resize(nb, opts_.grow_label_blocks);
@@ -7856,13 +8020,7 @@ private:
     void drop_backward() {
         bw_labels_.clear();
         bw_pool_.resize(0);
-        bw_completion_.clear();
-        bw_bucket_arcs_.release();
-        bw_jump_arcs_.release();
-        bw_scc_buckets_.clear();
-        bw_scc_topo_order_.clear();
-        bw_bucket_scc_id_.clear();
-        bw_scc_vertices_.clear();
+        drop_backward_tables();
     }
 
     /// The least costs label_whole_window()'s labels give.
@@ -9135,7 +9293,7 @@ private:
 
     std::vector<Bucket> buckets_;
     // Bucket and jump arcs by bucket index (#237); the backward tables have
-    // no buckets outside bidir.
+    // no buckets outside bidir, nor in symmetric mode while not laid.
     detail::ArcTable<BucketArc> fw_bucket_arcs_;
     detail::ArcTable<BucketArc> bw_bucket_arcs_;
     detail::ArcTable<JumpArc> fw_jump_arcs_;
@@ -9147,8 +9305,12 @@ private:
     // False before the first build() is through (#190), while build() replaces
     // the grid, and after it threw there (#183): solve() builds first.
     bool grid_whole_ = false;
-    bool arcs_whole_ = true;  // false while change_arcs() runs, and after it threw
-    BucketFixBitmap fixed_;   // ruled out at a gap so far
+    // Whether the backward arcs and SCCs are in place for this grid: false
+    // forward only, and in symmetric mode until something needs them (#372).
+    bool backward_laid_ = false;
+    std::vector<double> backward_costs_;  // per arc, to lay them at (keep_costs_for_backward)
+    bool arcs_whole_ = true;              // false while change_arcs() runs, and after it threw
+    BucketFixBitmap fixed_;               // ruled out at a gap so far
     // Those closed to forward [0] and backward [1] labels (close_buckets):
     // labelling reads these, never fixed_ (#273).
     std::array<BucketFixBitmap, 2> closed_;
@@ -9432,7 +9594,7 @@ private:
     mutable int64_t dominance_checks_ = 0;  // same-bucket dominates() calls
     int64_t non_dominated_labels_ = 0;      // labels surviving dominance
 
-    int64_t initial_bucket_arc_count_ = 0;              // snapshot after build()
+    int64_t initial_bucket_arc_count_ = 0;              // of the tables as laid
     std::optional<BucketArcFilter> bucket_arc_filter_;  // the caller's, borrowed (#288)
 
     BucketLabelPool<Pack> pool_;

@@ -447,7 +447,10 @@ below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
 only if it lies at or above. Symmetric mode has no backward labels, only the
 mirror of $c_{\text{best}}$, so there fixing takes
 $\min\lbrace c_{\text{best}}(b), \mathrm{bw}(b) \rbrace$ for
-$c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
+$c_{\text{best}}(b)$ past $\mu$, as elimination does (#358). A symmetric solve
+reads no backward bucket arc, so it lays none and computes $\mathrm{fw}$ alone;
+the first elimination, fixing or path bounds after it lay the backward arcs and
+compute $\mathrm{bw}$ (#372).
 
 ```{pcode}
 \begin{algorithm}

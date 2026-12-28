@@ -6,7 +6,7 @@ this before you change any of them.
 
 Breaking one of these gives a wrong result or a memory blow-up. This page has the
 invariants that span several functions. One that belongs to a single function or
-member is in the comment there (for example `ViewSetup`, `filter_bucket_arcs`,
+member is in the comment there (for example `ViewSetup`, `lay_bucket_arcs`,
 `eliminate_and_repair`, `push_entry`, `BucketLabels::at`, `closed_`,
 `min_dom_cost_`, `eager_dominance_active`): read the comments of everything you
 change or call. Check a change to `bucket_graph.h` against both.
@@ -179,6 +179,13 @@ change or call. Check a change to `bucket_graph.h` against both.
   outlive a switch to forward only, nor `label_path_bounds()` there: what a build
   adds per backward direction, `drop_backward()` drops (#302). Read the mode
   from `opts_.bidirectional`, never from `opts_.symmetric`.
+- **Symmetric mode lays its backward side on demand** (#372): arcs, SCCs and
+  `bw_completion_` are empty after a build and a solve, but for the arcs and
+  SCCs under a caller's filter with `no_jump_arcs`. Whatever reads them
+  outside a solve calls `need_backward_bounds()` first, before it changes an
+  arc, and counts take `unlaid_bucket_arc_count()` along. That leaves out a
+  filter's backward jump arcs, so what decides by a count calls
+  `lay_filtered_backward()` first, as the A+ refinement does.
 - **Parallel directions.** Under parallel bidir and `concurrent_setup` a
   direction writes only its own state (its pool, `completion_scratch(dir)`,
   label columns). A member of the graph that it writes for every label or look

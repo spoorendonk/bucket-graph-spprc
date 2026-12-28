@@ -19,6 +19,7 @@
 #include <bgspprc/solver.h>
 #include <bgspprc/types.h>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -738,6 +739,70 @@ TEST_CASE("Path bounds hold with drop_below_midpoint (#350)") {
         }
     }
     CHECK(kept_with_drop < kept);
+}
+
+TEST_CASE("Symmetric: bounds laid late are those of the solve (#372)") {
+    // Between the solve and the first call that needs the backward side, the
+    // caller overwrites its costs in place, or asks to stop.
+    using BG = BucketGraph<NgPack>;
+    int64_t eliminated = 0;
+    int fixed = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (unsigned seed = 1; seed <= 8; ++seed) {
+            for (const bool costs_at_build : {false, true}) {
+                CAPTURE(n_main, seed, costs_at_build);
+                Graph g(6, n_main, 18.0);
+                fill_with_loop(g, seed, Mode::Symmetric);
+                const Sets sets = sets_of(g.n, 3, seed % 2 == 0);
+                const std::vector<double> base(g.pv.arc_base_cost,
+                                               g.pv.arc_base_cost + g.pv.n_arcs);
+                auto options = exact_options<BG>(Mode::Symmetric, n_main);
+                options.arc_costs_at_build = costs_at_build;
+                const auto stop = [] { return true; };
+
+                BG kept(g.pv, NgPack(g.ng<NgPathResource>(sets)), options);
+                BG moved(g.pv, NgPack(g.ng<NgPathResource>(sets)), options);
+                std::vector<double> costs = base;
+                kept.update_arc_costs(base.data());
+                moved.update_arc_costs(costs.data());
+                for (int round = 0; round < 2; ++round) {
+                    CAPTURE(round);
+                    for (BG* bg : {&kept, &moved}) {
+                        if (round == 0) {
+                            bg->build();
+                        } else {
+                            bg->reset_elimination();
+                        }
+                        bg->solve();
+                        CHECK(bg->completion_bounds(Direction::Backward).empty());
+                    }
+                    std::ranges::fill(costs, 1e3);
+                    moved.set_interrupt(Interrupt::of(stop), std::chrono::nanoseconds(1));
+                    // Fixing first in one round, elimination first in the other.
+                    if (round == 0) {
+                        CHECK(moved.fix_buckets(0.0) == kept.fix_buckets(0.0));
+                    }
+                    kept.eliminate_arcs(0.0);
+                    moved.eliminate_arcs(0.0);
+                    CHECK(moved.eliminated_bucket_arcs() == kept.eliminated_bucket_arcs());
+                    eliminated += kept.eliminated_bucket_arcs();
+                    fixed += kept.n_fixed_buckets();
+                    CHECK(std::ranges::equal(moved.completion_bounds(Direction::Backward),
+                                             kept.completion_bounds(Direction::Backward)));
+                    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+                        CHECK(arcs_left(moved, g.pv.n_arcs, dir) ==
+                              arcs_left(kept, g.pv.n_arcs, dir));
+                    }
+                    CHECK(found(moved.path_bounds()).through == found(kept.path_bounds()).through);
+                    moved.set_interrupt({});
+                    costs = base;
+                    moved.update_arc_costs(costs.data());
+                }
+            }
+        }
+    }
+    CHECK(eliminated > 0);
+    CHECK(fixed > 0);
 }
 
 TEST_CASE("path_bounds() is empty when the last labelling proves nothing (#302)") {
