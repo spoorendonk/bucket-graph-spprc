@@ -937,7 +937,9 @@ TEST_CASE("Path bounds where the first main resource falls (#302)") {
         std::uniform_int_distribution<int> use(-4, 7);
         for (int i = 0; i < g.n; ++i) {
             for (int j = i + 1; j < g.n; ++j) {
-                g.add(i, j, cost(rng), use(rng));
+                // Not in one argument list, whose order is the compiler's.
+                const int q = use(rng);
+                g.add(i, j, cost(rng), q);
             }
         }
         g.use[0][8] = -3.0;

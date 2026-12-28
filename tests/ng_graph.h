@@ -107,13 +107,19 @@ inline void fill_random(Graph& g, unsigned seed, Mode mode, double density = 1.0
             const double t = time(rng);
             const double d = load(rng);
             g.add(i, j, c, t, d);
-            g.add(j, i, symmetric ? c : cost(rng), symmetric ? t : time(rng),
-                  symmetric ? d : load(rng));
+            // Two draws in one argument list come in the compiler's order, so
+            // GCC and Clang would test different instances.
+            const double back_d = symmetric ? d : load(rng);
+            const double back_t = symmetric ? t : time(rng);
+            const double back_c = symmetric ? c : cost(rng);
+            g.add(j, i, back_c, back_t, back_d);
         }
         const double c = cost(rng);
         const double t = time(rng);
         g.add(0, i, c, t, 1.0);
-        g.add(i, sink, symmetric ? c : cost(rng), symmetric ? t : time(rng), 1.0);
+        const double sink_t = symmetric ? t : time(rng);
+        const double sink_c = symmetric ? c : cost(rng);
+        g.add(i, sink, sink_c, sink_t, 1.0);
     }
     g.finish(sink);
 }
