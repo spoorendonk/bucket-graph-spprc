@@ -639,7 +639,7 @@ public:
         // thread count: ties are settled by the paths' own arcs (#361). With
         // max_paths set too the smaller prunes. On a 2D grid with a
         // multi-jump front the join still keeps every join. path_candidates()
-        // counts what was kept, so fewer than with this off. No effect
+        // counts what was kept, no more than with this off. No effect
         // without max_built_paths. On by default (#361).
         bool prune_to_built_paths = true;
         double theta = -1e-6;

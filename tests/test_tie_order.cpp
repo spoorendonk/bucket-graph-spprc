@@ -25,6 +25,33 @@ namespace {
 
 using KeepAllPack = ResourcePack<keep_all::NeverDominates>;
 
+/// Charges a unit or nothing for an edge, so that the pack's costs, which the
+/// join adds last, round too.
+struct Tolls {
+    struct State {};
+    double unit;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return {}; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int arc) const {
+        return {s, (arc / 2) % 2 == 0 ? unit : 0.0};  // an edge's two arcs alike
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*v*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*v*/, State /*a*/,
+                                         State /*b*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*v*/, State /*a*/,
+                                            State /*b*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return 0.0; }
+};
+
 /// Every edge of a small complete graph both ways at one cost of -1, 0 or 1
 /// units and one whole load per resource. The depot is vertex 0; with `split`
 /// the arcs into it end at a sink of their own, for the modes that need one.
@@ -36,8 +63,9 @@ struct TieInstance {
     std::array<std::vector<double>, 2> ub;
     std::array<const double*, 2> res{}, vlb{}, vub{};
     ProblemView pv;
+    bool cross_join;
 
-    TieInstance(int seed, int n_main, double unit, bool split) {
+    TieInstance(int seed, int n_main, double unit, bool split) : cross_join(seed % 4 < 2) {
         std::mt19937 rng(static_cast<unsigned>(seed));
         auto pick = [&](int a, int b) { return std::uniform_int_distribution<int>(a, b)(rng); };
         const int n = pick(4, 5);
@@ -108,6 +136,9 @@ auto solve(const TieInstance& inst, const Pack& pack, bool bidirectional, double
     };
     (limit.built ? o.max_built_paths : o.max_paths) = k;
     o.prune_to_built_paths = limit.prune;
+    if (!inst.cross_join) {
+        o.cross_join = false;
+    }
     BG bg(inst.pv, pack, o, std::move(exec));
     bg.build();
     auto paths = bg.solve();
@@ -156,6 +187,7 @@ void compare_limits(const TieInstance& inst, const Pack& pack, bool bidirectiona
         check(SequentialExecutor{});
         check(ThreadPoolExecutor(two));
         check(ThreadPoolExecutor(four));
+        check(StdThreadExecutor{});
     }
 }
 
@@ -177,6 +209,8 @@ TEST_CASE("Equal-cost paths come back alike with any limit, pruning and thread c
                 compare_limits(inst, EmptyPack{}, mode != Mode::Mono, theta, two, four, tally);
                 // Dominance drops most equal-cost paths, so also without it.
                 compare_limits(inst, KeepAllPack(keep_all::NeverDominates{}), mode != Mode::Mono,
+                               theta, two, four, tally);
+                compare_limits(inst, ResourcePack<Tolls>(Tolls{.unit = unit}), mode != Mode::Mono,
                                theta, two, four, tally);
             }
             CAPTURE(static_cast<int>(mode), n_main);

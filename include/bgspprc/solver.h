@@ -64,7 +64,7 @@ public:
         /// BucketGraph::Options::prune_to_built_paths), so a caller that keeps
         /// few of many does not pay for gathering and sorting them all. The
         /// same labelling and the same paths in the same order as without, at
-        /// any thread count (#361); path_candidates() counts fewer. Unlike
+        /// any thread count (#361); path_candidates() counts no more. Unlike
         /// max_paths it leaves enumeration alone, and set_max_built_paths()
         /// changes K. No effect without max_built_paths. On by default (#361).
         bool prune_to_built_paths = true;
