@@ -27,7 +27,9 @@ cmake --build build
 
 libc++ has no `<experimental/simd>`, so with Apple clang the engine's SIMD
 loops take their scalar paths; a Homebrew GCC (libstdc++) builds them. So only a
-libstdc++ build checks the SIMD paths. The
+libstdc++ build checks the SIMD paths. Clang takes the scalar paths too where
+the target has AVX-512 (`-march=native` on such a machine), as libstdc++'s
+header does not compile there; GCC keeps SIMD on it. The
 benchmark scripts run each solve under `timeout`: a recent macOS has one in
 `/usr/bin`, and on an older one `brew install coreutils` adds GNU's as
 `gtimeout`, which the scripts fall back on. With neither, they stop before the

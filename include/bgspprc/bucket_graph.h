@@ -32,7 +32,10 @@
 // libc++ ships the header but declares nothing in it without
 // -fexperimental-library, and even then it lacks reductions and operators the
 // dominance checks use. Fall back to the scalar path on any libc++.
-#ifndef _LIBCPP_VERSION
+// So does Clang for a target with AVX-512: libstdc++'s comparisons of 512-bit
+// vectors fail a static assertion there (simd_x86.h, `is_same_v<long long,
+// long>`), so the header would not compile (#377).
+#if !defined(_LIBCPP_VERSION) && !(defined(__clang__) && defined(__AVX512F__))
 #define BGSPPRC_HAS_SIMD 1
 #endif
 #endif

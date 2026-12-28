@@ -73,7 +73,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
 | [Growing label blocks](#labeling) | on | `--grow-label-blocks`, `--no-grow-label-blocks`; `Options::grow_label_blocks` |
-| [SIMD dominance](#labeling) | on with libstdc++ | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
+| [SIMD dominance](#labeling) | on with libstdc++, but not with Clang for a target with AVX-512 | `bgspprc-solve-nosimd`; `BGSPPRC_DISABLE_SIMD` |
 | [Label cap](#labeling) | 500000 labels per SCC | `--max-scc-labels`; `Options::max_scc_labels` |
 | [Memory cap](#labeling) | off; caps the label pools' bytes | `--max-label-mib`; `Options::max_label_bytes` |
 | [Threshold θ](#completion-bounds-fixing-and-elimination) | −1e−6 | `--theta`; `Options::theta`, `Solver::set_theta` |
