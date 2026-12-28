@@ -43,6 +43,11 @@ change or call. Check a change to `bucket_graph.h` against both.
   - the `EPS` of `past_mid`, of the join and of `drop_below_midpoint`'s
     `under_window` (#350).
 
+- **One setting at every thread count** (#371). What a solve does by default
+  never goes by the thread count or the executor, but where the order of the
+  work forces it: a direction reads the other's labels (`prune_past_mid`,
+  `arrival_prune`) only once that one is done.
+
 ## What a solve proves
 
 - **Proof holds per cost and `theta`.** `c_best`, the completion bounds and the
@@ -169,6 +174,6 @@ change or call. Check a change to `bucket_graph.h` against both.
   label columns).
 - **Completion bounds** cover every move a label can make, the jump to a later
   bucket of its vertex included (`for_each_completion_edge`).
-  `completion_bounds_pass` reads nothing that labelling makes: `completion_prune`
-  computes the bounds once, before labelling (#318). A `NEG_INF` completion
+  `completion_bounds_pass` reads nothing that labelling makes: a solve computes
+  the bounds once, before labelling, in every mode (#365). A `NEG_INF` completion
   makes bound sums NaN: compare through `bound_exceeds`.

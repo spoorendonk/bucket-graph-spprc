@@ -176,15 +176,14 @@ public:
         /// with balance_midpoint, or with arrival_prune unless the two
         /// directions are labelled in parallel; all this in every stage.
         std::optional<bool> cross_join = std::nullopt;
-        /// An exact solve that does not label its two directions in parallel
-        /// computes the completion bounds before labelling and drops each
-        /// label that cannot reach a path below theta, as a parallel
-        /// bidirectional solve always does (#318;
-        /// BucketGraph::Options::completion_prune). Same best cost (with a bucket
-        /// arc filter, see BucketGraph's), fewer labels when theta is close
-        /// to it. Elimination and fixing at a gap
-        /// over theta then label once more at the gap first. Off by default.
-        bool completion_prune = false;
+        /// A solve drops each label whose completion bound shows that it
+        /// reaches no path below theta, in every mode, at any thread count and
+        /// in the heuristic stages too (#318, #371;
+        /// BucketGraph::Options::completion_prune). Same best cost in an exact
+        /// solve (with a bucket arc filter, see BucketGraph's), fewer labels
+        /// when theta is close to it. Elimination and fixing at a gap
+        /// over theta then label once more at the gap first. On by default.
+        bool completion_prune = true;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).

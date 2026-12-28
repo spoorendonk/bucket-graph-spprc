@@ -395,7 +395,9 @@ TEST_CASE("A solve whose refinement runs out of memory leaves no claim (#183)") 
     int threw_refining = 0;
     for (int n = 0;; ++n) {
         CAPTURE(n);
-        Solver<ResourcePack<>> solver(pv, ResourcePack<>{}, {.bucket_steps = {10.0, 1.0}});
+        Solver<ResourcePack<>> solver(
+            pv, ResourcePack<>{},
+            {.bucket_steps = {10.0, 1.0}, .completion_prune = false});  // else none to refine for
         solver.set_stage(Stage::Exact);
         solver.build();
         const double xi = solver.xi();

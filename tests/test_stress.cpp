@@ -5567,7 +5567,11 @@ TEST_CASE("Solver passes arrival_prune on (#351)") {
     for (const bool on : {false, true}) {
         Solver<EmptyPack> solver(
             inst.pv, EmptyPack{},
-            {.bucket_steps = {1.0, 0.0}, .theta = -2.0, .arrival_prune = on, .cross_join = false});
+            {.bucket_steps = {1.0, 0.0},
+             .theta = -2.0,
+             .arrival_prune = on,
+             .cross_join = false,
+             .completion_prune = false});  // it leaves arrival_prune nothing to drop here
         solver.set_stage(Stage::Exact);
         solver.build();
         best[on] = best_reduced_cost(solver.solve());
@@ -6924,13 +6928,14 @@ TEST_CASE(
 
 TEST_CASE("bounds_cover_gap: the theta a solve pruned against bounds the gap (#116)") {
     RandomTwInstance inst(42, 1);
-    auto make = [&]<typename Exec>(Exec, bool parallel_bidir, double theta) {
+    auto make = [&]<typename Exec>(Exec, bool parallel_bidir, double theta, bool prune) {
         return BucketGraph<EmptyPack, Exec>(inst.pv, EmptyPack{},
                                             {.bucket_steps = {2.0, 0.0},
                                              .theta = theta,
                                              .bidirectional = true,
                                              .parallel_bidir = parallel_bidir,
-                                             .mid_frac = 0.0});  // a midpoint that moves
+                                             .mid_frac = 0.0,  // a midpoint that moves
+                                             .completion_prune = prune});
     };
     auto solve = [](auto& bg) {
         bg.build();
@@ -6939,16 +6944,20 @@ TEST_CASE("bounds_cover_gap: the theta a solve pruned against bounds the gap (#1
         CHECK(bg.exact_complete());
     };
 
-    // Sequential bidir prunes only the bw partners against theta.
-    auto seq = make(SequentialExecutor{}, false, -1e-6);
-    solve(seq);
-    CHECK(seq.bounds_cover_gap(5.0));
-    CHECK(seq.bounds_cover_gap(-1e-6, true));
-    CHECK_FALSE(seq.bounds_cover_gap(5.0, true));
+    // Without the completion prune only the bw partners are pruned against
+    // theta, whatever the thread count.
+    auto only_partners = [&](auto bg) {
+        solve(bg);
+        CHECK(bg.bounds_cover_gap(5.0));
+        CHECK(bg.bounds_cover_gap(-1e-6, true));
+        CHECK_FALSE(bg.bounds_cover_gap(5.0, true));
+    };
+    only_partners(make(SequentialExecutor{}, false, -1e-6, false));
+    only_partners(make(StdThreadExecutor{}, true, -1e-6, false));
 
-    // Parallel bidir prunes the labels behind c_best too, and elimination and
-    // fixing at a gap above theta do nothing.
-    auto par = make(StdThreadExecutor{}, true, -1e-6);
+    // It prunes the labels behind c_best too, and elimination and fixing at a
+    // gap above theta do nothing.
+    auto par = make(StdThreadExecutor{}, true, -1e-6, true);
     solve(par);
     CHECK(par.bounds_cover_gap(-1e-6));
     CHECK_FALSE(par.bounds_cover_gap(5.0));
@@ -6966,7 +6975,7 @@ TEST_CASE("bounds_cover_gap: the theta a solve pruned against bounds the gap (#1
     CHECK(par.bounds_cover_gap(5.0, true));
     CHECK_FALSE(par.bounds_cover_gap(5.0 + 1e-3));
 
-    auto at_gap = make(StdThreadExecutor{}, true, 5.0);
+    auto at_gap = make(StdThreadExecutor{}, true, 5.0, true);
     solve(at_gap);
     CHECK(at_gap.bounds_cover_gap(5.0));
     CHECK(at_gap.bounds_cover_gap(5.0, true));
@@ -7915,58 +7924,83 @@ TEST_CASE("join_dominance: same labelling and optimum, dominated joins left out 
     CHECK_FALSE(Solver<Pack>::Options{}.join_dominance);
 }
 
-// Sequential exact solves prune by cost + completion bound with it (#318): the
-// same paths below theta with fewer labels, c_best covering theta and no more.
+namespace {
+
+/// RandomTwInstance priced for the completion prune's tests: random duals, ng
+/// sets of three, and for symmetric mode one window and mirrored loads, as in
+/// the join_dominance test above.
+struct PruneInstance {
+    RandomTwInstance inst;
+    std::vector<int> to_v;
+    ProblemView pv;
+    std::vector<std::vector<int>> neighbors;
+    std::vector<double> reduced;
+    std::array<double, 2> steps;
+
+    PruneInstance(int seed, int n_main, bool symmetric)
+        : inst(seed, n_main),
+          to_v(inst.to_v),
+          pv(inst.pv),
+          neighbors(inst.pv.n_vertices),
+          reduced(inst.cost_v),
+          steps{1.0, n_main == 2 ? 1.0 : 0.0} {
+        const int n = pv.n_vertices;
+        if (symmetric) {
+            std::ranges::fill(inst.lb0, 0.0);
+            std::ranges::fill(inst.ub0, 60.0);
+            std::vector<double> dem(n, 0.0);
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                dem[to_v[a]] = inst.load_v[a];
+            }
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
+            }
+            std::ranges::replace(to_v, n - 1, 0);
+            pv.sink = 0;
+            pv.arc_to = to_v.data();
+        }
+        for (int v = 0; v < n; ++v) {
+            neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
+        }
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::vector<double> dual(n, 0.0);
+        for (int v = 1; v < n - 1; ++v) {
+            dual[v] = U(rng) * 15;
+        }
+        for (int a = 0; a < pv.n_arcs; ++a) {
+            reduced[a] -= symmetric ? (dual[inst.from_v[a]] + dual[to_v[a]]) / 2 : dual[to_v[a]];
+        }
+    }
+
+    [[nodiscard]] ResourcePack<NgPathResource> pack() const {
+        return ResourcePack<NgPathResource>(
+            NgPathResource(pv.n_vertices, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors));
+    }
+};
+
+}  // namespace
+
+// Solves prune by cost + completion bound with it (#318), on by default at any
+// thread count (#371): the same paths below theta with fewer labels, c_best
+// covering theta and no more.
 TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     using Pack = ResourcePack<NgPathResource>;
     int found = 0;
-    // How many fewer labels it creates: mono, bidir, symmetric.
-    std::array<int64_t, 3> saved{};
+    // How many fewer labels it creates: mono, bidir, symmetric, parallel bidir.
+    std::array<int64_t, 4> saved{};
+    std::array<int64_t, 4> saved_heuristic{};
     auto run = [&]<typename Exec>(Exec exec, int mode, bool parallel) {
         const bool bidir = mode > 0;
         const bool symmetric = mode == 2;
+        const int arm = parallel ? 3 : mode;
         for (int n_main = 1; n_main <= 2; ++n_main) {
             for (int seed = 0; seed < 10; ++seed) {
                 CAPTURE(mode);
                 CAPTURE(parallel);
                 CAPTURE(n_main);
                 CAPTURE(seed);
-                RandomTwInstance inst(seed, n_main);
-                const int n = inst.pv.n_vertices;
-                std::vector<int> to_v = inst.to_v;
-                ProblemView pv = inst.pv;
-                if (symmetric) {
-                    // As in the join_dominance test above.
-                    std::ranges::fill(inst.lb0, 0.0);
-                    std::ranges::fill(inst.ub0, 60.0);
-                    std::vector<double> dem(n, 0.0);
-                    for (int a = 0; a < pv.n_arcs; ++a) {
-                        dem[to_v[a]] = inst.load_v[a];
-                    }
-                    for (int a = 0; a < pv.n_arcs; ++a) {
-                        inst.load_v[a] = (dem[inst.from_v[a]] + dem[to_v[a]]) / 2;
-                    }
-                    std::ranges::replace(to_v, n - 1, 0);
-                    pv.sink = 0;
-                    pv.arc_to = to_v.data();
-                }
-                std::vector<std::vector<int>> neighbors(n);
-                for (int v = 0; v < n; ++v) {
-                    neighbors[v] = {v, (v + 1) % n, (v + 2) % n};
-                }
-                const NgPathResource ng(n, pv.n_arcs, inst.from_v.data(), to_v.data(), neighbors);
-                std::mt19937 rng(seed);
-                std::uniform_real_distribution<double> U(0, 1);
-                std::vector<double> dual(n, 0.0);
-                for (int v = 1; v < n - 1; ++v) {
-                    dual[v] = U(rng) * 15;
-                }
-                std::vector<double> reduced(inst.cost_v);
-                for (int a = 0; a < pv.n_arcs; ++a) {
-                    reduced[a] -=
-                        symmetric ? (dual[inst.from_v[a]] + dual[to_v[a]]) / 2 : dual[to_v[a]];
-                }
-                const std::array<double, 2> steps = {1.0, n_main == 2 ? 1.0 : 0.0};
+                const PruneInstance in(seed, n_main, symmetric);
                 struct Run {
                     std::vector<std::vector<int>> arcs;  // sorted
                     double best = INF;
@@ -7974,8 +8008,8 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     int64_t created = 0;
                 };
                 auto solve = [&](bool prune, double theta, Stage stage) {
-                    BucketGraph<Pack, Exec> bg(pv, Pack(ng),
-                                               {.bucket_steps = steps,
+                    BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                               {.bucket_steps = in.steps,
                                                 .theta = theta,
                                                 .bidirectional = bidir,
                                                 .symmetric = symmetric,
@@ -7983,7 +8017,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                                                 .completion_prune = prune},
                                                exec);
                     bg.build();
-                    bg.update_arc_costs(reduced.data());
+                    bg.update_arc_costs(in.reduced.data());
                     const auto paths = bg.solve();
                     check_cost_of_paths(bg, paths, false);
                     Run out;
@@ -7997,7 +8031,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                         CHECK(bg.exact_complete());
                         CHECK(bg.bounds_cover_gap(theta));
                         // Its c_best says nothing of paths over theta.
-                        CHECK(bg.bounds_cover_gap(theta + 1.0) == !(prune || parallel));
+                        CHECK(bg.bounds_cover_gap(theta + 1.0) == !prune);
                         if (bidir && !symmetric && seed % 2 == 1) {
                             bg.eliminate_arcs_label_based(theta);
                         } else {
@@ -8023,19 +8057,15 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     // Fewer labels in all, not in each solve: a bucket whose
                     // bound is INF is never pruned, so a pruned label's
                     // victim there lives on.
-                    if (parallel) {
-                        CHECK(on.created == off.created);  // prunes already
-                    } else {
-                        saved[mode] += off.created - on.created;
-                    }
+                    saved[arm] += off.created - on.created;
                 }
-                // The heuristic stages do not change.
+                // The heuristic stages prune too (#371): never a worse path.
                 for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2}) {
                     CAPTURE(static_cast<int>(stage));
                     const Run off = solve(false, all.best + 0.5, stage);
                     const Run on = solve(true, all.best + 0.5, stage);
-                    CHECK(on.arcs == off.arcs);
-                    CHECK(on.created == off.created);
+                    CHECK(on.best <= off.best + 1e-9);
+                    saved_heuristic[arm] += off.created - on.created;
                 }
             }
         }
@@ -8045,11 +8075,179 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     run(StdThreadExecutor{}, 1, true);
     run(SequentialExecutor{}, 2, false);
     CHECK(found > 50);
-    for (const int64_t s : saved) {
-        CHECK(s > 0);
+    for (const auto& per_arm : {saved, saved_heuristic}) {
+        for (const int64_t s : per_arm) {
+            CHECK(s > 0);
+        }
     }
-    CHECK_FALSE(BucketGraph<Pack>::Options{}.completion_prune);
-    CHECK_FALSE(Solver<Pack>::Options{}.completion_prune);
+    CHECK(BucketGraph<Pack>::Options{}.completion_prune);
+    CHECK(Solver<Pack>::Options{}.completion_prune);
+}
+
+// The defaults are the same settings at every thread count (#371): 1, 2 and 4
+// threads make the same labels in mono and symmetric mode, at every stage, and
+// bidirectionally the same backward ones. One thread labels backward first and
+// also drops a forward label past the midpoint that no backward one completes,
+// which two directions at once cannot ask, so it makes at most as many.
+TEST_CASE("completion_prune: the same labels at 1, 2 and 4 threads (#371)") {
+    using Pack = ResourcePack<NgPathResource>;
+    struct Run {
+        std::vector<std::vector<int>> arcs;  // sorted
+        double best = INF;
+        int64_t created = 0;
+        int64_t backward = 0;  // kept
+        bool covers_more = false;
+
+        bool operator==(const Run&) const = default;
+    };
+    int found = 0;
+    ThreadPool two(1);  // and the calling thread
+    ThreadPool four(3);
+    for (const int mode : {0, 1, 2}) {  // mono, bidir, symmetric
+        for (int seed = 0; seed < 20; ++seed) {
+            const int n_main = 1 + seed % 2;
+            CAPTURE(mode);
+            CAPTURE(seed);
+            const PruneInstance in(seed, n_main, mode == 2);
+            auto solve = [&]<typename Exec>(Exec exec, double theta, Stage stage) {
+                BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                           {.bucket_steps = in.steps,
+                                            .theta = theta,
+                                            .bidirectional = mode > 0,
+                                            .symmetric = mode == 2,
+                                            .stage = stage},
+                                           exec);
+                bg.build();
+                bg.update_arc_costs(in.reduced.data());
+                Run out;
+                for (const auto& p : bg.solve()) {
+                    out.arcs.push_back(p.arcs);
+                    out.best = std::min(out.best, p.reduced_cost);
+                }
+                std::ranges::sort(out.arcs);
+                out.created = bg.labels_created();
+                out.backward = bg.non_dominated_labels(Direction::Backward);
+                out.covers_more = bg.bounds_cover_gap(theta + 1.0);
+                return out;
+            };
+            const Run all = solve(SequentialExecutor{}, 1e9, Stage::Exact);
+            if (!(all.best < INF)) {
+                continue;
+            }
+            ++found;
+            for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2, Stage::Exact}) {
+                CAPTURE(static_cast<int>(stage));
+                const double theta = all.best + 2.0;
+                const Run on1 = solve(SequentialExecutor{}, theta, stage);
+                const Run on2 = solve(ThreadPoolExecutor(two), theta, stage);
+                const Run on4 = solve(ThreadPoolExecutor(four), theta, stage);
+                CHECK_FALSE(on1.covers_more);
+                CHECK(on2 == on4);
+                if (mode == 1) {
+                    CHECK(on1.backward == on2.backward);
+                    CHECK(on1.created <= on2.created);
+                    CHECK(on1.covers_more == on2.covers_more);
+                    if (stage == Stage::Exact) {
+                        CHECK(on1.best == approx(on2.best).epsilon(1e-9));
+                    }
+                } else {
+                    CHECK(on1 == on2);
+                }
+            }
+        }
+    }
+    CHECK(found > 30);
+}
+
+// Elimination and fixing at a gap over theta do on one thread what they do on
+// two (#371): nothing on a BucketGraph until label_bounds(), then the same
+// arcs and buckets, and a Solver labels at the gap itself.
+TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
+    using Pack = ResourcePack<NgPathResource>;
+    struct Reduced {
+        int64_t arcs = 0;
+        int buckets = 0;
+        double best = INF;  // of the solve after it
+    };
+    int64_t arcs = 0;
+    int buckets = 0;
+    ThreadPool pool(1);
+    for (const int mode : {0, 1, 2}) {  // mono, bidir, symmetric
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(mode);
+            CAPTURE(seed);
+            const PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            BucketGraph<Pack> plain(in.pv, in.pack(),
+                                    {.bucket_steps = in.steps,
+                                     .theta = 1e9,
+                                     .bidirectional = mode > 0,
+                                     .symmetric = mode == 2,
+                                     .stage = Stage::Exact,
+                                     .completion_prune = false});
+            plain.build();
+            plain.update_arc_costs(in.reduced.data());
+            const double best = best_reduced_cost(plain.solve());
+            if (!(best < INF)) {
+                continue;
+            }
+            const double theta = best + 0.5;
+            const double gap = best + 3.0;
+            auto on_graph = [&]<typename Exec>(Exec exec) {
+                BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                           {.bucket_steps = in.steps,
+                                            .theta = theta,
+                                            .bidirectional = mode > 0,
+                                            .symmetric = mode == 2,
+                                            .stage = Stage::Exact},
+                                           exec);
+                bg.build();
+                bg.update_arc_costs(in.reduced.data());
+                bg.solve();
+                CHECK_FALSE(bg.bounds_cover_gap(gap));
+                bg.eliminate_arcs(gap);
+                CHECK(bg.eliminated_bucket_arcs() == 0);
+                CHECK(bg.fix_buckets(gap) == 0);
+                bg.label_bounds(gap);
+                CHECK(bg.bounds_cover_gap(gap));
+                Reduced out;
+                out.buckets = bg.fix_buckets(gap);
+                bg.eliminate_arcs(gap);
+                out.arcs = bg.eliminated_bucket_arcs();
+                out.best = best_reduced_cost(bg.solve());
+                return out;
+            };
+            auto on_solver = [&]<typename Exec>(Exec exec) {
+                Solver<Pack, Exec> solver(in.pv, in.pack(),
+                                          {.bucket_steps = in.steps,
+                                           .bidirectional = mode > 0,
+                                           .symmetric = mode == 2,
+                                           .theta = theta},
+                                          exec);
+                solver.set_stage(Stage::Exact);
+                solver.build();
+                solver.update_arc_costs(in.reduced);
+                solver.solve();
+                Reduced out;
+                out.buckets = solver.fix_buckets(gap);
+                solver.eliminate_arcs(gap);
+                out.arcs = solver.eliminated_bucket_arcs();
+                out.best = best_reduced_cost(solver.solve());
+                return out;
+            };
+            const std::array<Reduced, 4> got = {
+                on_graph(SequentialExecutor{}), on_graph(ThreadPoolExecutor(pool)),
+                on_solver(SequentialExecutor{}), on_solver(ThreadPoolExecutor(pool))};
+            for (const Reduced& r : got) {
+                CHECK(r.arcs == got[0].arcs);
+                CHECK(r.buckets == got[0].buckets);
+                CHECK(r.best == approx(best).epsilon(1e-9));
+            }
+            arcs += got[0].arcs;
+            buckets += got[0].buckets;
+        }
+    }
+    CHECK(arcs > 0);
+    CHECK(buckets > 0);
 }
 
 // Backward labels below the midpoint are dropped when made (#350): the same
@@ -9288,6 +9486,7 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
                                .theta = 0.0,
                                .bidirectional = bidir,
                                .stage = Stage::Exact,
+                               .completion_prune = false,  // elimination below is over theta
                                .arc_costs_at_build = at_build});
                         std::vector<Run> runs;
                         const double* current = inst.cost_v.data();
@@ -9629,6 +9828,7 @@ TEST_CASE("skip_batch_sorts: same labels, checks and paths, solve after solve (#
                                         .symmetric = mode == Mode::Symmetric,
                                         .stage = Stage::Exact,
                                         .eager_dominance = eager,
+                                        .completion_prune = false,  // cuts over theta below
                                         .skip_batch_sorts = skip},
                                        exec);
             bg.build();

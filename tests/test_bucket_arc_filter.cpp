@@ -345,6 +345,7 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                     CAPTURE(no_jump);
                     auto opts = options(step, bidir, no_jump);
                     opts.theta = o.strict + 0.5;
+                    opts.completion_prune = false;
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
@@ -892,6 +893,7 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
                     // alone, for a tour's second half too, as a forward label
                     // of its reverse: the mirrored table covers both.
                     opts.theta = o.strict + 0.5;
+                    opts.completion_prune = false;
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);

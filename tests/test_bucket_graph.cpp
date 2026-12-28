@@ -1669,7 +1669,8 @@ TEST_CASE("Cost update drops the elimination proof of the old costs (#160)") {
     for (bool bidir : {false, true}) {
         CAPTURE(bidir);
         const BucketGraph<EmptyPack>::Options opts{.bucket_steps = {5.0, 1.0},
-                                                   .bidirectional = bidir};
+                                                   .bidirectional = bidir,
+                                                   .completion_prune = false};  // 0 is over theta
 
         // At +2 an exact solve finds nothing and its bounds eliminate the arc.
         OneArcGraph control;
@@ -1748,7 +1749,9 @@ TEST_CASE("Resource reconfiguration then update_arc_costs drops the proof (#160)
         CAPTURE(bidir);
         OneArcGraph g;
         BucketGraph<R1CPack> bg(g.pv, R1CPack{R1CResource{}},
-                                {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+                                {.bucket_steps = {5.0, 1.0},
+                                 .bidirectional = bidir,
+                                 .completion_prune = false});  // 0 is over theta
         bg.build();
         bg.update_arc_costs(g.rc);
         CHECK(bg.solve().empty());
@@ -1998,9 +2001,11 @@ TEST_CASE("An A+ refinement solves again at the reduced costs (#175)") {
         CAPTURE(at_build);
         for (bool bidir : {false, true}) {
             CAPTURE(bidir);
-            const Solver<EmptyPack>::Options opts{.bucket_steps = {10.0, 1.0},
-                                                  .bidirectional = bidir,
-                                                  .arc_costs_at_build = at_build};
+            const Solver<EmptyPack>::Options opts{
+                .bucket_steps = {10.0, 1.0},
+                .bidirectional = bidir,
+                .completion_prune = false,  // else too few checks to refine
+                .arc_costs_at_build = at_build};
 
             // Every path is cheap at the base costs only: the second solve must
             // find none either, and it is the one exact_complete() describes.
@@ -2045,7 +2050,9 @@ TEST_CASE("An A+ refinement stopped in its second solve proves nothing (#325)") 
         CAPTURE(bidir);
         RefineGraph g(-5.0, 1.0);
         Solver<EmptyPack> solver(g.pv, EmptyPack{},
-                                 {.bucket_steps = {10.0, 1.0}, .bidirectional = bidir});
+                                 {.bucket_steps = {10.0, 1.0},
+                                  .bidirectional = bidir,
+                                  .completion_prune = false});  // else too few checks to refine
         solver.set_stage(Stage::Exact);
         solver.build();
         solver.update_arc_costs(g.rc);
@@ -2115,7 +2122,9 @@ TEST_CASE("No A+ refinement while buckets are fixed or arcs eliminated (#267)") 
             CAPTURE(static_cast<int>(prune));
             DetourRefineGraph g;
             Solver<EmptyPack> solver(g.pv, EmptyPack{},
-                                     {.bucket_steps = {10.0, 1.0}, .bidirectional = bidir});
+                                     {.bucket_steps = {10.0, 1.0},
+                                      .bidirectional = bidir,
+                                      .completion_prune = false});  // else too few checks
             solver.set_stage(Stage::Exact);
             solver.build();
             solver.update_arc_costs(g.rc);
@@ -2959,7 +2968,11 @@ TEST_CASE("Enumerate: theta mismatch warning") {
     using BG = BucketGraph<EmptyPack>;
 
     BG bg(g.pv, EmptyPack{},
-          {.bucket_steps = {5.0, 1.0}, .max_paths = 1000, .theta = -1e-6, .stage = Stage::Exact});
+          {.bucket_steps = {5.0, 1.0},
+           .max_paths = 1000,
+           .theta = -1e-6,
+           .stage = Stage::Exact,
+           .completion_prune = false});  // fixing below is at a gap over theta
     bg.build();
     bg.solve();
 
@@ -4617,7 +4630,9 @@ TEST_CASE("Solver: a solve or enumeration that throws leaves no claim (#183)") {
         CAPTURE(bidir);
         Solver<FusePack, StdThreadExecutor> solver(
             g.pv, FusePack{FuseResource{&fuse}},
-            {.bucket_steps = {5.0, 1.0}, .bidirectional = bidir});
+            {.bucket_steps = {5.0, 1.0},
+             .bidirectional = bidir,
+             .completion_prune = false});  // else too few extensions to blow the fuse
         solver.build();
         solver.set_stage(Stage::Exact);
         CHECK(solver.solve().empty());

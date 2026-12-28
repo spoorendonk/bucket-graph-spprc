@@ -646,19 +646,25 @@ check_skip_batch_sorts() {
 }
 run_test "--skip-batch-sorts → optimal, the same counts" check_skip_batch_sorts
 
-# --completion-prune (#318): the same optimum, fewer labels kept with theta 1%
-# above it, in each mode that labels one direction at a time.
+# --completion-prune (#318), the default at any thread count (#371): the same
+# optimum, fewer labels kept with theta 1% above it, in each mode.
 prune_stats() {
-  "$SOLVER" --ng 8 --theta -133872 --threads 1 --stats "$@" \
+  "$SOLVER" --ng 8 --theta -133872 --stats "$@" \
     "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
 }
 check_completion_prune() {
-  local mode on off
+  local mode threads on off unset
   for mode in "" --mono; do
-    on=$(prune_stats ${mode:+"$mode"} --completion-prune) || return 1
-    off=$(prune_stats ${mode:+"$mode"}) || return 1
-    grep -q "cost=-135225.000" <<<"$on" || return 1
-    [[ $(non_dominated <<<"$on") -lt $(non_dominated <<<"$off") ]] || return 1
+    for threads in 1 2; do
+      on=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
+        --no-completion-prune --completion-prune) || return 1
+      off=$(prune_stats --threads "$threads" ${mode:+"$mode"} --no-completion-prune) || return 1
+      unset=$(prune_stats --threads "$threads" ${mode:+"$mode"}) || return 1
+      grep -q "cost=-135225.000" <<<"$on" || return 1
+      grep -q "cost=-135225.000" <<<"$off" || return 1
+      same_stat n_labels_created "$on" "$unset" || return 1
+      [[ $(non_dominated <<<"$on") -lt $(non_dominated <<<"$off") ]] || return 1
+    done
   done
 }
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
@@ -708,13 +714,13 @@ check_built_paths() {
 }
 run_test "--prune-to-built-paths → same paths count, fewer candidates" check_built_paths
 
-# --ng-reachability (#338): the same optimum, fewer labels kept (on one thread:
-# here parallel labelling prunes them by completion bound); nothing to do
-# without ng sets.
+# --ng-reachability (#338): the same optimum, fewer labels kept (on one thread
+# without the completion prune, which drops them first); nothing to do without
+# ng sets.
 check_ng_reachability() {
   local on off none_on none_off
-  on=$(acyclic_stats --threads 1 --ng-reachability) || return 1
-  off=$(acyclic_stats --threads 1) || return 1
+  on=$(acyclic_stats --threads 1 --no-completion-prune --ng-reachability) || return 1
+  off=$(acyclic_stats --threads 1 --no-completion-prune) || return 1
   none_on=$(graph_stats --ng 0 --ng-reachability) || return 1
   none_off=$(graph_stats --ng 0) || return 1
   grep -q "cost=-135225.000" <<<"$on" &&
@@ -925,7 +931,7 @@ run_test "capped heuristic stage → warning, exit 0" \
 # The case the warning is for: the cap hides the only path below theta.
 check_capped_empty() {
   local f="$FIXTURES/tiny.sppcc"
-  expect_cap_warning "$f" --mono --theta 15 || return 1
+  expect_cap_warning "$f" --mono --theta 15 --no-completion-prune || return 1
   grep -q "paths=0" "$TMP/out" || return 1
   expect_no_cap_warning --mono --steps 1000,1000 --theta 15 "$f" || return 1
   grep -q "cost=10.000  paths=1" "$TMP/out"

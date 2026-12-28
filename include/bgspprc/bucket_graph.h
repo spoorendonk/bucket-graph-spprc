@@ -546,13 +546,16 @@ struct SolveTimings {
 
     /// Before the first labelling pass (#255): the cost refresh, the label
     /// pools' and columns' resets, c_best's reset, the initial and warm
-    /// labels, and the completion bounds parallel bidir and Enumerate
-    /// compute before labelling; in sequential bidir also the time between
-    /// the bw and fw passes.
+    /// labels, and the completion bounds, which every solve computes before
+    /// labelling (#365); in sequential bidir also the time between the bw and
+    /// fw passes.
     Duration setup{};
     Duration forward_labeling{};
     Duration backward_labeling{};  // bidir only
     Duration parallel_labeling{};  // wall-clock time of parallel fw+bw section
+    /// After labelling, bidir only: the bw labels no fw path can join are
+    /// dropped, and what elimination and fixing read is saved. The completion
+    /// bounds themselves are in setup.
     Duration completion_bounds{};
     Duration concatenation{};  // bidir only
     Duration path_extraction{};
@@ -744,9 +747,10 @@ public:
         // explosion the other end of the range does not have. Same best
         // cost; the midpoint, and so the labels, depend only on the problem,
         // not on the threads. mid_frac then sets only the other stages'
-        // midpoint, and with 0 a balanced solve does not move that one. A
-        // one-thread solve drops labels by completion bound as a parallel
-        // one does (completion_prune). Warm paths are replayed only up to
+        // midpoint, and with 0 a balanced solve does not move that one.
+        // Neither direction can read the other's labels, so only
+        // completion_prune drops forward labels past the midpoint, on one
+        // thread too. Warm paths are replayed only up to
         // the forward direction's first end. No effect in mono or symmetric
         // mode. In bidirectional mode it does not go with cross_join, which
         // left unset is off with it, whatever the stage. Off by default.
@@ -812,19 +816,22 @@ public:
         // only join_skip_extended does anything itself. mode_options() gives
         // the setting in force.
         std::optional<bool> cross_join = std::nullopt;
-        // A Stage::Exact solve that does not label its two directions in
-        // parallel (mono, symmetric, sequential bidirectional) computes the
-        // completion bounds before labelling rather than after, and drops
-        // each label whose cost plus its bucket's bound is theta or more, as
-        // a parallel bidirectional solve always does (#318). Same best cost
-        // (with a bucket arc filter a join's other half may leave the forward
-        // lists the bounds read, so bidirectional and symmetric solves keep
-        // only the filter's promise); fewer labels where theta is close to
-        // the optimum and the main resources bind, about as many at a theta
-        // far above it.
+        // A solve drops each label whose cost plus its bucket's completion
+        // bound is theta or more (#318), in every mode, at any thread count
+        // and in the heuristic stages too (#371). Same best cost in
+        // Stage::Exact (with a bucket arc filter a join's other half may leave
+        // the forward lists the bounds read, so bidirectional and symmetric
+        // solves keep only the filter's promise); fewer labels where theta is
+        // close to the optimum and the main resources bind, about as many at
+        // a theta far above it.
         // Elimination and fixing at a gap over theta then need label_bounds()
-        // first (bounds_cover_gap(); Solver does it). Off by default.
-        bool completion_prune = false;
+        // first (bounds_cover_gap(); Solver does it). Off, no solve prunes so
+        // but Stage::Enumerate and label_path_bounds(), which always do; a
+        // solve that labels both directions at once (parallel bidir,
+        // balance_midpoint) then has no cost bound on the forward labels past
+        // the midpoint, which one direction after the other checks against
+        // the backward labels. On by default.
+        bool completion_prune = true;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS
         // (under_window): it is never extended, and the join pairs a forward
@@ -1707,7 +1714,7 @@ public:
     ///   and an empty one proves that no path costs below theta less that
     ///   drift. The completion bounds likewise take a cycle gaining under
     ///   the rounding of a lap (#245) for none, so the completion prunes
-    ///   (parallel bidir, Enumerate, completion_prune), fix_buckets() and bound-based
+    ///   (completion_prune, Enumerate), fix_buckets() and bound-based
     ///   eliminate_arcs() can cut paths lapping one.
     /// - Enumerate has no dominance, so its result is every path costing
     ///   below theta (enumeration_complete()), and an empty one proves there
@@ -1730,7 +1737,7 @@ public:
     /// such a path uses. False unless the solve was exact_complete() (so also
     /// after update_arc_costs(), #160, until the next solve), and when
     /// it pruned labels against an Options::theta below `gap` (#116): the
-    /// completion prunes (parallel bidir, Enumerate, Options::completion_prune) drop labels from
+    /// completion prunes (Options::completion_prune, Enumerate) drop labels from
     /// c_best, and the bw post-pass prune drops the partners label-based elimination reads.
     /// Elimination and fixing at such a gap do nothing; run the solve with theta at the gap first
     /// (label_bounds; Solver does).
@@ -5388,12 +5395,10 @@ private:
         // Only forward labels are left out: a backward one is the partner.
         const bool cross = crossing_ && dir == Direction::Forward;
 
-        // Completion-bound pruning: available in enumerate stage always, in
-        // parallel labelling to compensate for lost has_compatible_opposite()
-        // pruning, and in any Exact solve with completion_prune (#318).
+        // Completion-bound pruning (completion_prune, #318); Enumerate has
+        // its own below.
         const auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
-        const bool use_completion_prune =
-            (parallel_ || completion_prune_active()) && !enumerating && !completion.empty();
+        const bool use_completion_prune = prune_by_completion_ && !completion.empty();
 
         // Backward labels that nothing reads (drop_below_midpoint, #350).
         const bool drop_below = dir == Direction::Backward && drop_below_midpoint_active();
@@ -7157,6 +7162,22 @@ private:
         solved_stage_ = opts_.stage;
         solved_ = true;
         crossing_ = false;
+        prune_by_completion_ = opts_.completion_prune && opts_.stage != Stage::Enumerate;
+    }
+
+    /// Before labelling, the completion bounds of the directions the solve
+    /// labels, for the prunes, elimination (BG2021 §4) and bucket fixing:
+    /// they read the arcs and the costs, nothing labelling makes, so one pass
+    /// serves all three (#365).
+    void take_completion_bounds() {
+        if (opts_.bidirectional) {
+            compute_completion_bounds_both();
+        } else {
+            compute_completion_bounds(Direction::Forward);
+        }
+        if (prune_by_completion_ || opts_.stage == Stage::Enumerate) {
+            bounds_theta_ = opts_.theta;  // c_best misses the labels pruned (#116)
+        }
     }
 
     /// After labelling: the solve's counters from the directions'. Forward
@@ -7234,11 +7255,7 @@ private:
         if (stop_asked_at_start()) {
             return {};
         }
-        const bool bounds_first = opts_.stage == Stage::Enumerate || completion_prune_active();
-        if (bounds_first) {
-            compute_completion_bounds(Direction::Forward);
-            bounds_theta_ = opts_.theta;  // the completion prune drops labels
-        }
+        take_completion_bounds();
         if (opts_.stage == Stage::Enumerate) {
             if (fixed_.n_fixed() > 0 && std::abs(opts_.theta - fixing_theta_) > EPS) {
                 fprintf(stderr,
@@ -7283,16 +7300,8 @@ private:
             return stopped_paths();
         }
 
-        // Completion bounds for arc elimination (BG2021 §4) and bucket fixing,
-        // unless the solve took them first: they read the arcs and the costs,
-        // nothing labelling makes, so they would come out the same.
-        auto t_comp_start = Clock_::now();
-        if (!bounds_first) {
-            compute_completion_bounds(Direction::Forward);
-        }
         // c_best of a heuristic or capped solve misses labels it dropped.
         completion_ready_ = exact_complete();
-        timings_.completion_bounds = Clock_::now() - t_comp_start;
         if (bounds_only_) {
             return {};
         }
@@ -7488,16 +7497,13 @@ private:
 
         const bool run_parallel = labels_in_parallel();
         // A balanced solve labels both directions in turns, so on one thread
-        // too it takes the parallel path: a pool each, and pruning by
-        // completion bound, as neither can read the other's labels.
+        // too it takes the parallel path: a pool each, and no pruning by the
+        // other's labels, as neither can read them.
         const bool balanced = balance_midpoint_active();
         const bool interleaved = run_parallel || balanced;
         reset_release_state(interleaved);
 
-        const bool sequential_prune = !interleaved && completion_prune_active();
-        if (opts_.stage == Stage::Enumerate || sequential_prune) {
-            compute_completion_bounds_both();
-        }
+        take_completion_bounds();
         if (opts_.stage == Stage::Enumerate) {
             if (fixed_.n_fixed() > 0 && std::abs(opts_.theta - fixing_theta_) > EPS) {
                 fprintf(stderr,
@@ -7506,17 +7512,6 @@ private:
                         "reset_elimination()\n",
                         opts_.theta, fixing_theta_);
             }
-        }
-
-        // For parallel mode, pre-compute structural completion bounds
-        // so process_scc can use them for pruning in lieu of
-        // has_compatible_opposite()
-        if (interleaved && opts_.stage != Stage::Enumerate) {
-            compute_completion_bounds_both();
-        }
-        // All of these prune labels by cost + completion against theta (#116).
-        if (interleaved || opts_.stage == Stage::Enumerate || sequential_prune) {
-            bounds_theta_ = opts_.theta;
         }
 
         // Ensure midpoint_ and resource bounds are initialized; the midpoint
@@ -7639,14 +7634,7 @@ private:
             return stopped_paths();
         }
 
-        // Completion bounds for arc elimination (BG2021 §4) and bucket fixing.
         auto t_comp_start = Clock_::now();
-        if (opts_.stage != Stage::Enumerate && !sequential_prune) {
-            // They read the arcs and the costs, nothing labelling makes: the
-            // parallel solve's come out as they did before its labelling, and
-            // are taken again only to leave that path as it was.
-            compute_completion_bounds_both();
-        }
         // c_best of a heuristic or capped solve misses labels it dropped.
         completion_ready_ = exact_complete();
 
@@ -7742,6 +7730,7 @@ private:
         if (stop_asked_at_start()) {
             return std::nullopt;
         }
+        prune_by_completion_ = true;  // whatever the option: it keeps every label else
         compute_completion_bounds_both();
         bounds_theta_ = opts_.theta;
         partners_theta_ = opts_.theta;
@@ -7971,13 +7960,6 @@ private:
     /// compared these labels already.
     [[nodiscard]] bool join_dominance_active() const {
         return opts_.join_dominance && opts_.stage == Stage::Exact && !eager_dominance_active();
-    }
-
-    /// Whether this solve drops labels by completion bound even when it labels
-    /// sequentially (completion_prune, #318). Exact only: the heuristic stages
-    /// stay as they are, and Enumerate has its own prune.
-    [[nodiscard]] bool completion_prune_active() const {
-        return opts_.completion_prune && opts_.stage == Stage::Exact;
     }
 
     /// Marks each forward label left for the join that a label in another
@@ -9114,6 +9096,9 @@ private:
     double bounds_theta_ = INF;
     double partners_theta_ = INF;
     bool bounds_only_ = false;  // label_bounds(): stop before concatenation
+    // Whether process_scc drops labels by completion bound, set per solve
+    // (completion_prune); Enumerate's own prune does not go by it.
+    bool prune_by_completion_ = false;
     std::vector<int> vertex_bucket_start_;
     std::vector<std::array<int, 2>> vertex_n_buckets_;
 

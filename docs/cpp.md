@@ -223,14 +223,13 @@ solver.set_interrupt({});  // before `late` goes out of scope
 - When one direction of an exact bidirectional solve makes most of the labels
   (`non_dominated_labels(Direction)`), `Options::balance_midpoint` (#328, off
   by default) lets the solve choose the midpoint while it labels, with the
-  same best cost; `labelled_midpoint()` tells which it took. It then prunes by
-  completion bound on one thread too, as `completion_prune` below does, and
+  same best cost; `labelled_midpoint()` tells which it took. It
   replays warm paths only up to the first fifth of the resource's range.
   With `mid_frac` 0 it does not move the midpoint of the other stages.
-- With a cutoff close to the optimum, `Options::completion_prune` (#318, off by
-  default) can save an exact solve many labels: it drops each label that cannot
-  reach a path below `theta`. Parallel bidirectional labelling always does so;
-  the option adds it to the other modes. It returns the same best cost (with a
+- With a cutoff close to the optimum, `Options::completion_prune` (#318, on by
+  default) can save a solve many labels: it drops each label that cannot
+  reach a path below `theta`, in every mode and stage. An exact solve returns
+  the same best cost (with a
   bucket arc filter, a bidirectional or symmetric solve keeps only the filter's
   promise: the bounds read the forward lists, which a join's other half may
   leave). Elimination and fixing at a gap above `theta` then need labels at
@@ -499,12 +498,11 @@ With `elementary_cutoff` (`DynamicNgOptions`, off by default) each round solves
 at a cutoff just above the cheapest elementary path known: from a heuristic
 solve before the first round, over the sets filled to their capacity, and from
 the rounds, whose cyclic best path is repriced with its repeated visits cut
-out. The optimum is the same and the rounds make fewer labels, where
-`Solver::Options::completion_prune` (or parallel bidirectional labelling)
-prunes by the cutoff. It gives up every path costing more than the known one,
+out. The optimum is the same and the rounds make fewer labels, as
+`Solver::Options::completion_prune`, on by default, prunes by the cutoff. It gives up every path costing more than the known one,
 so with `max_paths` other than 1 the solve returns fewer paths. `res.theta` is
 the last round's cutoff; the solver gets its own `theta` back. The CLI's
-`--dynamic-ng-cutoff` turns on both options.
+option is `--dynamic-ng-cutoff`.
 
 ## Rank-1 cuts
 

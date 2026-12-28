@@ -212,7 +212,7 @@ void check_same_costs(const Paths& paths, const Paths& expected) {
 /// join (one per arc it scans) or the building of paths (one each, after the first 4096).
 std::vector<int> stops(int n) {
     std::vector<int> at;
-    const int step = std::max(1, n / 16);
+    const int step = std::max(1, n / 32);
     for (int k = 1; k <= n; ++k) {
         if (k <= 8 || k > n - 8 || k % step == 0 || std::has_single_bit(static_cast<unsigned>(k)) ||
             std::has_single_bit(static_cast<unsigned>(n - k))) {

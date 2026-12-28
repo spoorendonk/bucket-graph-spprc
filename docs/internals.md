@@ -66,7 +66,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
 | [c_best over the SCC](#labeling) | on | `--scc-c-best`, `--no-scc-c-best`; `Options::scc_c_best` |
 | [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
-| [Completion prune](#completion-bounds-fixing-and-elimination) | off; always on in parallel bidirectional labeling and enumeration | `--completion-prune`; `Options::completion_prune` |
+| [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -349,8 +349,8 @@ their own cutoff are the partners and stay, it was 13% and 16 to 19%.
 \begin{algorithm}
 \caption{Bidirectional labeling and concatenation}
 \begin{algorithmic}
-\State label forward from $s$ and backward from $t$; store but do not extend a forward label with $q_0 > \mu$ or a backward one with $q_0 < \mu$
 \State compute the completion bounds
+\State label forward from $s$ and backward from $t$; store but do not extend a forward label with $q_0 > \mu$ or a backward one with $q_0 < \mu$
 \State drop each backward label $L_b$ at $w$ with $c_{\text{best}}(v) + \bar c_{vw} + c(L_b) + m \ge \theta$ for every arc $(v, w)$, $c_{\text{best}}(v)$ the least over $v$'s buckets
 \State $\mathcal C \gets$ the forward labels at $t$ of cost $< \theta$
 \For{each arc $a = (v, w)$ with $v \ne t$ and $w \ne s$}
@@ -483,15 +483,12 @@ $c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
   an arc $(b, a, b')$ crossing $\mu$ stays only if a label of a bucket
   $\preceq b$, taken along $a$, joins below $g$ an opposite label of a bucket
   $\succeq b'$ [1, §4.2]; other arcs go by the bounds above.
-- **Completion prune.** Parallel bidirectional labeling and enumeration
-  compute the completion bounds before labeling and drop a label $L$ of bucket
-  $b$ when $c(L) + \mathrm{fw}(b) \ge \theta$ for a finite $\mathrm{fw}(b)$
-  (backward: $\mathrm{bw}(b)$).
-  With `completion_prune` (opt-in, #318) every other exact solve does so too:
-  forward only, symmetric, or one direction after the other. The bounds are the
-  ones elimination uses, so the solve takes them once, before labeling instead
-  of after (parallel bidirectional labeling takes them twice), and the best
-  cost is the same. With a bucket arc filter a bidirectional or symmetric solve
+- **Completion prune** (`completion_prune`, on by default, #318, #371). A solve
+  drops a label $L$ of bucket $b$ when $c(L) + \mathrm{fw}(b) \ge \theta$ for a
+  finite $\mathrm{fw}(b)$ (backward: $\mathrm{bw}(b)$), in every mode and stage.
+  The bounds are the ones elimination uses: a solve takes them once, before
+  labeling, whether it prunes or not, and the best cost of an exact solve is the
+  same. Enumeration prunes by them whatever the option. With a bucket arc filter a bidirectional or symmetric solve
   keeps only the filter's promise: the bounds read the forward lists, and a
   join's other half and its arc may leave them.
   It saves labels only where θ is close to the optimum and the main resources

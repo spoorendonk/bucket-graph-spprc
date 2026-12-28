@@ -176,11 +176,10 @@ struct DynamicNgOptions {
     /// their capacity, and from each round: an elementary path it returned, or
     /// its best path with the repeated vertices cut out, repriced. A round that
     /// proves nothing is cheaper ends the loop with that path (Elementary).
-    /// Same optimum, fewer labels a round where the completion bounds prune at
-    /// theta: a sequential solve reads them only with
-    /// Solver::Options::completion_prune. It gives up every path costing more
-    /// than that bound, so with max_paths other than 1 fewer paths come back,
-    /// the best among them. Stage::Exact only; at another stage it does nothing.
+    /// Same optimum, fewer labels a round, as the completion bounds prune at
+    /// theta (Solver::Options::completion_prune, on by default). It gives up
+    /// every path costing more than that bound, so with max_paths other than 1 fewer paths come
+    /// back, the best among them. Stage::Exact only; at another stage it does nothing.
     bool elementary_cutoff = false;
 };
 

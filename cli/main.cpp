@@ -137,8 +137,8 @@ struct Options {
     std::optional<bool> eager_dominance = std::nullopt;
     // Labels past the midpoint checked for dominance before the join (#321).
     bool join_dominance = false;
-    // Labels dropped by completion bound in sequential exact solves (#318).
-    bool completion_prune = false;
+    // Labels dropped by completion bound (#318), at any thread count (#371).
+    bool completion_prune = true;
     // Backward labels below the midpoint dropped when made (#350).
     std::optional<bool> drop_below_midpoint = std::nullopt;
     // Customers out of a label's reach count as visited in ng dominance (#338).
@@ -1632,8 +1632,8 @@ Options:
                   the cheapest elementary path known, from a heuristic solve
                   first and from the rounds: the same optimum from fewer
                   labels, but no path costing more than that one, which
-                  --max-paths other than 1 may miss. Turns on
-                  --completion-prune (default: off)
+                  --max-paths other than 1 may miss (default: off). It is
+                  --completion-prune that makes the labels fewer
   --ng-metric M   distance|cost: how --ng K ranks neighbors (default: cost;
                   distance needs coordinates or a distance matrix: sppcc, vrp)
   --steps S1,S2   Bucket step sizes; one <= 0 takes its default, and a
@@ -1731,13 +1731,12 @@ Options:
                   the join, which skips the dominated ones (default: off);
                   same best cost (--stats: n_join_dominated). No effect with
                   --mono or a heuristic --stage
-  --completion-prune  In an exact solve that labels one direction at a time
-                  (such as with --threads 1 or --mono), drop each label whose
-                  cost plus completion bound reaches --theta, as parallel
-                  labelling always does (default: off); same best cost,
-                  fewer labels when --theta is close to it. No effect with
-                  a heuristic --stage or --enumerate, or when fw and bw
-                  label at once
+  --completion-prune  Drop each label whose cost plus completion bound
+                  reaches --theta, in every mode and --stage and at any
+                  --threads (default: on); same best cost in an exact solve,
+                  fewer labels when --theta is close to it
+  --no-completion-prune  Keep those labels, but in --enumerate; the last of
+                  the two given wins
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same
@@ -1815,7 +1814,9 @@ Options:
                   solve_ms the solve alone
   --timing        Print phase timing breakdown (ignored with --csv): the
                   solver's construction, steps and build, then the solve's
-                  phases, whose sum counts parallel fw and bw labeling twice
+                  phases, whose sum counts parallel fw and bw labeling twice.
+                  setup holds the completion bounds, completion what follows
+                  labeling before the join
   --parallel      Use the parallel executor (the default)
   --no-parallel   Use the sequential executor
   --no-parallel-bidir  Label fw and bw in turn (default: at once)
@@ -1918,7 +1919,6 @@ static int run_main(int argc, char** argv) {
             opts.dynamic_ng = true;
         } else if (std::strcmp(argv[i], "--dynamic-ng-cutoff") == 0) {
             opts.dynamic_ng_cutoff = true;
-            opts.completion_prune = true;  // what the cutoff prunes by
         } else if (std::strcmp(argv[i], "--dynamic-ng-rounds") == 0 && i + 1 < argc) {
             if (!parse_number(argv[++i], opts.dynamic_ng_rounds) || opts.dynamic_ng_rounds <= 0) {
                 std::println(stderr, "Invalid dynamic-ng-rounds: {} (expected a positive integer)",
@@ -2031,6 +2031,8 @@ static int run_main(int argc, char** argv) {
             opts.balance_midpoint = true;
         } else if (std::strcmp(argv[i], "--completion-prune") == 0) {
             opts.completion_prune = true;
+        } else if (std::strcmp(argv[i], "--no-completion-prune") == 0) {
+            opts.completion_prune = false;
         } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
             opts.drop_below_midpoint = true;
         } else if (std::strcmp(argv[i], "--no-drop-below-midpoint") == 0) {
