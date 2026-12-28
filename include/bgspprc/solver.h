@@ -107,8 +107,9 @@ public:
         bool arrival_prune = false;
         /// In symmetric mode, skip a label's join across an arc at once when
         /// the cheapest label it could join there is too costly (#349); same
-        /// paths. See BucketGraph::Options::arrival_join_bound.
-        bool arrival_join_bound = false;
+        /// paths. On by default (#367). See
+        /// BucketGraph::Options::arrival_join_bound.
+        bool arrival_join_bound = true;
         /// The join passes over the extended labels at the head of a forward
         /// bucket once, not once for each arc out of the vertex (#349); same
         /// paths at the same cross_join. No effect in mono mode, or with
@@ -242,20 +243,21 @@ public:
         bool grow_label_blocks = true;
         /// Computes the forward and backward SCCs and completion bounds at
         /// once rather than one after the other (#257;
-        /// BucketGraph::Options::concurrent_setup). Off by default. The same
-        /// SCCs, bounds and paths. No effect in mono mode or with the
+        /// BucketGraph::Options::concurrent_setup). On by default (#367). The
+        /// same SCCs, bounds and paths. No effect in mono mode or with the
         /// default SequentialExecutor, and in symmetric mode only on
         /// label_path_bounds() (#372).
-        bool concurrent_setup = false;
+        bool concurrent_setup = true;
         /// Lays the bucket arcs at the current costs rather than the base
         /// costs, so the first solve after a build does not rewrite them
-        /// (#258; BucketGraph::Options::arc_costs_at_build). Off by default.
-        /// The same costs and paths. The reduced costs passed to
+        /// (#258; BucketGraph::Options::arc_costs_at_build). On by default
+        /// (#367). The same costs and paths. The reduced costs passed to
         /// update_arc_costs() must then be alive at build(),
-        /// adapt_bucket_steps() and reset_elimination() too, and a change
-        /// made to them in place after a build is seen only through
-        /// update_arc_costs(), not by the next solve.
-        bool arc_costs_at_build = false;
+        /// adapt_bucket_steps() and reset_elimination() too (turn this off
+        /// where they may not be), and a change made to them in place after a
+        /// build is seen only through update_arc_costs(), not by the next
+        /// solve.
+        bool arc_costs_at_build = true;
         /// Updates the bounds dominance and the join prune by from each SCC's
         /// own buckets rather than from every bucket of its vertices (#339;
         /// BucketGraph::Options::scc_c_best): less work on a grid with many
@@ -318,10 +320,12 @@ public:
     /// BucketGraph::build() does (#161), keeping the grid and what the last
     /// solve proved. Any other throw (std::bad_alloc) leaves exact_complete()
     /// false (#190), and the next solve() builds first when the grid was left
-    /// half built.
+    /// half built. With arc_costs_at_build, the default, it reads the costs
+    /// last passed to update_arc_costs().
     void build() { rebuild(); }
 
-    /// Fast cost update — O(1), just stores the pointer. Like
+    /// Fast cost update — O(1), just stores the pointer, so keep the costs
+    /// alive, also through a later build() (Options::arc_costs_at_build). Like
     /// BucketGraph::update_arc_costs(), it drops the last solve as proof
     /// (#160): exact_complete() is false, and elimination and fixing do
     /// nothing, until the next solve().

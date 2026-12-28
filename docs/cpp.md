@@ -207,7 +207,10 @@ solver.set_interrupt({});  // before `late` goes out of scope
 - After changing reduced costs, even in place, call
   `solver.update_arc_costs(reduced_costs)` before the next `solve()`: the
   solver copies arc costs into its bucket arcs and stores the pointer, so keep
-  that array alive.
+  that array alive, also through a later `build()`, `adapt_bucket_steps()` or
+  `reset_elimination()`, which lay the bucket arcs at these costs. Where it may
+  be gone by then, set `Options::arc_costs_at_build` to `false`: they then read
+  only `arc_base_cost`, and the next solve needs the array.
 - Call it too after changing a resource's data, such as an `R1CData`'s cuts or
   duals or a resource reached through `resource<R>()`.
 - `solver.set_theta(theta)` moves the cutoff for the next `solve()`, without a
@@ -376,6 +379,8 @@ the view, then call `solver.build()` before the next solve.
 each, but among equal-cost optima the path returned may differ. The
 parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
 each side's label compaction calls `parallel_for` on the same executor.
+`build()` and a solve's setup call `parallel_invoke` too, one direction a task
+(`Options::concurrent_setup`, on by default).
 
 | Executor | Pool | Nested dispatch |
 |---|---|---|

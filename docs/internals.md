@@ -46,17 +46,17 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Acyclic steps](#bucket-graph) | off | `--acyclic-steps`; `Options::acyclic_steps` |
 | [A+ ξ-doubling](#bucket-graph) | on in `Solver` | none |
 | [Jump arcs](#bucket-graph) | on | `--no-jump-arcs`; `Options::no_jump_arcs` |
-| [Arc costs at build](#bucket-graph) | off; bucket arcs laid at the base costs and rewritten by the next solve | `--arc-costs-at-build`; `Options::arc_costs_at_build` |
+| [Arc costs at build](#bucket-graph) | on; off, bucket arcs are laid at the base costs and rewritten by the next solve | `--arc-costs-at-build`, `--no-arc-costs-at-build`; `Options::arc_costs_at_build` |
 | [Direction](#bidirectional-labeling-and-concatenation) | bidirectional | `--mono`; `Options::bidirectional` |
 | [Parallel bidirectional](#bidirectional-labeling-and-concatenation) | on, with a parallel executor | `--no-parallel-bidir`; `Options::parallel_bidir` |
 | [Shared join bound](#bidirectional-labeling-and-concatenation) | off | `--shared-join-bound`; `Options::shared_join_bound` |
 | [Side join bound](#bidirectional-labeling-and-concatenation) | on in bidirectional mode, off in symmetric mode | `--side-join-bound`, `--no-side-join-bound`; `Options::side_join_bound` |
-| [Arrival join bound](#bidirectional-labeling-and-concatenation) | off; symmetric mode only | `Options::arrival_join_bound`; `--arrival-join-bound` in a build that reads pricing files |
+| [Arrival join bound](#bidirectional-labeling-and-concatenation) | on; symmetric mode only | `Options::arrival_join_bound`; `--arrival-join-bound`, `--no-arrival-join-bound` in a build that reads pricing files |
 | [Join skips extended labels](#bidirectional-labeling-and-concatenation) | off | `--join-skip-extended`; `Options::join_skip_extended` |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
-| [Concurrent setup](#bidirectional-labeling-and-concatenation) | off; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`; `Options::concurrent_setup` |
+| [Concurrent setup](#bidirectional-labeling-and-concatenation) | on; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`, `--no-concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
 | [Backward labels below the midpoint](#bidirectional-labeling-and-concatenation) | dropped with two main resources, kept with one | `--drop-below-midpoint`, `--no-drop-below-midpoint`; `Options::drop_below_midpoint` |
@@ -411,7 +411,7 @@ it starts at $w$'s first bucket. With the arrival join bound on, $L_f$ is first
 tested against $c_{\text{best}}$ of the last bucket that can hold a partner,
 which covers every bucket below it, and most forward labels stop there. It
 skips only joins the walk would refuse, so the paths and their order are the
-same. It is off by default.
+same. It is on by default.
 
 For each arc out of $v$ the join walks $v$'s buckets in full, though unless a
 cap cut the labeling every label at or below $\mu$ was extended and is passed

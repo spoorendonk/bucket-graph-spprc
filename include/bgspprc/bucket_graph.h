@@ -723,8 +723,8 @@ public:
         // buckets (#349). Without it only the vertex's cheapest label and
         // then each bucket's own bound are tested. Same paths in the same
         // order. No effect in the other modes, whose join starts with such a
-        // test already.
-        bool arrival_join_bound = false;
+        // test already. On by default (#367).
+        bool arrival_join_bound = true;
         // The join starts each forward bucket at its first label it may still
         // take, past the extended (and any left marked dominated) ones ahead
         // of it, which each arc out of the vertex otherwise passes over again
@@ -929,17 +929,18 @@ public:
         // under the executor's parallel_invoke rather than one after the
         // other (#257). Same SCCs, bounds and paths. No effect in mono mode
         // or with SequentialExecutor, and in symmetric mode only on
-        // label_path_bounds() (#372).
-        bool concurrent_setup = false;
+        // label_path_bounds() (#372). On by default (#367).
+        bool concurrent_setup = true;
         // Lays the bucket arcs at the current costs (the reduced costs
         // update_arc_costs() last passed, else the base costs) rather than
         // the base costs, so the first solve after a build() does not rewrite
         // every arc's cost (#258). Same costs and paths. The reduced costs
-        // passed must then be alive at build() and reset_elimination() too.
-        // A change made to them in place is seen only through
-        // update_arc_costs(): with this on, not even by the first solve
-        // after a build(), which no longer refreshes. Off by default.
-        bool arc_costs_at_build = false;
+        // passed must then be alive at build() and reset_elimination() too:
+        // turn this off where they may not be. A change made to them in place
+        // is seen only through update_arc_costs(): with this on, not even by
+        // the first solve after a build(), which no longer refreshes. On by
+        // default (#367).
+        bool arc_costs_at_build = true;
         // After each SCC, updates c_best and the vertex minimum from the SCC's
         // own buckets rather than from every bucket of its vertices (#339),
         // which on a fine grid, where nearly every bucket is its own SCC,
@@ -1329,6 +1330,8 @@ public:
     /// taken the change in, so let one return before the next solve, or put
     /// the old numbers back. Anything else needs a new graph: the vertex,
     /// arc and resource counts, the arcs' ends, the source and the sink.
+    /// With arc_costs_at_build, the default, it also reads the costs last
+    /// passed to update_arc_costs().
     void build() {
         ng_reach_.invalidate();  // its limits come from the view's numbers
         build_timings_ = {};
@@ -1383,7 +1386,9 @@ public:
         arcs_whole_ = true;
     }
 
-    /// Update reduced costs (fast, O(1) — just stores the pointer). Call it
+    /// Update reduced costs (fast, O(1) — just stores the pointer, which
+    /// every solve, elimination and fixing reads, and with arc_costs_at_build
+    /// build() and reset_elimination() too: keep the costs alive). Call it
     /// again after changing the costs in place, too. The last solve's bounds
     /// and labels were for the old costs, so this drops them as proof (#160):
     /// exact_complete() and bounds_cover_gap() are false, and elimination and
@@ -3599,10 +3604,11 @@ private:
     /// refuses (#288), and makes up for the refused ones as the engine's own
     /// elimination does.
     void build_bucket_arcs(Direction dir) {
-        // The arcs below start at the base costs, or with arc_costs_at_build
-        // at the current ones: either way the next solve refreshes them, or
-        // it labels at the base costs instead of the reduced ones (#175),
-        // unless build() clears this once every table is laid (#258).
+        // The arcs below start at the current costs, or without
+        // arc_costs_at_build at the base ones: either way the next solve
+        // refreshes them, or it labels at the base costs instead of the
+        // reduced ones (#175), unless build() clears this once every table is
+        // laid (#258).
         arc_costs_dirty_ = true;
         lay_bucket_arcs(dir, opts_.arc_costs_at_build ? current_costs() : pv_.arc_base_cost);
     }

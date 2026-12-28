@@ -128,7 +128,7 @@ struct Options {
     // fw labels past the midpoint pruned at their arrival bucket (#351).
     bool arrival_prune = false;
     // The symmetric join's one test per label and arc (#349).
-    bool arrival_join_bound = false;
+    bool arrival_join_bound = true;
     // The join starts each fw bucket after its leading extended labels (#349).
     bool join_skip_extended = false;
     // Joins across the midpoint instead of labels past it (#333, #357).
@@ -154,9 +154,9 @@ struct Options {
     // Label blocks grow from 8 labels to 64 (#235).
     bool grow_label_blocks = true;
     // fw and bw SCCs and completion bounds at once (#257).
-    bool concurrent_setup = false;
+    bool concurrent_setup = true;
     // Bucket arcs laid at the current costs, no first refresh (#258).
-    bool arc_costs_at_build = false;
+    bool arc_costs_at_build = true;
     // c_best updated from an SCC's own buckets, not its whole vertices (#339).
     std::optional<bool> scc_c_best = std::nullopt;
     // Skip the sorts a batch of new labels does not need (#352).
@@ -1797,11 +1797,15 @@ Options:
   --no-grow-label-blocks  Give every label block room for 64 labels instead;
                   the last of the two given wins
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
-                  once (default: one after the other); same results, not
-                  with --mono or --no-parallel; no effect with --symmetric
+                  once (default: on); same results. No effect with --mono,
+                  --no-parallel or --symmetric
+  --no-concurrent-setup  Compute them one after the other instead; the last
+                  of the two given wins
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
-                  first solve does not rewrite them (default: at the base
-                  costs, rewritten); same results
+                  first solve does not rewrite them (default: on); same
+                  results
+  --no-arc-costs-at-build  Lay them at the base costs instead, for the first
+                  solve to rewrite; the last of the two given wins
   --scc-c-best    After each SCC, update the dominance bounds of its own
                   buckets only (default: on); same results
   --no-scc-c-best  Walk every bucket of its vertices instead, slow with many
@@ -1873,7 +1877,10 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   Not with --mono, --acyclic-steps, --eliminate-label-based
                   or a --mid-frac other than 0 and 0.5
   --arrival-join-bound  With --symmetric, have the join pass over a label at
-                  once where no label it could join is cheap enough; same paths)";
+                  once where no label it could join is cheap enough (default:
+                  on); same paths
+  --no-arrival-join-bound  Walk the buckets it could join in instead; the last
+                  of the two given wins)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2074,8 +2081,12 @@ static int run_main(int argc, char** argv) {
             opts.ng_reachability = true;
         } else if (std::strcmp(argv[i], "--concurrent-setup") == 0) {
             opts.concurrent_setup = true;
+        } else if (std::strcmp(argv[i], "--no-concurrent-setup") == 0) {
+            opts.concurrent_setup = false;
         } else if (std::strcmp(argv[i], "--arc-costs-at-build") == 0) {
             opts.arc_costs_at_build = true;
+        } else if (std::strcmp(argv[i], "--no-arc-costs-at-build") == 0) {
+            opts.arc_costs_at_build = false;
         } else if (std::strcmp(argv[i], "--scc-c-best") == 0) {
             opts.scc_c_best = true;
         } else if (std::strcmp(argv[i], "--no-scc-c-best") == 0) {
@@ -2139,6 +2150,8 @@ static int run_main(int argc, char** argv) {
             opts.symmetric = true;
         } else if (kPricing && std::strcmp(argv[i], "--arrival-join-bound") == 0) {
             opts.arrival_join_bound = true;
+        } else if (kPricing && std::strcmp(argv[i], "--no-arrival-join-bound") == 0) {
+            opts.arrival_join_bound = false;
         } else if (std::strcmp(argv[i], "--cross-join") == 0) {
             opts.cross_join = true;
         } else if (std::strcmp(argv[i], "--no-cross-join") == 0) {

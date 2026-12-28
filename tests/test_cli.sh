@@ -257,8 +257,12 @@ run_test "--dynamic-ng-seconds 0 → exit 1" \
 run_test "--dynamic-ng without ng sets → exit 1, says --ng K" \
   expect_exit_and_output 1 "give --ng K" "$SOLVER" --dynamic-ng "$FIXTURES/cycle.sppg"
 
-run_test "--arc-costs-at-build tiny.sppg → optimal cost=9.000 (#258)" \
-  expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 --arc-costs-at-build "$FIXTURES/tiny.sppg"
+# --concurrent-setup (#257) and --arc-costs-at-build (#258), on by default
+# (#367), and their --no- forms: the same optimum.
+for setup in --concurrent-setup --no-concurrent-setup --arc-costs-at-build --no-arc-costs-at-build; do
+  run_test "$setup tiny.sppg → optimal cost=9.000" \
+    expect_exit_and_output 0 "cost=9.000" "$SOLVER" --theta 1e9 "$setup" "$FIXTURES/tiny.sppg"
+done
 
 run_test "tiny_side.sppg → non-main resource cuts to cost=10.000" \
   expect_exit_and_output 0 "cost=10.000" "$SOLVER" --theta 1e9 "$FIXTURES/tiny_side.sppg"

@@ -202,11 +202,15 @@ Options:
   --no-grow-label-blocks  Give every label block room for 64 labels instead;
                   the last of the two given wins
   --concurrent-setup  Compute the fw and bw SCCs and completion bounds at
-                  once (default: one after the other); same results, not
-                  with --mono or --no-parallel; no effect with --symmetric
+                  once (default: on); same results. No effect with --mono,
+                  --no-parallel or --symmetric
+  --no-concurrent-setup  Compute them one after the other instead; the last
+                  of the two given wins
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
-                  first solve does not rewrite them (default: at the base
-                  costs, rewritten); same results
+                  first solve does not rewrite them (default: on); same
+                  results
+  --no-arc-costs-at-build  Lay them at the base costs instead, for the first
+                  solve to rewrite; the last of the two given wins
   --scc-c-best    After each SCC, update the dominance bounds of its own
                   buckets only (default: on); same results
   --no-scc-c-best  Walk every bucket of its vertices instead, slow with many
@@ -263,13 +267,13 @@ Options:
 
 A build with `-DBGSPPRC_R1C_WORDS="1;2"` also reads VRPSolver's pricing
 problems (`.json`, with rank-1 cuts), and its `--help` goes on with their
-options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric`
-and `--arrival-join-bound`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
+options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric`,
+`--arrival-join-bound` and `--no-arrival-join-bound`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
 same reduced cost, by labelling forward only and joining the labels with their
 own reverses; it is off by default, finds the same optimum (with
 `--bucket-arcs`, a different relaxation, maybe another one), and refuses a file
 that is not symmetric.
-`--arrival-join-bound` only spares its join work. With `--cross-join` the other
+`--arrival-join-bound`, on by default, only spares its join work. With `--cross-join` the other
 routes such a solve returns are usually worse
 ([grammar and options](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#json)).
 

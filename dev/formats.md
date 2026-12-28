@@ -130,9 +130,9 @@ and their optima may differ.
 `--eliminate-label-based`, `--balance-midpoint`, a `--mid-frac` other than 0
 and 0.5, and the other formats: the `.sppcc`, `.vrp` and `.graph` readers charge
 an arc its head's demand, so it has no arc back alike, and a `.sppg`, whose arcs
-may be symmetric, is not read for this mode. `--arrival-join-bound` (#349, off
-by default) spares the symmetric join work and changes no route; without
-`--symmetric` it does nothing.
+may be symmetric, is not read for this mode. `--arrival-join-bound` (#349, on
+by default; `--no-arrival-join-bound` turns it off) spares the symmetric join
+work and changes no route; without `--symmetric` it does nothing.
 
 ## Malformed files
 

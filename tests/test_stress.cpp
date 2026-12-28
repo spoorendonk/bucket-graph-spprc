@@ -5678,6 +5678,8 @@ TEST_CASE("arrival_join_bound changes no path in symmetric mode (#349)") {
         }
     }
     CHECK(several > 100);
+    CHECK(BucketGraph<EmptyPack>::Options{}.arrival_join_bound);  // on by default (#367)
+    CHECK(Solver<EmptyPack>::Options{}.arrival_join_bound);
 }
 
 TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
@@ -5756,6 +5758,7 @@ TEST_CASE("arrival bounds change no path on loads in tenths (#351, #349)") {
                                                  .symmetric = symmetric,
                                                  .stage = Stage::Exact};
             opts.cross_join = cross_join;
+            opts.arrival_join_bound = false;
             BucketGraph<EmptyPack> plain(pv, EmptyPack{}, opts);
             opts.arrival_prune = true;
             opts.arrival_join_bound = true;
@@ -9717,6 +9720,8 @@ TEST_CASE("concurrent_setup: same SCCs, completion bounds and results (#257)") {
         }
     }
     CHECK(cyclic_runs > 0);
+    CHECK(BucketGraph<Pack>::Options{}.concurrent_setup);  // on by default (#367)
+    CHECK(Solver<Pack>::Options{}.concurrent_setup);
 }
 
 TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
@@ -9846,7 +9851,9 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
             }
         }
     }
-    CHECK(jump_runs > 0);  // some elimination left jump arcs to check
+    CHECK(jump_runs > 0);                     // some elimination left jump arcs to check
+    CHECK(BG::Options{}.arc_costs_at_build);  // on by default (#367)
+    CHECK(Solver<Pack>::Options{}.arc_costs_at_build);
 }
 
 TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#258)") {
