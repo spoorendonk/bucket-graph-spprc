@@ -6999,80 +6999,91 @@ private:
         return vertex_bucket_index(head_v, q_arr);
     }
 
+    /// Whether a label of bucket b_tilde, on the side opposite to dir, makes a
+    /// θ-compatible pair with L over the arc. `base` is L's cost plus the arc's.
+    bool has_compatible_label(double theta, const Label<Pack>* L, int arc_id, double base,
+                              int b_tilde, Direction dir) const {
+        const bool fw = dir == Direction::Forward;
+        const BucketColumn& opp = fw ? bw_labels_.at(b_tilde) : fw_labels_.at(b_tilde);
+        const auto& opp_labels = opp.labels;
+        const auto& opp_costs = opp.costs;
+        for (std::size_t idx = 0; idx < opp_labels.size(); ++idx) {
+            if (base + opp_costs[idx] + min_dom_cost_ >= theta) {
+                return false;  // sorted
+            }
+            if (opp_labels[idx]->dominated) {
+                continue;
+            }
+            if (fw ? is_theta_compatible(L, opp_labels[idx], arc_id, theta)
+                   : is_theta_compatible(opp_labels[idx], L, arc_id, theta)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Paper's UpdateBucketsSet procedure (Section 4.2, page 19).
-    /// Recursively checks for θ-compatible pairs starting from bucket b_tilde
-    /// in the opposite direction's label set. `visited` is indexed by
-    /// vertex-local offset (bi - vstart), not global bucket index.
+    /// Checks for θ-compatible pairs from bucket b_tilde on in the opposite
+    /// direction's label set. `visited` is indexed by vertex-local offset
+    /// (bi - vstart), not global bucket index.
+    ///
+    /// The paper calls itself on each bucket of Φ_{b̃}, the next one along each
+    /// main resource: as many calls deep as the vertex has buckets along them,
+    /// too many for the thread's stack on a fine grid (#380). This visits the same
+    /// buckets in the same order in a loop: the inner one goes on along
+    /// resource 0, and `walk` (scratch) holds the neighbours along resource 1
+    /// still to visit, the last one first. One main resource has none.
     void update_buckets_set(
         double theta, const Label<Pack>* L, int arc_id,
         std::span<uint64_t> b_bar,  // per opposite-bucket bitset: found compatible?
-        int b_tilde,                // current opposite-sense bucket to check
+        int b_tilde,                // first opposite-sense bucket to check
         Direction dir,              // direction of L (fw → checking bw buckets)
-        int vstart, int n_buckets_v, uint8_t* visited) const {
-        int local = b_tilde - vstart;
-        if (visited[local]) {
+        int vstart, uint8_t* visited, std::vector<int>& walk) const {
+        const bool fw = dir == Direction::Forward;
+        const std::vector<double>& opp_c_best = fw ? bw_c_best_ : c_best_;
+        const double arc_cost = reduced_costs_ ? reduced_costs_[arc_id] : pv_.arc_base_cost[arc_id];
+        const double base = L->cost + arc_cost;
+        // Before the set-up, which a walk that ends at its first bucket's bound
+        // does not need. The hot path: without this the loop cost more than it saved.
+        if (base + opp_c_best[b_tilde] + min_dom_cost_ >= theta) {
             return;
         }
-        visited[local] = 1;
-
-        // Cost bound prune: c̄^L + c̄_{arc} + c̃^best_{b̃} ≥ θ
-        double arc_cost = reduced_costs_ ? reduced_costs_[arc_id] : pv_.arc_base_cost[arc_id];
-        double opp_c_best = (dir == Direction::Forward) ? bw_c_best_[b_tilde] : c_best_[b_tilde];
-        if (L->cost + arc_cost + opp_c_best + min_dom_cost_ >= theta) {
-            return;
-        }
-
-        // Check labels at b_tilde for θ-compatibility
-        if (!((b_bar[b_tilde / 64] >> (b_tilde % 64)) & 1)) {
-            const BucketColumn& opp =
-                (dir == Direction::Forward) ? bw_labels_.at(b_tilde) : fw_labels_.at(b_tilde);
-            const auto& opp_labels = opp.labels;
-            const auto& opp_costs = opp.costs;
-            double base = L->cost + arc_cost;
-            for (std::size_t idx = 0; idx < opp_labels.size(); ++idx) {
-                if (base + opp_costs[idx] + min_dom_cost_ >= theta) {
-                    break;  // sorted
-                }
-                if (opp_labels[idx]->dominated) {
-                    continue;
-                }
-                bool compat = (dir == Direction::Forward)
-                                  ? is_theta_compatible(L, opp_labels[idx], arc_id, theta)
-                                  : is_theta_compatible(opp_labels[idx], L, arc_id, theta);
-                if (compat) {
-                    b_bar[b_tilde / 64] |= (1ULL << (b_tilde % 64));
-                    break;
-                }
-            }
-        }
-
-        // Recurse to adjacent smaller (opposite-sense) buckets: Φ_{b̃}
-        int v = buckets_[b_tilde].vertex;
-        const auto& nb_v = vertex_n_buckets_[v];
-        int k0 = (b_tilde - vstart) / nb_v[1];
-        int k1 = (b_tilde - vstart) % nb_v[1];
+        const auto [nb0, nb1] = vertex_n_buckets_[buckets_[b_tilde].vertex];
 
         // Φ for opposite-sense buckets:
         // Eliminating forward arcs → b̃ is backward bucket → Φ goes to higher k
         // Eliminating backward arcs → b̃ is forward bucket → Φ goes to lower k
-        if (dir == Direction::Forward) {
-            if (k0 + 1 < nb_v[0]) {
-                int adj = vstart + (k0 + 1) * nb_v[1] + k1;
-                update_buckets_set(theta, L, arc_id, b_bar, adj, dir, vstart, n_buckets_v, visited);
+        const int step = fw ? 1 : -1;
+        walk.clear();
+        int local = b_tilde - vstart;
+        while (true) {
+            const int k1 = local % nb1;
+            const bool has_next1 = fw ? k1 + 1 < nb1 : k1 > 0;
+            for (int k0 = local / nb1; k0 >= 0 && k0 < nb0; k0 += step, local += step * nb1) {
+                if (visited[local]) {
+                    break;
+                }
+                visited[local] = 1;
+
+                // Cost bound prune: c̄^L + c̄_{arc} + c̃^best_{b̃} ≥ θ
+                const int b = vstart + local;
+                if (base + opp_c_best[b] + min_dom_cost_ >= theta) {
+                    break;
+                }
+                const uint64_t bit = 1ULL << (b % 64);
+                if (!(b_bar[b / 64] & bit) &&
+                    has_compatible_label(theta, L, arc_id, base, b, dir)) {
+                    b_bar[b / 64] |= bit;
+                }
+                if (has_next1) {
+                    walk.push_back(local + step);
+                }
             }
-            if (k1 + 1 < nb_v[1]) {
-                int adj = vstart + k0 * nb_v[1] + (k1 + 1);
-                update_buckets_set(theta, L, arc_id, b_bar, adj, dir, vstart, n_buckets_v, visited);
+            if (walk.empty()) {
+                return;
             }
-        } else {
-            if (k0 > 0) {
-                int adj = vstart + (k0 - 1) * nb_v[1] + k1;
-                update_buckets_set(theta, L, arc_id, b_bar, adj, dir, vstart, n_buckets_v, visited);
-            }
-            if (k1 > 0) {
-                int adj = vstart + k0 * nb_v[1] + (k1 - 1);
-                update_buckets_set(theta, L, arc_id, b_bar, adj, dir, vstart, n_buckets_v, visited);
-            }
+            local = walk.back();
+            walk.pop_back();
         }
     }
 
@@ -7122,8 +7133,8 @@ private:
             auto [vs, ve] = vertex_bucket_range(arr_v);
             int nbv = ve - vs;
             std::fill_n(scratch_visited_.data(), nbv, static_cast<uint8_t>(0));
-            update_buckets_set(theta, L, arc_id, get_bbar(arc_id), arr_bi, dir, vs, nbv,
-                               scratch_visited_.data());
+            update_buckets_set(theta, L, arc_id, get_bbar(arc_id), arr_bi, dir, vs,
+                               scratch_visited_.data(), scratch_walk_);
         };
 
         // Process jump arcs: UpdateBucketsSet for each (L, ψ)
@@ -9703,6 +9714,7 @@ private:
 
     // Scratch buffers — reused across calls
     std::vector<uint8_t> scratch_visited_;
+    std::vector<int> scratch_walk_;
     std::vector<uint64_t> scratch_b_bar_;
     std::vector<int> scratch_arc_local_;
     std::array<std::vector<BucketArc>, 2> scratch_bucket_arcs_;  // process_scc's, fw and bw

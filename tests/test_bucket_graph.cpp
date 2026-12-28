@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 #ifndef _WIN32
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -306,6 +307,80 @@ TEST_CASE("Label-based elimination is at least as tight as bound-based") {
     // Label-based should eliminate at least as many arcs (fewer remaining)
     CHECK(arcs_label <= arcs_bound);
 }
+
+#ifndef _WIN32
+namespace {
+
+/// Runs f on a thread with a stack of 128 KiB and waits for it. False when the
+/// thread did not start. f must not throw or assert.
+template <typename F>
+bool run_on_small_stack(F& f) {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        return false;
+    }
+    pthread_t thread{};
+    const auto entry = [](void* p) -> void* {
+        (*static_cast<F*>(p))();
+        return nullptr;
+    };
+    const bool started = pthread_attr_setstacksize(&attr, std::size_t{128} * 1024) == 0 &&
+                         pthread_create(&thread, &attr, entry, &f) == 0;
+    pthread_attr_destroy(&attr);
+    return started && pthread_join(thread, nullptr) == 0;
+}
+
+}  // namespace
+
+// The walk over a vertex's buckets took a stack frame for each step along a
+// main resource, and overflowed the stack of a thread at 65,536 buckets along
+// one (#380). A small stack shows that at 4,096, where the B̄ sets take 17 MB
+// and not 4 GB (67 MB with two resources).
+TEST_CASE("Label-based elimination on a fine grid needs no deep stack (#380)") {
+    for (const int n_main : {1, 2}) {
+        CAPTURE(n_main);
+        SimpleGraph g;
+        std::ranges::fill(g.tw_ub, 4096.0);
+        const double load_d[4] = {0.5, 0.5, 0.5, 0.5};
+        const double load_ub[4] = {2.0, 2.0, 2.0, 2.0};
+        const double* arc_res[2] = {g.time_d, load_d};
+        const double* v_lb[2] = {g.tw_lb, g.tw_lb};
+        const double* v_ub[2] = {g.tw_ub, load_ub};
+        g.pv.n_resources = n_main;
+        g.pv.n_main_resources = n_main;
+        g.pv.arc_resource = arc_res;
+        g.pv.vertex_lb = v_lb;
+        g.pv.vertex_ub = v_ub;
+
+        BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                                  {.bucket_steps = {1.0, 1.0},
+                                   .theta = 1e9,
+                                   .bidirectional = true,
+                                   .stage = Stage::Exact});
+        bg.build();
+        REQUIRE(bg.n_buckets() >= 4 * 4096 * n_main);
+        REQUIRE(bg.solve().size() == 2);  // at 3 and 4
+
+        auto eliminate = [&] { bg.eliminate_arcs_label_based(3.5); };
+        REQUIRE(run_on_small_stack(eliminate));
+
+        // No bucket arc of the path at 4 is left, over vertex 1.
+        CHECK(bg.eliminated_bucket_arcs() > 0);
+        int left = 0;
+        for (int b = 0; b < bg.n_buckets(); ++b) {
+            for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+                for (const BucketArc& a : bg.bucket_arcs(b, dir)) {
+                    left += a.arc_id == 0 || a.arc_id == 2 ? 1 : 0;
+                }
+            }
+        }
+        CHECK(left == 0);
+        const auto paths = bg.solve();
+        REQUIRE(paths.size() == 1);
+        CHECK(paths[0].reduced_cost == approx(3.0));
+    }
+}
+#endif
 
 TEST_CASE("Label-based elimination mono falls back to bound-based") {
     LargerGraph g;
