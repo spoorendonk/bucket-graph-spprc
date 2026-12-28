@@ -498,7 +498,7 @@ TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage, path limits and ng set
             make_resource_pack(
                 NgPathResource(pv.n_vertices, pv.n_arcs, pv.arc_from, pv.arc_to, sets),
                 FuseResource{&left}),
-            {.max_paths = 1, .theta = 5.0, .completion_prune = true});
+            {.max_paths = 2, .max_built_paths = 1, .theta = 5.0, .completion_prune = true});
         s.build();
         s.set_stage(Stage::Exact);
         left = at;
@@ -508,8 +508,8 @@ TEST_CASE("solve_dynamic_ng: a throw leaves theta, stage, path limits and ng set
         } catch (const std::bad_alloc&) {
             CHECK(s.current_stage() == Stage::Exact);
             CHECK(s.theta() == 5.0);
-            CHECK(s.max_paths() == 1);
-            CHECK(s.max_built_paths() == 0);
+            CHECK(s.max_paths() == 2);
+            CHECK(s.max_built_paths() == 1);
             const bool none = sets == Sets(5);
             ++(none ? empty : grown);
             // At the caller's sets and theta: laps while the sets are empty.
