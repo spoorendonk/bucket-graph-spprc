@@ -7990,7 +7990,7 @@ struct PruneInstance {
 // Solves prune by cost + completion bound with it (#318), on by default at any
 // thread count (#371): the same paths below theta with fewer labels, c_best
 // covering theta and no more. Without early_completion_prune, which would leave
-// it nothing to drop.
+// it little to drop.
 TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     using Pack = ResourcePack<NgPathResource>;
     int found = 0;
@@ -8133,7 +8133,9 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
         int64_t jumps = 0;
     };
     int found = 0;
-    int same_mid = 0;  // solves of a moving midpoint compared though labels were saved
+    // Solves compared though labels were saved, where the midpoint may move:
+    // with balance_midpoint, and after elimination with mid_frac 0.
+    std::array<int, 2> same_mid{};
     // Labels not built, by arm (mono, bidir, symmetric, parallel bidir, and
     // bidir with balance_midpoint and with mid_frac 0, each on one thread and
     // on two), before and after elimination, and the jump arcs of each arm.
@@ -8212,14 +8214,18 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
                         // A dead end more is a label and dominance checks more,
                         // by which a balanced midpoint goes, and with mid_frac 0
                         // the next solve's.
-                        CHECK((arm == 4 || arm == 5 || (arm > 5 && k == 1) || x.mid == y.mid));
+                        const bool balanced = arm == 4 || arm == 5;
+                        const bool may_move = balanced || (arm > 5 && k == 1);
+                        CHECK((may_move || x.mid == y.mid));
                         // Heuristic dominance may let a dead end take out a
                         // label that is none.
                         if (stage == Stage::Exact && x.mid == y.mid) {
                             CHECK(x.arcs == y.arcs);
                             CHECK(x.costs == y.costs);
                             CHECK(x.least == y.least);
-                            same_mid += arm > 3 && on.created[k] < off.created[k] ? 1 : 0;
+                            if (may_move && on.created[k] < off.created[k]) {
+                                ++same_mid[balanced ? 0 : 1];
+                            }
                         }
                         saved[arm][k] += off.created[k] - on.created[k];
                     }
@@ -8237,7 +8243,8 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
     run(SequentialExecutor{}, 6);
     run(StdThreadExecutor{}, 7);
     CHECK(found > 110);
-    CHECK(same_mid > 0);
+    CHECK(same_mid[0] > 0);
+    CHECK(same_mid[1] > 0);
     for (int arm = 0; arm < 8; ++arm) {
         CAPTURE(arm);
         CHECK(saved[arm][0] > 0);
