@@ -4853,8 +4853,16 @@ TEST_CASE("Solver: an elimination or reset that throws leaves no claim (#186)") 
 #ifdef BGSPPRC_HAS_SIMD
 namespace {
 
-/// Checks lane_bits() of every mask of Simd's lanes against a loop over the
-/// lanes, each mask made by a comparison, as the dominance scans make theirs.
+/// A mask without libstdc++'s conversion, for which lane_bits() takes its loop.
+template <typename Mask>
+struct PlainMask {
+    Mask m;
+    static constexpr std::size_t size() { return Mask::size(); }
+    bool operator[](std::size_t j) const { return m[j]; }
+};
+
+/// Checks lane_bits() of every mask of Simd's lanes, by the conversion and by
+/// the loop, each mask made by a comparison, as the dominance scans make theirs.
 template <typename Simd>
 void check_lane_bits() {
     using T = Simd::value_type;
@@ -4871,12 +4879,8 @@ void check_lane_bits() {
         }
         const Simd v(lanes.data(), std::experimental::element_aligned);
         const auto mask = v == Simd(T{1});
-        uint32_t by_lane = 0;
-        for (std::size_t j = 0; j < kLanes; ++j) {
-            by_lane |= static_cast<uint32_t>(mask[j]) << j;
-        }
-        CHECK(by_lane == set);
         CHECK(bgspprc::detail::lane_bits(mask) == set);
+        CHECK(bgspprc::detail::lane_bits(PlainMask{mask}) == set);
     }
 }
 
