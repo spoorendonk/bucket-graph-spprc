@@ -4850,6 +4850,58 @@ TEST_CASE("Solver: an elimination or reset that throws leaves no claim (#186)") 
     }
 }
 
+#ifdef BGSPPRC_HAS_SIMD
+namespace {
+
+/// Checks lane_bits() of every mask of Simd's lanes against a loop over the
+/// lanes, each mask made by a comparison, as the dominance scans make theirs.
+template <typename Simd>
+void check_lane_bits() {
+    using T = Simd::value_type;
+    constexpr std::size_t kLanes = Simd::size();
+    static_assert(kLanes <= 16, "too many masks to go through");
+    static_assert(
+        requires(Simd::mask_type m) { m.__to_bitset().to_ulong(); },
+        "libstdc++ lost the conversion: lane_bits() falls back on its slow loop");
+    CAPTURE(kLanes, sizeof(T));
+    for (uint32_t set = 0; set < (1u << kLanes); ++set) {
+        std::array<T, kLanes> lanes{};
+        for (std::size_t j = 0; j < kLanes; ++j) {
+            lanes[j] = static_cast<T>((set >> j) & 1u);
+        }
+        const Simd v(lanes.data(), std::experimental::element_aligned);
+        const auto mask = v == Simd(T{1});
+        uint32_t by_lane = 0;
+        for (std::size_t j = 0; j < kLanes; ++j) {
+            by_lane |= static_cast<uint32_t>(mask[j]) << j;
+        }
+        CHECK(by_lane == set);
+        CHECK(bgspprc::detail::lane_bits(mask) == set);
+    }
+}
+
+/// The masks a scan of SimdD's lanes reads: the costs' and each ng word's.
+template <typename SimdD>
+void check_scan_masks() {
+    check_lane_bits<SimdD>();
+    check_lane_bits<std::experimental::rebind_simd_t<uint32_t, SimdD>>();
+    check_lane_bits<std::experimental::rebind_simd_t<uint64_t, SimdD>>();
+}
+
+template <std::size_t N>
+using SimdOf = std::experimental::simd<double, std::experimental::simd_abi::deduce_t<double, N>>;
+
+}  // namespace
+
+TEST_CASE("lane_bits gives the lanes of every mask (#375)") {
+    check_scan_masks<std::experimental::native_simd<double>>();
+    check_scan_masks<SimdOf<1>>();
+    check_scan_masks<SimdOf<2>>();
+    check_scan_masks<SimdOf<4>>();
+    check_scan_masks<SimdOf<8>>();
+}
+#endif
+
 TEST_CASE("splice inserts and drops in one pass as insert-then-erase would (#215)") {
     // Every size up to 9, every insert position and every drop set: the
     // result must match inserting x before element idx of the original and

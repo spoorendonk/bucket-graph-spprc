@@ -429,6 +429,27 @@ template <typename T>
     return v.capacity() * sizeof(T);
 }
 
+#ifdef BGSPPRC_HAS_SIMD
+/// Bit j set iff lane j of the stdx::simd_mask `m` is set. libstdc++'s own
+/// conversion is one move-mask on an SSE or AVX vector and the register itself
+/// on an AVX-512 mask. It is an extension of the TS, hence the lane loop where
+/// it is missing, which GCC compiles lane by lane: about 28 instructions for 4
+/// lanes, on every chunk of a dominance scan (#375).
+template <typename Mask>
+[[nodiscard, gnu::always_inline]] inline uint32_t lane_bits(const Mask& m) {
+    static_assert(Mask::size() <= 32);
+    if constexpr (requires { m.__to_bitset().to_ulong(); }) {
+        return static_cast<uint32_t>(m.__to_bitset().to_ulong());
+    } else {
+        uint32_t bits = 0;
+        for (std::size_t j = 0; j < Mask::size(); ++j) {
+            bits |= static_cast<uint32_t>(m[j]) << j;
+        }
+        return bits;
+    }
+}
+#endif
+
 /// A bucket's SoA ng column: word w of every entry's key in `words[w]`, so a
 /// SIMD filter loads word w of a run of entries as it loads their costs.
 /// `NgKeyTraits` says how a key splits into words.
@@ -4337,22 +4358,13 @@ private:
     }
 
 #ifdef BGSPPRC_HAS_SIMD
-    /// Bit j set iff lane j of `m` is set. A plain lane loop: GCC turns it
-    /// into a few vector ops, and it needs no non-standard mask cast.
-    template <typename Mask>
-    static uint32_t lane_bits(const Mask& m) {
-        static_assert(Mask::size() <= 32);
-        uint32_t bits = 0;
-        for (std::size_t j = 0; j < Mask::size(); ++j) {
-            bits |= static_cast<uint32_t>(m[j]) << j;
-        }
-        return bits;
-    }
-
     /// Lane bits of the entries i..i+W of `col` (W the lane count of
     /// SimdD) whose keys are subsets of k: word by word, each word of W
-    /// entries in one load, as the cost and q filters load theirs.
+    /// entries in one load, as the cost and q filters load theirs. Always
+    /// inlined, as is ng_superset_lanes: left to itself, GCC calls it for each
+    /// chunk and saves and loads about 20 registers around the call (#375).
     template <typename SimdD>
+    [[gnu::always_inline]]
     static uint32_t ng_subset_lanes(const detail::NgColumn<NgKey>& col, std::size_t i,
                                     const NgKey& k) {
         namespace stdx = std::experimental;
@@ -4362,11 +4374,12 @@ private:
             simd_w v(col.data(w) + i, stdx::element_aligned);
             extra |= v & simd_w(static_cast<NgWord>(~detail::NgKeyTraits<NgKey>::word(k, w)));
         }
-        return lane_bits(extra == simd_w(NgWord{0}));
+        return detail::lane_bits(extra == simd_w(NgWord{0}));
     }
 
     /// Lane bits of the entries i..i+W of `col` whose keys are supersets of k.
     template <typename SimdD>
+    [[gnu::always_inline]]
     static uint32_t ng_superset_lanes(const detail::NgColumn<NgKey>& col, std::size_t i,
                                       const NgKey& k) {
         namespace stdx = std::experimental;
@@ -4376,7 +4389,7 @@ private:
             simd_w v(col.data(w) + i, stdx::element_aligned);
             extra |= simd_w(detail::NgKeyTraits<NgKey>::word(k, w)) & ~v;
         }
-        return lane_bits(extra == simd_w(NgWord{0}));
+        return detail::lane_bits(extra == simd_w(NgWord{0}));
     }
 
     bool dominated_in_bucket_simd(const Label<Pack>* L, int bi, Direction dir,
@@ -4447,7 +4460,7 @@ private:
                 }
             }
 
-            uint32_t lanes = lane_bits(mask);
+            uint32_t lanes = detail::lane_bits(mask);
 
             // ng subset test from SoA, W lanes at once: an existing label can
             // dominate only if its ng set is a subset of the new label's. It
@@ -4665,7 +4678,7 @@ private:
             if (!stdx::any_of(mask)) {
                 continue;
             }
-            uint32_t lanes = lane_bits(mask);
+            uint32_t lanes = detail::lane_bits(mask);
             if constexpr (has_ng_) {
                 if (check_ng) {
                     lanes &= ng_superset_lanes<simd_d>(*ng_col, i, new_ng);
