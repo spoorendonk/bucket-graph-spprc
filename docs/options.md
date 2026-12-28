@@ -151,9 +151,10 @@ Options:
   --early-completion-prune  Test that bound before a label is built too, from
                   its parent's cost and the arc's (default: on); fewer labels
                   built (--stats: n_labels_created), same paths from an exact
-                  solve; with --balance-midpoint perhaps others beside the
-                  best, with --bucket-arcs perhaps others the list allows. No
-                  effect with --no-completion-prune or --enumerate
+                  solve; with --balance-midpoint, or --mid-frac 0 in a
+                  second solve, perhaps others beside the best, with
+                  --bucket-arcs perhaps others the list allows. No effect with
+                  --no-completion-prune or --enumerate
   --no-early-completion-prune  Test it only once a label is built; the last of
                   the two given wins
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label

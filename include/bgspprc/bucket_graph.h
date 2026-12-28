@@ -27,15 +27,16 @@
 #include <utility>
 #include <vector>
 
-#if !defined(BGSPPRC_DISABLE_SIMD) && __has_include(<experimental/simd>)
+// No SIMD with Clang for a target with AVX-512 either: the 512-bit comparisons
+// of libstdc++'s header fail a static assertion there (simd_x86.h,
+// `is_same_v<long long, long>`), so the dominance checks would not compile (#377).
+#if !defined(BGSPPRC_DISABLE_SIMD) && !(defined(__clang__) && defined(__AVX512F__)) && \
+    __has_include(<experimental/simd>)
 #include <experimental/simd>
 // libc++ ships the header but declares nothing in it without
 // -fexperimental-library, and even then it lacks reductions and operators the
 // dominance checks use. Fall back to the scalar path on any libc++.
-// So does Clang for a target with AVX-512: libstdc++'s comparisons of 512-bit
-// vectors fail a static assertion there (simd_x86.h, `is_same_v<long long,
-// long>`), so the header would not compile (#377).
-#if !defined(_LIBCPP_VERSION) && !(defined(__clang__) && defined(__AVX512F__))
+#ifndef _LIBCPP_VERSION
 #define BGSPPRC_HAS_SIMD 1
 #endif
 #endif
@@ -844,8 +845,11 @@ public:
         // from, whose bound is INF, which the prune leaves. No path below
         // theta has either, so an exact solve returns the same paths (with a
         // bucket arc filter a bidirectional or symmetric one keeps the
-        // filter's promise, as with the prune; balance_midpoint may take
-        // another midpoint, and so return others beside the best), but
+        // filter's promise, as with the prune; balance_midpoint, or a later
+        // solve with mid_frac 0, may take another midpoint, and a Solver
+        // refine its grid at another solve, as these go by the labels kept or
+        // compared, dead ends too: others may then come back beside the
+        // best), but
         // labels_created() and label_slots() fall, non_dominated_labels() may
         // differ by dead ends, and max_label_bytes may cut it later. It saves
         // time where most labels built are dropped at once, over the bucket

@@ -647,7 +647,8 @@ check_skip_batch_sorts() {
 run_test "--skip-batch-sorts → optimal, the same counts" check_skip_batch_sorts
 
 # --completion-prune (#318), the default at any thread count (#371): the same
-# optimum, fewer labels kept with theta 1% above it, in each mode.
+# optimum, fewer labels kept with theta 1% above it, in each mode. Without the
+# early test (#374), which would leave it nothing to drop.
 prune_stats() {
   "$SOLVER" --ng 8 --theta -133872 --stats "$@" \
     "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
@@ -657,10 +658,11 @@ check_completion_prune() {
   for mode in "" --mono; do
     for threads in 1 2; do
       on=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
-        --no-completion-prune --completion-prune) || return 1
+        --no-early-completion-prune --no-completion-prune --completion-prune) || return 1
       off=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
         --completion-prune --no-completion-prune) || return 1
-      unset=$(prune_stats --threads "$threads" ${mode:+"$mode"}) || return 1
+      unset=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
+        --no-early-completion-prune) || return 1
       grep -q "cost=-135225.000" <<<"$on" || return 1
       grep -q "cost=-135225.000" <<<"$off" || return 1
       same_stat n_labels_created "$on" "$unset" || return 1
@@ -671,7 +673,8 @@ check_completion_prune() {
 run_test "--completion-prune → optimal, fewer labels kept" check_completion_prune
 
 # --early-completion-prune (#374), the default: the same labels kept and
-# compared, fewer built, and nothing without the completion prune.
+# compared (this instance keeps no dead ends, which it would skip), fewer built,
+# and nothing without the completion prune.
 check_early_completion_prune() {
   local mode threads on off unset none
   for mode in "" --mono; do

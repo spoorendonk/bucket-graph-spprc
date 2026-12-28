@@ -239,9 +239,10 @@ solver.set_interrupt({});  // before `late` goes out of scope
   before a label is built as well, from its parent's cost and the arc's. It
   saves building labels that would be dropped at once, over the bucket arcs a
   filter leaves as over whole arcs. An exact solve returns the same paths (with
-  a bucket arc filter, as above; with `balance_midpoint` it may take another
-  midpoint, and return other paths beside the best); a heuristic stage may
-  return others. `labels_created()` counts the labels built, so it falls.
+  a bucket arc filter, as above; with `balance_midpoint`, or in a later solve
+  with `mid_frac` 0, it may take another midpoint, and a `Solver` may refine its
+  grid at another solve, and so return other paths beside the best); a heuristic
+  stage may return others. `labels_created()` counts the labels built, so it falls.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.

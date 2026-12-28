@@ -188,8 +188,10 @@ public:
         /// parent's cost and the arc's (#374;
         /// BucketGraph::Options::early_completion_prune): fewer labels built
         /// only to be dropped at once, so labels_created() falls. The same
-        /// paths from an exact solve, but with balance_midpoint, whose midpoint
-        /// may move, others beside the best, and with a bucket arc filter what
+        /// paths from an exact solve, but others beside the best where the
+        /// midpoint moves otherwise (balance_midpoint, or a later solve with
+        /// mid_frac 0) or the grid is refined at another solve, and with a
+        /// bucket arc filter what
         /// completion_prune keeps; a heuristic stage may return others. No
         /// effect without completion_prune, but in label_path_bounds(). On by
         /// default.

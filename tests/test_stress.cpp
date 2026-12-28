@@ -7989,7 +7989,8 @@ struct PruneInstance {
 
 // Solves prune by cost + completion bound with it (#318), on by default at any
 // thread count (#371): the same paths below theta with fewer labels, c_best
-// covering theta and no more.
+// covering theta and no more. Without early_completion_prune, which would leave
+// it nothing to drop.
 TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     using Pack = ResourcePack<NgPathResource>;
     int found = 0;
@@ -8029,7 +8030,8 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                                                 .symmetric = symmetric,
                                                 .stage = stage,
                                                 .balance_midpoint = balance,
-                                                .completion_prune = prune},
+                                                .completion_prune = prune,
+                                                .early_completion_prune = false},
                                                exec);
                     bg.build();
                     bg.update_arc_costs(in.reduced.data());
@@ -8131,12 +8133,12 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
         int64_t jumps = 0;
     };
     int found = 0;
-    int same_mid = 0;  // balanced solves compared though labels were saved
+    int same_mid = 0;  // solves of a moving midpoint compared though labels were saved
     // Labels not built, by arm (mono, bidir, symmetric, parallel bidir, and
-    // bidir with balance_midpoint on one thread and on two), before and after
-    // elimination, and the jump arcs of each arm.
-    std::array<std::array<int64_t, 2>, 6> saved{};
-    std::array<int64_t, 6> jumps{};
+    // bidir with balance_midpoint and with mid_frac 0, each on one thread and
+    // on two), before and after elimination, and the jump arcs of each arm.
+    std::array<std::array<int64_t, 2>, 8> saved{};
+    std::array<int64_t, 8> jumps{};
     auto run = [&]<typename Exec>(Exec exec, int arm) {
         const int mode = arm < 3 ? arm : 1;
         for (int seed = 0; seed < 20; ++seed) {
@@ -8150,7 +8152,8 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
                                             .bidirectional = mode > 0,
                                             .symmetric = mode == 2,
                                             .stage = stage,
-                                            .balance_midpoint = arm > 3,
+                                            .mid_frac = arm > 5 ? 0.0 : 0.5,
+                                            .balance_midpoint = arm == 4 || arm == 5,
                                             .early_completion_prune = early},
                                            exec);
                 bg.build();
@@ -8206,9 +8209,10 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
                         CAPTURE(k);
                         const Kept& x = k == 0 ? on.first : on.after;
                         const Kept& y = k == 0 ? off.first : off.after;
-                        // A dead end more is dominance checks more, by which a
-                        // balanced midpoint goes.
-                        CHECK((arm > 3 || x.mid == y.mid));
+                        // A dead end more is a label and dominance checks more,
+                        // by which a balanced midpoint goes, and with mid_frac 0
+                        // the next solve's.
+                        CHECK((arm == 4 || arm == 5 || (arm > 5 && k == 1) || x.mid == y.mid));
                         // Heuristic dominance may let a dead end take out a
                         // label that is none.
                         if (stage == Stage::Exact && x.mid == y.mid) {
@@ -8230,9 +8234,11 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
     run(StdThreadExecutor{}, 3);
     run(SequentialExecutor{}, 4);
     run(StdThreadExecutor{}, 5);
-    CHECK(found > 80);
+    run(SequentialExecutor{}, 6);
+    run(StdThreadExecutor{}, 7);
+    CHECK(found > 110);
     CHECK(same_mid > 0);
-    for (int arm = 0; arm < 6; ++arm) {
+    for (int arm = 0; arm < 8; ++arm) {
         CAPTURE(arm);
         CHECK(saved[arm][0] > 0);
         CHECK(saved[arm][1] > 0);
@@ -8254,7 +8260,7 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
             CAPTURE(mode);
             CAPTURE(seed);
             const PruneInstance in(seed, 1 + seed % 2, mode == 2);
-            auto graph = [&](bool early, double theta, Stage stage) {
+            auto graph = [&](bool early, double theta, Stage stage, bool prune = false) {
                 auto bg = std::make_unique<BucketGraph<Pack>>(
                     in.pv, in.pack(),
                     BucketGraph<Pack>::Options{.bucket_steps = in.steps,
@@ -8262,7 +8268,7 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
                                                .bidirectional = mode > 0,
                                                .symmetric = mode == 2,
                                                .stage = stage,
-                                               .completion_prune = false,
+                                               .completion_prune = prune,
                                                .early_completion_prune = early});
                 bg->build();
                 bg->update_arc_costs(in.reduced.data());
@@ -8275,10 +8281,13 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
             }
             ++found;
             const double gap = best + 0.5;
-            for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+            for (const auto& [stage, prune] :
+                 {std::pair(Stage::Exact, false), std::pair(Stage::Enumerate, false),
+                  std::pair(Stage::Enumerate, true)}) {
                 CAPTURE(static_cast<int>(stage));
-                auto off = graph(false, gap, stage);
-                auto on = graph(true, gap, stage);
+                CAPTURE(prune);
+                auto off = graph(false, gap, stage, prune);
+                auto on = graph(true, gap, stage, prune);
                 CHECK(off->solve().size() == on->solve().size());
                 CHECK(off->labels_created() == on->labels_created());
             }
