@@ -8284,14 +8284,16 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
             }
             auto off = graph(false, gap, Stage::Exact);
             auto on = graph(true, gap, Stage::Exact);
-            const auto want = off->label_path_bounds(gap);
-            const auto got = on->label_path_bounds(gap);
-            REQUIRE(want);
-            REQUIRE(got);
-            CHECK(got->through == want->through);
+            const auto want_or = off->label_path_bounds(gap);
+            const auto got_or = on->label_path_bounds(gap);
+            REQUIRE(want_or.has_value());
+            REQUIRE(got_or.has_value());
+            const PathBounds want = want_or.value_or(PathBounds{});
+            const PathBounds got = got_or.value_or(PathBounds{});
+            CHECK(got.through == want.through);
             for (int v = 0; v < in.pv.n_vertices; ++v) {
-                CHECK(got->prefix(v) == want->prefix(v));
-                CHECK(got->suffix(v) == want->suffix(v));
+                CHECK(got.prefix(v) == want.prefix(v));
+                CHECK(got.suffix(v) == want.suffix(v));
             }
             CHECK(on->labels_created() <= off->labels_created());
             saved[mode] += off->labels_created() - on->labels_created();

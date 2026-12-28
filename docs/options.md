@@ -149,10 +149,11 @@ Options:
   --no-completion-prune  Keep those labels, but in --enumerate; the last of
                   the two given wins
   --early-completion-prune  Test that bound before a label is built too, from
-                  its parent's cost and the arc's (default: off); same paths
-                  from an exact solve, fewer labels built (--stats:
-                  n_labels_created). No effect with --no-completion-prune or
-                  --enumerate
+                  its parent's cost and the arc's (default: off); fewer labels
+                  built (--stats: n_labels_created), same paths from an exact
+                  solve; with --balance-midpoint perhaps others beside the
+                  best, with --bucket-arcs perhaps others the list allows. No
+                  effect with --no-completion-prune or --enumerate
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same

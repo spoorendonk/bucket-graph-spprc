@@ -318,7 +318,7 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
     int checked = 0;
     std::array<int64_t, 2> labels_saved{};
     // Labels early_completion_prune saves on top of the prune (#374), and the
-    // jump arcs it was asked at.
+    // jump arcs its graphs had.
     std::array<int64_t, 2> saved_early{};
     std::array<int64_t, 2> jumps_early{};
     for (int trial = 0; trial < 150; ++trial) {

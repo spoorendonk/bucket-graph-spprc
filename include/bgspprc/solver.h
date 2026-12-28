@@ -186,10 +186,13 @@ public:
         bool completion_prune = true;
         /// Tests completion_prune's bound before a label is built too, from its
         /// parent's cost and the arc's (#374;
-        /// BucketGraph::Options::early_completion_prune): the same paths from
-        /// an exact solve, fewer labels built only to be dropped at once, so
-        /// labels_created() falls. No effect without completion_prune, but in
-        /// label_path_bounds(). Off by default.
+        /// BucketGraph::Options::early_completion_prune): fewer labels built
+        /// only to be dropped at once, so labels_created() falls. The same
+        /// paths from an exact solve, but with balance_midpoint, whose midpoint
+        /// may move, others beside the best, and with a bucket arc filter what
+        /// completion_prune keeps; a heuristic stage may return others. No
+        /// effect without completion_prune, but in label_path_bounds(). Off by
+        /// default.
         bool early_completion_prune = false;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no

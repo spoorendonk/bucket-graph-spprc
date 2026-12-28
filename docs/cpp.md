@@ -236,11 +236,12 @@ solver.set_interrupt({});  // before `late` goes out of scope
   the gap: `Solver` makes them first, `BucketGraph` does nothing until
   `label_bounds()`.
 - `Options::early_completion_prune` (#374, off by default) tests that bound
-  before a label is built as well, from its parent's cost and the arc's. An
-  exact solve returns the same paths (with a bucket arc filter, as above); it
-  saves building labels it would drop at once, over the bucket arcs a filter
-  leaves as over whole arcs. `labels_created()` counts the labels built, so it
-  falls.
+  before a label is built as well, from its parent's cost and the arc's. It
+  saves building labels that would be dropped at once, over the bucket arcs a
+  filter leaves as over whole arcs. An exact solve returns the same paths (with
+  a bucket arc filter, as above; with `balance_midpoint` it may take another
+  midpoint, and return other paths beside the best); a heuristic stage may
+  return others. `labels_created()` counts the labels built, so it falls.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.

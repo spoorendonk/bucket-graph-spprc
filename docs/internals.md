@@ -499,7 +499,8 @@ $c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
   (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
 - **Early completion prune** (`early_completion_prune`, off by default, #374).
   Before $L$ is extended along a bucket arc $(b, a, b')$, it skips the arc when
-  $c(L) + \bar c_a + \mathrm{fw}(b') \ge \theta$. The new label lands in $b'$ or
+  $c(L) + \bar c_a + \mathrm{fw}(b') \ge \theta$ for a finite $\mathrm{fw}(b')$
+  (backward: $\mathrm{bw}(b')$). The new label lands in $b'$ or
   in a bucket of the same vertex with less resource left, where the bound is no
   lower, and no resource lowers a cost, so the prune above would drop it, or it
   is a dead end (an infinite bound), which the prune leaves. A jump arc takes
