@@ -2414,7 +2414,8 @@ public:
     /// was. When the executor or an allocation throws, the exception is
     /// passed on, exact_complete() is false too, and the next solve() resets
     /// again first (#186). Does nothing on a grid a build() left half done,
-    /// which the next solve() builds anew.
+    /// which the next solve() builds anew. With arc_costs_at_build, the
+    /// default, it reads the costs last passed to update_arc_costs().
     void reset_elimination() {
         if (!grid_whole_) {
             return;

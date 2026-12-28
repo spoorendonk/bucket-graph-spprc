@@ -179,6 +179,13 @@ struct Options {
     [[nodiscard]] std::optional<double> gap() const { return fix ? fix : eliminate; }
 };
 
+// No result shows these three, so no CLI test would see a default of the CLI
+// part from the library's, which the tests hold on (#367).
+static_assert(Options{}.arrival_join_bound == Solver<EmptyPack>::Options{}.arrival_join_bound &&
+                  Options{}.concurrent_setup == Solver<EmptyPack>::Options{}.concurrent_setup &&
+                  Options{}.arc_costs_at_build == Solver<EmptyPack>::Options{}.arc_costs_at_build,
+              "the CLI's defaults must be the library's");
+
 /// What --fix and --eliminate measured (#264): the solve, the fixing or
 /// elimination at the gap, and the solve again on what is left. A step not
 /// asked for leaves its numbers at 0.

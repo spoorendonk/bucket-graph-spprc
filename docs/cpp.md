@@ -379,8 +379,9 @@ the view, then call `solver.build()` before the next solve.
 each, but among equal-cost optima the path returned may differ. The
 parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
 each side's label compaction calls `parallel_for` on the same executor.
-`build()` and a solve's setup call `parallel_invoke` too, one direction a task
-(`Options::concurrent_setup`, on by default).
+In bidirectional mode `build()` and a solve's setup call `parallel_invoke` too,
+one direction a task (`Options::concurrent_setup`, on by default); in symmetric
+mode only `label_path_bounds()` does.
 
 | Executor | Pool | Nested dispatch |
 |---|---|---|
