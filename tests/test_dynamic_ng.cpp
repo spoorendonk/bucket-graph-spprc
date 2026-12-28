@@ -116,19 +116,25 @@ Graph random_graph(std::mt19937& rng) {
     std::uniform_int_distribution<int> end_cost(-2, 5);
     std::uniform_int_distribution<int> dur(1, 3);
     const int sink = g.n - 1;
+    // Two draws in one argument list come in the compiler's order, so GCC and
+    // Clang would test different instances.
+    const auto add = [&](int from, int to, auto& cost) {
+        const int time = dur(rng);
+        g.add(from, to, cost(rng), time);
+    };
     for (int i = 1; i < sink; ++i) {
         if (unit(rng) < 0.6) {
-            g.add(0, i, end_cost(rng), dur(rng));
+            add(0, i, end_cost);
         }
         if (unit(rng) < 0.6) {
-            g.add(i, sink, end_cost(rng), dur(rng));
+            add(i, sink, end_cost);
         }
         if (unit(rng) < 0.1) {
-            g.add(i, i, inner_cost(rng), dur(rng));
+            add(i, i, inner_cost);
         }
         for (int j = 1; j < sink; ++j) {
             if (j != i && unit(rng) < 0.35) {
-                g.add(i, j, inner_cost(rng), dur(rng));
+                add(i, j, inner_cost);
             }
         }
     }
