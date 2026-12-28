@@ -89,7 +89,11 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **Dominance.** In every scan `q` compares exactly, never within `EPS` (#114;
   the bidirectional join keeps `EPS` on `q`), and cost within
   `cost_slack()` of the victim's cost, as in `dominates()` (#247; only
-  Heuristic1's single-label replacement keeps `EPS`).
+  Heuristic1's single-label replacement keeps `EPS`). The pack stops adding up
+  domination costs once the dominator's cost and the sum are over that limit
+  (#373), which must give the whole sum's verdict: ask with the last compare's
+  own expression, as a difference rounds another way, and give a limit only
+  while no resource's cost can be negative (`dom_costs_only_add_`).
 - **Releasing labels.** Release only a label nothing points to: never one that
   was extended (but through `release_parents`' cascade, once childless), one in
   a bucket vector or from `live_bi`, or a warm parent (`warm_parents_`,

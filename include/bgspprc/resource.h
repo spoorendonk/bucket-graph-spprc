@@ -49,6 +49,18 @@ concept RelaxesForJoin =
         { r.relax_for_join(sym, acc, s) } -> std::same_as<void>;
     };
 
+/// A resource whose domination cost is a sum it can stop adding up (optional,
+/// #373). domination_cost(dir, v, s1, s2, c, limit) is d = domination_cost(dir,
+/// v, s1, s2) where c + d <= limit; else it may be any d' <= d with
+/// c + d' > limit. An overload, so that a type derived from one that has it,
+/// with a domination_cost of its own, hides it.
+template <typename R>
+concept LimitsDomination =
+    Resource<R> && requires(const R& r, Direction dir, int vertex, const R::State& s1,
+                            const R::State& s2, double c, double limit) {
+        { r.domination_cost(dir, vertex, s1, s2, c, limit) } -> std::same_as<double>;
+    };
+
 /// Compile-time pack of resources. Labels carry a tuple of all states.
 template <Resource... Rs>
 struct ResourcePack {
@@ -136,36 +148,59 @@ struct ResourcePack {
         return {new_states, total_cost};
     }
 
+    /// Whether a resource can stop adding up its domination cost at a limit.
+    static constexpr bool limits_domination = (LimitsDomination<Rs> || ...);
+
     /// Compute domination cost: how much extra cost L1 pays vs L2 due to resource
-    /// states.
+    /// states. For a dominator of cost c the sum may stop once c + it is over
+    /// limit: c + the whole sum is over it too, as every cost added is at least
+    /// 0 and rounding keeps order (#373). Give a limit below INF only where
+    /// domination_costs_only_add(): a resource that stops sees its own sum
+    /// alone, which a credit before it or after it in the pack brings down.
     [[nodiscard]] double domination_cost(Direction dir, int vertex, const StatesTuple& s1,
-                                         const StatesTuple& s2) const {
-        double total = 0.0;
-        auto do_dom = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            ((total += std::get<Is>(resources).domination_cost(dir, vertex, std::get<Is>(s1),
-                                                               std::get<Is>(s2))),
-             ...);
-        };
-        do_dom(std::index_sequence_for<Rs...>{});
-        return total;
+                                         const StatesTuple& s2, double c = 0.0,
+                                         double limit = INF) const {
+        return domination_cost_without<size>(dir, vertex, s1, s2, c, limit);
     }
 
     /// domination_cost() of the resources but the one at index Skip, which
     /// the caller has compared itself (BucketGraph's ng_reachability, #338).
     template <std::size_t Skip>
     [[nodiscard]] double domination_cost_without(Direction dir, int vertex, const StatesTuple& s1,
-                                                 const StatesTuple& s2) const {
+                                                 const StatesTuple& s2, double c = 0.0,
+                                                 double limit = INF) const {
         double total = 0.0;
+        // Returns whether to go on. A pack with no long sum to stop never asks.
         auto add = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
             if constexpr (I != Skip) {
-                total += std::get<I>(resources).domination_cost(dir, vertex, std::get<I>(s1),
-                                                                std::get<I>(s2));
+                const auto& r = std::get<I>(resources);
+                if constexpr (LimitsDomination<std::tuple_element_t<I, std::tuple<Rs...>>>) {
+                    total +=
+                        r.domination_cost(dir, vertex, std::get<I>(s1), std::get<I>(s2), c, limit);
+                } else {
+                    total += r.domination_cost(dir, vertex, std::get<I>(s1), std::get<I>(s2));
+                }
+            }
+            if constexpr (limits_domination) {
+                return c + total <= limit;
+            } else {
+                return true;
             }
         };
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            (add(std::integral_constant<std::size_t, Is>{}), ...);
+            static_cast<void>((add(std::integral_constant<std::size_t, Is>{}) && ...));
         }(std::index_sequence_for<Rs...>{});
         return total;
+    }
+
+    /// Whether no resource's domination cost can be negative, by its own
+    /// min_domination_cost(): then a partial sum is never over the whole one.
+    /// A pack's least sum of 0 does not say so, as one resource's credit may
+    /// offset another's charge in it.
+    [[nodiscard]] bool domination_costs_only_add() const {
+        return std::apply(
+            [](const auto&... rs) { return ((rs.min_domination_cost() >= 0.0) && ...); },
+            resources);
     }
 
     /// Size of the compile-time resource state tuple in bytes.

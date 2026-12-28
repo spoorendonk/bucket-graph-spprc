@@ -1083,7 +1083,17 @@ public:
     /// some completion lifts L1 to d one visit before L2 (both sums lie in
     /// [0, d), so never more than once more), so L1 pays at most one extra
     /// +β: c(L1) + Σ_{s1 > s2} β ≤ c(L2) dominates for every completion.
-    [[nodiscard]] double domination_cost(Direction /*dir*/, int vertex, State s1, State s2) const {
+    [[nodiscard]] double domination_cost(Direction dir, int vertex, State s1, State s2) const {
+        return domination_cost(dir, vertex, s1, s2, 0.0, INF);
+    }
+
+    /// The same sum, but it stops at the cut where c + the sum passes limit
+    /// (#373): with hundreds of cuts most tests fail long before the last word,
+    /// and the sum was a third of a solve's instructions. As β ≥ 0 (beta_of
+    /// clamps it) and rounding keeps order, c + the whole sum is then over
+    /// limit too.
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int vertex, State s1, State s2,
+                                         double c, double limit) const {
         if (data_->n_active_ == 0) {
             return 0.0;
         }
@@ -1100,9 +1110,17 @@ public:
                 if (m.low3[w] != 0) {
                     worse |= exceeds3(a, b, m.low3[w]);
                 }
-                if (worse != 0) {
-                    cost += t.beta_sum(w, worse);
+                // A word's β add up apart from the words before it, as in
+                // beta_sum, so that a sum it does not stop has the same bits.
+                double in_word = 0.0;
+                while (worse != 0) {
+                    in_word += t.beta(w, std::countr_zero(worse));
+                    if (c + (cost + in_word) > limit) {
+                        return cost + in_word;
+                    }
+                    worse &= worse - 1;
                 }
+                cost += in_word;
             }
             return cost;
         });
@@ -1191,6 +1209,10 @@ struct BasicR1CResource : BasicR1CData<Words> {
     }
     [[nodiscard]] double domination_cost(Direction dir, int vertex, State s1, State s2) const {
         return view().domination_cost(dir, vertex, s1, s2);
+    }
+    [[nodiscard]] double domination_cost(Direction dir, int vertex, State s1, State s2, double c,
+                                         double limit) const {
+        return view().domination_cost(dir, vertex, s1, s2, c, limit);
     }
     [[nodiscard]] double min_domination_cost() const { return view().min_domination_cost(); }
     [[nodiscard]] double concatenation_cost(Symmetry sym, int vertex, State s_fw,

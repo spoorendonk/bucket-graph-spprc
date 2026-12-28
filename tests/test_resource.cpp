@@ -12,6 +12,7 @@
 #include <bgspprc/resources/side.h>
 #include <bgspprc/resources/standard.h>
 #include <bgspprc/solver.h>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
@@ -3222,6 +3223,197 @@ TEST_CASE("R1C domination cost is the beta of each cut the dominator is ahead on
         }
     }
     CHECK(view.min_domination_cost() == 0.0);
+}
+
+namespace {
+
+// Charges `cost` in every dominance test, and has no limit to stop at.
+struct FlatCharge {
+    using State = double;
+    double cost = 0.0;
+
+    [[nodiscard]] bool symmetric() const { return true; }
+    [[nodiscard]] State init_state(Direction /*dir*/) const { return 0.0; }
+    [[nodiscard]] std::pair<State, double> extend_along_arc(Direction /*dir*/, State s,
+                                                            int /*arc_id*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] std::pair<State, double> extend_to_vertex(Direction /*dir*/, State s,
+                                                            int /*vertex*/) const {
+        return {s, 0.0};
+    }
+    [[nodiscard]] double domination_cost(Direction /*dir*/, int /*vertex*/, State /*s1*/,
+                                         State /*s2*/) const {
+        return cost;
+    }
+    [[nodiscard]] double concatenation_cost(Symmetry /*sym*/, int /*vertex*/, State /*s_fw*/,
+                                            State /*s_bw*/) const {
+        return 0.0;
+    }
+    [[nodiscard]] double min_domination_cost() const { return cost; }
+};
+
+// What the sums with a limit did, over every pair and limit tried.
+struct LimitCount {
+    int wrong_sum = 0;      // not the whole sum within the limit, or not over it
+    int wrong_verdict = 0;  // another answer to c1 + sum <= limit
+    int other_bits = 0;     // the whole sum is not sum_by_word's, to the bit
+    int stopped = 0;        // a sum less than the whole one
+    int passed = 0;
+    int failed = 0;
+};
+
+// The domination cost at vertex 1 by the cuts' values: the β of each cut whose
+// first value is larger, added up by word and in a word by bit, as the sum
+// without a limit always was.
+template <std::size_t Words>
+double sum_by_word(const BasicR1CResource<Words>& r1c, const std::vector<uint64_t>& v1,
+                   const std::vector<uint64_t>& v2) {
+    std::array<std::array<double, 64>, Words> at{};
+    for (int c = 0; c < static_cast<int>(v1.size()); ++c) {
+        const auto i = static_cast<std::size_t>(c);
+        if (v1[i] > v2[i]) {
+            const auto f = r1c.field(c, 1);
+            at[static_cast<std::size_t>(f.word)][static_cast<std::size_t>(f.shift)] = r1c.beta(c);
+        }
+    }
+    double sum = 0.0;
+    for (const auto& word : at) {
+        sum += std::accumulate(word.begin(), word.end(), 0.0);
+    }
+    return sum;
+}
+
+template <std::size_t Words>
+void count_limited(const BasicR1CResource<Words>& r1c, int n_cuts, const std::vector<int>& den,
+                   std::mt19937_64& rng, LimitCount& count) {
+    using R1C = BasicR1CResource<Words>;
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const FlatCharge charge{.cost = 0.7};
+    const ResourcePack<R1C> alone(r1c);
+    const ResourcePack<FlatCharge, R1C> after(charge, r1c);
+    const ResourcePack<R1C, FlatCharge> before(r1c, charge);
+    auto draw = [&] {
+        std::vector<uint64_t> values(static_cast<std::size_t>(n_cuts));
+        for (int c = 0; c < n_cuts; ++c) {
+            values[c] = rng() % static_cast<uint64_t>(den[c]);
+        }
+        return values;
+    };
+    auto try_pack = [&](const auto& pack, const auto& s1, const auto& s2) {
+        const auto fw = Direction::Forward;
+        const double whole = pack.domination_cost(fw, 1, s1, s2);
+        for (const double scale : {1.0, 1e4, 1e8, -1e8, 1e12}) {
+            const double c1 = scale * (1.0 + unit(rng));
+            std::vector<double> limits = {c1 + (whole * unit(rng)), c1 + (whole * 1.5)};
+            // Limits on both sides of a tie, by ulps: with the whole sum, and
+            // with what it is at some cut on the way. There a test that rounds
+            // another way, as sum > limit - c1 does, stops at a sum that still
+            // passes, and the cuts not added yet would have failed it.
+            const double part = pack.domination_cost(fw, 1, s1, s2, 0.0, whole * unit(rng));
+            for (const double tie : {c1 + whole, c1 + part}) {
+                limits.push_back(tie);
+                double up = tie;
+                double down = tie;
+                for (int i = 0; i < 6; ++i) {
+                    up = std::nextafter(up, INF);
+                    down = std::nextafter(down, -INF);
+                    limits.push_back(up);
+                    limits.push_back(down);
+                }
+            }
+            for (const double limit : limits) {
+                const double sum = pack.domination_cost(fw, 1, s1, s2, c1, limit);
+                const bool dominates = c1 + whole <= limit;
+                const bool right = dominates ? sum == whole : c1 + sum > limit && sum <= whole;
+                count.wrong_sum += right ? 0 : 1;
+                count.wrong_verdict += (c1 + sum <= limit) == dominates ? 0 : 1;
+                count.stopped += sum < whole ? 1 : 0;
+                ++(dominates ? count.passed : count.failed);
+            }
+        }
+    };
+    for (int t = 0; t < 200; ++t) {
+        const auto va = draw();
+        const auto vb = draw();
+        const auto a = with_fields<Words>(r1c, va, 1);
+        const auto b = with_fields<Words>(r1c, vb, 1);
+        const double want = sum_by_word(r1c, va, vb);
+        count.other_bits += r1c.domination_cost(Direction::Forward, 1, a, b) == want ? 0 : 1;
+        try_pack(alone, std::tuple{a}, std::tuple{b});
+        try_pack(after, std::tuple{0.0, a}, std::tuple{0.0, b});
+        try_pack(before, std::tuple{a, 0.0}, std::tuple{b, 0.0});
+    }
+}
+
+template <std::size_t Words>
+void check_limited(unsigned seed) {
+    CAPTURE(Words);
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const std::vector<int> from = {0, 1};
+    const std::vector<int> to = {1, 2};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 2;
+    pv.n_arcs = 2;
+    pv.arc_from = from.data();
+    pv.arc_to = to.data();
+    for (int set = 0; set < 4; ++set) {
+        // 1-, 2- and 3-bit fields until every word has some, with room for the
+        // 2 bits a word may lose at its end; a few β are 0.
+        std::vector<R1Cut> cuts;
+        std::vector<int> den;
+        for (int bits = 0; bits < (static_cast<int>(Words) * 62) - 2;) {
+            const int d = std::array{2, 2, 3, 4, 5, 8}[rng() % 6];
+            den.push_back(d);
+            const double dual = rng() % 8 == 0 ? 0.0 : -10.0 * unit(rng);
+            cuts.push_back(make_r1cut({1}, {1}, d, dual, {0}));
+            bits += std::bit_width(static_cast<unsigned>(d - 1));
+        }
+        const int n_cuts = static_cast<int>(cuts.size());
+        for (const bool per_vertex : {false, true}) {
+            CAPTURE(per_vertex);
+            BasicR1CResource<Words> r1c;
+            if (per_vertex) {
+                r1c.set_cuts(cuts, pv);
+            } else {
+                r1c.set_cuts(cuts, 3, 2);
+            }
+            REQUIRE(r1c.field(n_cuts - 1, 1).word == static_cast<int>(Words) - 1);
+            LimitCount count;
+            count_limited<Words>(r1c, n_cuts, den, rng, count);
+            CHECK(count.wrong_sum == 0);
+            CHECK(count.wrong_verdict == 0);
+            CHECK(count.other_bits == 0);
+            CHECK(count.stopped > 1000);
+            CHECK(count.passed > 1000);
+            CHECK(count.failed > 1000);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("R1C domination cost stops over the limit with the same verdict (#373)") {
+    check_limited<1>(373);
+    check_limited<2>(374);
+    check_limited<4>(375);
+    check_limited<12>(376);
+}
+
+TEST_CASE("A pack's domination costs only add when no resource's can be negative (#373)") {
+    static_assert(LimitsDomination<R1CResource>);
+    static_assert(LimitsDomination<R1CView>);
+    static_assert(!LimitsDomination<FlatCharge>);
+    CHECK(EmptyPack{}.domination_costs_only_add());
+    CHECK(make_resource_pack(R1CResource{}, FlatCharge{.cost = 2.0}).domination_costs_only_add());
+    // A least sum of 0 with a credit in it: the charge before it may pass the
+    // limit and the credit bring the sum back.
+    const auto offset = make_resource_pack(FlatCharge{.cost = 2.0}, FlatCharge{.cost = -2.0});
+    CHECK(offset.min_domination_cost() == 0.0);
+    CHECK_FALSE(offset.domination_costs_only_add());
 }
 
 TEST_CASE("R1C splice cost is beta times floor((fw + bw) / d) per cut") {

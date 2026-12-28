@@ -19,6 +19,7 @@
 #include <memory>
 #include <new>
 #include <numbers>
+#include <numeric>
 #include <random>
 #include <set>
 #include <type_traits>
@@ -5561,4 +5562,189 @@ TEST_CASE("A negative domination cost: as many labels and the same best as with 
         shows += cut.created != full.created || cut.best != full.best ? 1 : 0;
     }
     CHECK(shows >= 50);  // the instances do tell a bound of 0 from the right one
+}
+
+namespace {
+
+/// Rank-1 cuts that always add up every penalty: this domination_cost hides
+/// the one with a limit.
+template <std::size_t Words>
+struct WholeSumR1C : BasicR1CResource<Words> {
+    using State = BasicR1CResource<Words>::State;
+    [[nodiscard]] double domination_cost(Direction dir, int vertex, State s1, State s2) const {
+        return BasicR1CResource<Words>::domination_cost(dir, vertex, s1, s2);
+    }
+};
+
+struct SolveTrace {
+    std::vector<std::vector<int>> arcs;
+    std::vector<double> costs;
+    std::int64_t created = 0;
+    std::int64_t kept = 0;
+    std::int64_t checks = 0;
+    bool operator==(const SolveTrace&) const = default;
+};
+
+template <typename Pack>
+BucketGraph<Pack>::Options trace_options(bool bidir, bool reach = false) {
+    typename BucketGraph<Pack>::Options o;
+    o.bucket_steps = {3.0, 1.0};
+    o.theta = 1e12;
+    o.bidirectional = bidir;
+    o.stage = Stage::Exact;
+    o.ng_reachability = reach;
+    return o;
+}
+
+template <typename Pack>
+SolveTrace trace_next(BucketGraph<Pack>& bg) {
+    SolveTrace out;
+    for (const auto& p : bg.solve()) {
+        out.arcs.push_back(p.arcs);
+        out.costs.push_back(p.reduced_cost);
+    }
+    CHECK(bg.exact_complete());
+    out.created = bg.labels_created();
+    out.kept = bg.non_dominated_labels();
+    out.checks = bg.dominance_checks();
+    return out;
+}
+
+template <typename Pack>
+SolveTrace trace_solve(const ProblemView& pv, const Pack& pack, bool bidir, bool reach = false) {
+    BucketGraph<Pack> bg(pv, pack, trace_options<Pack>(bidir, reach));
+    bg.build();
+    return trace_next(bg);
+}
+
+/// The second solve of one graph, before which the pack's credit, 0 in the
+/// first, becomes `credit`.
+template <typename Cuts>
+SolveTrace trace_late_credit(const ProblemView& pv, const Cuts& cuts,
+                             const DeferredCostResource& credit, bool bidir) {
+    const std::vector<double> none(static_cast<std::size_t>(pv.n_arcs), 0.0);
+    const auto pack = make_resource_pack(
+        cuts, DeferredCostResource{.late = none.data(), .least = 0.0, .sink = credit.sink});
+    using Pack = std::remove_const_t<decltype(pack)>;
+    BucketGraph<Pack> bg(pv, pack, trace_options<Pack>(bidir));
+    bg.build();
+    trace_next(bg);
+    bg.template resource<DeferredCostResource>() = credit;
+    bg.resources_changed();
+    return trace_next(bg);
+}
+
+/// Solves random instances under all 3-subsets of the customers as rank-1
+/// cuts, with the penalty sum stopped over the cost gap and without: alone;
+/// beside a resource whose domination cost can be negative, before the cuts,
+/// after them, and only from the second solve on; and beside ng sets, whose
+/// cost can be INF, also with reachability in dominance, which adds up the
+/// costs through domination_cost_without(). `offset` is on every arc out of
+/// the source and into the sink, so that all labels cost about that much.
+template <std::size_t Words>
+void check_stop_changes_nothing(double offset) {
+    using Stop = BasicR1CResource<Words>;
+    using Whole = WholeSumR1C<Words>;
+    static_assert(LimitsDomination<Stop>);
+    static_assert(!LimitsDomination<Whole>);
+    CAPTURE(Words, offset);
+    constexpr int N = 9;
+    int cuts_matter = 0;
+    int reach_matters = 0;
+    for (unsigned seed = 1; seed <= 25; ++seed) {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        auto pick = [&](double a, double b) {
+            return std::uniform_real_distribution<double>(a, b)(rng);
+        };
+        std::vector<int> from;
+        std::vector<int> to;
+        std::vector<double> now;
+        std::vector<double> late;
+        std::vector<double> load;
+        for (int i = 0; i < N - 1; ++i) {
+            for (int j = i + 1; j < N; ++j) {
+                for (int k = 0; k < 2; ++k) {
+                    from.push_back(i);
+                    to.push_back(j);
+                    now.push_back(pick(-9.0, 9.0) + (i == 0 || j == N - 1 ? offset : 0.0));
+                    late.push_back(pick(-6.0, 0.0));
+                    load.push_back(pick(1.0, 6.0));
+                }
+            }
+        }
+        const std::vector<double> lb(N, 0.0);
+        const std::vector<double> ub(N, 20.0);
+        const std::array<const double*, 1> arc_res{load.data()};
+        const std::array<const double*, 1> v_lb{lb.data()};
+        const std::array<const double*, 1> v_ub{ub.data()};
+        ProblemView pv;
+        pv.n_vertices = N;
+        pv.source = 0;
+        pv.sink = N - 1;
+        pv.n_arcs = static_cast<int>(from.size());
+        pv.arc_from = from.data();
+        pv.arc_to = to.data();
+        pv.arc_base_cost = now.data();
+        pv.n_resources = 1;
+        pv.n_main_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+
+        // The 35 subsets at d = 2, and on more words at d = 3 too.
+        std::vector<R1VertexCut> cuts;
+        std::vector<int> everywhere(N);
+        std::ranges::iota(everywhere, 0);
+        for (int d = 2; d <= (Words == 1 ? 2 : 3); ++d) {
+            for (int a = 1; a < N - 1; ++a) {
+                for (int b = a + 1; b < N - 1; ++b) {
+                    for (int c = b + 1; c < N - 1; ++c) {
+                        cuts.push_back({.coefficients = {{a, 1}, {b, 1}, {c, 1}},
+                                        .denominator = d,
+                                        .memory = everywhere,
+                                        .dual = -pick(0.0, 2.0)});
+                    }
+                }
+            }
+        }
+        Stop stop;
+        stop.set_cuts(cuts, pv);
+        Whole whole;
+        whole.set_cuts(cuts, pv);
+        const DeferredCostResource credit{
+            .late = late.data(), .least = -6.0 * (N - 1), .sink = N - 1};
+        const NgPathResource ng(N, pv.n_arcs, from.data(), to.data(),
+                                std::vector<std::vector<int>>(N, everywhere));
+
+        for (const bool bidir : {false, true}) {
+            CAPTURE(bidir);
+            const SolveTrace want = trace_solve(pv, make_resource_pack(whole), bidir);
+            REQUIRE_FALSE(want.costs.empty());
+            CHECK(trace_solve(pv, make_resource_pack(stop), bidir) == want);
+            CHECK(trace_solve(pv, make_resource_pack(stop, credit), bidir) ==
+                  trace_solve(pv, make_resource_pack(whole, credit), bidir));
+            CHECK(trace_solve(pv, make_resource_pack(credit, stop), bidir) ==
+                  trace_solve(pv, make_resource_pack(credit, whole), bidir));
+            CHECK(trace_late_credit(pv, stop, credit, bidir) ==
+                  trace_late_credit(pv, whole, credit, bidir));
+            cuts_matter += want == trace_solve(pv, EmptyPack{}, bidir) ? 0 : 1;
+            const SolveTrace sets = trace_solve(pv, make_resource_pack(ng, whole), bidir);
+            const SolveTrace reach = trace_solve(pv, make_resource_pack(ng, whole), bidir, true);
+            CHECK(trace_solve(pv, make_resource_pack(ng, stop), bidir) == sets);
+            CHECK(trace_solve(pv, make_resource_pack(ng, stop), bidir, true) == reach);
+            reach_matters += reach == sets ? 0 : 1;
+        }
+    }
+    CHECK(cuts_matter == 50);
+    CHECK(reach_matters == 50);  // so the engine did compare the ng sets itself
+}
+
+}  // namespace
+
+TEST_CASE("Stopping the cut penalties over the cost gap changes no solve (#373)") {
+    for (const double offset : {0.0, 1e8, -1e8}) {
+        check_stop_changes_nothing<1>(offset);
+        check_stop_changes_nothing<2>(offset);
+    }
 }

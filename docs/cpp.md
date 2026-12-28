@@ -599,6 +599,16 @@ bucket's labels. `SideResources` and `StandardResource` define it. A type
 derived from one of them with another `concatenation_cost` must keep that
 promise or hide the function.
 
+A resource whose domination cost is a long sum may overload it with a limit,
+`double domination_cost(Direction dir, int vertex, const State& s1, const
+State& s2, double c, double limit) const`, and stop adding up once `c` and its
+sum are over `limit`. With `d` what the four-argument form returns, it returns
+`d` where `c + d <= limit`, else any value `e <= d` with `c + e > limit`. The
+rank-1 cuts define it. The engine gives a limit below `INF` only if no resource
+in the pack has a negative `min_domination_cost()`, so that must be a true
+lower bound. Once the sum is over the limit it does not ask the resources after
+it.
+
 ## Examples
 
 Two standalone programs in

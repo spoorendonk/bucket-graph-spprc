@@ -1095,9 +1095,7 @@ private:
             }
         }
         derive_bucket_steps();
-        if constexpr (Pack::size > 0) {
-            min_dom_cost_ = pack_.min_domination_cost();
-        }
+        read_least_domination_cost();
         bidir_asked_ = opts_.bidirectional;
         set_view_setup(read_view_setup());
     }
@@ -4295,19 +4293,23 @@ private:
         }
 
         double dom_cost = L1->cost;
+        // The pack may stop adding up over the limit (#373); the compare below
+        // then fails as it would on the whole sum.
+        const double limit = Pack::limits_domination && dom_costs_only_add_ ? victim_slack : INF;
 
         if constexpr (lists_ng_members()) {
             if (ng_reach_on_) {
                 return ng_subset_or_unreachable(L1, L2) &&
                        dom_cost + pack_.template domination_cost_without<ng_idx_>(
-                                      dir, L1->vertex, L1->resource_states, L2->resource_states) <=
+                                      dir, L1->vertex, L1->resource_states, L2->resource_states,
+                                      L1->cost, limit) <=
                            victim_slack;
             }
         }
 
         if constexpr (Pack::size > 0) {
-            dom_cost +=
-                pack_.domination_cost(dir, L1->vertex, L1->resource_states, L2->resource_states);
+            dom_cost += pack_.domination_cost(dir, L1->vertex, L1->resource_states,
+                                              L2->resource_states, L1->cost, limit);
         }
 
         return dom_cost <= victim_slack;
@@ -7204,6 +7206,15 @@ private:
         partners_theta_ = INF;
     }
 
+    /// Caches what the pack says of its least domination cost, which a caller
+    /// may change through resource<R>() between solves.
+    void read_least_domination_cost() {
+        if constexpr (Pack::size > 0) {
+            min_dom_cost_ = pack_.min_domination_cost();
+            dom_costs_only_add_ = pack_.domination_costs_only_add();
+        }
+    }
+
     /// At a solve's start, whatever the mode: no forward labels, c_best or
     /// proof from the last one, counters at 0 and no cap hit.
     void reset_solve_state() {
@@ -7217,9 +7228,7 @@ private:
         bw_counters_.reset();
         reset_label_storage(fw_labels_);
         reset_c_best();
-        if constexpr (Pack::size > 0) {
-            min_dom_cost_ = pack_.min_domination_cost();
-        }
+        read_least_domination_cost();
         enum_complete_ = true;
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
@@ -9415,6 +9424,9 @@ private:
     // Every cost early exit of a dominance scan adds it: a resource's
     // domination cost may be negative, so a costlier label can still dominate.
     double min_dom_cost_ = 0.0;  // cached pack_.min_domination_cost()
+    // Cached pack_.domination_costs_only_add(). dominates() gives the pack a
+    // limit only then (#373), never because min_dom_cost_ is 0.
+    bool dom_costs_only_add_ = false;
 
     // BG2021 §6.3 A+: dominance check counters (reset per solve)
     mutable int64_t dominance_checks_ = 0;  // same-bucket dominates() calls
