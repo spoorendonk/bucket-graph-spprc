@@ -600,6 +600,11 @@ fixing can lose paths below the cutoff. Put a gain in the arcs' reduced costs
 instead. The rank-1 cut resource keeps to this, as a cut's dual is at most 0.
 The engine does not check it.
 
+`concatenation_cost` should not be negative either, and no resource of the
+library returns such a cost. The join allows for rounding on that assumption:
+without it a limit such as `max_paths` may, of paths that cost the same, return
+others than the first of the unlimited solve.
+
 A resource may also define `bool refuses_self_loop(int vertex) const`,
 true when it refuses every move along an arc vertex → vertex out of any
 state at that vertex. The engine then leaves such arcs out of its completion

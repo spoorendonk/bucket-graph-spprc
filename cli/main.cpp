@@ -1684,9 +1684,9 @@ Options:
                   --max-paths keeps, so give --max-paths 0 or more than N
                   (default: 0, all). Not with --enumerate
   --prune-to-built-paths  Prune the join and the sort to --max-built-paths N
-                  too (default: on); nothing without it. Same paths in the
-                  same order, from fewer candidates (--stats:
-                  n_path_candidates)
+                  too (default: on); does nothing without that option. Same
+                  paths in the same order, from fewer candidates
+                  (--stats: n_path_candidates)
   --no-prune-to-built-paths  Turn that off: the join and the sort run over
                   every path found; the last of the two given wins
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
@@ -1701,8 +1701,8 @@ Options:
                   "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
                   each by its own); same paths. Does nothing with
-                  --max-paths 0 (unless with --max-built-paths and
-                  --prune-to-built-paths), --mono or one thread
+                  --max-paths 0 (unless --max-built-paths is given and
+                  prunes, as by default), --mono or one thread
   --side-join-bound  Have the join skip a backward bucket none of whose labels
                   the resources outside the grid let a forward label join;
                   same paths, faster where such a resource refuses most joins

@@ -456,7 +456,9 @@ TEST_CASE("Interrupt: a join that keeps few paths stops too (#325)") {
                 CHECK(bg->exact_complete() == !bg->interrupted());
                 bg->set_interrupt({});
                 const auto again = bg->solve();
-                CHECK(cost_and_arcs(again) == cost_and_arcs(expected));
+                CHECK(std::ranges::equal(again, expected, [](const auto& x, const auto& y) {
+                    return x.reduced_cost == y.reduced_cost && x.arcs == y.arcs;
+                }));
                 CHECK(bg->exact_complete());
             }
         });

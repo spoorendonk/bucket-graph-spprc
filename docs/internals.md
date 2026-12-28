@@ -385,8 +385,8 @@ the end of the side that made more than 1.2 times the other side's labels.
 The arcs are split into chunks, one per thread. With `max_paths` set to $K$, a
 chunk keeps only its $K$ cheapest joins, unless a 2D bucket has two jump arcs
 for one arc (then it keeps every join, to return each path once). Outside
-enumeration, a chunk that has $K$ also prunes by the costliest of them in place
-of $\theta$. With the shared join bound on and more than one thread, the
+enumeration, a chunk that has $K$ also prunes what costs more than the costliest
+of them. With the shared join bound on and more than one thread, the
 chunks prune by the least of those bounds over all chunks as well. The paths
 and their order are the same, but how many joins are kept may vary from run to
 run. It is off by default.

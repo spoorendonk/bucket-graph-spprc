@@ -4,6 +4,7 @@
 // between two paths of one cost. Half of them cost tenths, whose sums round by
 // the order they are taken in: a bound on a join is then an ulp off its cost.
 
+#include "in_order_chunks.h"
 #include "never_dominates.h"
 
 #include <algorithm>
@@ -188,6 +189,8 @@ void compare_limits(const TieInstance& inst, const Pack& pack, bool bidirectiona
         check(ThreadPoolExecutor(two));
         check(ThreadPoolExecutor(four));
         check(StdThreadExecutor{});
+        // A later chunk prunes by the shared bound of the ones before it, every run.
+        check(InOrderChunksExecutor{});
     }
 }
 

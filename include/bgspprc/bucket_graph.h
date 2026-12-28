@@ -8545,6 +8545,9 @@ private:
             auto set_bound = [&] {
                 // No partial sum passes 4 times the magnitudes' sum, and a join
                 // and its bound round about five times each, by half an ulp.
+                // That takes a pack that charges for a join or nothing, as
+                // rank-1 cuts do: a large charge that a negative
+                // concatenation_cost takes back rounds by more.
                 constexpr double kPad = 32 * std::numeric_limits<double>::epsilon();
                 bound = std::min(opts_.theta, last + (kPad * (std::abs(last) + arc_magnitude)));
             };
