@@ -164,7 +164,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "max_enum_labels", .values = {5000000, 10, 100}},
         {.name = "max_label_bytes", .values = {0, 2048, 32768}},
         {.name = "shared_join_bound", .values = {0, 1}},
-        {.name = "side_join_bound", .values = {0, 1}},
+        {.name = "side_join_bound", .values = {0, 1, -1}},
         {.name = "arrival_prune", .values = {0, 1}},
         {.name = "arrival_join_bound", .values = {1, 0}},
         {.name = "join_skip_extended", .values = {0, 1}},
@@ -173,10 +173,10 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "eager_dominance", .values = {-1, 0, 1}},
         {.name = "balance_midpoint", .values = {0, 1}},
         {.name = "join_dominance", .values = {0, 1}},
-        {.name = "cross_join", .values = {0, 1}},
+        {.name = "cross_join", .values = {0, 1, -1}},
         {.name = "completion_prune", .values = {1, 0}},
         {.name = "early_completion_prune", .values = {1, 0}},
-        {.name = "drop_below_midpoint", .values = {0, 1}},
+        {.name = "drop_below_midpoint", .values = {0, 1, -1}},
         {.name = "ng_reachability", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
         {.name = "release_parents", .values = {1, 0}},
@@ -271,6 +271,10 @@ struct Scenario {
         return opt_specs()[o].values[static_cast<std::size_t>(opts[o])];
     }
     [[nodiscard]] bool on(Opt o) const { return opt(o) != 0.0; }
+    /// For an option whose -1 leaves it unset, to the mode's default.
+    [[nodiscard]] std::optional<bool> choice(Opt o) const {
+        return opt(o) < 0.0 ? std::nullopt : std::optional<bool>(on(o));
+    }
 };
 
 // ── Generator ─────────────────────────────────────────────────────────────
@@ -316,11 +320,11 @@ Opts draw_opts(Rng& rng) {
     } else {
         const std::array<int, 4> packs = {kFullPack, kPlainPack, kNgSetPack, kEmptyPack};
         o[kPack] = packs[static_cast<std::size_t>(rng.uniform(0, 3))];
-        if (o[kBidir] != 0) {  // an index into {1, 0}: mono, which refuses it
+        if (o[kBidir] != 0 && o[kCrossJoin] == 1) {  // {1, 0}: mono, which refuses it
             o[kCrossJoin] = 0;
         }
     }
-    if (o[kCrossJoin] != 0) {  // refused with either
+    if (o[kCrossJoin] == 1) {  // on, refused with either; unset, it gives way
         o[kJoinDominance] = 0;
         o[kBalanceMidpoint] = 0;
     }
@@ -1159,7 +1163,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.max_scc_labels = static_cast<int>(sc.opt(kMaxSccLabels));
     o.max_label_bytes = static_cast<std::size_t>(sc.opt(kMaxLabelBytes));
     o.shared_join_bound = sc.on(kSharedJoinBound);
-    o.side_join_bound = sc.on(kSideJoinBound);
+    o.side_join_bound = sc.choice(kSideJoinBound);
     o.arrival_prune = sc.on(kArrivalPrune);
     o.arrival_join_bound = sc.on(kArrivalJoinBound);
     o.join_skip_extended = sc.on(kJoinSkipExtended);
@@ -1173,10 +1177,10 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     }
     o.balance_midpoint = sc.on(kBalanceMidpoint);
     o.join_dominance = sc.on(kJoinDominance);
-    o.cross_join = sc.on(kCrossJoin);
+    o.cross_join = sc.choice(kCrossJoin);
     o.completion_prune = sc.on(kCompletionPrune);
     o.early_completion_prune = sc.on(kEarlyCompletionPrune);
-    o.drop_below_midpoint = sc.on(kDropBelowMidpoint);
+    o.drop_below_midpoint = sc.choice(kDropBelowMidpoint);
     o.ng_reachability = sc.on(kNgReachability);
     o.release_dominated = sc.on(kReleaseDominated);
     o.release_parents = sc.on(kReleaseParents);
@@ -1197,7 +1201,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
 bool refusal_expected(const Scenario& sc) {
     const Instance& g = sc.inst;
     const bool mono = !sc.on(kSym) && !sc.on(kBidir);
-    if (sc.on(kCrossJoin) &&
+    if (sc.opt(kCrossJoin) > 0 &&
         (mono || sc.on(kJoinDominance) || (sc.on(kBalanceMidpoint) && !sc.on(kSym)))) {
         return true;
     }
@@ -2327,7 +2331,7 @@ private:
         };
         const auto refused = [&](int o1, int v1, int o2, int v2) {
             return o1 == kCrossJoin && (o2 == kJoinDominance || o2 == kBalanceMidpoint) &&
-                   value(o1, v1) != 0 && value(o2, v2) != 0;
+                   value(o1, v1) > 0 && value(o2, v2) != 0;
         };
         return !clash(i, a, j, b) && !clash(j, b, i, a) && !refused(i, a, j, b) &&
                !refused(j, b, i, a);
