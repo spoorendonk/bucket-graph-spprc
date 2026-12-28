@@ -172,6 +172,15 @@ Options:
                   --balance-midpoint, --no-completion-prune or --enumerate
   --no-completion-from-backward  Take it from the arcs alone; the last of the
                   two given wins
+  --scan-index-from N  In an exact solve without rank-1 cuts, keep the labels of
+                  a bucket of N or more a second time, by the size of the ng
+                  set, to find sooner what dominates a new label (default: 64;
+                  0: never); same labels and paths, but with
+                  --balance-midpoint, or --mid-frac 0 in a second solve,
+                  perhaps other labels, and other paths beside the best; about
+                  twice the memory for the label columns (--stats:
+                  label_column_bytes), up to about 17% of the peak of the
+                  process where measured
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same

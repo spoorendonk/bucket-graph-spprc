@@ -206,6 +206,14 @@ public:
         /// the directions labelled at once or with balance_midpoint, or once a
         /// cap cut the backward side. On by default.
         bool completion_from_backward = true;
+        /// The least labels of a bucket that an exact solve keeps a second
+        /// time by the size of the ng set, while no rank-1 cut is active: the
+        /// test whether a new label is dominated then reads fewer of them
+        /// (#369; BucketGraph::Options::scan_index_from). Same labels and
+        /// paths, but for the exceptions named there; about twice the memory
+        /// for those buckets' label columns, up to about 17% of the peak of the
+        /// process where it was measured. 0 turns it off.
+        std::size_t scan_index_from = 64;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
@@ -898,6 +906,7 @@ private:
             .completion_prune = o.completion_prune,
             .early_completion_prune = o.early_completion_prune,
             .completion_from_backward = o.completion_from_backward,
+            .scan_index_from = o.scan_index_from,
             .drop_below_midpoint = o.drop_below_midpoint,
             .ng_reachability = o.ng_reachability,
             .release_dominated = o.release_dominated,

@@ -105,6 +105,7 @@ enum Opt : uint8_t {
     kCompletionPrune,
     kEarlyCompletionPrune,
     kCompletionFromBackward,
+    kScanIndexFrom,
     kDropBelowMidpoint,
     kNgReachability,
     kReleaseDominated,
@@ -178,6 +179,8 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "completion_prune", .values = {1, 0}},
         {.name = "early_completion_prune", .values = {1, 0}},
         {.name = "completion_from_backward", .values = {1, 0}},
+        // 1 and 4, as few buckets here ever hold the default's 64 labels.
+        {.name = "scan_index_from", .values = {1, 0, 4}},
         {.name = "drop_below_midpoint", .values = {0, 1, -1}},
         {.name = "ng_reachability", .values = {0, 1}},
         {.name = "release_dominated", .values = {1, 0}},
@@ -1183,6 +1186,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.completion_prune = sc.on(kCompletionPrune);
     o.early_completion_prune = sc.on(kEarlyCompletionPrune);
     o.completion_from_backward = sc.on(kCompletionFromBackward);
+    o.scan_index_from = static_cast<std::size_t>(sc.opt(kScanIndexFrom));
     o.drop_below_midpoint = sc.choice(kDropBelowMidpoint);
     o.ng_reachability = sc.on(kNgReachability);
     o.release_dominated = sc.on(kReleaseDominated);
@@ -1370,6 +1374,7 @@ private:
         to.completion_prune = from.completion_prune;
         to.early_completion_prune = from.early_completion_prune;
         to.completion_from_backward = from.completion_from_backward;
+        to.scan_index_from = from.scan_index_from;
         to.drop_below_midpoint = from.drop_below_midpoint;
         to.ng_reachability = from.ng_reachability;
         to.release_dominated = from.release_dominated;

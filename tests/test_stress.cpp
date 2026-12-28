@@ -9772,6 +9772,236 @@ TEST_CASE("grow_label_blocks: same paths and counts, fewer pool bytes (#235)") {
     CHECK(bytes_on < bytes_off);
 }
 
+namespace {
+
+/// What a solve with Options::scan_index_from must leave as it was, and the
+/// bytes of the label columns, which grow only where a bucket has an index.
+struct ScanIndexRun {
+    std::vector<std::vector<int>> arcs;
+    std::vector<double> costs;
+    std::array<int64_t, 3> counts{};  // labels created and kept, dominance checks
+    std::size_t bytes = 0;
+
+    template <typename BG>
+    explicit ScanIndexRun(BG& bg) {
+        const auto paths = bg.solve();
+        check_cost_of_paths(bg, paths, false);
+        for (const auto& p : paths) {
+            arcs.push_back(p.arcs);
+            costs.push_back(p.reduced_cost);
+        }
+        counts = {bg.labels_created(), bg.non_dominated_labels(), bg.dominance_checks()};
+        bytes = bg.label_column_bytes();
+    }
+};
+
+}  // namespace
+
+// The scan index (#369) answers the scan of a bucket as its cost order does:
+// the same labels, checks and paths, from one label on and from the default.
+TEST_CASE("scan_index_from: the same labels, checks and paths (#369)") {
+    using Pack = ResourcePack<NgPathResource>;
+    // Runs whose buckets had an index, by threshold and arm (mono, bidir,
+    // symmetric, parallel bidir).
+    std::array<std::array<int, 4>, 2> indexed{};
+    int found = 0;
+    auto run = [&]<typename Exec>(Exec exec, int arm) {
+        const int mode = arm < 3 ? arm : 1;
+        for (int seed = 0; seed < 16; ++seed) {
+            CAPTURE(arm);
+            CAPTURE(seed);
+            PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            // ng sets of all sizes: every vertex remembers every other.
+            for (auto& near : in.neighbors) {
+                near.resize(in.pv.n_vertices);
+                std::ranges::iota(near, 0);
+            }
+            // From fine buckets to one or two a vertex, which hold many labels.
+            const double step = seed % 4 < 2 ? 6.0 : 60.0;
+            auto solve = [&](std::size_t from) {
+                BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                           {.bucket_steps = {step, in.steps[1] * step},
+                                            .theta = 1e9,
+                                            .bidirectional = mode > 0,
+                                            .symmetric = mode == 2,
+                                            .stage = Stage::Exact,
+                                            .scan_index_from = from},
+                                           exec);
+                bg.build();
+                bg.update_arc_costs(in.reduced.data());
+                return ScanIndexRun(bg);
+            };
+            const ScanIndexRun off = solve(0);
+            found += off.arcs.empty() ? 0 : 1;
+            for (const int k : {0, 1}) {
+                CAPTURE(k);
+                const ScanIndexRun on = solve(k == 0 ? 1 : 64);
+                CHECK(on.arcs == off.arcs);
+                CHECK(on.costs == off.costs);
+                CHECK(on.counts == off.counts);
+                indexed[k][arm] += on.bytes > off.bytes ? 1 : 0;
+            }
+        }
+    };
+    run(SequentialExecutor{}, 0);
+    run(SequentialExecutor{}, 1);
+    run(SequentialExecutor{}, 2);
+    run(StdThreadExecutor{}, 3);
+    CHECK(found > 40);
+    for (int arm = 0; arm < 4; ++arm) {
+        CAPTURE(arm);
+        CHECK(indexed[0][arm] > 0);
+        CHECK(indexed[1][arm] > 0);
+    }
+    CHECK(BucketGraph<Pack>::Options{}.scan_index_from == 64);
+    CHECK(Solver<Pack>::Options{}.scan_index_from == 64);
+}
+
+// No bucket gets an index while a cut is active or in a heuristic stage. The
+// graph is solved again as cuts and stage change, as column generation does:
+// no labelling reads or keeps the index of the one before.
+TEST_CASE("scan_index_from: off with cuts and in the heuristic stages (#369)") {
+    using Res = BasicR1CResource<1>;
+    using Pack = ResourcePack<NgPathResource, Res>;
+    const PruneInstance in(5, 1, false);
+    const NgPathResource ng(in.pv.n_vertices, in.pv.n_arcs, in.inst.from_v.data(), in.to_v.data(),
+                            in.neighbors);
+    const std::vector<R1VertexCut> cuts = {
+        {.coefficients = {{1, 1}, {2, 1}, {3, 1}}, .denominator = 2, .memory = {4, 5}, .dual = -2}};
+    auto graph = [&](std::size_t from) {
+        return BucketGraph<Pack>(in.pv, Pack(ng, Res{}),
+                                 {.bucket_steps = {60.0, 0.0},
+                                  .theta = 1e9,
+                                  .stage = Stage::Exact,
+                                  .scan_index_from = from});
+    };
+    auto on = graph(1);
+    auto off = graph(0);
+    on.build();
+    off.build();
+    struct Step {
+        Stage stage;
+        bool with_cuts;
+    };
+    // An index is left by every exact step without cuts: one of each kind
+    // follows such a step.
+    const auto steps = std::to_array<Step>({{.stage = Stage::Exact, .with_cuts = true},
+                                            {.stage = Stage::Exact, .with_cuts = false},
+                                            {.stage = Stage::Exact, .with_cuts = false},
+                                            {.stage = Stage::Heuristic1, .with_cuts = false},
+                                            {.stage = Stage::Exact, .with_cuts = false},
+                                            {.stage = Stage::Heuristic2, .with_cuts = false},
+                                            {.stage = Stage::Exact, .with_cuts = false},
+                                            {.stage = Stage::Exact, .with_cuts = true}});
+    for (const Step& step : steps) {
+        CAPTURE(static_cast<int>(step.stage));
+        CAPTURE(step.with_cuts);
+        const std::span<const R1VertexCut> active(cuts.data(), step.with_cuts ? cuts.size() : 0);
+        const bool acts = step.stage == Stage::Exact && !step.with_cuts;
+        for (auto* bg : {&on, &off}) {
+            bg->template resource<Res>().set_cuts(active, in.pv);
+            bg->update_arc_costs(in.reduced.data());
+            bg->set_stage(step.stage);
+        }
+        const ScanIndexRun x(on);
+        const ScanIndexRun y(off);
+        CHECK(x.arcs == y.arcs);
+        CHECK(x.costs == y.costs);
+        CHECK(x.counts == y.counts);
+        CHECK((x.bytes > y.bytes) == acts);
+        // label_path_bounds() labels in Stage::Exact whatever the stage, and
+        // goes by the cuts there are now, not by the solve before it.
+        if (step.stage == Stage::Exact) {
+            for (auto* bg : {&on, &off}) {
+                bg->template resource<Res>().set_cuts(active.first(0), in.pv);
+                bg->update_arc_costs(in.reduced.data());
+                CHECK(bg->label_path_bounds(1e9));
+            }
+            CHECK(on.labels_created() == off.labels_created());
+            CHECK(on.dominance_checks() == off.dominance_checks());
+            CHECK(on.label_column_bytes() > off.label_column_bytes());
+        }
+    }
+}
+
+// Sets of 32 and more share the index's last group. A chain leads every path
+// over vertices 0 to kDense, and between the last seven every order is open, so
+// the sets there hold from about 30 to 38 vertices.
+TEST_CASE("scan_index_from: ng sets past the last size group (#369)") {
+    using Ng = NgSetResource<2>;
+    using Pack = ResourcePack<Ng>;
+    constexpr int kN = 39;
+    constexpr int kDense = 30;
+    std::size_t longest = 0;
+    for (int seed = 0; seed < 8; ++seed) {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> U(0, 1);
+        std::vector<int> from_v;
+        std::vector<int> to_v;
+        std::vector<double> cost_v;
+        std::vector<double> time_v;
+        auto add_arc = [&](int u, int v) {
+            from_v.push_back(u);
+            to_v.push_back(v);
+            cost_v.push_back(U(rng) * 10 - 6);
+            time_v.push_back(1 + U(rng));
+        };
+        for (int v = 0; v < kDense; ++v) {
+            add_arc(v, v + 1);
+        }
+        for (int u = kDense; u < kN - 1; ++u) {
+            for (int v = kDense + 1; v < kN; ++v) {
+                if (u != v) {
+                    add_arc(u, v);
+                }
+            }
+        }
+        const std::vector<double> lb(kN, 0.0);
+        const std::vector<double> ub(kN, 100.0);
+        const std::array<const double*, 1> arc_res{time_v.data()};
+        const std::array<const double*, 1> v_lb{lb.data()};
+        const std::array<const double*, 1> v_ub{ub.data()};
+        ProblemView pv;
+        pv.n_vertices = kN;
+        pv.source = 0;
+        pv.sink = kN - 1;
+        pv.n_arcs = static_cast<int>(from_v.size());
+        pv.arc_from = from_v.data();
+        pv.arc_to = to_v.data();
+        pv.arc_base_cost = cost_v.data();
+        pv.n_resources = 1;
+        pv.arc_resource = arc_res.data();
+        pv.vertex_lb = v_lb.data();
+        pv.vertex_ub = v_ub.data();
+        pv.n_main_resources = 1;
+        std::vector<std::vector<int>> neighbors(kN, std::vector<int>(kN));
+        for (auto& near : neighbors) {
+            std::ranges::iota(near, 0);
+        }
+        auto solve = [&](std::size_t from) {
+            BucketGraph<Pack> bg(pv, Pack(Ng(kN, pv.n_arcs, from_v.data(), to_v.data(), neighbors)),
+                                 {.bucket_steps = {100.0, 0.0},
+                                  .theta = 1e9,
+                                  .stage = Stage::Exact,
+                                  .scan_index_from = from});
+            bg.build();
+            bg.update_arc_costs(cost_v.data());
+            return ScanIndexRun(bg);
+        };
+        const ScanIndexRun off = solve(0);
+        const ScanIndexRun on = solve(1);
+        CHECK(on.arcs == off.arcs);
+        CHECK(on.costs == off.costs);
+        CHECK(on.counts == off.counts);
+        CHECK(on.bytes > off.bytes);
+        for (const auto& arcs : off.arcs) {
+            longest = std::max(longest, arcs.size());
+        }
+    }
+    CHECK(longest > 34);
+}
+
 TEST_CASE("release_dominated, release_parents: same results with rank-1 cuts (#240)") {
     // R1C's domination cost is negative, so dominance and the frees it
     // drives differ from ng alone.

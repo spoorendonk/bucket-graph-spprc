@@ -256,6 +256,17 @@ solver.set_interrupt({});  // before `late` goes out of scope
   `completion_bounds()`, elimination and fixing keep the bounds from the arcs,
   but with fewer forward labels the last two may remove more buckets and arcs,
   none of them on a path below the gap.
+- `Options::scan_index_from` (#369, 64 by default, 0 turns it off): from that
+  many labels on, a bucket keeps its label columns a second time, by the size of
+  the ng set, and an exact solve finds sooner whether a new label is dominated.
+  It acts while no rank-1 cut is active. The labels and paths are the same, with
+  one exception: where another resource of the pack takes part in dominance,
+  `dominance_checks()` may differ, and with it a midpoint or a grid chosen by
+  count, and then the labels, their counts and the paths beside the best. It pays
+  with long routes and large ng sets: one such solve takes 0.447 of the time. The
+  price is memory: the label columns take about twice as much, which raised the
+  peak of the process by up to about 17% where it was measured, and
+  `max_label_bytes` does not count it. Set it to 0 to get that memory back.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.

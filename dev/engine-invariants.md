@@ -110,6 +110,11 @@ change or call. Check a change to `bucket_graph.h` against both.
 - **Dominance keys.** The ng column and `dominates()` read `label_ng_bits()`,
   which with `ng_reachability` adds the customers out of reach (#338). Extension
   and the join read the label's state, never the column.
+- **Scan index** (#369). While a bucket's `indexed` is set, its `ScanIndex` holds
+  the same entries as its columns, by `size_group` and then by cost: whatever
+  adds, moves or drops an entry updates both or calls `drop_index()`. Only
+  `dominated_in_bucket` reads it, for a yes or no. Code that needs the cost order
+  or an entry's place reads the bucket.
 - **Several passes.** With `balance_midpoint` `process_scc` runs over an SCC
   once a step (#328): what it keeps per solve must survive that, as
   `scc_labels_` does. Its cutoff is `label_limit(dir)`, never `midpoint_`. The

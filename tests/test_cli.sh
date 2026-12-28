@@ -761,6 +761,22 @@ check_completion_from_backward() {
 run_test "--completion-from-backward → optimal, fewer labels built on one thread" \
   check_completion_from_backward
 
+# --scan-index-from (#369): the same labels made, kept and compared, from more
+# memory for the label columns; a negative number is refused.
+check_scan_index_from() {
+  local on off
+  on=$(prune_stats --threads 1 --scan-index-from 1) || return 1
+  off=$(prune_stats --threads 1 --scan-index-from 0) || return 1
+  grep -q "cost=-135225.000" <<<"$on" || return 1
+  [[ $(non_dominated <<<"$on") == "$(non_dominated <<<"$off")" ]] || return 1
+  same_stat n_labels_created "$on" "$off" || return 1
+  same_stat n_dominance_checks "$on" "$off" || return 1
+  [[ $(stat_of label_column_bytes <<<"$on") -gt $(stat_of label_column_bytes <<<"$off") ]] ||
+    return 1
+  ! prune_stats --scan-index-from -1 2>/dev/null
+}
+run_test "--scan-index-from → the same labels, larger columns" check_scan_index_from
+
 # --drop-below-midpoint (#350): the same optimum and labels made, fewer kept and
 # compared, on a graph with time windows. On by default there, with two main
 # resources (#347).

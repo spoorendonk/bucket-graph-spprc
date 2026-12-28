@@ -143,6 +143,8 @@ struct Options {
     bool early_completion_prune = true;
     // Forward labels held against the finished backward ones (#376).
     bool completion_from_backward = true;
+    // The least labels of a bucket with a scan index, 0 for none (#369).
+    int scan_index_from = 64;
     // Backward labels below the midpoint dropped when made (#350).
     std::optional<bool> drop_below_midpoint = std::nullopt;
     // Customers out of a label's reach count as visited in ng dominance (#338).
@@ -330,6 +332,7 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
         .completion_prune = opts.completion_prune,
         .early_completion_prune = opts.early_completion_prune,
         .completion_from_backward = opts.completion_from_backward,
+        .scan_index_from = static_cast<std::size_t>(opts.scan_index_from),
         .drop_below_midpoint = opts.drop_below_midpoint,
         .ng_reachability = opts.ng_reachability,
         .release_dominated = opts.release_dominated,
@@ -1777,6 +1780,15 @@ Options:
                   --balance-midpoint, --no-completion-prune or --enumerate
   --no-completion-from-backward  Take it from the arcs alone; the last of the
                   two given wins
+  --scan-index-from N  In an exact solve without rank-1 cuts, keep the labels of
+                  a bucket of N or more a second time, by the size of the ng
+                  set, to find sooner what dominates a new label (default: 64;
+                  0: never); same labels and paths, but with
+                  --balance-midpoint, or --mid-frac 0 in a second solve,
+                  perhaps other labels, and other paths beside the best; about
+                  twice the memory for the label columns (--stats:
+                  label_column_bytes), up to about 17% of the peak of the
+                  process where measured
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it
                   (default: on with two main resources, off with one); same
@@ -2098,6 +2110,13 @@ static int run_main(int argc, char** argv) {
             opts.completion_from_backward = true;
         } else if (std::strcmp(argv[i], "--no-completion-from-backward") == 0) {
             opts.completion_from_backward = false;
+        } else if (std::strcmp(argv[i], "--scan-index-from") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.scan_index_from) || opts.scan_index_from < 0) {
+                std::println(stderr,
+                             "Invalid scan-index-from: {} (expected 0 or a positive integer)",
+                             argv[i]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--drop-below-midpoint") == 0) {
             opts.drop_below_midpoint = true;
         } else if (std::strcmp(argv[i], "--no-drop-below-midpoint") == 0) {

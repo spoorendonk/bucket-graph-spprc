@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -526,6 +527,13 @@ public:
     }
 
     [[nodiscard]] const Word* data(std::size_t w) const { return words_[w].data(); }
+    [[nodiscard]] Key key(std::size_t i) const {
+        Key k{};
+        for (std::size_t w = 0; w < kWords; ++w) {
+            Traits::set_word(k, w, words_[w][i]);
+        }
+        return k;
+    }
 
 private:
     std::array<std::vector<Word>, kWords> words_;
@@ -874,6 +882,25 @@ public:
         // (parallel bidir, balance_midpoint), nor after a cap cut the backward
         // side. On by default.
         bool completion_from_backward = true;
+        // Keeps beside a bucket of this many entries or more a second copy of
+        // its label columns, ordered by the size of the ng set and then by
+        // cost, for the scan that asks whether a new label is dominated
+        // (#369); 0 keeps none. A dominator's ng set is a subset of the
+        // label's, so the scan starts at the smallest sets and never reads a
+        // larger one (sets of 32 and more count as one size). It answers the
+        // same, so on one grid and midpoint an exact solve makes the same labels
+        // and returns the same paths. Only dominance_checks() may differ, where
+        // another resource of the pack refuses a label the ng sets and q let
+        // through. By that count go the midpoint of balance_midpoint, or of a
+        // later solve with mid_frac 0, and a Solver's grid, and with them the
+        // labels, their counts and the paths beside the best. Acts in
+        // Stage::Exact, in a pack with ng and while no rank-1 cut is active:
+        // with cuts such refusals are many, and it costs time. Below the
+        // default the upkeep costs some instances more than the scan saves.
+        // The columns of an indexed bucket take about twice the memory, up to
+        // about 17% of the peak of the process where it was measured;
+        // max_label_bytes does not count it, as it counts no column.
+        std::size_t scan_index_from = 64;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS
         // (under_window): it is never extended, and the join pairs a forward
@@ -2816,8 +2843,10 @@ private:
         // (#221): extended for nothing, or pruned (a prune marks them too).
         int64_t dominated_after_extension = 0;
         // Scratch, not a counter: the entries an insertion takes out of its
-        // bucket (place_label), kept here to reuse its capacity per direction.
+        // bucket (place_label), kept here to reuse its capacity per direction,
+        // and their places in the bucket's scan index.
         std::vector<uint32_t> drops;
+        std::vector<uint32_t> index_drops;
         // Scratch too, for skip_batch_sorts (#352): by vertex, the last batch
         // that had a label there, and the number of batches looked at. The
         // number never goes back, so the marks need no clearing.
@@ -3278,6 +3307,31 @@ private:
         }
     }
 
+    /// Whether r is a rank-1 cut resource with a cut.
+    template <typename R>
+    static bool has_active_cuts(const R& r) {
+        if constexpr (detail::IsR1CResource<R>) {
+            return r.n_active() > 0;
+        } else {
+            return false;
+        }
+    }
+
+    /// Whether a rank-1 cut resource of the pack has a cut.
+    [[nodiscard]] bool has_active_cuts() const {
+        return std::apply([](const auto&... rs) { return (has_active_cuts(rs) || ...); },
+                          pack_.resources);
+    }
+
+    /// Sets scan_index_from_ for this labelling. Every labelling calls it
+    /// before it empties the buckets (reset_label_storage): the stage and the
+    /// cuts may have changed since the last one, and the scan of an index is
+    /// right only where dominance compares the ng sets.
+    void prepare_scan_index() {
+        const bool acts = has_ng_ && opts_.stage == Stage::Exact && !has_active_cuts();
+        scan_index_from_ = acts ? opts_.scan_index_from : 0;
+    }
+
     /// Stands in for the ng column in a pack without ng: takes no space.
     struct NoNgColumn {
         void clear() noexcept {}
@@ -3285,8 +3339,8 @@ private:
         [[nodiscard]] std::size_t capacity_bytes() const noexcept { return 0; }
     };
 
-    /// One bucket's labels, SoA: entry i of every column is the same label.
-    struct BucketColumn {
+    /// Labels as SoA: entry i of every column is the same label.
+    struct EntryColumns {
         std::vector<Label<Pack>*> labels;
         std::vector<double> costs;
         std::vector<double> q0;
@@ -3297,7 +3351,7 @@ private:
         [[no_unique_address]] std::conditional_t<has_ng_, detail::NgColumn<NgKey>, NoNgColumn>
             ng_bits;
 
-        void clear() noexcept {
+        void clear_entries() noexcept {
             labels.clear();
             costs.clear();
             q0.clear();
@@ -3309,7 +3363,7 @@ private:
         /// holds less than half its capacity (shrink_label_columns, #234).
         /// That reallocates its vectors, so no pointer into a column's data
         /// is held across a compaction.
-        void shrink_slack(std::size_t floor) {
+        void shrink_entries(std::size_t floor) {
             detail::shrink_slack(labels, floor);
             detail::shrink_slack(costs, floor);
             detail::shrink_slack(q0, floor);
@@ -3317,10 +3371,57 @@ private:
             ng_bits.shrink_slack(floor);
         }
 
-        [[nodiscard]] std::size_t capacity_bytes() const noexcept {
+        [[nodiscard]] std::size_t entry_bytes() const noexcept {
             return detail::capacity_bytes(labels) + detail::capacity_bytes(costs) +
                    detail::capacity_bytes(q0) + detail::capacity_bytes(q1) +
                    ng_bits.capacity_bytes();
+        }
+    };
+
+    /// Groups of a scan index, by the size of an entry's ng key; the last one
+    /// takes every larger size too. Groups of 4 or 8 sizes lose most of the
+    /// gain (#369).
+    static constexpr std::size_t kSizeGroups = 33;
+
+    static std::size_t size_group(const NgKey& k) {
+        int size = 0;
+        for (std::size_t w = 0; w < kNgWords; ++w) {
+            size += std::popcount(detail::NgKeyTraits<NgKey>::word(k, w));
+        }
+        return std::min(static_cast<std::size_t>(size), kSizeGroups - 1);
+    }
+
+    /// A bucket's entries once more, by the size of their ng key and then by
+    /// cost (Options::scan_index_from, #369). Group g is [start[g], start[g + 1]).
+    /// Only dominated_in_bucket reads it: every other reader goes by the
+    /// bucket's own cost order.
+    struct ScanIndex : EntryColumns {
+        std::array<uint32_t, kSizeGroups + 1> start{};
+    };
+
+    /// One bucket's labels in cost order, and its scan index if it has one.
+    struct BucketColumn : EntryColumns {
+        std::unique_ptr<ScanIndex> index;
+        bool indexed = false;  // index is in step with the entries
+
+        void drop_index() noexcept {
+            indexed = false;
+            if (index) {
+                index->clear_entries();
+            }
+        }
+        void clear() noexcept {
+            this->clear_entries();
+            drop_index();
+        }
+        void shrink_slack(std::size_t floor) {
+            this->shrink_entries(floor);
+            if (index) {
+                index->shrink_entries(floor);
+            }
+        }
+        [[nodiscard]] std::size_t capacity_bytes() const noexcept {
+            return this->entry_bytes() + (index ? sizeof(ScanIndex) + index->entry_bytes() : 0);
         }
     };
 
@@ -4587,6 +4688,7 @@ private:
     /// sorts it at the SCC boundary, as process_scc does for Enumerate (#117).
     void push_entry(BucketLabels& bl, int bi, Label<Pack>* L) const {
         BucketColumn& col = bl.col(bi);
+        col.drop_index();
         count_child(L);
         col.labels.push_back(L);
         col.costs.push_back(L->cost);
@@ -4602,6 +4704,7 @@ private:
     /// Sets entry i of bucket bi to L's, an insertion (count_child).
     void set_entry(BucketLabels& bl, int bi, std::size_t i, Label<Pack>* L) const {
         BucketColumn& col = bl.col(bi);
+        col.drop_index();
         count_child(L);
         col.labels[i] = L;
         col.costs[i] = L->cost;
@@ -4614,6 +4717,105 @@ private:
         }
     }
 
+    /// Makes col's scan index from its entries, which are in cost order.
+    void build_index(BucketColumn& col) const {
+        if constexpr (has_ng_) {
+            if (!col.index) {
+                col.index = std::make_unique<ScanIndex>();
+            }
+            ScanIndex& ix = *col.index;
+            const std::size_t n = col.costs.size();
+            ix.labels.resize(n);
+            ix.costs.resize(n);
+            ix.q0.resize(n);
+            ix.q1.resize(col.q1.size());
+            ix.ng_bits.resize(n);
+            ix.start.fill(0);
+            for (std::size_t i = 0; i < n; ++i) {
+                ++ix.start[size_group(col.ng_bits.key(i)) + 1];
+            }
+            for (std::size_t g = 0; g < kSizeGroups; ++g) {
+                ix.start[g + 1] += ix.start[g];
+            }
+            auto at = ix.start;
+            for (std::size_t i = 0; i < n; ++i) {
+                const NgKey k = col.ng_bits.key(i);
+                const std::size_t p = at[size_group(k)]++;
+                ix.labels[p] = col.labels[i];
+                ix.costs[p] = col.costs[i];
+                ix.q0[p] = col.q0[i];
+                if (n_main_ >= 2) {
+                    ix.q1[p] = col.q1[i];
+                }
+                ix.ng_bits.set(p, k);
+            }
+            col.indexed = true;
+        }
+    }
+
+    /// The places in col's index of its entries at `drops`, ascending. Reads
+    /// no label.
+    std::span<const uint32_t> index_drops(BucketColumn& col, std::span<const uint32_t> drops,
+                                          std::vector<uint32_t>& out) const {
+        out.clear();
+        if constexpr (has_ng_) {
+            ScanIndex& ix = *col.index;
+            for (const uint32_t d : drops) {
+                const std::size_t g = size_group(col.ng_bits.key(d));
+                const auto first = ix.costs.begin() + ix.start[g];
+                const auto last = ix.costs.begin() + ix.start[g + 1];
+                auto p = static_cast<std::size_t>(std::lower_bound(first, last, col.costs[d]) -
+                                                  ix.costs.begin());
+                while (ix.labels[p] != col.labels[d]) {
+                    ++p;
+                    assert(p < ix.start[g + 1]);
+                }
+                out.push_back(static_cast<uint32_t>(p));
+            }
+            std::ranges::sort(out);
+        }
+        return out;
+    }
+
+    /// Takes the index entries at `gone` (ascending) off the group starts.
+    static void shift_starts(ScanIndex& ix, std::span<const uint32_t> gone) {
+        if (gone.empty()) {
+            return;
+        }
+        std::size_t k = 0;
+        for (std::size_t g = 1; g <= kSizeGroups; ++g) {
+            while (k < gone.size() && gone[k] < ix.start[g]) {
+                ++k;
+            }
+            ix.start[g] -= static_cast<uint32_t>(k);
+        }
+    }
+
+    /// place_label for the index, before the bucket's own columns change.
+    void place_in_index(BucketColumn& col, Label<Pack>* L, const NgKey& key,
+                        std::span<const uint32_t> drops) {
+        if constexpr (has_ng_) {
+            ScanIndex& ix = *col.index;
+            const auto gone = index_drops(col, drops, counters_for(L->dir).index_drops);
+            const std::size_t g = size_group(key);
+            const auto idx = static_cast<std::size_t>(
+                std::lower_bound(ix.costs.begin() + ix.start[g], ix.costs.begin() + ix.start[g + 1],
+                                 L->cost) -
+                ix.costs.begin());
+            detail::splice(ix.labels, idx, L, gone);
+            detail::splice(ix.costs, idx, L->cost, gone);
+            detail::splice(ix.q0, idx, L->q[0], gone);
+            if (n_main_ >= 2) {
+                detail::splice(ix.q1, idx, L->q[1], gone);
+            }
+            ix.ng_bits.splice(idx, key, gone);
+            shift_starts(ix, gone);
+            for (std::size_t k = g + 1; k <= kSizeGroups; ++k) {
+                ++ix.start[k];
+            }
+        }
+    }
+
     /// Puts L into bucket bi at its sorted place, before the entries of equal
     /// cost, and takes out the entries at `drops` (ascending) in the same
     /// pass, which keeps the bucket sorted. A dropped label is released only
@@ -4623,6 +4825,13 @@ private:
     /// there).
     void place_label(BucketLabels& bl, int bi, Label<Pack>* L, std::span<const uint32_t> drops) {
         BucketColumn& col = bl.col(bi);
+        [[maybe_unused]] NgKey key{};
+        if constexpr (has_ng_) {
+            key = label_ng_bits(L);
+        }
+        if (col.indexed) {
+            place_in_index(col, L, key, drops);
+        }
         // Count L first: a dropped entry may be L's parent (#240).
         count_child(L);
         for (const uint32_t d : drops) {
@@ -4639,7 +4848,10 @@ private:
             detail::splice(col.q1, idx, L->q[1], drops);
         }
         if constexpr (has_ng_) {
-            col.ng_bits.splice(idx, label_ng_bits(L), drops);
+            col.ng_bits.splice(idx, key, drops);
+        }
+        if (scan_index_from_ != 0 && !col.indexed && col.labels.size() >= scan_index_from_) {
+            build_index(col);
         }
     }
 
@@ -4678,20 +4890,23 @@ private:
         return detail::lane_bits(extra == simd_w(NgWord{0}));
     }
 
-    bool dominated_in_bucket_simd(const Label<Pack>* L, int bi, Direction dir,
-                                  const BucketLabels& bl,
-                                  [[maybe_unused]] const NgKey& new_ng) const {
+    /// Whether one of the entries [i, end) of col, a run in cost order,
+    /// dominates L. A chunk may read past `end`, into the next group of a scan
+    /// index, but visits no lane there: n_dominance_checks would else depend
+    /// on how a run splits into chunks (#215).
+    [[gnu::always_inline]]
+    bool dominated_in_run(const Label<Pack>* L, Direction dir, const EntryColumns& col,
+                          std::size_t i, const std::size_t end, const double threshold,
+                          [[maybe_unused]] const NgKey& new_ng) const {
         namespace stdx = std::experimental;
         using simd_d = stdx::native_simd<double>;
         constexpr std::size_t W = simd_d::size();
 
-        const BucketColumn& col = bl.at(bi);
         const auto& bucket = col.labels;
         const auto& bucket_costs = col.costs;
         const auto& bucket_q0 = col.q0;
         const auto& bucket_q1 = col.q1;
         const std::size_t n = bucket.size();
-        const double threshold = cost_slack(L->cost);
 
         [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
         if constexpr (has_ng_) {
@@ -4702,8 +4917,7 @@ private:
         [[maybe_unused]] const bool check_ng =
             has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
 
-        std::size_t i = 0;
-        for (; i + W <= n; i += W) {
+        for (; i < end && i + W <= n; i += W) {
             // Without the ng test nearly every lane the cost and q filters
             // pass is read: prefetch the chunk now, so those filters hide the
             // latency. With it, only the lanes it keeps are (below).
@@ -4747,6 +4961,9 @@ private:
             }
 
             uint32_t lanes = detail::lane_bits(mask);
+            if (i + W > end) {
+                lanes &= (uint32_t{1} << (end - i)) - 1;
+            }
 
             // ng subset test from SoA, W lanes at once: an existing label can
             // dominate only if its ng set is a subset of the new label's. It
@@ -4776,11 +4993,49 @@ private:
 
         // Tail of fewer than W labels. Prefetch ahead only without the ng
         // test: with it, nearly every label prefetched would never be read.
-        for (; i < n; ++i) {
+        for (; i < end; ++i) {
             if (bucket_costs[i] + min_dom_cost_ > threshold) {
                 break;
             }
             if (!check_ng && i + 1 < n) {
+                BGSPPRC_PREFETCH_R(bucket[i + 1]);
+            }
+            if (!q_may_dominate(col, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
+                continue;
+            }
+            auto* existing = bucket[i];
+            if (existing->dominated) {
+                continue;
+            }
+            ++counters_for(dir).dominance_checks;
+            if (dominates(existing, L, dir)) {
+                return true;
+            }
+        }
+        return false;
+    }
+#else
+    /// Whether one of the entries [i, end) of col, a run in cost order,
+    /// dominates L: the SIMD form's answer and its count of checks.
+    bool dominated_in_run(const Label<Pack>* L, Direction dir, const EntryColumns& col,
+                          std::size_t i, const std::size_t end, const double threshold,
+                          [[maybe_unused]] const NgKey& new_ng) const {
+        const auto& bucket_costs = col.costs;
+        const auto& bucket = col.labels;
+
+        [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
+        if constexpr (has_ng_) {
+            ng_col = &col.ng_bits;
+        }
+        [[maybe_unused]] const bool check_ng =
+            has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
+
+        for (; i < end; ++i) {
+            if (bucket_costs[i] + min_dom_cost_ > threshold) {
+                break;  // sorted
+            }
+            // Prefetch next label while processing current SoA filters
+            if (i + 1 < end) {
                 BGSPPRC_PREFETCH_R(bucket[i + 1]);
             }
             if (!q_may_dominate(col, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
@@ -4804,7 +5059,7 @@ private:
     /// compares them exactly, so it rejects no dominator. The scalar tail and
     /// the non-SIMD scan apply it as the SIMD chunks do, so n_dominance_checks
     /// does not depend on how a bucket splits into chunks (#215).
-    bool q_may_dominate(const BucketColumn& col, std::size_t i, const Label<Pack>* L,
+    bool q_may_dominate(const EntryColumns& col, std::size_t i, const Label<Pack>* L,
                         Direction dir) const {
         const bool fw = dir == Direction::Forward;
         if (fw ? col.q0[i] > L->q[0] : col.q0[i] < L->q[0]) {
@@ -4816,44 +5071,22 @@ private:
     /// Whether a label of bucket bi dominates L, whose compressed ng bits
     /// (label_ng_bits) are new_ng.
     bool dominated_in_bucket(const Label<Pack>* L, int bi, Direction dir, const BucketLabels& bl,
-                             [[maybe_unused]] const NgKey& new_ng) const {
-#ifdef BGSPPRC_HAS_SIMD
-        return dominated_in_bucket_simd(L, bi, dir, bl, new_ng);
-#else
-        const double threshold = cost_slack(L->cost);
+                             const NgKey& new_ng) const {
         const BucketColumn& col = bl.at(bi);
-        const auto& bucket_costs = col.costs;
-        const auto& bucket = col.labels;
-
-        [[maybe_unused]] const detail::NgColumn<NgKey>* ng_col = nullptr;
-        if constexpr (has_ng_) {
-            ng_col = &col.ng_bits;
+        const double threshold = cost_slack(L->cost);
+        if (!col.indexed) {
+            return dominated_in_run(L, dir, col, 0, col.labels.size(), threshold, new_ng);
         }
-        [[maybe_unused]] const bool check_ng =
-            has_ng_ && opts_.stage != Stage::Heuristic1 && opts_.stage != Stage::Heuristic2;
-
-        for (std::size_t i = 0; i < bucket.size(); ++i) {
-            if (bucket_costs[i] + min_dom_cost_ > threshold) {
-                break;  // sorted
-            }
-            // Prefetch next label while processing current SoA filters
-            if (i + 1 < bucket.size()) {
-                BGSPPRC_PREFETCH_R(bucket[i + 1]);
-            }
-            if (!q_may_dominate(col, i, L, dir) || (check_ng && !ng_col->subset_of(i, new_ng))) {
-                continue;
-            }
-            auto* existing = bucket[i];
-            if (existing->dominated) {
-                continue;
-            }
-            ++counters_for(dir).dominance_checks;
-            if (dominates(existing, L, dir)) {
+        // A dominator's set is a subset of L's: no larger group holds one.
+        const ScanIndex& ix = *col.index;
+        const std::size_t last = size_group(new_ng);
+        for (std::size_t g = 0; g <= last; ++g) {
+            if (ix.start[g] != ix.start[g + 1] &&
+                dominated_in_run(L, dir, ix, ix.start[g], ix.start[g + 1], threshold, new_ng)) {
                 return true;
             }
         }
         return false;
-#endif
     }
 
     /// Whether a label in another bucket of L's vertex, one whose labels may
@@ -5081,6 +5314,21 @@ private:
             return;
         }
         BucketColumn& col = bl.col(bi);  // there are entries to drop: it has one
+        if constexpr (has_ng_) {
+            if (col.indexed) {
+                ScanIndex& ix = *col.index;
+                const auto gone =
+                    index_drops(col, drops, counters_for(col.labels[drops[0]]->dir).index_drops);
+                detail::erase_at(ix.labels, gone);
+                detail::erase_at(ix.costs, gone);
+                detail::erase_at(ix.q0, gone);
+                if (n_main_ >= 2) {
+                    detail::erase_at(ix.q1, gone);
+                }
+                ix.ng_bits.erase_at(gone);
+                shift_starts(ix, gone);
+            }
+        }
         for (const uint32_t d : drops) {
             release_dropped(col.labels[d]);
         }
@@ -7539,13 +7787,20 @@ private:
     /// Empties every bucket. The columns stay, with their capacity, for the
     /// next solve, unless the grid changed size (a rebuild drops them anyway,
     /// abandon_solve too); with shrink_label_columns (#234) compaction may
-    /// already have given some of it back.
+    /// already have given some of it back. A scan index goes where this
+    /// labelling keeps none.
     void reset_label_storage(BucketLabels& bl) {
         if (bl.size() != buckets_.size()) {
             bl.resize(buckets_.size());
         }
         const int n = bl.n_columns();
-        auto clear = [&](int s) { bl.column(s).clear(); };
+        auto clear = [&](int s) {
+            BucketColumn& col = bl.column(s);
+            col.clear();
+            if (scan_index_from_ == 0) {
+                col.index.reset();
+            }
+        };
         if (n >= 1024) {
             executor_.parallel_for(0, n, clear);
         } else {
@@ -7627,6 +7882,10 @@ private:
             for (std::size_t i = 0; i < n; ++i) {
                 ng.set(i, label_ng_bits(surviving[i]));
             }
+        }
+        col.drop_index();
+        if (scan_index_from_ != 0 && n >= scan_index_from_) {
+            build_index(col);
         }
     }
 
@@ -7814,6 +8073,7 @@ private:
         const auto t_setup_start = Clock_::now();
         refresh_arc_costs();
         prepare_ng_reachability();
+        prepare_scan_index();
 
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb, opts_.grow_label_blocks);
@@ -8058,6 +8318,7 @@ private:
         auto setup_from = Clock_::now();
         refresh_arc_costs();
         prepare_ng_reachability();
+        prepare_scan_index();
 
         int nb = static_cast<int>(buckets_.size());
         pool_.resize(nb, opts_.grow_label_blocks);
@@ -8295,6 +8556,7 @@ private:
         refresh_arc_costs();
         lay_backward_if_missing();  // nothing outside symmetric mode
         ng_reach_on_ = false;       // its backward limits are made only for bidir
+        prepare_scan_index();
 
         const int nb = n_buckets();
         pool_.resize(nb, opts_.grow_label_blocks);
@@ -9797,6 +10059,8 @@ private:
     std::vector<char> self_loop_refused_;
 
     // Label storage (forward and backward)
+    // Options::scan_index_from, or 0 where it does not act (prepare_scan_index).
+    std::size_t scan_index_from_ = 0;
     BucketLabels fw_labels_;
     BucketLabels bw_labels_;
 

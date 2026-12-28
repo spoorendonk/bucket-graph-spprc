@@ -70,6 +70,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Early completion prune](#completion-bounds-fixing-and-elimination) | on, with completion prune | `--early-completion-prune`, `--no-early-completion-prune`; `Options::early_completion_prune` |
 | [Completion from backward labels](#completion-bounds-fixing-and-elimination) | on, with completion prune | `--completion-from-backward`, `--no-completion-from-backward`; `Options::completion_from_backward` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
+| [Scan index](#labeling) | exact stage without active rank-1 cuts, from 64 labels in a bucket | `--scan-index-from`; `Options::scan_index_from` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
 | [Release dominated parents](#labeling) | on, with release dominated labels | `--release-parents`, `--no-release-parents`; `Options::release_parents` |
@@ -210,6 +211,19 @@ less than half of it, from 8 entries up (`shrink_label_columns`, #234, on by
 default since #249); with `release_parents`, once the dropped labels at each
 bucket's end are freed. With `shrink_label_columns` off it keeps that room,
 for the next solve to reuse.
+
+**Scan index** (`scan_index_from`, #369). A bucket's columns are in cost order,
+and most of a long solve is the scan of them for a label that dominates a new
+one. A dominator's ng set is a subset of the new label's, so it is no larger. In
+an exact solve a bucket of 64 labels or more therefore keeps its columns a
+second time, grouped by the size of the ng set (32 and more is one group) and by
+cost within a group. The scan reads the groups from the smallest set up to the
+new label's size, and leaves each at its first label that costs too much. An
+insertion or a removal updates both copies, and a compaction builds the second
+one again. Everything else reads the bucket in cost order, so on the same grid
+and midpoint the labels and the paths stay the same. It is off while a rank-1
+cut is active: the scan then tries more labels whose cut states refuse, and the
+solve gets slower.
 
 The label pool gives a bucket a first block of 8 labels and each next one
 twice as large, up to 64 (`grow_label_blocks`, #235, on by default since
