@@ -658,7 +658,8 @@ check_completion_prune() {
     for threads in 1 2; do
       on=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
         --no-completion-prune --completion-prune) || return 1
-      off=$(prune_stats --threads "$threads" ${mode:+"$mode"} --no-completion-prune) || return 1
+      off=$(prune_stats --threads "$threads" ${mode:+"$mode"} \
+        --completion-prune --no-completion-prune) || return 1
       unset=$(prune_stats --threads "$threads" ${mode:+"$mode"}) || return 1
       grep -q "cost=-135225.000" <<<"$on" || return 1
       grep -q "cost=-135225.000" <<<"$off" || return 1

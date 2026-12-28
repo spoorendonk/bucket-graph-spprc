@@ -7987,17 +7987,23 @@ struct PruneInstance {
 TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     using Pack = ResourcePack<NgPathResource>;
     int found = 0;
-    // How many fewer labels it creates: mono, bidir, symmetric, parallel bidir.
-    std::array<int64_t, 4> saved{};
-    std::array<int64_t, 4> saved_heuristic{};
-    auto run = [&]<typename Exec>(Exec exec, int mode, bool parallel) {
+    // How many fewer labels it creates: mono, bidir, symmetric, parallel bidir,
+    // and bidir with balance_midpoint, on one thread and on two.
+    std::array<int64_t, 6> saved{};
+    std::array<int64_t, 6> saved_heuristic{};
+    int same_mid = 0;  // balanced solves the prune left the midpoint of
+    auto run = [&]<typename Exec>(Exec exec, int mode, bool parallel, bool balance = false) {
         const bool bidir = mode > 0;
         const bool symmetric = mode == 2;
-        const int arm = parallel ? 3 : mode;
+        int arm = parallel ? 3 : mode;
+        if (balance) {
+            arm = parallel ? 5 : 4;
+        }
         for (int n_main = 1; n_main <= 2; ++n_main) {
             for (int seed = 0; seed < 10; ++seed) {
                 CAPTURE(mode);
                 CAPTURE(parallel);
+                CAPTURE(balance);
                 CAPTURE(n_main);
                 CAPTURE(seed);
                 const PruneInstance in(seed, n_main, symmetric);
@@ -8005,6 +8011,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     std::vector<std::vector<int>> arcs;  // sorted
                     double best = INF;
                     double best_after = INF;  // after elimination and fixing
+                    double mid = INF;         // the midpoint labelled with
                     int64_t created = 0;
                 };
                 auto solve = [&](bool prune, double theta, Stage stage) {
@@ -8014,6 +8021,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                                                 .bidirectional = bidir,
                                                 .symmetric = symmetric,
                                                 .stage = stage,
+                                                .balance_midpoint = balance,
                                                 .completion_prune = prune},
                                                exec);
                     bg.build();
@@ -8022,6 +8030,7 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     check_cost_of_paths(bg, paths, false);
                     Run out;
                     out.best = best_reduced_cost(paths);
+                    out.mid = bg.labelled_midpoint();
                     out.created = bg.labels_created();
                     for (const auto& p : paths) {
                         out.arcs.push_back(p.arcs);
@@ -8053,7 +8062,14 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     const Run on = solve(true, theta, Stage::Exact);
                     CHECK(on.best == approx(all.best).epsilon(1e-9));
                     CHECK(on.best_after == approx(all.best).epsilon(1e-9));
-                    CHECK(on.arcs == off.arcs);
+                    // A balanced midpoint goes by the labels made, so the prune
+                    // may move it, and with it which paths beside the best one
+                    // dominance leaves.
+                    CHECK((balance || on.mid == off.mid));
+                    if (on.mid == off.mid) {
+                        CHECK(on.arcs == off.arcs);
+                        same_mid += static_cast<int>(balance);
+                    }
                     // Fewer labels in all, not in each solve: a bucket whose
                     // bound is INF is never pruned, so a pruned label's
                     // victim there lives on.
@@ -8075,7 +8091,10 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     run(SequentialExecutor{}, 1, false);
     run(StdThreadExecutor{}, 1, true);
     run(SequentialExecutor{}, 2, false);
-    CHECK(found > 50);
+    run(SequentialExecutor{}, 1, false, true);
+    run(StdThreadExecutor{}, 1, true, true);
+    CHECK(found > 80);
+    CHECK(same_mid > 0);
     for (const auto& per_arm : {saved, saved_heuristic}) {
         for (const int64_t s : per_arm) {
             CHECK(s > 0);
@@ -8219,7 +8238,8 @@ TEST_CASE("completion_prune: the same labels at 1, 2 and 4 threads (#371)") {
 
 // Elimination and fixing at a gap over theta do on one thread what they do on
 // two (#371): nothing on a BucketGraph until label_bounds(), then the same
-// arcs and buckets, and a Solver labels at the gap itself.
+// arcs and buckets, and a Solver labels at the gap itself. Bidirectionally also
+// by labels, whose partners the solve drops at theta.
 TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
     using Pack = ResourcePack<NgPathResource>;
     struct Reduced {
@@ -8227,12 +8247,21 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
         int buckets = 0;
         double best = INF;  // of the solve after it
     };
-    int64_t arcs = 0;
+    std::array<int64_t, 4> arcs{};
     int buckets = 0;
     ThreadPool pool(1);
-    for (const int mode : {0, 1, 2}) {  // mono, bidir, symmetric
+    for (const int arm : {0, 1, 2, 3}) {  // mono, bidir, symmetric, bidir by labels
+        const bool by_labels = arm == 3;
+        const int mode = by_labels ? 1 : arm;
+        auto eliminate = [&](auto& g, double gap) {
+            if (by_labels) {
+                g.eliminate_arcs_label_based(gap);
+            } else {
+                g.eliminate_arcs(gap);
+            }
+        };
         for (int seed = 0; seed < 20; ++seed) {
-            CAPTURE(mode);
+            CAPTURE(arm);
             CAPTURE(seed);
             const PruneInstance in(seed, 1 + seed % 2, mode == 2);
             BucketGraph<Pack> plain(in.pv, in.pack(),
@@ -8261,15 +8290,16 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
                 bg.build();
                 bg.update_arc_costs(in.reduced.data());
                 bg.solve();
-                CHECK_FALSE(bg.bounds_cover_gap(gap));
-                bg.eliminate_arcs(gap);
+                CHECK_FALSE(bg.bounds_cover_gap(gap, by_labels));
+                eliminate(bg, gap);
                 CHECK(bg.eliminated_bucket_arcs() == 0);
                 CHECK(bg.fix_buckets(gap) == 0);
                 bg.label_bounds(gap);
-                CHECK(bg.bounds_cover_gap(gap));
+                CHECK(bg.bounds_cover_gap(gap, by_labels));
                 Reduced out;
+                // Before fixing: by labels it skips the buckets that closes.
+                eliminate(bg, gap);
                 out.buckets = bg.fix_buckets(gap);
-                bg.eliminate_arcs(gap);
                 out.arcs = bg.eliminated_bucket_arcs();
                 out.best = best_reduced_cost(bg.solve());
                 return out;
@@ -8286,8 +8316,8 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
                 solver.update_arc_costs(in.reduced);
                 solver.solve();
                 Reduced out;
+                eliminate(solver, gap);
                 out.buckets = solver.fix_buckets(gap);
-                solver.eliminate_arcs(gap);
                 out.arcs = solver.eliminated_bucket_arcs();
                 out.best = best_reduced_cost(solver.solve());
                 return out;
@@ -8300,11 +8330,12 @@ TEST_CASE("completion_prune: a gap over theta on one thread as on two (#371)") {
                 CHECK(r.buckets == got[0].buckets);
                 CHECK(r.best == approx(best).epsilon(1e-9));
             }
-            arcs += got[0].arcs;
+            arcs[arm] += got[0].arcs;
             buckets += got[0].buckets;
         }
     }
-    CHECK(arcs > 0);
+    CHECK(std::ranges::all_of(arcs, [](int64_t n) { return n > 0; }));
+    CHECK(arcs[3] > arcs[1]);  // by labels it takes more
     CHECK(buckets > 0);
 }
 

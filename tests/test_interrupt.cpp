@@ -210,7 +210,8 @@ void check_same_costs(const Paths& paths, const Paths& expected) {
 /// the first and last ones and some between, closer together towards both ends:
 /// one phase may have most of the polls, labelling (a poll per 32 labels), the
 /// join (one per arc it scans) or the building of paths (one each, after the first 4096).
-/// Labelling has few of them once completion_prune drops labels (#371): n / 16 steps over it.
+/// Labelling has few of them once completion_prune drops labels (#371), and steps of n / 16
+/// missed it, hence n / 32.
 std::vector<int> stops(int n) {
     std::vector<int> at;
     const int step = std::max(1, n / 32);

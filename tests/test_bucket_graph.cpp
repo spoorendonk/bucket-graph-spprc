@@ -4632,7 +4632,7 @@ TEST_CASE("Solver: a solve or enumeration that throws leaves no claim (#183)") {
             g.pv, FusePack{FuseResource{&fuse}},
             {.bucket_steps = {5.0, 1.0},
              .bidirectional = bidir,
-             .completion_prune = false});  // else too few extensions to blow the fuse
+             .completion_prune = bidir});  // in mono it leaves too few extensions for the fuse
         solver.build();
         solver.set_stage(Stage::Exact);
         CHECK(solver.solve().empty());
