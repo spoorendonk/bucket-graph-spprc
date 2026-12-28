@@ -499,10 +499,11 @@ at a cutoff just above the cheapest elementary path known: from a heuristic
 solve before the first round, over the sets filled to their capacity, and from
 the rounds, whose cyclic best path is repriced with its repeated visits cut
 out. The optimum is the same and the rounds make fewer labels, as
-`Solver::Options::completion_prune`, on by default, prunes by the cutoff. It gives up every path costing more than the known one,
-so with `max_paths` other than 1 the solve returns fewer paths. `res.theta` is
-the last round's cutoff; the solver gets its own `theta` back. The CLI's
-option is `--dynamic-ng-cutoff`.
+`Solver::Options::completion_prune`, on by default, prunes by the cutoff. It
+gives up every path costing more than the known one, so with `max_paths` other
+than 1 the solve returns fewer paths. `res.theta` is the last round's cutoff;
+the solver gets its own `theta` back. The CLI's option is
+`--dynamic-ng-cutoff`.
 
 ## Rank-1 cuts
 

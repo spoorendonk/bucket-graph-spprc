@@ -1714,8 +1714,8 @@ public:
     ///   and an empty one proves that no path costs below theta less that
     ///   drift. The completion bounds likewise take a cycle gaining under
     ///   the rounding of a lap (#245) for none, so the completion prunes
-    ///   (completion_prune, Enumerate), fix_buckets() and bound-based
-    ///   eliminate_arcs() can cut paths lapping one.
+    ///   (completion_prune, Enumerate, label_path_bounds()), fix_buckets() and
+    ///   bound-based eliminate_arcs() can cut paths lapping one.
     /// - Enumerate has no dominance, so its result is every path costing
     ///   below theta (enumeration_complete()), and an empty one proves there
     ///   is none.

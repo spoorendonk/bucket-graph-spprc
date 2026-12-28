@@ -8059,7 +8059,8 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
                     // victim there lives on.
                     saved[arm] += off.created - on.created;
                 }
-                // The heuristic stages prune too (#371): never a worse path.
+                // The heuristic stages prune too (#371). No worse path on these
+                // instances, which heuristic dominance does not promise.
                 for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2}) {
                     CAPTURE(static_cast<int>(stage));
                     const Run off = solve(false, all.best + 0.5, stage);
@@ -8082,6 +8083,63 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     }
     CHECK(BucketGraph<Pack>::Options{}.completion_prune);
     CHECK(Solver<Pack>::Options{}.completion_prune);
+}
+
+// Two kinds of labelling prune by the bounds whatever the option says (#371):
+// enumeration and label_path_bounds(). Off, they make the labels they make on.
+TEST_CASE("completion_prune off: enumeration and path bounds prune all the same (#371)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    std::array<int64_t, 3> saved{};  // by path bounds at a gap: mono, bidir, symmetric
+    for (const int mode : {0, 1, 2}) {
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(mode);
+            CAPTURE(seed);
+            const PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            auto graph = [&](bool prune, double theta, Stage stage) {
+                auto bg = std::make_unique<BucketGraph<Pack>>(
+                    in.pv, in.pack(),
+                    BucketGraph<Pack>::Options{.bucket_steps = in.steps,
+                                               .theta = theta,
+                                               .bidirectional = mode > 0,
+                                               .symmetric = mode == 2,
+                                               .stage = stage,
+                                               .completion_prune = prune});
+                bg->build();
+                bg->update_arc_costs(in.reduced.data());
+                return bg;
+            };
+            auto plain = graph(false, 1e9, Stage::Exact);
+            const double best = best_reduced_cost(plain->solve());
+            if (!(best < INF)) {
+                continue;
+            }
+            ++found;
+            const double gap = best + 0.5;
+            std::array<int64_t, 2> enumerated{};
+            std::array<std::size_t, 2> n_paths{};
+            std::array<int64_t, 2> bounded{};
+            for (const bool prune : {false, true}) {
+                auto en = graph(prune, gap, Stage::Enumerate);
+                n_paths[prune] = en->solve().size();
+                CHECK(en->enumeration_complete());
+                enumerated[prune] = en->labels_created();
+                auto pb = graph(prune, gap, Stage::Exact);
+                CHECK(pb->label_path_bounds(gap));
+                bounded[prune] = pb->labels_created();
+            }
+            CHECK(n_paths[0] == n_paths[1]);
+            CHECK(enumerated[0] == enumerated[1]);
+            CHECK(bounded[0] == bounded[1]);
+            auto whole = graph(false, gap, Stage::Exact);
+            CHECK(whole->label_path_bounds(INF));
+            saved[mode] += whole->labels_created() - bounded[0];
+        }
+    }
+    CHECK(found > 30);
+    for (const int64_t s : saved) {
+        CHECK(s > 0);
+    }
 }
 
 // The defaults are the same settings at every thread count (#371): 1, 2 and 4

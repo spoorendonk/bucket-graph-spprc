@@ -66,7 +66,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join dominance](#labeling) | off | `--join-dominance`; `Options::join_dominance` |
 | [c_best over the SCC](#labeling) | on | `--scc-c-best`, `--no-scc-c-best`; `Options::scc_c_best` |
 | [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
-| [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
+| [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration and `label_path_bounds()` | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -488,9 +488,10 @@ $c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
   finite $\mathrm{fw}(b)$ (backward: $\mathrm{bw}(b)$), in every mode and stage.
   The bounds are the ones elimination uses: a solve takes them once, before
   labeling, whether it prunes or not, and the best cost of an exact solve is the
-  same. Enumeration prunes by them whatever the option. With a bucket arc filter a bidirectional or symmetric solve
-  keeps only the filter's promise: the bounds read the forward lists, and a
-  join's other half and its arc may leave them.
+  same. Enumeration and `label_path_bounds()` prune by them whatever the option.
+  With a bucket arc filter a bidirectional or symmetric solve keeps only the
+  filter's promise: the bounds read the forward lists, and a join's other half
+  and its arc may leave them.
   It saves labels only where θ is close to the optimum and the main resources
   bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
   elimination or fixing at a larger gap needs labels at that gap first
