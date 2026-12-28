@@ -843,12 +843,12 @@ public:
         // bucket arc filter a bidirectional or symmetric one keeps the
         // filter's promise, as with the prune; balance_midpoint may take
         // another midpoint, and so return others beside the best), but
-        // labels_created() and label_slots() fall, and max_label_bytes may cut
-        // it later. It saves
-        // time where most labels built are dropped at once, over whole arcs
-        // say; elimination leaves it less to skip. Acts where
-        // completion_prune does and in label_path_bounds(), so not in
-        // Stage::Enumerate. Off by default.
+        // labels_created() and label_slots() fall, non_dominated_labels() may
+        // differ by dead ends, and max_label_bytes may cut it later. It saves
+        // time where most labels built are dropped at once, over the bucket
+        // arcs a filter leaves as over whole arcs. Acts where completion_prune
+        // does and in label_path_bounds(), so not in Stage::Enumerate. Off by
+        // default.
         bool early_completion_prune = false;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS

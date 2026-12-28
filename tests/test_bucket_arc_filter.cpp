@@ -317,6 +317,10 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
     std::mt19937 rng(3180);
     int checked = 0;
     std::array<int64_t, 2> labels_saved{};
+    // Labels early_completion_prune saves on top of the prune (#374), and the
+    // jump arcs it was asked at.
+    std::array<int64_t, 2> saved_early{};
+    std::array<int64_t, 2> jumps_early{};
     for (int trial = 0; trial < 150; ++trial) {
         const Instance inst(6 + (trial % 3), 9 + (trial % 4), rng);
         Intervals fw_iv(inst.n_arcs());
@@ -349,7 +353,9 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
-                    for (auto* g : {&plain, &pruned}) {
+                    opts.early_completion_prune = true;
+                    BucketGraph<EmptyPack> early(inst.pv, EmptyPack{}, opts);
+                    for (auto* g : {&plain, &pruned, &early}) {
                         g->set_bucket_arc_filter(
                             BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                         g->build();
@@ -375,15 +381,80 @@ TEST_CASE("bucket arc filter: the completion prune keeps the best route allowed 
                             // with no way on, whose bound INF never prunes.
                             labels_saved[static_cast<std::size_t>(bidir)] += u.labels - p.labels;
                         }
+                        jumps_early[static_cast<std::size_t>(bidir)] += early.n_jump_arcs();
+                        const Result e = solve(early, inst);
+                        CHECK(e.best >= o.whole - 1e-9);
+                        CHECK(e.best <= o.strict + 1e-9);
+                        if (!bidir) {
+                            CHECK(e.best == approx(p.best));
+                        }
+                        saved_early[static_cast<std::size_t>(bidir)] += p.labels - e.labels;
                         cut(pruned, opts.theta, round % 2 == 0);
+                        cut(early, opts.theta, round % 2 == 0);
                     }
                 }
             }
         }
     }
     CHECK(checked > 300);
-    CHECK(labels_saved[0] > 0);
-    CHECK(labels_saved[1] > 0);
+    for (const std::size_t k : {0, 1}) {
+        CAPTURE(k);
+        CHECK(labels_saved[k] > 0);
+        CHECK(saved_early[k] > 0);
+        CHECK(jumps_early[k] > 0);
+    }
+}
+
+TEST_CASE("bucket arc filter: the early prune counts a jump arc once (#374)") {
+    // One route, 0 -> 1 -> 2 -> 3 -> 4, of cost -2 under a theta of 0. Its two
+    // middle arcs cost 10 each and are allowed only at a load the label does
+    // not have: forward 1 -> 2 at vertex 1, backward 2 -> 3 at vertex 3. So
+    // the label takes a jump arc, and the jump bucket's own bound has the
+    // arc's 10 in it: added to the arc's cost it would make the sum 8 and lose
+    // the route in both directions, as no arc joins 1 to 3.
+    const int from[] = {0, 1, 2, 3};
+    const int to[] = {1, 2, 3, 4};
+    const double cost[] = {-11, 10, 10, -11};
+    const double load[] = {1, 1, 1, 1};
+    const double lb[] = {0, 0, 0, 0, 0};
+    const double ub[] = {20, 20, 20, 20, 20};
+    const double* res[] = {load};
+    const double* vlb[] = {lb};
+    const double* vub[] = {ub};
+    ProblemView pv;
+    pv.n_vertices = 5;
+    pv.source = 0;
+    pv.sink = 4;
+    pv.n_arcs = 4;
+    pv.arc_from = from;
+    pv.arc_to = to;
+    pv.arc_base_cost = cost;
+    pv.n_resources = 1;
+    pv.arc_resource = res;
+    pv.vertex_lb = vlb;
+    pv.vertex_ub = vub;
+    pv.n_main_resources = 1;
+
+    const std::vector<std::pair<double, double>> any{{0.0, 20.0}};
+    const OwnedIntervals fw(Intervals{any, {{6.0, 9.0}}, any, any});
+    const OwnedIntervals bw(Intervals{any, any, {{11.0, 14.0}}, any});
+    for (const bool bidir : {false, true}) {
+        for (const bool early : {false, true}) {
+            CAPTURE(bidir);
+            CAPTURE(early);
+            auto opts = options(5.0, bidir, false);
+            opts.theta = 0;
+            opts.early_completion_prune = early;
+            BucketGraph<EmptyPack> bg(pv, EmptyPack{}, opts);
+            bg.set_bucket_arc_filter(BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
+            bg.build();
+            CHECK(bg.n_jump_arcs() > 0);
+            const auto paths = bg.solve();
+            REQUIRE(!paths.empty());
+            CHECK(paths[0].arcs == std::vector<int>{0, 1, 2, 3});
+            CHECK(paths[0].reduced_cost == approx(-2.0));
+        }
+    }
 }
 
 TEST_CASE("bucket arc filter: a concurrent build filters both directions as a sequential one") {
@@ -811,6 +882,7 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
     int above_whole = 0;
     int after_elimination = 0;
     int64_t labels_saved = 0;
+    int64_t saved_early = 0;  // by early_completion_prune on top of that (#374)
     for (int trial = 0; trial < 80; ++trial) {
         const SymmetricInstance inst(4 + (trial % 2), 7 + (trial % 4), rng);
         if (inst.n_arcs() == 0) {
@@ -897,7 +969,9 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
                     BucketGraph<EmptyPack> plain(inst.pv, EmptyPack{}, opts);
                     opts.completion_prune = true;
                     BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, opts);
-                    for (auto* g : {&plain, &pruned}) {
+                    opts.early_completion_prune = true;
+                    BucketGraph<EmptyPack> early(inst.pv, EmptyPack{}, opts);
+                    for (auto* g : {&plain, &pruned, &early}) {
                         g->set_bucket_arc_filter(
                             BucketArcFilter{.forward = fw.view(), .backward = bw.view()});
                         g->build();
@@ -912,7 +986,12 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
                             CHECK(again >= unpruned - 1e-9);
                             labels_saved += plain.labels_created() - pruned.labels_created();
                         }
+                        const double asked = solve_tours(early, inst);
+                        CHECK(asked >= o.whole - 1e-9);
+                        CHECK(asked <= o.strict + 1e-9);
+                        saved_early += pruned.labels_created() - early.labels_created();
                         cut(pruned, opts.theta, round % 2 == 0);
+                        cut(early, opts.theta, round % 2 == 0);
                     }
                 }
             }
@@ -922,6 +1001,7 @@ TEST_CASE("bucket arc filter: symmetric mode keeps every route the lists allow (
     CHECK(above_whole > 0);
     CHECK(after_elimination > 0);
     CHECK(labels_saved > 0);
+    CHECK(saved_early > 0);
 }
 
 TEST_CASE("bucket arc filter: symmetric mode mirrors the other direction's intervals") {
