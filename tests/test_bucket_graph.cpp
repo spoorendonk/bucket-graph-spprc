@@ -3886,6 +3886,9 @@ TEST_CASE("an ng or single-standard label fills exactly one cache line (#217)") 
     static_assert(offsetof(Label<ResourcePack<NgPathResource>>, cost) == 16);
     static_assert(offsetof(Label<ResourcePack<StandardResource>>, cost) == 16);
     using Pack = ResourcePack<NgPathResource>;
+    // Two pools side by side share no cache line, nor does what follows them (#366).
+    static_assert(alignof(BucketLabelPool<Pack>) == 128);
+    static_assert(sizeof(BucketLabelPool<Pack>) == 128);
     BucketLabelPool<Pack> pool;
     pool.resize(1);
     auto* a = pool.allocate(0);

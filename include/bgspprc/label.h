@@ -108,8 +108,14 @@ struct Label {
 /// pool-owned slabs, so they cost fewer allocations than full ones: the
 /// first slab holds kFirstSlabBlocks full blocks and each next one twice as
 /// many, up to kSlabBlocks, so a small solve keeps a small pool.
+///
+/// A pool shares no cache line with what lies beside it: allocate() writes its
+/// counts for every label, and the engine holds the two directions' pools side
+/// by side, each written by its own thread (#366). 128 bytes, not 64, for
+/// cores with 128-byte lines and those that fetch lines in pairs; a pool takes
+/// 128 bytes either way.
 template <typename Pack>
-class BucketLabelPool {
+class alignas(128) BucketLabelPool {
 public:
     BucketLabelPool() = default;
     ~BucketLabelPool() { clear(); }

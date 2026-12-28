@@ -171,7 +171,9 @@ change or call. Check a change to `bucket_graph.h` against both.
   from `opts_.bidirectional`, never from `opts_.symmetric`.
 - **Parallel directions.** Under parallel bidir and `concurrent_setup` a
   direction writes only its own state (its pool, `completion_scratch(dir)`,
-  label columns).
+  label columns). A member of the graph that it writes for every label or look
+  is aligned so that the directions share no 64-byte cache line: `DirCounters`
+  and `PollPace` to 64 bytes, `BucketLabelPool` to 128 (#366).
 - **Completion bounds** cover every move a label can make, the jump to a later
   bucket of its vertex included (`for_each_completion_edge`).
   `completion_bounds_pass` reads nothing that labelling makes: a solve computes
