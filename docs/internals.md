@@ -55,7 +55,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join skips extended labels](#bidirectional-labeling-and-concatenation) | off | `--join-skip-extended`; `Options::join_skip_extended` |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
-| [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | off | `--prune-to-built-paths`; `Options::prune_to_built_paths` |
+| [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | on; acts where the paths built are limited | `--prune-to-built-paths`, `--no-prune-to-built-paths`; `Options::prune_to_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | on; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`, `--no-concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
 | [Balanced midpoint](#bidirectional-labeling-and-concatenation) | off; chosen while an exact solve labels | `--balance-midpoint`; `Options::balance_midpoint` |
@@ -387,9 +387,9 @@ chunk keeps only its $K$ cheapest joins, unless a 2D bucket has two jump arcs
 for one arc (then it keeps every join, to return each path once). Outside
 enumeration, a chunk that has $K$ also prunes by the costliest of them in place
 of $\theta$. With the shared join bound on and more than one thread, the
-chunks prune by the least of those bounds over all chunks as well: the
-cheapest $K$ paths cost the same, but which of equal-cost ones are returned
-may vary from run to run, so it is off by default.
+chunks prune by the least of those bounds over all chunks as well. The paths
+and their order are the same, but how many joins are kept may vary from run to
+run. It is off by default.
 
 A join is tested on the main resources and on cost first, and on the pack's
 resources last, label by label. With the side join bound on, a chunk keeps for
@@ -422,16 +422,20 @@ and their order are the same. It has no effect in an exact or enumerating solve
 with `cross_join`, whose join takes extended labels too.
 
 The paths of $\mathcal C$ are then sorted by cost and built, each from its two
-labels. `max_built_paths` set to $K$ builds only the first $K$, for a caller
-that keeps few of many: the labels, the joins and the sort are those of the
-search without it, so it returns the first $K$ of the same paths, where
-`max_paths` prunes the join and may keep others. Enumeration ignores it, and
-`set_max_built_paths()` changes $K$ between solves. With
-`prune_to_built_paths` the join and the sort are pruned to that $K$ as well, as
-`max_paths` prunes them: the cost at each rank is the same, but which of
-equal-cost paths come back, and in which order, may differ from the first $K$
-of the full search, so it is off by default. `path_candidates()` counts the
-joins kept and the forward labels at the sink, which are sorted.
+labels. Paths of equal cost are ordered by their arcs: a path that is a forward
+label at the sink first, then by the arc joined at, then by the arcs from there
+back to $s$, then by those on to $t$. The chunks keep their cheapest joins by
+the same order, and prune only what costs more than the last one kept. So which
+paths a limit returns, and in what order, depends neither on the pruning nor on
+the number of threads.
+
+`max_built_paths` set to $K$ builds only the first $K$, for a caller that keeps
+few of many. Enumeration ignores it, and `set_max_built_paths()` changes $K$
+between solves. With `prune_to_built_paths`, on by default, the join and the
+sort are pruned to that $K$ as well, as `max_paths` prunes them. Without it
+every join below $\theta$ is gathered and sorted, for the same paths in the
+same order. `path_candidates()` counts the joins kept and the forward labels at
+the sink, which are sorted.
 
 ## Completion bounds, fixing and elimination
 

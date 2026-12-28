@@ -79,7 +79,7 @@ run_test "docs/options.md shows --help verbatim" check_help_doc
 # The README's example solve, `$ ./build/bgspprc-solve ARGS` in a console
 # fence, prints the result line under it, but for the time, from the repo
 # root. Not the path line: among equal-cost optima, which one is returned may
-# differ between standard libraries and thread timings.
+# differ between standard libraries.
 check_readme_solve() {
   local root args want got
   root="$(dirname "${BASH_SOURCE[0]}")/.."
@@ -761,22 +761,25 @@ check_drop_below_midpoint() {
 run_test "--drop-below-midpoint → optimal, fewer bw labels kept" check_drop_below_midpoint
 
 # --prune-to-built-paths (#332): as many paths and the same best cost as
-# --max-built-paths alone, from fewer candidates; refused without it, and
-# --enumerate refuses a count.
+# with it off, from fewer candidates; on by default (#361), without a count
+# too, and --enumerate refuses a count.
 built_stats() {
   "$SOLVER" --ng 8 --threads 1 --max-paths 0 --stats "$@" \
     "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>/dev/null
 }
 check_built_paths() {
-  local on off plain
-  on=$(built_stats --max-built-paths 5 --prune-to-built-paths) || return 1
-  off=$(built_stats --max-built-paths 5) || return 1
+  local on off unset plain
+  on=$(built_stats --max-built-paths 5 --no-prune-to-built-paths --prune-to-built-paths) ||
+    return 1
+  off=$(built_stats --max-built-paths 5 --no-prune-to-built-paths) || return 1
+  unset=$(built_stats --max-built-paths 5) || return 1
   plain=$(built_stats) || return 1
   grep -q "cost=-135225.000  paths=5" <<<"$on" &&
     grep -q "cost=-135225.000  paths=5" <<<"$off" &&
     same_stat n_labels_created "$on" "$off" &&
     [[ $(stat_of n_path_candidates <<<"$on") -lt $(stat_of n_path_candidates <<<"$off") ]] &&
-    ! built_stats --prune-to-built-paths >/dev/null &&
+    same_stat n_path_candidates "$on" "$unset" &&
+    built_stats --prune-to-built-paths >/dev/null &&
     ! built_stats --max-built-paths -1 >/dev/null &&
     ! built_stats --eliminate 100 --enumerate --max-built-paths 5 >/dev/null &&
     ! grep -q n_path_candidates <<<"$plain"

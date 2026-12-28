@@ -4718,25 +4718,22 @@ TEST_CASE("2D Enumerate after elimination returns each path once (#164)") {
                 CAPTURE(kx);
                 auto built_opts = opts;
                 built_opts.max_built_paths = kx;
+                built_opts.prune_to_built_paths = false;
                 BucketGraph<EmptyPack> built(inst.pv, EmptyPack{}, built_opts);
                 eliminate(built);
                 built.update_arc_costs(reduced2.data());
                 built.set_theta(gap);
                 check_first_paths(built.solve(), ref_paths, static_cast<std::size_t>(kx));
 
-                // Pruned to kx (#332), ties may come in another order. With a
-                // multi-jump front the join keeps every copy and only the sort
-                // is a prefix; on the other seeds the join is pruned too.
+                // Pruned to kx (#332), the same paths (#361). With a multi-jump
+                // front the join keeps every copy and only the sort is a
+                // prefix; on the other seeds the join is pruned too.
                 built_opts.prune_to_built_paths = true;
                 BucketGraph<EmptyPack> pruned(inst.pv, EmptyPack{}, built_opts);
                 eliminate(pruned);
                 pruned.update_arc_costs(reduced2.data());
                 pruned.set_theta(gap);
-                const auto few = pruned.solve();
-                REQUIRE(few.size() == std::min<std::size_t>(kx, ref_paths.size()));
-                for (std::size_t i = 0; i < few.size(); ++i) {
-                    CHECK(few[i].reduced_cost == approx(ref_paths[i].reduced_cost));
-                }
+                check_first_paths(pruned.solve(), ref_paths, static_cast<std::size_t>(kx));
             }
             for (int kx = 1; kx <= k_max; ++kx) {
                 CAPTURE(kx);
@@ -5220,11 +5217,11 @@ TEST_CASE("set_max_built_paths refuses a negative count and keeps the old one (#
 }
 
 TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths (#332)") {
-    // With it max_built_paths = K returns what max_paths = K does: the K
-    // cheapest costs of the full result, from fewer candidates, at the same
-    // label counts. The smaller of the two limits prunes, and without it
+    // With it max_built_paths = K returns what max_paths = K does: the first K
+    // paths of the full result, from fewer candidates, at the same label
+    // counts. The smaller of the two limits prunes, and without it
     // max_built_paths leaves the candidates alone. K changes on one graph
-    // through set_max_built_paths. One thread, so equal costs come in one order.
+    // through set_max_built_paths.
     using BG = BucketGraph<EmptyPack>;
     int fewer = 0;  // solves whose join it cut down
     for (const bool bidir : {false, true}) {
@@ -5270,10 +5267,7 @@ TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths 
                     const auto got = pruned.solve();
                     check_first_paths(got, want, want.size());
                     CHECK(pruned.path_candidates() == want_candidates);
-                    REQUIRE(std::cmp_equal(got.size(), k == 0 ? n : std::min(k, n)));
-                    for (std::size_t i = 0; i < got.size(); ++i) {
-                        CHECK(got[i].reduced_cost == approx(all[i].reduced_cost));
-                    }
+                    check_first_paths(got, all, static_cast<std::size_t>(k == 0 ? n : k));
                     CHECK(pruned.exact_complete());
                     CHECK(pruned.non_dominated_labels() == full.non_dominated_labels());
                     CHECK(pruned.dominance_checks() == full.dominance_checks());
@@ -5297,11 +5291,11 @@ TEST_CASE("prune_to_built_paths prunes the join and the sort to max_built_paths 
     CHECK(fewer > 0);
 }
 
-TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join chunks (#332)") {
+TEST_CASE("prune_to_built_paths returns the K cheapest paths from several join chunks (#332)") {
     // Four chunks on any host, each with a heap of its own. With
-    // shared_join_bound only the costs are checked, and that no more is kept:
-    // whether the shared bound took effect hangs on how the chunks run, and
-    // the next test runs them in order for that.
+    // shared_join_bound no more may be kept: whether the shared bound took
+    // effect hangs on how the chunks run, and the next test runs them in
+    // order for that.
     ThreadPool pool(4);
     using BG = BucketGraph<EmptyPack, ThreadPoolExecutor>;
     int cut = 0;  // solves whose join kept fewer candidates than the full one
@@ -5329,11 +5323,7 @@ TEST_CASE("prune_to_built_paths returns the K cheapest costs from several join c
                     built_opts.shared_join_bound = shared;
                     BG bg(inst.pv, EmptyPack{}, built_opts, ThreadPoolExecutor(pool));
                     bg.build();
-                    const auto got = bg.solve();
-                    REQUIRE(got.size() == std::min<std::size_t>(k, all.size()));
-                    for (std::size_t i = 0; i < got.size(); ++i) {
-                        CHECK(got[i].reduced_cost == approx(all[i].reduced_cost));
-                    }
+                    check_first_paths(bg.solve(), all, static_cast<std::size_t>(k));
                     // The shared bound may prune more, by how the chunks run.
                     if (shared) {
                         CHECK(bg.path_candidates() <= by_max_paths.path_candidates());
@@ -5378,7 +5368,7 @@ static_assert(Executor<InOrderChunksExecutor>);
 TEST_CASE("shared_join_bound cuts the candidates of later join chunks (#210, #346)") {
     // The chunks run in order, so a later one prunes by the earlier ones'
     // full heaps: fewer candidates than with a bound per chunk, the same
-    // cheapest costs, and as many under max_paths = K as under
+    // paths, and as many under max_paths = K as under
     // max_built_paths = K with prune_to_built_paths.
     using BG = BucketGraph<EmptyPack, InOrderChunksExecutor>;
     int fewer = 0;  // solves whose join the shared bound cut down
@@ -5401,10 +5391,7 @@ TEST_CASE("shared_join_bound cuts the candidates of later join chunks (#210, #34
                 };
                 const auto [own, own_candidates] = solve_with(false, false);
                 const auto [shared, shared_candidates] = solve_with(false, true);
-                REQUIRE(shared.size() == own.size());
-                for (std::size_t i = 0; i < own.size(); ++i) {
-                    CHECK(shared[i].reduced_cost == approx(own[i].reduced_cost));
-                }
+                check_first_paths(shared, own, own.size());
                 CHECK(shared_candidates <= own_candidates);
                 fewer += shared_candidates < own_candidates ? 1 : 0;
                 CHECK(solve_with(true, false).second == own_candidates);

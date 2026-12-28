@@ -197,15 +197,6 @@ void check_paths(const Engine& engine, const Paths& paths, double theta) {
     CHECK(cost_and_arcs(paths).size() == paths.size());
 }
 
-/// The same costs at each rank, whichever of equal-cost paths have them.
-template <typename Paths>
-void check_same_costs(const Paths& paths, const Paths& expected) {
-    REQUIRE(paths.size() == expected.size());
-    for (std::size_t k = 0; k < paths.size(); ++k) {
-        CHECK(paths[k].reduced_cost == approx(expected[k].reduced_cost));
-    }
-}
-
 /// The polls to stop at, of the `n` an unstopped solve makes: each, or of many
 /// the first and last ones and some between, closer together towards both ends:
 /// one phase may have most of the polls, labelling (a poll per 32 labels), the
@@ -436,9 +427,8 @@ TEST_CASE("Interrupt: a join that keeps few paths stops too (#325)") {
     for (const bool share : {false, true}) {
         CAPTURE(share);
         with_executors([&](auto exec) {
-            // With a shared bound the joins left out, and which of equal-cost
-            // paths come back, depend on the threads; a path and its reverse
-            // cost the same here.
+            // With a shared bound the joins left out depend on the threads,
+            // the paths do not (#361).
             auto make = maker(
                 g,
                 [&](auto& o) {
@@ -466,10 +456,7 @@ TEST_CASE("Interrupt: a join that keeps few paths stops too (#325)") {
                 CHECK(bg->exact_complete() == !bg->interrupted());
                 bg->set_interrupt({});
                 const auto again = bg->solve();
-                check_same_costs(again, expected);
-                if (!share) {
-                    CHECK(cost_and_arcs(again) == cost_and_arcs(expected));
-                }
+                CHECK(cost_and_arcs(again) == cost_and_arcs(expected));
                 CHECK(bg->exact_complete());
             }
         });

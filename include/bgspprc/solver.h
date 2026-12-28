@@ -51,11 +51,8 @@ public:
         /// set_max_paths() changes it between solves (#364).
         int max_paths = 0;
         /// Most paths a solve builds and returns, from all those it found in
-        /// cost order; 0 = all (#324). Alone it does not prune the search's
-        /// join, so the paths returned are the K cheapest of those returned
-        /// without it, in the same order, and only the time spent building
-        /// the rest is saved. max_paths and prune_to_built_paths do prune the
-        /// join, and may return other paths of the same costs. With max_paths
+        /// cost order; 0 = all (#324). The paths returned are the K cheapest
+        /// of those returned without it, in the same order. With max_paths
         /// set too the smaller holds. A tour and its reverse in symmetric
         /// mode count once. Ignored by enumeration (enumerate() or
         /// Stage::Enumerate), whose paths are all wanted. Off by default; a
@@ -65,12 +62,12 @@ public:
         /// With max_built_paths = K, also prunes the join and the sort to the
         /// K cheapest paths, as max_paths = K does (#332;
         /// BucketGraph::Options::prune_to_built_paths), so a caller that keeps
-        /// few of many does not pay for gathering and sorting them all. Same
-        /// labelling, path count and cost at each rank; which of equal-cost
-        /// paths come back, and their order, may differ. Unlike max_paths it
-        /// leaves enumeration alone, and set_max_built_paths() changes K. No
-        /// effect without max_built_paths. Off by default.
-        bool prune_to_built_paths = false;
+        /// few of many does not pay for gathering and sorting them all. The
+        /// same labelling and the same paths in the same order as without, at
+        /// any thread count (#361); path_candidates() counts fewer. Unlike
+        /// max_paths it leaves enumeration alone, and set_max_built_paths()
+        /// changes K. No effect without max_built_paths. On by default (#361).
+        bool prune_to_built_paths = true;
         /// Only paths of reduced cost below theta are returned. The initial
         /// cutoff: set_theta() moves it between solves (#228).
         double theta = -1e-6;
@@ -88,8 +85,8 @@ public:
         std::size_t max_label_bytes = 0;
         /// With max_paths set (or max_built_paths and
         /// prune_to_built_paths), the join's arc chunks prune by one shared
-        /// bound rather than each by its own (#210); which of equal-cost
-        /// paths are returned may then differ from run to run. No effect in
+        /// bound rather than each by its own (#210). The same paths in the
+        /// same order; path_candidates() may differ from run to run. No effect in
         /// mono mode, in enumeration (enumerate() or Stage::Enumerate), with a one-thread executor
         /// (the default SequentialExecutor), or where a 2D grid's join keeps every join.
         bool shared_join_bound = false;

@@ -375,9 +375,13 @@ the view, then call `solver.build()` before the next solve.
 ## Executors
 
 `Solver` and `BucketGraph` take an executor as their second template argument
-(default `SequentialExecutor`). An exact solve finds the same optimal cost with
-each, but among equal-cost optima the path returned may differ. The
-parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
+(default `SequentialExecutor`). An exact solve that no cap or stop cuts returns
+the same paths in the same order with each, at any number of threads, as paths
+of equal cost are ordered by their arcs. What goes by label counts may differ: a
+midpoint that moves (`mid_frac` 0) and when a `Solver` refines its grid, and
+with them the paths beside the best one and which of equal-cost ones come back.
+So may the paths with `arrival_prune`, which turns `cross_join` off where the
+two directions are not labelled in parallel. The parallel bidirectional solve dispatches nested: `parallel_invoke(bw, fw)`, and
 each side's label compaction calls `parallel_for` on the same executor.
 In bidirectional mode `build()` and a solve's setup call `parallel_invoke` too,
 one direction a task (`Options::concurrent_setup`, on by default); in symmetric

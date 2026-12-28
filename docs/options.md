@@ -80,12 +80,13 @@ Options:
   --max-paths N   Number of paths to return (0=all, 1=best; default: 1)
   --max-built-paths N  Build and return only the N cheapest of the paths
                   --max-paths keeps, so give --max-paths 0 or more than N
-                  (default: 0, all); without --prune-to-built-paths the
-                  join and the sort still run over every path found
-                  (--stats: n_path_candidates). Not with --enumerate
+                  (default: 0, all). Not with --enumerate
   --prune-to-built-paths  Prune the join and the sort to --max-built-paths N
-                  too (default: off): same cost at each rank, but which of
-                  equal-cost paths are returned may differ
+                  too (default: on); nothing without it. Same paths in the
+                  same order, from fewer candidates (--stats:
+                  n_path_candidates)
+  --no-prune-to-built-paths  Turn that off: the join and the sort run over
+                  every path found; the last of the two given wins
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
@@ -97,9 +98,9 @@ Options:
                   cuts returns the paths found so far, is not exact, and a
                   "memory limit" warning on stderr says so
   --shared-join-bound  Prune the join's chunks by one shared bound (default:
-                  each by its own); not with --max-paths 0 (unless with
-                  --prune-to-built-paths), --mono or one thread; which of
-                  equal-cost paths are returned may then vary
+                  each by its own); same paths. Does nothing with
+                  --max-paths 0 (unless with --max-built-paths), --mono or
+                  one thread
   --side-join-bound  Have the join skip a backward bucket none of whose labels
                   the resources outside the grid let a forward label join;
                   same paths, faster where such a resource refuses most joins

@@ -621,29 +621,27 @@ public:
         int max_paths = 0;  // 0 = unlimited; set_max_paths() changes it between solves (#364)
         // Paths a solve builds, from the candidates sorted by reduced cost
         // (#324): with K > 0 only the K cheapest are realized (their arc
-        // lists walked and allocated) and returned, 0 = all of them. Unlike
-        // max_paths it changes neither the labelling nor, without
-        // prune_to_built_paths, the join nor the sort, so the result is then
-        // the first K paths of the one without it, where max_paths prunes
-        // the join and may return other ones. Where a
+        // lists walked and allocated) and returned, 0 = all of them: the
+        // first K paths of the result without it. Unlike max_paths it is
+        // ignored in Stage::Enumerate, whose paths are all wanted. Where a
         // path may be among the candidates more than once (symmetric mode, a
         // multi-jump front) it counts distinct paths, as max_paths does; with
-        // both set the smaller holds. Ignored in Stage::Enumerate, whose
-        // paths are all wanted. A negative value throws std::invalid_argument.
+        // both set the smaller holds. A negative value throws
+        // std::invalid_argument.
         // set_max_built_paths() changes it between solves (#327).
         int max_built_paths = 0;
         // With max_built_paths = K, also prunes the join and the sort to K
         // (#332), as max_paths = K does, but never in Stage::Enumerate: a join
         // chunk keeps its K cheapest joins (2K in symmetric mode) and prunes
         // by the costliest of them, and only the cheapest candidates are
-        // sorted, K of them or as many as K distinct paths take. Same
-        // labelling, path count and cost at each rank, but
-        // which of equal-cost paths come back, and their order, may differ
-        // from the first K of the full result. With max_paths set too the
-        // smaller prunes. On a 2D grid with a multi-jump front the join still
-        // keeps every join. path_candidates() counts what was kept. No effect
-        // without max_built_paths. Off by default.
-        bool prune_to_built_paths = false;
+        // sorted, K of them or as many as K distinct paths take. The same
+        // labelling and the same paths in the same order as without, at any
+        // thread count: ties are settled by the paths' own arcs (#361). With
+        // max_paths set too the smaller prunes. On a 2D grid with a
+        // multi-jump front the join still keeps every join. path_candidates()
+        // counts what was kept, so fewer than with this off. No effect
+        // without max_built_paths. On by default (#361).
+        bool prune_to_built_paths = true;
         double theta = -1e-6;
         // Ignored, in symmetric mode too, on a view where an arc a label can
         // take consumes a negative amount of the first main resource: that
@@ -685,9 +683,9 @@ public:
         std::size_t max_label_bytes = 0;
         // With max_paths set (or max_built_paths and prune_to_built_paths),
         // the join's arc chunks prune by one shared bound, the least of their
-        // K-th cheapest joins, rather than each by its own (#210). Same best
-        // cost and path count; which of equal-cost joins are kept may differ
-        // from run to run. No effect in mono mode, in Stage::Enumerate, with
+        // K-th cheapest joins, rather than each by its own (#210). The same
+        // paths in the same order (#361); path_candidates() may differ from
+        // run to run. No effect in mono mode, in Stage::Enumerate, with
         // a one-thread executor, or on a 2D grid with a multi-jump front
         // (where the join keeps every join).
         bool shared_join_bound = false;
@@ -8257,6 +8255,56 @@ private:
         int concat_arc;               // -1 for sink paths
     };
 
+    /// The one order of the candidates (#361), in the join's heaps and in every
+    /// sort: by reduced cost, then sink paths before joins, by the arc joined
+    /// at, and by the arcs away from there. It reads what a path is, never when
+    /// it was found, so which of equal-cost paths a limit keeps depends neither
+    /// on the pruning nor on the thread count. Two candidates tie only as
+    /// copies of one path (select_distinct). The chains are walked only on
+    /// equal cost and arc, and no further than the first arc that differs.
+    struct CandidateOrder {
+        bool operator()(const PathCandidate& x, const PathCandidate& y) const {
+            if (x.reduced_cost != y.reduced_cost) {
+                return x.reduced_cost < y.reduced_cost;
+            }
+            if (x.concat_arc != y.concat_arc) {
+                return x.concat_arc < y.concat_arc;
+            }
+            if (const int fw = compare_chains(x.fw_label, y.fw_label); fw != 0) {
+                return fw < 0;
+            }
+            return compare_chains(x.bw_label, y.bw_label) < 0;
+        }
+
+    private:
+        /// Below, at or above 0 as x's arcs, from its label back to the start
+        /// of its chain, come before, equal or come after y's.
+        static int compare_chains(const Label<Pack>* x, const Label<Pack>* y) {
+            while (x != y) {  // a shared parent has one chain
+                if (x == nullptr || y == nullptr) {
+                    // What is left of the longer chain may be a start label,
+                    // which has no arc.
+                    const Label<Pack>* rest = x == nullptr ? y : x;
+                    while (rest != nullptr && rest->parent_arc < 0) {
+                        rest = rest->parent;
+                    }
+                    return rest == nullptr ? 0 : (x == nullptr ? -1 : 1);
+                }
+                if (x->parent_arc < 0) {
+                    x = x->parent;
+                } else if (y->parent_arc < 0) {
+                    y = y->parent;
+                } else if (x->parent_arc != y->parent_arc) {
+                    return x->parent_arc < y->parent_arc ? -1 : 1;
+                } else {
+                    x = x->parent;
+                    y = y->parent;
+                }
+            }
+            return 0;
+        }
+    };
+
     void collect_sink_candidates(std::vector<PathCandidate>& candidates, const BucketLabels& bl) {
         auto [start, end] = vertex_bucket_range(pv_.sink);
         for (int bi = start; bi < end; ++bi) {
@@ -8420,8 +8468,9 @@ private:
         // returns only the K cheapest joins: a chunk keeps those in a
         // max-heap, not every join under theta, which ran to tens of GB at
         // ng24 on spprclib instances (#197). Outside Enumerate, the heap's
-        // worst cost then prunes the chunk's search as theta does; Enumerate
-        // still visits and counts every join, since one past K marks it cut.
+        // worst cost then prunes the chunk's search nearly as theta does;
+        // Enumerate still visits and counts every join, since one past K
+        // marks it cut.
         // Symmetric mode joins a tour once per orientation, and the two are
         // one path (#268): the heap keeps 2K, so a full heap still holds K
         // distinct tours, and one join past it still means more than K.
@@ -8433,19 +8482,17 @@ private:
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
         // Opt-in (#210): the chunks also prune by the least of their heaps'
         // worst costs. A chunk whose heap is full at cost B holds `keep`
-        // joins costing B or less, so a join costing B or more is not needed
-        // beyond them, whichever chunk finds it; only ties at B may come out
-        // differently.
+        // joins costing B or less, so a join costing more than B is not
+        // needed beyond them, whichever chunk finds it. One costing B is
+        // kept, for the sort to settle (#361).
         const bool share = tighten && opts_.shared_join_bound && n_chunks > 1;
         // A cache line of its own: a CAS must not evict the stack data the
         // chunks read beside it.
         struct alignas(64) SharedBound {
             std::atomic<double> v;
-        } shared{.v{opts_.theta}};
-        std::atomic<double>& shared_bound = shared.v;
-        auto by_cost = [](const PathCandidate& x, const PathCandidate& y) {
-            return x.reduced_cost < y.reduced_cost;
-        };
+        } shared{.v{INF}};
+        std::atomic<double>& shared_last = shared.v;
+        constexpr CandidateOrder kOrder;
 
         const bool side_bound = Pack::relaxes_for_join && mode_opts_.side_join_bound;
 
@@ -8485,12 +8532,31 @@ private:
             if (skip_extended) {
                 spent.assign(buckets_.size(), 0);
             }
-            double bound = opts_.theta;  // a join must cost less than this
+            // A join is kept below theta and at `last` or below: the worst
+            // cost of a full heap, this chunk's or with `share` any chunk's.
+            // One at `last` itself may come before those kept there (#361).
+            double last = INF;
+            // The search skips what its lower bounds put at `bound` or above:
+            // theta, or `last` and the pad of the arc at hand. A bound adds a
+            // join's costs up in another order than the join does, so without
+            // the pad rounding could skip one that costs `last` or an ulp less.
+            double bound = opts_.theta;
+            double arc_magnitude = 0.0;  // of the terms a bound over the arc adds up
+            auto set_bound = [&] {
+                // No partial sum passes 4 times the magnitudes' sum, and a join
+                // and its bound round about five times each, by half an ulp.
+                constexpr double kPad = 32 * std::numeric_limits<double>::epsilon();
+                bound = std::min(opts_.theta, last + (kPad * (std::abs(last) + arc_magnitude)));
+            };
             PollPace pace = new_pace(Direction::Forward, kMaxJoinStride);
             // The bound, first lowered to the shared one when that is on.
             auto cur_bound = [&] {
                 if (share) {
-                    bound = std::min(bound, shared_bound.load(std::memory_order_relaxed));
+                    const double other = shared_last.load(std::memory_order_relaxed);
+                    if (other < last) {
+                        last = other;
+                        set_bound();
+                    }
                 }
                 return bound;
             };
@@ -8498,23 +8564,24 @@ private:
                 if (keep == 0 || local.size() < keep) {
                     local.push_back(c);
                     if (keep > 0) {
-                        std::ranges::push_heap(local, by_cost);
+                        std::ranges::push_heap(local, kOrder);
                     }
                 } else {
                     ++dropped;
-                    if (!by_cost(c, local.front())) {
+                    if (!kOrder(c, local.front())) {
                         return;
                     }
-                    std::ranges::pop_heap(local, by_cost);
+                    std::ranges::pop_heap(local, kOrder);
                     local.back() = c;
-                    std::ranges::push_heap(local, by_cost);
+                    std::ranges::push_heap(local, kOrder);
                 }
-                if (tighten && local.size() == keep && local.front().reduced_cost < bound) {
-                    bound = local.front().reduced_cost;
+                if (tighten && local.size() == keep && local.front().reduced_cost < last) {
+                    last = local.front().reduced_cost;
+                    set_bound();
                     if (share) {
-                        double cur = shared_bound.load(std::memory_order_relaxed);
-                        while (bound < cur && !shared_bound.compare_exchange_weak(
-                                                  cur, bound, std::memory_order_relaxed)) {
+                        double cur = shared_last.load(std::memory_order_relaxed);
+                        while (last < cur && !shared_last.compare_exchange_weak(
+                                                 cur, last, std::memory_order_relaxed)) {
                         }
                     }
                 }
@@ -8535,6 +8602,12 @@ private:
 
                 double arc_cost = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
                 double arc_real_cost = pv_.arc_base_cost[a];
+                if (tighten) {
+                    arc_magnitude = std::abs(vertex_min_c_best_[i]) +
+                                    std::abs(vertex_min_bw_c_best_[j]) + std::abs(arc_cost) +
+                                    std::abs(min_dom_cost_);
+                    set_bound();
+                }
 
                 // Arc-level skip: if even the cheapest fw@i + bw@j can't beat theta
                 if (vertex_min_c_best_[i] + vertex_min_bw_c_best_[j] + arc_cost + min_dom_cost_ >=
@@ -8680,7 +8753,7 @@ private:
                                 }
                                 total_cost += cc;
                             }
-                            if (total_cost < bound) {
+                            if (total_cost < opts_.theta && total_cost <= last) {
                                 emit({total_cost, total_real_cost, fw, bw, a});
                             }
                         };
@@ -8877,15 +8950,13 @@ private:
     std::vector<Path> select_and_realize(std::vector<PathCandidate>& candidates,
                                          std::size_t left_out = 0) {
         path_candidates_ = static_cast<int64_t>(candidates.size());
-        auto cmp = [](const PathCandidate& a, const PathCandidate& b) {
-            return a.reduced_cost < b.reduced_cost;
-        };
+        constexpr CandidateOrder kOrder;
 
         const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
                                  multi_jump_front_[1].load(std::memory_order_relaxed);
         if (multi_front || opts_.symmetric) {
             assert(!multi_front || left_out == 0);
-            return select_distinct(candidates, cmp, left_out);
+            return select_distinct(candidates, left_out);
         }
 
         int limit = static_cast<int>(candidates.size());
@@ -8893,13 +8964,13 @@ private:
             most > 0 && candidates.size() + left_out > static_cast<std::size_t>(most)) {
             limit = most;
             std::partial_sort(candidates.begin(), candidates.begin() + limit, candidates.end(),
-                              cmp);
+                              kOrder);
             candidates.resize(limit);
             if (opts_.stage == Stage::Enumerate) {
                 enum_complete_ = false;
             }
         } else if (limit > 1) {
-            parallel_sort(executor_, candidates.begin(), candidates.end(), cmp);
+            parallel_sort(executor_, candidates.begin(), candidates.end(), kOrder);
         }
 
         // max_built_paths builds only a prefix of the sorted candidates (#324).
@@ -8966,9 +9037,9 @@ private:
     /// left_out (symmetric only: a multi-jump front keeps every join) counts
     /// joins past each chunk's 2·max_paths cheapest; one means more than
     /// max_paths distinct tours, so it marks Enumerate cut.
-    template <typename Cmp>
-    std::vector<Path> select_distinct(std::vector<PathCandidate>& candidates, Cmp cmp,
+    std::vector<Path> select_distinct(std::vector<PathCandidate>& candidates,
                                       std::size_t left_out) {
+        constexpr CandidateOrder kOrder;
         if (left_out > 0 && opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
@@ -8980,12 +9051,12 @@ private:
             k = std::min(k, n);
             if (sorted == 0 && k == n) {
                 if (n > 1) {
-                    parallel_sort(executor_, candidates.begin(), candidates.end(), cmp);
+                    parallel_sort(executor_, candidates.begin(), candidates.end(), kOrder);
                 }
             } else {
                 std::partial_sort(candidates.begin() + static_cast<std::ptrdiff_t>(sorted),
                                   candidates.begin() + static_cast<std::ptrdiff_t>(k),
-                                  candidates.end(), cmp);
+                                  candidates.end(), kOrder);
             }
             sorted = k;
         };

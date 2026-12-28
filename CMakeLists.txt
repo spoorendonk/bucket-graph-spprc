@@ -314,7 +314,8 @@ if(BGSPPRC_BUILD_TESTS)
         tests/test_small_instance.cpp
         tests/test_dynamic_ng.cpp
         tests/test_ng_reach.cpp
-        tests/test_path_bounds.cpp)
+        tests/test_path_bounds.cpp
+        tests/test_tie_order.cpp)
 
     # test_stress.cpp is an object library of its own, so its compile alone
     # joins the heavy pool: a pool is set per target, not per source.

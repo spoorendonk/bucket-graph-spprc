@@ -126,6 +126,12 @@ change or call. Check a change to `bucket_graph.h` against both.
   The join takes only forward labels never extended, but for `cross_join`
   (below), and warm injection leaves one label per warm walk (`warm_extended`,
   #266, #275).
+- **One order of paths** (#361). `CandidateOrder` settles every tie, in the join's
+  heaps and in the sorts, by what the paths are, never by when they were found.
+  So the paths a limit returns are the first of the unlimited solve's, at any
+  thread count (`tests/test_tie_order.cpp`). A search that prunes by a kept
+  path's cost must still reach a join of that very cost: prune only above it,
+  with a pad for the rounding of the bound (`set_bound` in the join).
 - **Joining across the midpoint** (`cross_join`, #333, #357). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
   twice. Warm injection asks it too, and leaves such an arc to the join (#356).
