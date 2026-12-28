@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace bgspprc {
@@ -31,10 +33,8 @@ struct Bucket {
 
 namespace detail {
 
-/// One kind of arc in one direction (bucket arcs or jump arcs) for every
-/// bucket, in one array (#237): bucket bi's arcs are the `count` slots from
-/// `begin` in its range record. Elimination lowers a count and leaves the
-/// slots past it unread until the next build lays the table out again.
+/// The jump arcs of one direction for every bucket, in one array (#237):
+/// bucket bi's arcs are the `count` slots from `begin` in its range record.
 ///
 /// lay_out() leaves the slots unwritten, so that the build's parallel fill
 /// touches the array's pages first, not the thread laying it out; a build
@@ -145,26 +145,7 @@ public:
         return {data_.get() + r.begin(), static_cast<std::size_t>(r.count)};
     }
 
-    /// Make bi's first n slots its arcs: n at most its count, or for
-    /// put_back() the count it was laid out with.
-    void truncate(int bi, int n) { ranges_[static_cast<std::size_t>(bi)].count = n; }
-
-    /// Drop bi's arcs that match pred, keeping the others' order.
-    template <typename Pred>
-    void erase_if(int bi, Pred pred) {
-        const auto live = arcs(bi);
-        truncate(bi,
-                 static_cast<int>(std::remove_if(live.begin(), live.end(), pred) - live.begin()));
-    }
-
-    /// Give bi these arcs, some of those it was laid out with, after
-    /// erase_if() or truncate() dropped too many.
-    void put_back(int bi, std::span<const T> arcs_of_bi) {
-        truncate(bi, static_cast<int>(arcs_of_bi.size()));
-        std::ranges::copy(arcs_of_bi, arcs(bi).begin());
-    }
-
-    /// Every slot, live or past a count (for refreshing inlined costs).
+    /// Every slot (for refreshing inlined costs).
     [[nodiscard]] std::span<T> slots() { return {data_.get(), n_slots_}; }
 
 private:
@@ -194,6 +175,182 @@ private:
     std::size_t capacity_ = 0;
     std::size_t n_slots_ = 0;
 };
+
+/// An arc of a vertex in one direction, as all the vertex's buckets share it
+/// (#368).
+struct VertexArc {
+    int arc_id;
+    int to_vertex;            // its head forward, its tail backward
+    double cost;              // reduced_costs_[arc_id] or arc_base_cost[arc_id]
+    std::array<double, 2> d;  // main resource consumption, 0 past n_main_
+};
+static_assert(sizeof(VertexArc) == 32);
+
+/// The bucket arcs of one direction (#368): each vertex's arcs once, in
+/// adjacency order, and per bucket a mask of those it has, bit i for the
+/// vertex's i-th arc. So a bucket's arcs are always in adjacency order.
+/// Elimination clears bits.
+///
+/// Where the vertex's i-th arc leads from a bucket is targets()[i], i as in
+/// the mask: the target's offset among its vertex's buckets, 2 B, written only
+/// for the arcs the bucket was laid with. A grid with more buckets at some
+/// vertex than 2 B can tell apart has no targets, and BucketGraph computes
+/// them.
+///
+/// Buckets are named by vertex and offset in the vertex. Each has its own
+/// words and targets, so threads may write different buckets' at once.
+class BucketArcTable {
+public:
+    /// The most buckets a vertex may have for the table to hold targets.
+    static constexpr int max_target_buckets = 1 << 16;
+
+    /// n_buckets(v) buckets and n_arcs(v) arcs for each vertex v, no bucket
+    /// with an arc, and the arcs and targets unset. A throw leaves no buckets.
+    template <typename NBuckets, typename NArcs>
+    void reset(int n_vertices, NBuckets&& n_buckets, NArcs&& n_arcs) {
+        n_buckets_ = 0;
+        vertices_.assign(static_cast<std::size_t>(n_vertices) + 1, {});
+        std::size_t arc = 0;
+        std::size_t word = 0;
+        std::size_t target = 0;
+        int total = 0;
+        int most = 0;
+        for (int v = 0; v < n_vertices; ++v) {
+            const auto n = static_cast<std::size_t>(n_arcs(v));
+            const std::size_t words = (n + 63) / 64;
+            const int nb = n_buckets(v);
+            vertices_[static_cast<std::size_t>(v)] = {
+                .first_arc = arc, .first_word = word, .words = words, .first_target = target};
+            arc += n;
+            word += words * static_cast<std::size_t>(nb);
+            target += n * static_cast<std::size_t>(nb);
+            total += nb;
+            most = std::max(most, nb);
+        }
+        vertices_.back() = {
+            .first_arc = arc, .first_word = word, .words = 0, .first_target = target};
+        arcs_.resize(arc);
+        live_.assign(word, 0);
+        has_targets_ = most <= max_target_buckets;
+        if (has_targets_ && target > target_capacity_) {
+            // The old array goes first, so the two are never held together.
+            targets_.reset();
+            target_capacity_ = 0;
+            // Unwritten, so that the parallel fill touches its pages first.
+            targets_ = std::make_unique_for_overwrite<std::uint16_t[]>(target);
+            target_capacity_ = target;
+        }
+        n_buckets_ = total;
+    }
+
+    /// No buckets and no memory held: for a grid being replaced.
+    void release() noexcept {
+        n_buckets_ = 0;
+        std::vector<Vertex>().swap(vertices_);
+        std::vector<VertexArc>().swap(arcs_);
+        std::vector<std::uint64_t>().swap(live_);
+        targets_.reset();
+        target_capacity_ = 0;
+        has_targets_ = false;
+    }
+
+    /// Every bucket without arcs.
+    void clear_live() noexcept { std::ranges::fill(live_, 0); }
+
+    /// Bucket count; 0 for a direction never built (mono's backward).
+    [[nodiscard]] int n_buckets() const { return n_buckets_; }
+
+    /// v's arcs, in adjacency order.
+    [[nodiscard]] std::span<VertexArc> arcs(int v) {
+        const auto i = static_cast<std::size_t>(v);
+        return std::span(arcs_).subspan(vertices_[i].first_arc,
+                                        vertices_[i + 1].first_arc - vertices_[i].first_arc);
+    }
+    [[nodiscard]] std::span<const VertexArc> arcs(int v) const {
+        const auto i = static_cast<std::size_t>(v);
+        return std::span(arcs_).subspan(vertices_[i].first_arc,
+                                        vertices_[i + 1].first_arc - vertices_[i].first_arc);
+    }
+
+    /// Every vertex's arcs (for refreshing their costs).
+    [[nodiscard]] std::span<VertexArc> all_arcs() { return arcs_; }
+
+    /// The mask of the bucket at offset k of vertex v.
+    [[nodiscard]] std::span<std::uint64_t> live(int v, int k) {
+        const Vertex& x = vertices_[static_cast<std::size_t>(v)];
+        return std::span(live_).subspan(x.first_word + (static_cast<std::size_t>(k) * x.words),
+                                        x.words);
+    }
+    [[nodiscard]] std::span<const std::uint64_t> live(int v, int k) const {
+        const Vertex& x = vertices_[static_cast<std::size_t>(v)];
+        return std::span(live_).subspan(x.first_word + (static_cast<std::size_t>(k) * x.words),
+                                        x.words);
+    }
+
+    /// The targets of the bucket at offset k of vertex v, one for each arc of
+    /// v; empty where the table holds none. Read only those of the arcs the
+    /// bucket was laid with: the others are never written.
+    [[nodiscard]] std::span<std::uint16_t> targets(int v, int k) {
+        const auto [first, n] = target_range(v, k);
+        return {targets_.get() + first, n};
+    }
+    [[nodiscard]] std::span<const std::uint16_t> targets(int v, int k) const {
+        const auto [first, n] = target_range(v, k);
+        return {targets_.get() + first, n};
+    }
+
+    /// Every bucket's mask, to copy before an elimination; live_in() reads
+    /// the copy.
+    [[nodiscard]] const std::vector<std::uint64_t>& masks() const { return live_; }
+
+    /// live(v, k) in a copy of masks().
+    [[nodiscard]] std::span<const std::uint64_t> live_in(const std::vector<std::uint64_t>& masks,
+                                                         int v, int k) const {
+        const Vertex& x = vertices_[static_cast<std::size_t>(v)];
+        return std::span(masks).subspan(x.first_word + (static_cast<std::size_t>(k) * x.words),
+                                        x.words);
+    }
+
+private:
+    struct Vertex {
+        std::size_t first_arc = 0;
+        std::size_t first_word = 0;
+        std::size_t words = 0;  // per bucket
+        std::size_t first_target = 0;
+    };
+
+    /// First and count of targets(v, k) in targets_.
+    [[nodiscard]] std::pair<std::size_t, std::size_t> target_range(int v, int k) const {
+        if (!has_targets_) {
+            return {0, 0};
+        }
+        const Vertex& x = vertices_[static_cast<std::size_t>(v)];
+        const std::size_t n = vertices_[static_cast<std::size_t>(v) + 1].first_arc - x.first_arc;
+        return {x.first_target + (static_cast<std::size_t>(k) * n), n};
+    }
+
+    std::vector<Vertex> vertices_;  // and one past the last
+    std::vector<VertexArc> arcs_;
+    std::vector<std::uint64_t> live_;
+    std::unique_ptr<std::uint16_t[]> targets_;  // target_capacity_ slots
+    std::size_t target_capacity_ = 0;
+    bool has_targets_ = false;
+    int n_buckets_ = 0;
+};
+
+/// Calls f(i) for each set bit i of a mask, in order.
+template <typename F>
+void for_each_bit(std::span<const std::uint64_t> mask, F&& f) {
+    for (std::size_t w = 0; w < mask.size(); ++w) {
+        for (std::uint64_t rest = mask[w]; rest != 0; rest &= rest - 1) {
+            f(static_cast<int>(w * 64) + std::countr_zero(rest));
+        }
+    }
+}
+
+[[nodiscard]] inline bool test_bit(std::span<const std::uint64_t> mask, int i) {
+    return ((mask[static_cast<std::size_t>(i) / 64] >> (static_cast<unsigned>(i) % 64)) & 1U) != 0;
+}
 
 }  // namespace detail
 

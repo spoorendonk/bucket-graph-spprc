@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <numbers>
@@ -5047,7 +5048,171 @@ TEST_CASE("erase_at drops in one pass as erasing one by one would (#222)") {
     }
 }
 
-TEST_CASE("ArcTable lays out, trims and drops its slots (#237)") {
+TEST_CASE("BucketArcTable keeps a vertex's arcs once and a mask per bucket (#368)") {
+    // Vertex 0: 2 buckets, 70 arcs, so 2 words each; 1: 3 buckets and no arc;
+    // 2: 2 buckets, 64 arcs, 1 word each.
+    std::vector<int> buckets{2, 3, 2};
+    const std::vector<int> arcs{70, 0, 64};
+    bgspprc::detail::BucketArcTable table;
+    CHECK(table.n_buckets() == 0);
+    const auto lay = [&] {
+        table.reset(
+            3, [&](int v) { return buckets[static_cast<std::size_t>(v)]; },
+            [&](int v) { return arcs[static_cast<std::size_t>(v)]; });
+    };
+    lay();
+    REQUIRE(table.n_buckets() == 7);
+    CHECK(table.all_arcs().size() == 134);
+    CHECK(table.arcs(0).size() == 70);
+    CHECK(table.arcs(1).empty());
+    CHECK(table.arcs(2).data() == table.arcs(0).data() + 70);
+    CHECK(table.live(0, 1).size() == 2);
+    CHECK(table.live(1, 2).empty());
+    CHECK(table.live(2, 1).size() == 1);
+    CHECK(table.masks().size() == 6);
+    // Each bucket has words of its own.
+    CHECK(table.live(0, 1).data() == table.live(0, 0).data() + 2);
+    CHECK(table.live(2, 0).data() == table.live(0, 0).data() + 4);
+
+    const auto bits = [](std::span<const std::uint64_t> mask) {
+        std::vector<int> out;
+        bgspprc::detail::for_each_bit(mask, [&](int i) { out.push_back(i); });
+        return out;
+    };
+    CHECK(bits(table.live(0, 0)).empty());
+    table.live(0, 1)[0] = (std::uint64_t{1} << 63U) | 1U;
+    table.live(0, 1)[1] = (std::uint64_t{1} << 5U) | 1U;
+    CHECK(bits(table.live(0, 1)) == std::vector<int>{0, 63, 64, 69});
+    CHECK(bits(table.live(0, 0)).empty());
+    CHECK(bits(table.live(2, 0)).empty());
+    CHECK(bgspprc::detail::test_bit(table.live(0, 1), 63));
+    CHECK_FALSE(bgspprc::detail::test_bit(table.live(0, 1), 62));
+    CHECK(bgspprc::detail::test_bit(table.live(0, 1), 69));
+    CHECK_FALSE(bgspprc::detail::test_bit(table.live(0, 1), 68));
+
+    // A copy of the masks stays as it was.
+    const std::vector<std::uint64_t> before = table.masks();
+    table.live(0, 1)[0] = 0;
+    CHECK(bits(table.live_in(before, 0, 1)) == std::vector<int>{0, 63, 64, 69});
+    CHECK(bits(table.live(0, 1)) == std::vector<int>{64, 69});
+
+    table.clear_live();
+    CHECK(bits(table.live(0, 1)).empty());
+    CHECK(table.n_buckets() == 7);
+
+    // Laid again, no bucket has an arc.
+    table.live(2, 1)[0] = 1;
+    lay();
+    CHECK(bits(table.live(2, 1)).empty());
+
+    // One target for each bucket and arc of its vertex, side by side.
+    REQUIRE(table.targets(0, 0).size() == 70);
+    CHECK(table.targets(0, 1).data() == table.targets(0, 0).data() + 70);
+    CHECK(table.targets(1, 2).empty());
+    CHECK(table.targets(2, 0).data() == table.targets(0, 0).data() + 140);
+    REQUIRE(table.targets(2, 1).size() == 64);
+    CHECK(table.targets(2, 1).data() == table.targets(0, 0).data() + 204);
+
+    // No vertex may have more buckets than a target tells apart, even one
+    // without arcs: others' arcs may lead to it.
+    constexpr int kMost = bgspprc::detail::BucketArcTable::max_target_buckets;
+    CHECK(kMost - 1 == std::numeric_limits<std::uint16_t>::max());
+    buckets[1] = kMost;
+    lay();
+    CHECK(table.targets(0, 0).size() == 70);
+    buckets[1] = kMost + 1;
+    lay();
+    CHECK(table.n_buckets() == kMost + 5);
+    CHECK(table.targets(0, 0).empty());
+    CHECK(table.targets(2, 1).empty());
+    CHECK(table.live(2, 1).size() == 1);
+    buckets[1] = 3;
+    lay();
+    CHECK(table.targets(2, 1).size() == 64);
+
+    table.release();
+    CHECK(table.targets(0, 0).empty());
+    CHECK(table.n_buckets() == 0);
+    CHECK(table.all_arcs().empty());
+}
+
+TEST_CASE("Bucket arcs lead to the right bucket with and without stored targets (#368)") {
+    // One bucket a unit: the last grid the table holds targets for, and the
+    // first where they are computed.
+    constexpr int kMost = bgspprc::detail::BucketArcTable::max_target_buckets;
+    for (const int n : {10, kMost, kMost + 1}) {
+        CAPTURE(n);
+        SimpleGraph g;
+        std::ranges::fill(g.tw_ub, static_cast<double>(n));
+        BucketGraph<EmptyPack> bg(g.pv, EmptyPack{},
+                                  {.bucket_steps = {1.0, 1.0},
+                                   .theta = 1e9,
+                                   .bidirectional = true,
+                                   .stage = Stage::Exact});
+        bg.build();
+        REQUIRE(bg.n_buckets() == 4 * n);
+        // Buckets come vertex by vertex, by rising load.
+        const auto fw_target = [&](int bi, int a) {
+            const int d = static_cast<int>(g.time_d[a]);
+            return (g.to[a] * n) + std::min((bi % n) + d, n - 1);
+        };
+        const auto bw_target = [&](int bi, int a) {
+            // Bucket k's top is just below k + 1, so d down is in bucket
+            // k - d, but the last bucket is closed: its top is n itself.
+            const int d = static_cast<int>(g.time_d[a]);
+            const int k = bi % n;
+            return (g.from[a] * n) + std::max((k == n - 1 ? n : k) - d, 0);
+        };
+        // The arcs of each direction, all of them checked.
+        const auto count_arcs = [&] {
+            std::array<int, 2> arcs{};
+            std::array<int, 2> wrong{};
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                for (const BucketArc& ba : bg.bucket_arcs(bi, Direction::Forward)) {
+                    ++arcs[0];
+                    wrong[0] += ba.to_bucket != fw_target(bi, ba.arc_id);
+                }
+                for (const BucketArc& ba : bg.bucket_arcs(bi, Direction::Backward)) {
+                    ++arcs[1];
+                    wrong[1] += ba.to_bucket != bw_target(bi, ba.arc_id);
+                }
+            }
+            CHECK(wrong == std::array<int, 2>{});
+            return arcs;
+        };
+        const std::array<int, 2> laid = count_arcs();
+        CHECK(laid[0] > 3 * n);
+        CHECK(laid[1] > 3 * n);
+        const auto paths = bg.solve();
+        REQUIRE_FALSE(paths.empty());
+        CHECK(paths.front().reduced_cost == 3.0);
+
+        // What an elimination leaves, and the jump arcs it makes.
+        bg.eliminate_arcs(3.5);
+        const std::array<int, 2> left = count_arcs();
+        CHECK(left[0] < laid[0]);
+        CHECK(left[1] < laid[1]);
+        int jumps = 0;
+        int wrong_jumps = 0;
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            for (const auto& ja : bg.jump_arcs(bi, Direction::Forward)) {
+                ++jumps;
+                wrong_jumps += ja.to_bucket != fw_target(ja.jump_bucket, ja.arc_id);
+            }
+            for (const auto& ja : bg.jump_arcs(bi, Direction::Backward)) {
+                ++jumps;
+                wrong_jumps += ja.to_bucket != bw_target(ja.jump_bucket, ja.arc_id);
+            }
+        }
+        CHECK(jumps > 0);
+        CHECK(wrong_jumps == 0);
+        const auto again = bg.solve();
+        REQUIRE_FALSE(again.empty());
+        CHECK(again.front().reduced_cost == 3.0);
+    }
+}
+
+TEST_CASE("ArcTable lays out and drops its slots (#237)") {
     bgspprc::detail::ArcTable<bgspprc::BucketArc> table;
     const auto fill = [&](const std::vector<int>& counts) {
         table.reset(static_cast<int>(counts.size()));
@@ -5074,12 +5239,6 @@ TEST_CASE("ArcTable lays out, trims and drops its slots (#237)") {
     // Each bucket's slots follow the last one's, in bucket order.
     CHECK(table.arcs(2)[0].arc_id == 2);
     CHECK(table.arcs(2).data() == table.arcs(0).data() + 2);
-
-    table.erase_if(2, [](const bgspprc::BucketArc& ba) { return ba.arc_id == 3; });
-    REQUIRE(table.size(2) == 2);
-    CHECK(table.arcs(2)[0].arc_id == 2);
-    CHECK(table.arcs(2)[1].arc_id == 4);
-    CHECK(table.slots().size() == 5);  // trimmed slots stay until a rebuild
 
     // A smaller layout reuses the array; its slots are the new count.
     const auto* const before = table.slots().data();

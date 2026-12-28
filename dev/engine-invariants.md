@@ -33,8 +33,14 @@ change or call. Check a change to `bucket_graph.h` against both.
   goes into `excludes_cross_join`, or its like, with a case in
   `tests/test_mode_options.cpp`.
 - `Label` has no padding (64 B for an ng or single-standard label, one cache
-  line) and a `BucketArc` is 16 B. `static_assert`s hold both: keep them when
+  line) and a `VertexArc` is 32 B. `static_assert`s hold both: keep them when
   adding a member.
+- **A vertex holds its arcs once a direction, each bucket a mask of them**
+  (`BucketArcTable`, #368), with a 2 B target for each bucket and arc, the
+  target's offset in its vertex. `arc_target` is the one rule for targets: the
+  build writes the column by it, jump arcs use it, and so does a grid with over
+  65,536 buckets at a vertex, which has no column. A bucket's arcs come in
+  adjacency order: label counts depend on it.
 - Keep these in step, each pair being one rule written twice:
   - `cost_of(arcs)`, which reprices a walk, and `extend_label`;
   - `arc_bound_exceeds` and `least_arc_bounds` (#302);
@@ -45,9 +51,7 @@ change or call. Check a change to `bucket_graph.h` against both.
   - `over_bound` in `process_scc`, before a label is built, and `pre_filter`'s
     completion test after it (#374): the first may be true only where the second
     is or the label's bucket has bound `INF`, in rounding too, so it adds the
-    costs up in `extend_label`'s order;
-  - `corner_target`, which sets a jump arc's `to_bucket`, and
-    `build_bucket_arcs`, which sets a bucket arc's (#374).
+    costs up in `extend_label`'s order.
 
 - **One setting at every thread count** (#371). What a solve does by default
   never goes by the thread count or the executor, but where the order of the

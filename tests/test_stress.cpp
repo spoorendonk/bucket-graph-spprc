@@ -2753,6 +2753,175 @@ TEST_CASE("jump arcs after elimination match their definition (#128)") {
     CHECK(multi_2d[1] > 0);
 }
 
+// Where bucket bi's arc a leads: the bucket of the arc's other end that holds
+// the load bi's corner arrives with, and so starts at or below it. Vertex v's
+// buckets are those from start[v] to start[v + 1].
+template <typename BG>
+static int bucket_led_to(const BG& bg, const ProblemView& pv, const std::vector<int>& start,
+                         int n_main, int bi, int a, Direction dir) {
+    const bool fw = dir == Direction::Forward;
+    const auto& b = bg.bucket(bi);
+    const int v = fw ? pv.arc_to[a] : pv.arc_from[a];
+    std::array<double, 2> q{};
+    for (int r = 0; r < n_main; ++r) {
+        const double d = pv.arc_resource[r][a];
+        // Only a vertex's last bucket holds its ub.
+        const double top = b.ub[r] >= pv.vertex_ub[r][b.vertex]
+                               ? pv.vertex_ub[r][b.vertex]
+                               : std::nextafter(b.ub[r], -std::numeric_limits<double>::infinity());
+        q[r] = fw ? std::max(b.lb[r] + d, pv.vertex_lb[r][v])
+                  : std::max(std::min(top - d, pv.vertex_ub[r][v]), pv.vertex_lb[r][v]);
+    }
+    // Buckets come by rising load, so the last that starts at or below q.
+    for (int b2 = start[v + 1] - 1; b2 >= start[v]; --b2) {
+        const auto& to = bg.bucket(b2);
+        if (to.lb[0] <= q[0] && (n_main < 2 || to.lb[1] <= q[1])) {
+            return b2;
+        }
+    }
+    return -1;
+}
+
+// Whether dir's SCCs are those of the bucket arcs and the steps to the next
+// bucket of the same vertex, from edges listed here one by one. Also their
+// ids, which follow the order of the edges, and labelling follows them.
+template <typename BG>
+static bool sccs_match_arcs(const BG& bg, int n_main, Direction dir) {
+    const int nb = bg.n_buckets();
+    std::vector<std::vector<int>> edges(static_cast<std::size_t>(nb));
+    for (int bi = 0; bi < nb; ++bi) {
+        for (const BucketArc& ba : bg.bucket_arcs(bi, dir)) {
+            edges[bi].push_back(ba.to_bucket);
+        }
+        const auto& b = bg.bucket(bi);
+        for (int r = 0; r < n_main; ++r) {
+            int next = -1;
+            for (int b2 = 0; b2 < nb; ++b2) {
+                const auto& c = bg.bucket(b2);
+                const bool past = dir == Direction::Forward ? c.lb[r] > b.lb[r] : c.lb[r] < b.lb[r];
+                if (c.vertex != b.vertex || !past || c.lb[1 - r] != b.lb[1 - r]) {
+                    continue;
+                }
+                if (next < 0 ||
+                    std::abs(c.lb[r] - b.lb[r]) < std::abs(bg.bucket(next).lb[r] - b.lb[r])) {
+                    next = b2;
+                }
+            }
+            if (next >= 0) {
+                edges[bi].push_back(next);
+            }
+        }
+    }
+    std::vector<int> want;
+    bgspprc::detail::tarjan_scc(
+        nb, [&](int bi, int k) { return k < std::ssize(edges[bi]) ? edges[bi][k] : -1; }, want);
+    return std::ranges::equal(bg.bucket_scc_ids(dir), want);
+}
+
+TEST_CASE("bucket arcs of vertices with over 64 arcs match their definition (#368)") {
+    // 88 arcs a vertex, so that a bucket's mask takes two words.
+    constexpr int kN = 90;
+    int far_kept = 0;  // arcs in the second word
+    int far_eliminated = 0;
+    int jumps = 0;
+    for (const auto& [n_main, label_based] :
+         {std::pair{1, false}, std::pair{2, false}, std::pair{1, true}, std::pair{2, true}}) {
+        CAPTURE(n_main);
+        CAPTURE(label_based);
+        const RandomTwInstance inst(5, n_main, kN);
+        const ProblemView& pv = inst.pv;
+        BucketGraph<ResourcePack<>> bg(pv, ResourcePack<>{},
+                                       {.bucket_steps = {8.0, n_main == 2 ? 4.0 : 0.0},
+                                        .theta = 1e9,
+                                        .bidirectional = true,
+                                        .stage = Stage::Exact});
+        bg.build();
+        // An arc's place among those of its vertex, in adjacency order.
+        std::array<std::vector<int>, 2> place;
+        for (const bool fw : {true, false}) {
+            std::vector<int> seen(kN, 0);
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                place[fw ? 0 : 1].push_back(seen[fw ? pv.arc_from[a] : pv.arc_to[a]]++);
+            }
+        }
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            const auto& b = bg.bucket(bi);
+            std::vector<int> want;
+            for (int a = 0; a < pv.n_arcs; ++a) {
+                bool fits = pv.arc_from[a] == b.vertex;
+                for (int r = 0; r < n_main; ++r) {
+                    fits = fits && b.lb[r] + pv.arc_resource[r][a] <= pv.vertex_ub[r][pv.arc_to[a]];
+                }
+                if (fits) {
+                    want.push_back(a);
+                }
+            }
+            std::vector<int> got;
+            for (const BucketArc& ba : bg.bucket_arcs(bi, Direction::Forward)) {
+                got.push_back(ba.arc_id);
+            }
+            CHECK(got == want);
+        }
+        std::vector<int> start(kN + 1, 0);
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            start[bg.bucket(bi).vertex + 1] = bi + 1;
+        }
+        for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+            int wrong = 0;
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                for (const BucketArc& ba : bg.bucket_arcs(bi, dir)) {
+                    wrong +=
+                        ba.to_bucket != bucket_led_to(bg, pv, start, n_main, bi, ba.arc_id, dir);
+                }
+            }
+            CHECK(wrong == 0);
+            CHECK(bg.n_cyclic_sccs(dir) > 0);
+            CHECK(sccs_match_arcs(bg, n_main, dir));
+        }
+
+        const auto first = bg.solve();
+        REQUIRE_FALSE(first.empty());
+        const auto arc_ids = [&](int bi, Direction dir) {
+            std::vector<int> ids;
+            for (const BucketArc& ba : bg.bucket_arcs(bi, dir)) {
+                ids.push_back(ba.arc_id);
+            }
+            return ids;
+        };
+        std::array<std::vector<std::vector<int>>, 2> before;
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            before[0].push_back(arc_ids(bi, Direction::Forward));
+            before[1].push_back(arc_ids(bi, Direction::Backward));
+        }
+        if (label_based) {
+            bg.eliminate_arcs_label_based(2.0);
+        } else {
+            bg.eliminate_arcs(2.0);
+        }
+        for (const bool fw : {true, false}) {
+            const Direction dir = fw ? Direction::Forward : Direction::Backward;
+            for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                const std::vector<int>& had = before[fw ? 0 : 1][bi];
+                const std::vector<int> kept = arc_ids(bi, dir);
+                CHECK(std::ranges::is_sorted(had));
+                CHECK(std::ranges::is_sorted(kept));
+                CHECK(std::ranges::includes(had, kept));
+                const auto far = [&](int a) { return place[fw ? 0 : 1][a] >= 64; };
+                const auto n_kept = static_cast<int>(std::ranges::count_if(kept, far));
+                far_kept += n_kept;
+                far_eliminated += static_cast<int>(std::ranges::count_if(had, far)) - n_kept;
+            }
+            jumps += check_jump_arcs(bg, pv, fw).arcs;
+        }
+        const auto again = bg.solve();
+        REQUIRE_FALSE(again.empty());
+        CHECK(std::abs(again.front().reduced_cost - first.front().reduced_cost) < 1e-9);
+    }
+    CHECK(far_kept > 0);
+    CHECK(far_eliminated > 0);
+    CHECK(jumps > 0);
+}
+
 // Every bucket of bi's vertex at or past it in direction dir, bi included: the
 // component-wise later ones forward, the earlier ones backward.
 template <typename BG>
@@ -2773,14 +2942,17 @@ static std::vector<int> buckets_from(const BG& bg, int bi, Direction dir) {
 TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#273, #274)") {
     int fixed_but_open = 0;
     int put_back = 0;
+    int wide_put_back = 0;
     for (int n_main = 1; n_main <= 2; ++n_main) {
-        for (int seed = 0; seed < 15; ++seed) {
+        for (int seed = 0; seed < 16; ++seed) {
+            // The last with 88 arcs a vertex: over 64, so two words a mask (#368).
+            const bool wide = seed == 15;
             for (int mode = 0; mode < 3; ++mode) {
                 CAPTURE(n_main);
                 CAPTURE(seed);
                 CAPTURE(mode);
                 const bool bidir = mode > 0;
-                RandomTwInstance inst(seed, n_main);
+                RandomTwInstance inst(seed, n_main, wide ? 90 : 0);
                 std::mt19937 rng(seed);
                 std::uniform_real_distribution<double> U(0, 1);
                 std::vector<double> reduced(inst.cost_v);
@@ -2792,7 +2964,8 @@ TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#2
                     reduced[a] -= dual[inst.to_v[a]];
                 }
                 using BG = BucketGraph<ResourcePack<>>;
-                BG::Options opts{.bucket_steps = {1.5, n_main == 2 ? 1.0 : 0.0},
+                const double step_1 = wide ? 4.0 : 1.0;
+                BG::Options opts{.bucket_steps = {wide ? 6.0 : 1.5, n_main == 2 ? step_1 : 0.0},
                                  .theta = 1e9,
                                  .bidirectional = bidir,
                                  .stage = Stage::Exact};
@@ -2849,12 +3022,16 @@ TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#2
                                 }
                             }
                         }
-                        std::set<int> got;
+                        std::vector<int> got;
                         for (const auto& ba : bg.bucket_arcs(bi, dir)) {
-                            got.insert(ba.arc_id);
+                            got.push_back(ba.arc_id);
                         }
-                        CHECK(got == keep);
-                        put_back += static_cast<int>(got.size() - raw.bucket_arcs(bi, dir).size());
+                        // In adjacency order too, as a std::set is.
+                        CHECK(std::ranges::equal(got, keep));
+                        const auto back =
+                            static_cast<int>(got.size() - raw.bucket_arcs(bi, dir).size());
+                        put_back += back;
+                        wide_put_back += wide ? back : 0;
                     }
                     CHECK(bg.n_closed_buckets(dir) == closed);
                     CHECK(closed <= bg.n_fixed_buckets());
@@ -2867,6 +3044,7 @@ TEST_CASE("closed buckets and no_jump_arcs' kept arcs match their definition (#2
     }
     CHECK(fixed_but_open > 100);
     CHECK(put_back > 100);
+    CHECK(wide_put_back > 100);
 }
 
 // Solve at `before`, fix or eliminate at gap, then solve at `after`: the

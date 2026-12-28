@@ -5,9 +5,10 @@
 
 namespace bgspprc {
 
-/// Bucket arc (#259, the only layout since #260): the build, setup and
-/// elimination passes stream 16 B an arc; labelling reads the arc's head,
-/// base cost and main resource consumption from the ProblemView by arc_id.
+/// An arc as one bucket has it. The graph stores none: it holds a vertex's
+/// arcs once for all its buckets (detail::BucketArcTable, #368) and makes
+/// these from them, one bucket at a time. Labelling reads the arc's head, base
+/// cost and main resource consumption from the ProblemView by arc_id.
 struct BucketArc {
     int to_bucket;  // 4B
     int arc_id;     // 4B — pack_.extend_along_arc(), path reconstruction and the view's fields
