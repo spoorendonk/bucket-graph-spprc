@@ -21,10 +21,12 @@ struct JumpArc {
     int jump_bucket;     // 4B
     int arc_id;          // 4B — kept for pack_.extend_along_arc() and path reconstruction
     int to_vertex;       // 4B — pv_.arc_to[arc_id] (fw) / pv_.arc_from[arc_id] (bw)
+    int to_bucket;       // 4B — jump_bucket's bucket arc's: the label lands there or past it
     double cost;         // 8B — reduced_costs_[arc_id] or arc_base_cost[arc_id]
     double real_cost;    // 8B — always pv_.arc_base_cost[arc_id]
     double resource[2];  // 16B — pv_.arc_resource[0][arc_id], pv_.arc_resource[1][arc_id]
 };
+static_assert(sizeof(JumpArc) == 48);
 
 /// Per arc, closed intervals [lo[k], hi[k]] of the first main resource, for
 /// k in [begin[a], begin[a + 1]): arc a's. Borrowed, like the ProblemView.

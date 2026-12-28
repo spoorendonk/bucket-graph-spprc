@@ -832,6 +832,24 @@ public:
         // the midpoint, which one direction after the other checks against
         // the backward labels. On by default.
         bool completion_prune = true;
+        // Asks completion_prune's question before a label is built too (#374):
+        // where the parent's cost, the arc's and the completion bound of the
+        // bucket the arc leads to reach theta, the extension is skipped. That
+        // bound is at most the one of the bucket the label would land in, and
+        // no resource lowers a cost (Resource), so what is skipped is a label
+        // the prune drops, or a dead end: one in a bucket nothing leads on
+        // from, whose bound is INF, which the prune leaves. No path below
+        // theta has either, so an exact solve returns the same paths (with a
+        // bucket arc filter a bidirectional or symmetric one keeps the
+        // filter's promise, as with the prune; balance_midpoint may take
+        // another midpoint, and so return others beside the best), but
+        // labels_created() and label_slots() fall, and max_label_bytes may cut
+        // it later. It saves
+        // time where most labels built are dropped at once, over whole arcs
+        // say; elimination leaves it less to skip. Acts where
+        // completion_prune does and in label_path_bounds(), so not in
+        // Stage::Enumerate. Off by default.
+        bool early_completion_prune = false;
         // A bidirectional Stage::Exact solve drops a backward label at birth
         // when its q[0] is below the midpoint by more than EPS
         // (under_window): it is never extended, and the join pairs a forward
@@ -1994,7 +2012,10 @@ public:
         return (d == Direction::Forward) ? fw_completion_ : bw_completion_;
     }
 
-    /// Total labels allocated by the pool(s) during the last solve.
+    /// Total labels allocated by the pool(s) during the last solve: every
+    /// label built, those dropped at once by completion bound included. An
+    /// extension early_completion_prune skips (#374) builds none, and is not
+    /// counted.
     int64_t labels_created() const {
         return static_cast<int64_t>(pool_.count()) + static_cast<int64_t>(bw_pool_.count());
     }
@@ -3606,6 +3627,22 @@ private:
         }
     }
 
+    /// Where arc a leads from bucket bi, a bucket of its end `to`, as
+    /// build_bucket_arcs() sets BucketArc::to_bucket: from bi's lower corner,
+    /// backward its top. An extension along a from any load in bi, or from one
+    /// boosted to that corner, lands there or in a bucket of `to` with less
+    /// resource left. bi must hold the arc.
+    [[nodiscard]] int corner_target(int bi, int a, int to, Direction dir) const {
+        std::array<double, 2> q{};
+        for (int r = 0; r < n_main_; ++r) {
+            const double d = pv_.arc_resource[r][a];
+            q[r] = dir == Direction::Forward
+                       ? std::max(buckets_[bi].lb[r] + d, pv_.vertex_lb[r][to])
+                       : std::min(bucket_top(bi, r) - d, pv_.vertex_ub[r][to]);
+        }
+        return vertex_bucket_index(to, q);
+    }
+
     /// Generate jump arcs after arc elimination per Sadykov et al. 2021 §4.1.
     /// Jump arcs are SAME-VERTEX arcs: when a bucket arc for arc a is eliminated
     /// from bucket b, create a jump arc from b to a higher (fw) / lower (bw)
@@ -3656,6 +3693,7 @@ private:
             ja.arc_id = a;
             // fw: head vertex; bw: tail vertex
             ja.to_vertex = (dir == Direction::Forward) ? pv_.arc_to[a] : pv_.arc_from[a];
+            ja.to_bucket = corner_target(jump_bucket, a, ja.to_vertex, dir);
             ja.real_cost = pv_.arc_base_cost[a];
             ja.cost = reduced_costs_ ? reduced_costs_[a] : ja.real_cost;
             ja.resource[0] = pv_.arc_resource[0][a];
@@ -5399,6 +5437,8 @@ private:
         // its own below.
         const auto& completion = (dir == Direction::Forward) ? fw_completion_ : bw_completion_;
         const bool use_completion_prune = prune_by_completion_ && !completion.empty();
+        // The same before the label is built (early_completion_prune, #374).
+        const bool prune_early = use_completion_prune && opts_.early_completion_prune;
 
         // Backward labels that nothing reads (drop_below_midpoint, #350).
         const bool drop_below = dir == Direction::Backward && drop_below_midpoint_active();
@@ -5510,6 +5550,21 @@ private:
                                    (cross && crosses(label, arc_id));
                         };
 
+                        // Whether pre_filter would drop the label this bucket or jump
+                        // arc makes by completion bound, asked before it is built
+                        // (#374). The label lands in to_bucket or past it, where the
+                        // bound is no lower (completion_bounds_pass ends with a sweep
+                        // over each vertex), and costs no less than this sum, added up
+                        // in extend_label's order: rounding too leaves true here true
+                        // there, but where the bound is INF. Such a label is a dead
+                        // end, which pre_filter keeps and nothing needs. A jump
+                        // bucket's own bound would not do for the sum: it has the arc
+                        // in it.
+                        auto over_bound = [&](const auto& arc) {
+                            const double rest = completion[arc.to_bucket];
+                            return rest < INF && label->cost + arc.cost + rest >= opts_.theta;
+                        };
+
                         // Pre-filter lambda shared by both paths: applies midpoint and
                         // completion-bound pruning on a freshly extended label, and
                         // gives one it prunes back to the pool. Forced inline: it
@@ -5546,7 +5601,7 @@ private:
                             int batch_n = 0;
 
                             for (const auto& ba : arcs) {
-                                if (left_out(ba.arc_id, warm)) {
+                                if ((prune_early && over_bound(ba)) || left_out(ba.arc_id, warm)) {
                                     continue;
                                 }
                                 auto* L = extend_label(label, ba, dir);
@@ -5562,7 +5617,8 @@ private:
                             }
 
                             for (const auto& ja : jarcs) {
-                                if (left_out(ja.arc_id, warm_jumps)) {
+                                if ((prune_early && over_bound(ja)) ||
+                                    left_out(ja.arc_id, warm_jumps)) {
                                     continue;
                                 }
                                 auto* L = extend_label(label, ja, dir);
@@ -5599,13 +5655,15 @@ private:
                             };
 
                             for (const auto& ba : arcs) {
-                                if (!left_out(ba.arc_id, warm)) {
+                                if (!(prune_early && over_bound(ba)) &&
+                                    !left_out(ba.arc_id, warm)) {
                                     try_insert(extend_label(label, ba, dir));
                                 }
                             }
 
                             for (const auto& ja : jarcs) {
-                                if (!left_out(ja.arc_id, warm_jumps)) {
+                                if (!(prune_early && over_bound(ja)) &&
+                                    !left_out(ja.arc_id, warm_jumps)) {
                                     try_insert(extend_label(label, ja, dir));
                                 }
                             }

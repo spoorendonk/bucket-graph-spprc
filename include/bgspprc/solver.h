@@ -184,6 +184,13 @@ public:
         /// when theta is close to it. Elimination and fixing at a gap
         /// over theta then label once more at the gap first. On by default.
         bool completion_prune = true;
+        /// Tests completion_prune's bound before a label is built too, from its
+        /// parent's cost and the arc's (#374;
+        /// BucketGraph::Options::early_completion_prune): the same paths from
+        /// an exact solve, fewer labels built only to be dropped at once, so
+        /// labels_created() falls. No effect without completion_prune, but in
+        /// label_path_bounds(). Off by default.
+        bool early_completion_prune = false;
         /// An exact bidirectional solve drops each backward label below the
         /// midpoint (by more than the join's tolerance) when it is made, as no
         /// join, elimination or fixing needs it (#350; BucketGraph::Options::drop_below_midpoint).
@@ -846,6 +853,7 @@ private:
             .join_dominance = o.join_dominance,
             .cross_join = o.cross_join,
             .completion_prune = o.completion_prune,
+            .early_completion_prune = o.early_completion_prune,
             .drop_below_midpoint = o.drop_below_midpoint,
             .ng_reachability = o.ng_reachability,
             .release_dominated = o.release_dominated,

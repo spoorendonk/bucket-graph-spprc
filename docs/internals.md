@@ -67,6 +67,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [c_best over the SCC](#labeling) | on | `--scc-c-best`, `--no-scc-c-best`; `Options::scc_c_best` |
 | [Skipped batch sorts](#labeling) | on | `--skip-batch-sorts`, `--no-skip-batch-sorts`; `Options::skip_batch_sorts` |
 | [Completion prune](#completion-bounds-fixing-and-elimination) | on; always on in enumeration and `label_path_bounds()` | `--completion-prune`, `--no-completion-prune`; `Options::completion_prune` |
+| [Early completion prune](#completion-bounds-fixing-and-elimination) | off | `--early-completion-prune`; `Options::early_completion_prune` |
 | [Reach in ng dominance](#ng-paths) | off | `--ng-reachability`; `Options::ng_reachability` |
 | [Release dominated labels](#labeling) | on | `--release-dominated`, `--no-release-dominated`; `Options::release_dominated` |
 | [Shrink label columns](#labeling) | on | `--shrink-label-columns`, `--no-shrink-label-columns`; `Options::shrink_label_columns` |
@@ -496,6 +497,13 @@ $c_{\text{best}}(b)$ past $\mu$, as elimination does (#358).
   bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
   elimination or fixing at a larger gap needs labels at that gap first
   (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
+- **Early completion prune** (`early_completion_prune`, off by default, #374).
+  Before $L$ is extended along a bucket arc $(b, a, b')$, it skips the arc when
+  $c(L) + \bar c_a + \mathrm{fw}(b') \ge \theta$. The new label lands in $b'$ or
+  in a bucket of the same vertex with less resource left, where the bound is no
+  lower, and no resource lowers a cost, so the prune above would drop it, or it
+  is a dead end (an infinite bound), which the prune leaves. A jump arc takes
+  the $b'$ its jump bucket's corner leads to.
 - **Path bounds** (#302). `path_bounds()` returns the values above: per vertex
   $p$ and, towards the sink, its counterpart from the backward side, as steps
   over the buckets; per arc the least $p + \bar c_a + \mathrm{fw}(b')$ over its

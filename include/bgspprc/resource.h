@@ -16,6 +16,13 @@ namespace bgspprc {
 ///  - extend_to_vertex: how state changes at a vertex (destination marking)
 ///  - domination_cost: extra cost penalty when L1's state is "worse" than L2's
 ///  - concatenation_cost: cost adjustment when joining fw/bw labels at a vertex
+///
+/// No resource may lower a label's cost: the second value of extend_along_arc
+/// and of extend_to_vertex is never negative (INF refuses the extension), in
+/// either direction. The completion bounds count the arcs' costs alone, so
+/// completion_prune, elimination and bucket fixing would otherwise lose paths
+/// below the cutoff. A gain belongs in the arcs' reduced costs. Rank-1 cuts
+/// keep to it, as their duals are at most 0. Nothing checks it.
 template <typename R>
 concept Resource = requires(const R& r, Direction dir, Symmetry sym, R::State s, R::State s2,
                             int arc_id, int vertex) {

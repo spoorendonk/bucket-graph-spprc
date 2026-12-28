@@ -41,7 +41,13 @@ change or call. Check a change to `bucket_graph.h` against both.
   - the join's tests in `collect_concat_candidates` and those of `least_join`
     (#302), and its first bucket `k_lo` and `arrival_bw_c_best` (#351);
   - the `EPS` of `past_mid`, of the join and of `drop_below_midpoint`'s
-    `under_window` (#350).
+    `under_window` (#350);
+  - `over_bound` in `process_scc`, before a label is built, and `pre_filter`'s
+    completion test after it (#374): the first may be true only where the second
+    is or the label's bucket has bound `INF`, in rounding too, so it adds the
+    costs up in `extend_label`'s order;
+  - `corner_target`, which sets a jump arc's `to_bucket`, and
+    `build_bucket_arcs`, which sets a bucket arc's (#374).
 
 - **One setting at every thread count** (#371). What a solve does by default
   never goes by the thread count or the executor, but where the order of the
@@ -176,6 +182,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   and `PollPace` to 64 bytes, `BucketLabelPool` to 128 (#366).
 - **Completion bounds** cover every move a label can make, the jump to a later
   bucket of its vertex included (`for_each_completion_edge`).
+  They count no resource's cost, so none may be negative on extension (the
+  `Resource` concept, #374).
   `completion_bounds_pass` reads nothing that labelling makes: a solve computes
   the bounds once, before labelling, in every mode (#365). A `NEG_INF` completion
   makes bound sums NaN: compare through `bound_exceeds`.

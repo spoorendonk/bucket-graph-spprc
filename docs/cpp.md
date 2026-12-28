@@ -235,6 +235,11 @@ solver.set_interrupt({});  // before `late` goes out of scope
   leave). Elimination and fixing at a gap above `theta` then need labels at
   the gap: `Solver` makes them first, `BucketGraph` does nothing until
   `label_bounds()`.
+- `Options::early_completion_prune` (#374, off by default) tests that bound
+  before a label is built as well, from its parent's cost and the arc's. An
+  exact solve returns the same paths (with a bucket arc filter, as above); it
+  saves building labels it would drop at once, most of them where the arcs are
+  whole. `labels_created()` counts the labels built, so it falls.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.
@@ -561,6 +566,14 @@ struct MyResource {
 using MyPack = ResourcePack<StandardResource, MyResource>;
 Solver<MyPack> solver(pv, MyPack{std_res, my_res}, opts);
 ```
+
+No resource may lower a label's cost: the second value `extend_along_arc` and
+`extend_to_vertex` return is never negative, in either direction, and `INF`
+refuses the extension. The completion bounds count the arcs' costs alone, so
+with a negative one `completion_prune` (on by default), elimination and bucket
+fixing can lose paths below the cutoff. Put a gain in the arcs' reduced costs
+instead. The rank-1 cut resource keeps to this, as a cut's dual is at most 0.
+The engine does not check it.
 
 A resource may also define `bool refuses_self_loop(int vertex) const`,
 true when it refuses every move along an arc vertex → vertex out of any

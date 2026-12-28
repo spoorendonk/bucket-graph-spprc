@@ -2675,6 +2675,12 @@ static JumpCount check_jump_arcs(const BG& bg, const ProblemView& pv, bool fw) {
             got.push_back({ja.arc_id, ja.jump_bucket, ja.to_vertex});
             CHECK(ja.real_cost == pv.arc_base_cost[ja.arc_id]);
             CHECK(ja.resource[0] == pv.arc_resource[0][ja.arc_id]);
+            // Where the jump bucket's own bucket arc leads (#374).
+            const auto held =
+                bg.bucket_arcs(ja.jump_bucket, fw ? Direction::Forward : Direction::Backward);
+            const auto ba = std::ranges::find(held, ja.arc_id, &BucketArc::arc_id);
+            REQUIRE(ba != held.end());
+            CHECK(ja.to_bucket == ba->to_bucket);
         }
         std::ranges::sort(got);
         CHECK(got == want[bi]);
@@ -8103,6 +8109,198 @@ TEST_CASE("completion_prune: same paths below theta from fewer labels (#318)") {
     }
     CHECK(BucketGraph<Pack>::Options{}.completion_prune);
     CHECK(Solver<Pack>::Options{}.completion_prune);
+}
+
+// early_completion_prune skips only extensions whose label completion_prune
+// drops at once, or whose label is a dead end, in a bucket of bound INF, which
+// that leaves (#374). A dead end dominates only dead ends, so an exact solve
+// keeps the same labels in all other buckets and returns the same paths, over
+// whole arcs and after elimination, with its jump arcs, from fewer labels built.
+TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)") {
+    using Pack = ResourcePack<NgPathResource>;
+    struct Kept {
+        std::vector<std::vector<int>> arcs;  // of the paths, in their order
+        std::vector<double> costs;
+        std::vector<double> least;  // label cost by bucket of finite bound, fw then bw
+        double mid = INF;
+    };
+    struct Run {
+        Kept first;
+        Kept after;  // elimination
+        std::array<int64_t, 2> created{};
+        int64_t jumps = 0;
+    };
+    int found = 0;
+    int same_mid = 0;  // balanced solves compared though labels were saved
+    // Labels not built, by arm (mono, bidir, symmetric, parallel bidir, and
+    // bidir with balance_midpoint on one thread and on two), before and after
+    // elimination, and the jump arcs of each arm.
+    std::array<std::array<int64_t, 2>, 6> saved{};
+    std::array<int64_t, 6> jumps{};
+    auto run = [&]<typename Exec>(Exec exec, int arm) {
+        const int mode = arm < 3 ? arm : 1;
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(arm);
+            CAPTURE(seed);
+            const PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            auto solve = [&](bool early, double theta, Stage stage) {
+                BucketGraph<Pack, Exec> bg(in.pv, in.pack(),
+                                           {.bucket_steps = in.steps,
+                                            .theta = theta,
+                                            .bidirectional = mode > 0,
+                                            .symmetric = mode == 2,
+                                            .stage = stage,
+                                            .balance_midpoint = arm > 3,
+                                            .early_completion_prune = early},
+                                           exec);
+                bg.build();
+                bg.update_arc_costs(in.reduced.data());
+                auto kept = [&] {
+                    Kept k;
+                    const auto paths = bg.solve();
+                    check_cost_of_paths(bg, paths, false);
+                    for (const auto& p : paths) {
+                        k.arcs.push_back(p.arcs);
+                        k.costs.push_back(p.reduced_cost);
+                    }
+                    k.mid = bg.labelled_midpoint();
+                    // In symmetric mode bw_c_best is c_best mirrored.
+                    for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+                        if (bg.completion_bounds(Direction::Forward)[bi] < INF) {
+                            k.least.push_back(bg.c_best(bi));
+                        }
+                        if (mode == 1 && bg.completion_bounds(Direction::Backward)[bi] < INF) {
+                            k.least.push_back(bg.bw_c_best(bi));
+                        }
+                    }
+                    return k;
+                };
+                Run out;
+                out.first = kept();
+                out.created[0] = bg.labels_created();
+                if (stage == Stage::Exact) {
+                    if (mode == 1 && seed % 4 > 1) {
+                        bg.eliminate_arcs_label_based(theta);
+                    } else {
+                        bg.eliminate_arcs(theta);
+                    }
+                    out.jumps = bg.n_jump_arcs();
+                    out.after = kept();
+                    out.created[1] = bg.labels_created();
+                }
+                return out;
+            };
+            const auto all = solve(false, 1e9, Stage::Exact).first.costs;
+            if (all.empty()) {
+                continue;
+            }
+            const double best = std::ranges::min(all);
+            ++found;
+            for (const double over : {0.5, 5.0, 20.0}) {
+                for (const Stage stage : {Stage::Heuristic1, Stage::Heuristic2, Stage::Exact}) {
+                    CAPTURE(over);
+                    CAPTURE(static_cast<int>(stage));
+                    const Run off = solve(false, best + over, stage);
+                    const Run on = solve(true, best + over, stage);
+                    for (const int k : {0, 1}) {
+                        CAPTURE(k);
+                        const Kept& x = k == 0 ? on.first : on.after;
+                        const Kept& y = k == 0 ? off.first : off.after;
+                        // A dead end more is dominance checks more, by which a
+                        // balanced midpoint goes.
+                        CHECK((arm > 3 || x.mid == y.mid));
+                        // Heuristic dominance may let a dead end take out a
+                        // label that is none.
+                        if (stage == Stage::Exact && x.mid == y.mid) {
+                            CHECK(x.arcs == y.arcs);
+                            CHECK(x.costs == y.costs);
+                            CHECK(x.least == y.least);
+                            same_mid += arm > 3 && on.created[k] < off.created[k] ? 1 : 0;
+                        }
+                        saved[arm][k] += off.created[k] - on.created[k];
+                    }
+                    jumps[arm] += on.jumps;
+                }
+            }
+        }
+    };
+    run(SequentialExecutor{}, 0);
+    run(SequentialExecutor{}, 1);
+    run(SequentialExecutor{}, 2);
+    run(StdThreadExecutor{}, 3);
+    run(SequentialExecutor{}, 4);
+    run(StdThreadExecutor{}, 5);
+    CHECK(found > 80);
+    CHECK(same_mid > 0);
+    for (int arm = 0; arm < 6; ++arm) {
+        CAPTURE(arm);
+        CHECK(saved[arm][0] > 0);
+        CHECK(saved[arm][1] > 0);
+        CHECK(jumps[arm] > 0);
+    }
+    CHECK_FALSE(BucketGraph<Pack>::Options{}.early_completion_prune);
+    CHECK_FALSE(Solver<Pack>::Options{}.early_completion_prune);
+}
+
+// Without completion_prune it does nothing, nor in an enumeration, which has
+// its own prune; label_path_bounds(), which prunes whatever the options, skips
+// labels with it and gives the same bounds (#374).
+TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
+    using Pack = ResourcePack<NgPathResource>;
+    int found = 0;
+    std::array<int64_t, 3> saved{};  // by path bounds: mono, bidir, symmetric
+    for (const int mode : {0, 1, 2}) {
+        for (int seed = 0; seed < 20; ++seed) {
+            CAPTURE(mode);
+            CAPTURE(seed);
+            const PruneInstance in(seed, 1 + seed % 2, mode == 2);
+            auto graph = [&](bool early, double theta, Stage stage) {
+                auto bg = std::make_unique<BucketGraph<Pack>>(
+                    in.pv, in.pack(),
+                    BucketGraph<Pack>::Options{.bucket_steps = in.steps,
+                                               .theta = theta,
+                                               .bidirectional = mode > 0,
+                                               .symmetric = mode == 2,
+                                               .stage = stage,
+                                               .completion_prune = false,
+                                               .early_completion_prune = early});
+                bg->build();
+                bg->update_arc_costs(in.reduced.data());
+                return bg;
+            };
+            auto plain = graph(false, 1e9, Stage::Exact);
+            const double best = best_reduced_cost(plain->solve());
+            if (!(best < INF)) {
+                continue;
+            }
+            ++found;
+            const double gap = best + 0.5;
+            for (const Stage stage : {Stage::Exact, Stage::Enumerate}) {
+                CAPTURE(static_cast<int>(stage));
+                auto off = graph(false, gap, stage);
+                auto on = graph(true, gap, stage);
+                CHECK(off->solve().size() == on->solve().size());
+                CHECK(off->labels_created() == on->labels_created());
+            }
+            auto off = graph(false, gap, Stage::Exact);
+            auto on = graph(true, gap, Stage::Exact);
+            const auto want = off->label_path_bounds(gap);
+            const auto got = on->label_path_bounds(gap);
+            REQUIRE(want);
+            REQUIRE(got);
+            CHECK(got->through == want->through);
+            for (int v = 0; v < in.pv.n_vertices; ++v) {
+                CHECK(got->prefix(v) == want->prefix(v));
+                CHECK(got->suffix(v) == want->suffix(v));
+            }
+            CHECK(on->labels_created() <= off->labels_created());
+            saved[mode] += off->labels_created() - on->labels_created();
+        }
+    }
+    CHECK(found > 30);
+    for (const int64_t s : saved) {
+        CHECK(s > 0);
+    }
 }
 
 // Two kinds of labelling prune by the bounds whatever the option says (#371):
