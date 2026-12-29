@@ -996,12 +996,12 @@ public:
         // update_arc_costs() last passed, else the base costs) rather than
         // the base costs, so the first solve after a build() does not rewrite
         // every arc's cost (#258). Same costs and paths. The reduced costs
-        // passed must then be alive at build() and reset_elimination() too:
-        // turn this off where they may not be. A change made to them in place
+        // passed must then be alive at build() and reset_elimination() too;
+        // off, those read only the base costs. A change made to them in place
         // is seen only through update_arc_costs(): with this on, not even by
-        // the first solve after a build(), which no longer refreshes. On by
-        // default (#367).
-        bool arc_costs_at_build = true;
+        // the first solve after a build(), which no longer refreshes. Off by
+        // default: it made no measurable difference (#379).
+        bool arc_costs_at_build = false;
         // After each SCC, updates c_best and the vertex minimum from the SCC's
         // own buckets rather than from every bucket of its vertices (#339),
         // which on a fine grid, where nearly every bucket is its own SCC,
@@ -1399,8 +1399,8 @@ public:
     /// taken the change in, so let one return before the next solve, or put
     /// the old numbers back. Anything else needs a new graph: the vertex,
     /// arc and resource counts, the arcs' ends, the source and the sink.
-    /// With arc_costs_at_build, the default, it also reads the costs last
-    /// passed to update_arc_costs().
+    /// With arc_costs_at_build it also reads the costs last passed to
+    /// update_arc_costs().
     void build() {
         ng_reach_.invalidate();  // its limits come from the view's numbers
         build_timings_ = {};
@@ -2499,8 +2499,8 @@ public:
     /// was. When the executor or an allocation throws, the exception is
     /// passed on, exact_complete() is false too, and the next solve() resets
     /// again first (#186). Does nothing on a grid a build() left half done,
-    /// which the next solve() builds anew. With arc_costs_at_build, the
-    /// default, it reads the costs last passed to update_arc_costs().
+    /// which the next solve() builds anew. With arc_costs_at_build it reads
+    /// the costs last passed to update_arc_costs().
     void reset_elimination() {
         if (!grid_whole_) {
             return;

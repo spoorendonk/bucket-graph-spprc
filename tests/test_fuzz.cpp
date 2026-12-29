@@ -190,7 +190,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "shrink_label_columns", .values = {1, 0}},
         {.name = "grow_label_blocks", .values = {1, 0}},
         {.name = "concurrent_setup", .values = {1, 0}},
-        {.name = "arc_costs_at_build", .values = {1, 0}},
+        {.name = "arc_costs_at_build", .values = {0, 1}},
         {.name = "scc_c_best", .values = {1, 0}},
         {.name = "skip_batch_sorts", .values = {1, 0}},
         {.name = "step0", .values = {0, 0.5, 1, 3}},

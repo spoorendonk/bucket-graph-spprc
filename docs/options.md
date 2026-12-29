@@ -225,7 +225,7 @@ Options:
   --no-concurrent-setup  Compute them one after the other instead; the last
                   of the two given wins
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
-                  first solve does not rewrite them (default: on); same
+                  first solve does not rewrite them (default: off); same
                   results
   --no-arc-costs-at-build  Lay them at the base costs instead, for the first
                   solve to rewrite; the last of the two given wins

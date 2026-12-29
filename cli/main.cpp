@@ -160,7 +160,7 @@ struct Options {
     // fw and bw SCCs and completion bounds at once (#257).
     bool concurrent_setup = true;
     // Bucket arcs laid at the current costs, no first refresh (#258).
-    bool arc_costs_at_build = true;
+    bool arc_costs_at_build = false;
     // c_best updated from an SCC's own buckets, not its whole vertices (#339).
     std::optional<bool> scc_c_best = std::nullopt;
     // Skip the sorts a batch of new labels does not need (#352).
@@ -1833,7 +1833,7 @@ Options:
   --no-concurrent-setup  Compute them one after the other instead; the last
                   of the two given wins
   --arc-costs-at-build  Lay the bucket arcs at the current costs, so the
-                  first solve does not rewrite them (default: on); same
+                  first solve does not rewrite them (default: off); same
                   results
   --no-arc-costs-at-build  Lay them at the base costs instead, for the first
                   solve to rewrite; the last of the two given wins

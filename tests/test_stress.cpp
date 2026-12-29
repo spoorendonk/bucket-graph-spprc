@@ -10542,10 +10542,13 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
                             bg.update_arc_costs(reduced.data());
                             current = reduced.data();
                         }
+                        // Laid at the current costs, or with the option off at the
+                        // base ones: the caller's array is not read then (#379).
+                        const auto check_laid = [&] {
+                            (void)arc_costs(bg, at_build ? current : inst.cost_v.data());
+                        };
                         bg.build();
-                        if (at_build) {
-                            (void)arc_costs(bg, current);  // laid at them
-                        }
+                        check_laid();
                         if (costs == Costs::AfterBuild) {
                             bg.update_arc_costs(reduced.data());
                             current = reduced.data();
@@ -10555,11 +10558,10 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
                         bg.update_arc_costs(reduced2.data());
                         current = reduced2.data();
                         bg.build();
-                        if (at_build) {
-                            (void)arc_costs(bg, current);
-                        }
+                        check_laid();
                         record();
                         bg.reset_elimination();
+                        check_laid();
                         record();
                         return runs;
                     };
@@ -10575,9 +10577,9 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
             }
         }
     }
-    CHECK(jump_runs > 0);                     // some elimination left jump arcs to check
-    CHECK(BG::Options{}.arc_costs_at_build);  // on by default (#367)
-    CHECK(Solver<Pack>::Options{}.arc_costs_at_build);
+    CHECK(jump_runs > 0);                           // some elimination left jump arcs to check
+    CHECK_FALSE(BG::Options{}.arc_costs_at_build);  // off by default (#379)
+    CHECK_FALSE(Solver<Pack>::Options{}.arc_costs_at_build);
 }
 
 TEST_CASE("arc_costs_at_build: the first solve after build() does not refresh (#258)") {

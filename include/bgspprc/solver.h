@@ -279,14 +279,14 @@ public:
         bool concurrent_setup = true;
         /// Lays the bucket arcs at the current costs rather than the base
         /// costs, so the first solve after a build does not rewrite them
-        /// (#258; BucketGraph::Options::arc_costs_at_build). On by default
-        /// (#367). The same costs and paths. The reduced costs passed to
-        /// update_arc_costs() must then be alive at build(),
-        /// adapt_bucket_steps() and reset_elimination() too (turn this off
-        /// where they may not be), and a change made to them in place after a
-        /// build is seen only through update_arc_costs(), not by the next
-        /// solve.
-        bool arc_costs_at_build = true;
+        /// (#258; BucketGraph::Options::arc_costs_at_build). Off by default:
+        /// it made no measurable difference (#379). The same costs and paths.
+        /// The reduced costs passed to update_arc_costs() must then be alive
+        /// at build(), adapt_bucket_steps() and reset_elimination() too, which
+        /// read only the base costs with this off, and a change made to them
+        /// in place after a build is seen only through update_arc_costs(), not
+        /// by the next solve.
+        bool arc_costs_at_build = false;
         /// Updates the bounds dominance and the join prune by from each SCC's
         /// own buckets rather than from every bucket of its vertices (#339;
         /// BucketGraph::Options::scc_c_best): less work on a grid with many
@@ -349,16 +349,16 @@ public:
     /// BucketGraph::build() does (#161), keeping the grid and what the last
     /// solve proved. Any other throw (std::bad_alloc) leaves exact_complete()
     /// false (#190), and the next solve() builds first when the grid was left
-    /// half built. With arc_costs_at_build, the default, it reads the costs
-    /// last passed to update_arc_costs().
+    /// half built. With arc_costs_at_build it reads the costs last passed to
+    /// update_arc_costs().
     void build() { rebuild(); }
 
-    /// Fast cost update — O(1), just stores the pointer, so keep the costs
-    /// alive, also through a later build(), adapt_bucket_steps() or
-    /// reset_elimination() (Options::arc_costs_at_build). Like
-    /// BucketGraph::update_arc_costs(), it drops the last solve as proof
-    /// (#160): exact_complete() is false, and elimination and fixing do
-    /// nothing, until the next solve().
+    /// Fast cost update — O(1), just stores the pointer, which every solve,
+    /// elimination and fixing reads, and with Options::arc_costs_at_build
+    /// build(), adapt_bucket_steps() and reset_elimination() too: keep the
+    /// costs alive for them. Like BucketGraph::update_arc_costs(), it drops
+    /// the last solve as proof (#160): exact_complete() is false, and
+    /// elimination and fixing do nothing, until the next solve().
     void update_arc_costs(std::span<const double> reduced_costs) {
         bg_.update_arc_costs(reduced_costs.data());
         invalidate_proof();
@@ -769,8 +769,9 @@ public:
     /// Adaptive bucket step sizes. Returns true if steps changed and the grid
     /// was rebuilt; the rebuild throws as build() does (#161, #190): a
     /// refusal, or a std::bad_alloc before the old grid is cleared, keeps
-    /// that grid and puts the steps back (#192). The rebuild reads the costs
-    /// last passed to update_arc_costs(), as build() does.
+    /// that grid and puts the steps back (#192). With arc_costs_at_build the
+    /// rebuild reads the costs last passed to update_arc_costs(), as build()
+    /// does.
     bool adapt_bucket_steps(double threshold = 20.0) {
         bool changed = bg_.adapt_bucket_steps(threshold);
         if (changed) {

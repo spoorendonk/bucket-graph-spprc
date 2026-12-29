@@ -219,10 +219,11 @@ solver.set_interrupt({});  // before `late` goes out of scope
 - After changing reduced costs, even in place, call
   `solver.update_arc_costs(reduced_costs)` before the next `solve()`: the
   solver copies arc costs into its bucket arcs and stores the pointer, so keep
-  that array alive, also through a later `build()`, `adapt_bucket_steps()` or
-  `reset_elimination()`, which lay the bucket arcs at these costs. Where it may
-  be gone by then, set `Options::arc_costs_at_build` to `false`: they then read
-  only `arc_base_cost`, and the next solve needs the array.
+  that array alive until you pass another. `build()`, `adapt_bucket_steps()` and
+  `reset_elimination()` do not read it, so it may be gone by then if you pass a
+  new one before the next solve. With `Options::arc_costs_at_build` (off by
+  default) these three read it too, to lay the bucket arcs at its costs rather
+  than at `arc_base_cost`.
 - Call it too after changing a resource's data, such as an `R1CData`'s cuts or
   duals or a resource reached through `resource<R>()`.
 - `solver.set_theta(theta)` moves the cutoff for the next `solve()`, without a
