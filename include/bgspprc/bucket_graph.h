@@ -4135,6 +4135,51 @@ private:
         }
     }
 
+    /// The arcs of v, one bit each, that get a jump arc in direction dir: an
+    /// open bucket lacks the arc and one past it (no less in both main
+    /// resources fw, no more bw) holds it. Calls lacking(bucket, n) with how
+    /// many such arcs each bucket of v lacks. v has two buckets or more. Reads
+    /// the masks a word at a time, so it costs little beside a walk over the
+    /// arcs one by one.
+    template <typename F>
+    std::vector<std::uint64_t> arcs_with_jumps(int v, Direction dir, F&& lacking) const {
+        const auto& table = bucket_arc_table(dir);
+        const auto& closed = closed_to(dir);
+        const bool fw = dir == Direction::Forward;
+        const auto [vstart, vend] = vertex_bucket_range(v);
+        const int n_bv = vend - vstart;
+        const int n1 = vertex_n_buckets_[v][1];
+        const std::size_t words = table.live(v, 0).size();
+        std::vector<std::uint64_t> found(words, 0);
+        // held[k1]: the arcs some bucket holds that is at column k1 or past it,
+        // in the rows so far. The far end comes first, so each column takes in
+        // the one past it after that one has this row.
+        std::vector<std::uint64_t> held(words * static_cast<std::size_t>(n1), 0);
+        for (int i = 0; i < n_bv; ++i) {
+            const int k = fw ? n_bv - 1 - i : i;
+            const int k1 = k % n1;
+            const int past = fw ? k1 + 1 : k1 - 1;
+            const bool has_past = past >= 0 && past < n1;
+            const bool open = !closed.test(vstart + k);
+            const std::span<const std::uint64_t> live = table.live(v, k);
+            const auto at = std::span(held).subspan(static_cast<std::size_t>(k1) * words, words);
+            int n = 0;
+            for (std::size_t w = 0; w < words; ++w) {
+                at[w] |= live[w];
+                if (has_past) {
+                    at[w] |= held[(static_cast<std::size_t>(past) * words) + w];
+                }
+                if (open) {
+                    const std::uint64_t jumps = at[w] & ~live[w];
+                    found[w] |= jumps;
+                    n += std::popcount(jumps);
+                }
+            }
+            lacking(vstart + k, n);
+        }
+        return found;
+    }
+
     /// Generate jump arcs after arc elimination per Sadykov et al. 2021 §4.1.
     /// Jump arcs are SAME-VERTEX arcs: when a bucket arc for arc a is eliminated
     /// from bucket b, create a jump arc from b to a higher (fw) / lower (bw)
@@ -4170,12 +4215,15 @@ private:
             return ja;
         };
 
-        // Per-vertex loop: each vertex reads its buckets' masks and writes
-        // only its own buffer and its own buckets' counts — no synchronization
-        // needed. A bucket's jump arcs are pushed arc by arc, interleaved with
-        // its vertex's other buckets', so each vertex keeps (bucket, arc) in
-        // push order; once the table is laid out, a stable scatter by bucket
-        // gives each bucket its arcs in that order (#237).
+        // walk(v, emit) calls emit(bucket, arc, jump bucket) for each jump arc
+        // of v's buckets, reading only the arcs that have one (jumping[v]).
+        // The arcs are counted first and, once the table is laid out, written
+        // in place: a buffer between the two would hold every jump arc a second
+        // time, which was the peak of some solves (#382). Both passes read the
+        // same masks, so they agree. A vertex writes only its own entry of
+        // jumping and its own buckets' counts and slots — no synchronization
+        // needed. A bucket's jump arcs come arc by arc, interleaved with its
+        // vertex's other buckets', and each bucket fills in that order (#237).
         //
         // For a bucket b = (k0, k1) lacking arc a, the jump targets are the
         // component-wise minimal (fw) / maximal (bw) buckets b' ≻ b of the
@@ -4191,22 +4239,11 @@ private:
         // order, rows ascending fw / descending bw) as testing every holder
         // against every bucket, which was quadratic in the buckets per vertex
         // (#128).
-        // From the first count to the last arc placed, a throw leaves no
-        // bucket with jump arcs.
-        const typename detail::ArcTable<JumpArc>::ClearCountsOnThrow no_partial_table(jump_table);
-        std::vector<std::vector<std::pair<int, JumpArc>>> pushed(pv_.n_vertices);
-        executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
+        std::vector<std::vector<std::uint64_t>> jumping(pv_.n_vertices);
+        auto walk = [&](int v, auto&& emit) {
             const std::span<const detail::VertexArc> arcs = table.arcs(v);
-            if (arcs.empty()) {
-                return;
-            }
-
-            auto [vstart, vend] = vertex_bucket_range(v);
+            const auto [vstart, vend] = vertex_bucket_range(v);
             const int n_bv = vend - vstart;
-            if (n_bv <= 1) {
-                return;
-            }
-            auto& out = pushed[v];
             const int n0 = vertex_n_buckets_[v][0];
             const int n1 = vertex_n_buckets_[v][1];
             const bool fw = dir == Direction::Forward;
@@ -4220,18 +4257,12 @@ private:
             std::vector<int> stack;
             stack.reserve(n0);
 
-            for (int i_arc = -1; const detail::VertexArc& va : arcs) {
-                ++i_arc;
+            detail::for_each_bit(jumping[v], [&, vstart, vend](int i_arc) {
+                const detail::VertexArc& va = arcs[i_arc];
                 // m(r, ·): fw sweeps each row right to left, carrying the
                 // nearest holder at or right of k1; bw sweeps left to right.
-                bool held = false;
                 for (int k = 0; k < n_bv; ++k) {
-                    const bool holds = detail::test_bit(table.live(v, k), i_arc);
-                    m[k] = holds ? k % n1 : none;
-                    held = held || holds;
-                }
-                if (!held) {
-                    continue;  // no bucket keeps the arc: nothing to jump to
+                    m[k] = detail::test_bit(table.live(v, k), i_arc) ? k % n1 : none;
                 }
                 for (int r = 0; r < n0; ++r) {
                     int* row = m.data() + (static_cast<std::ptrdiff_t>(r) * n1);
@@ -4283,7 +4314,7 @@ private:
                     int front = 0;
                     while (r >= 0) {
                         mr = m[(r * n1) + k1];
-                        out.emplace_back(bi, make_jump_arc(va, vstart + (r * n1) + mr));
+                        emit(bi, va, vstart + (r * n1) + mr);
                         ++front;
                         if (mr == k1) {
                             break;
@@ -4294,26 +4325,44 @@ private:
                         multi_front.store(true, std::memory_order_relaxed);
                     }
                 }
+            });
+        };
+
+        // From the first count to the last arc placed, a throw leaves no
+        // bucket with jump arcs.
+        const typename detail::ArcTable<JumpArc>::ClearCountsOnThrow no_partial_table(jump_table);
+        executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
+            const auto [vstart, vend] = vertex_bucket_range(v);
+            if (table.arcs(v).empty() || vend - vstart <= 1) {
+                return;
             }
-            // Counts start at 0 (clear_jump_arcs above).
-            for (const auto& [bi, ja] : out) {
-                jump_table.set_count(bi, jump_table.size(bi) + 1);
+            // Buckets along one main resource only: a front is one bucket, so
+            // each arc counted for a bucket is one jump arc. Along two, the
+            // walk counts, from the 0 clear_jump_arcs() above left.
+            const bool one_axis = vertex_n_buckets_[v][0] == 1 || vertex_n_buckets_[v][1] == 1;
+            jumping[v] = arcs_with_jumps(v, dir, [&](int bi, int n) {
+                if (one_axis) {
+                    jump_table.set_count(bi, n);
+                }
+            });
+            if (!one_axis) {
+                walk(v, [&](int bi, const detail::VertexArc&, int) {
+                    jump_table.set_count(bi, jump_table.size(bi) + 1);
+                });
             }
         });
         jump_table.lay_out();
         executor_.parallel_for(0, pv_.n_vertices, [&](int v) {
-            const auto& out = pushed[v];
-            if (out.empty()) {
+            if (std::ranges::all_of(jumping[v], [](std::uint64_t w) { return w == 0; })) {
                 return;
             }
-            // Each bucket's range fills in push order.
-            auto [vstart, vend] = vertex_bucket_range(v);
+            const auto [vstart, vend] = vertex_bucket_range(v);
             std::vector<int> placed(static_cast<std::size_t>(vend - vstart), 0);
-            for (const auto& [bi, ja] : out) {
+            walk(v, [&, vstart](int bi, const detail::VertexArc& va, int jump_bucket) {
                 // span::operator[] is unchecked: the count bounds it here.
                 assert(placed[bi - vstart] < jump_table.size(bi));
-                jump_table.arcs(bi)[placed[bi - vstart]++] = ja;
-            }
+                jump_table.arcs(bi)[placed[bi - vstart]++] = make_jump_arc(va, jump_bucket);
+            });
         });
     }
 
