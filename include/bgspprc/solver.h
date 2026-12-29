@@ -281,11 +281,11 @@ public:
         /// costs, so the first solve after a build does not rewrite them
         /// (#258; BucketGraph::Options::arc_costs_at_build). Off by default:
         /// it made no measurable difference (#379). The same costs and paths.
-        /// The reduced costs passed to update_arc_costs() must then be alive
-        /// at build(), adapt_bucket_steps() and reset_elimination() too, which
-        /// read only the base costs with this off, and a change made to them
-        /// in place after a build is seen only through update_arc_costs(), not
-        /// by the next solve.
+        /// Off, build(), adapt_bucket_steps() and reset_elimination() read
+        /// only the base costs. On, the reduced costs passed to
+        /// update_arc_costs() must be alive there too, and a change made to
+        /// them in place after a build is seen only through
+        /// update_arc_costs(), not by the next solve.
         bool arc_costs_at_build = false;
         /// Updates the bounds dominance and the join prune by from each SCC's
         /// own buckets rather than from every bucket of its vertices (#339;

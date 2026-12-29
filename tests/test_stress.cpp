@@ -10543,7 +10543,7 @@ TEST_CASE("arc_costs_at_build: same arc costs and results (#258)") {
                             current = reduced.data();
                         }
                         // Laid at the current costs, or with the option off at the
-                        // base ones: the caller's array is not read then (#379).
+                        // base ones (#379).
                         const auto check_laid = [&] {
                             (void)arc_costs(bg, at_build ? current : inst.cost_v.data());
                         };
