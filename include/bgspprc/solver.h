@@ -224,7 +224,7 @@ public:
         /// test whether a new label is dominated then reads fewer of them
         /// (#369; BucketGraph::Options::scan_index_from). Same labels and
         /// paths, but for the exceptions named there; about twice the memory
-        /// for those buckets' label columns, up to about 17% of the peak of the
+        /// for those buckets' label columns, up to about 24% on the peak of the
         /// process where it was measured. 0 turns it off.
         std::size_t scan_index_from = 64;
         /// An exact bidirectional solve drops each backward label below the

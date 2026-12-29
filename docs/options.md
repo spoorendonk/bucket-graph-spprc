@@ -179,7 +179,7 @@ Options:
                   --balance-midpoint, or --mid-frac 0 in a second solve,
                   perhaps other labels, and other paths beside the best; about
                   twice the memory for the label columns (--stats:
-                  label_column_bytes), up to about 17% of the peak of the
+                  label_column_bytes), up to about 24% on the peak of the
                   process where measured
   --drop-below-midpoint  In an exact bidirectional solve, drop each bw label
                   below the midpoint when it is made, as no join needs it

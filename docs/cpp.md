@@ -275,10 +275,12 @@ solver.set_interrupt({});  // before `late` goes out of scope
   one exception: where another resource of the pack takes part in dominance,
   `dominance_checks()` may differ, and with it a midpoint or a grid chosen by
   count, and then the labels, their counts and the paths beside the best. It pays
-  with long routes and large ng sets: one such solve takes 0.447 of the time. The
-  price is memory: the label columns take about twice as much, which raised the
-  peak of the process by up to about 17% where it was measured, and
-  `max_label_bytes` does not count it. Set it to 0 to get that memory back.
+  with long routes and large ng sets: at ng 24, six of seven such solves were 1.5
+  to 4.3 times as fast with it. The price is memory: the label columns take about
+  twice as much, which raised the peak of the process by up to about 24% where it
+  was measured, and `max_label_bytes` does not count it. An instance may pay that
+  and gain nothing: F-n45-k4_a at ng 24 took 11% more memory and the same time.
+  Set it to 0 to get that memory back.
 - Keep the reduced costs in an array of their own: `arc_base_cost` is read at
   `build()` and gives a path's `original_cost`, so rewriting it after `build()`
   leaves `original_cost` wrong until the next `build()`.

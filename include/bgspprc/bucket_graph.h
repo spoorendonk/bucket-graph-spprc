@@ -915,7 +915,7 @@ public:
         // with cuts such refusals are many, and it costs time. Below the
         // default the upkeep costs some instances more than the scan saves.
         // The columns of an indexed bucket take about twice the memory, up to
-        // about 17% of the peak of the process where it was measured;
+        // about 24% on the peak of the process where it was measured;
         // max_label_bytes does not count it, as it counts no column.
         std::size_t scan_index_from = 64;
         // A bidirectional Stage::Exact solve drops a backward label at birth
