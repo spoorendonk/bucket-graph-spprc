@@ -42,6 +42,10 @@ using NgPack = ResourcePack<NgPathResource>;
 /// default these short solves would poll at their start only.
 constexpr std::chrono::steady_clock::duration kEveryLook{0};
 
+/// The candidates a stopped solve sorts, twice that in symmetric mode
+/// (BucketGraph's kUnpolledPaths).
+constexpr std::int64_t kStoppedCandidates = 4096;
+
 /// True at the `at`-th poll only; 0 is never.
 struct StopAt {
     int at = 0;
@@ -263,8 +267,10 @@ Seen check_stopped_solves(const Make& make) {
         seen.with_paths = seen.with_paths || !paths.empty();
         seen.in_labels =
             seen.in_labels || (bg->labels_created() > 2 && bg->labels_created() < labels);
-        seen.in_join = seen.in_join || (bg->labels_created() == labels &&
-                                        bg->path_candidates() > 0 && bg->path_candidates() < joins);
+        // A stop after the join cuts what it found too, but not below this (#383).
+        seen.in_join =
+            seen.in_join || (bg->labels_created() == labels && bg->path_candidates() > 0 &&
+                             bg->path_candidates() < std::min(joins, kStoppedCandidates));
 
         CHECK_FALSE(bg->exact_complete());
         CHECK_FALSE(bg->bounds_cover_gap(-1e6));
@@ -460,6 +466,63 @@ TEST_CASE("Interrupt: a join that keeps few paths stops too (#325)") {
                     return x.reduced_cost == y.reduced_cost && x.arcs == y.arcs;
                 }));
                 CHECK(bg->exact_complete());
+            }
+        });
+    }
+}
+
+TEST_CASE("Interrupt: a solve stopped in or after the join sorts only a few candidates (#383)") {
+    for (const bool symmetric : {false, true}) {
+        CAPTURE(symmetric);
+        const Graph g(28, 60.0, 1, symmetric);
+        const std::int64_t copies = symmetric ? 2 : 1;
+        with_executors([&](auto exec) {
+            for (const int built : {0, 50}) {
+                CAPTURE(built);
+                auto make = maker(
+                    g,
+                    [&](auto& o) {
+                        o.bidirectional = true;
+                        o.symmetric = symmetric;
+                        o.max_built_paths = built;
+                        o.prune_to_built_paths = false;
+                    },
+                    exec);
+                auto fresh = make();
+                StopAt never;
+                fresh->set_interrupt(Interrupt::of(never), kEveryLook);
+                fresh->solve();
+                const std::int64_t most = copies * (built > 0 ? built : kStoppedCandidates);
+                REQUIRE(fresh->path_candidates() > 2 * most);
+                // The building of the paths polls once a candidate past the
+                // first 4096, and all other polls come before the sort.
+                const int building =
+                    built > 0 ? 0 : static_cast<int>(fresh->path_candidates() - kStoppedCandidates);
+                const int before_sort = never.polls - building;
+                REQUIRE(before_sort > 20);
+                std::vector<int> all_stops = stops(before_sort);
+                if (building > 0) {
+                    all_stops.push_back(before_sort + 1);
+                    all_stops.push_back(never.polls);
+                }
+                int cut = 0;  // stops that left joins out of the sort
+                for (const int at : all_stops) {
+                    CAPTURE(at);
+                    auto bg = make();
+                    StopAt stop{.at = at};
+                    bg->set_interrupt(Interrupt::of(stop), kEveryLook);
+                    const auto paths = bg->solve();
+                    CHECK(bg->interrupted());
+                    check_paths(*bg, paths, 1e9);
+                    if (at <= before_sort) {
+                        CHECK(bg->path_candidates() <= most);
+                        cut += bg->path_candidates() == most ? 1 : 0;
+                        CHECK(paths.size() <= static_cast<std::size_t>(built > 0 ? built : most));
+                    } else {
+                        CHECK(bg->path_candidates() == fresh->path_candidates());
+                    }
+                }
+                CHECK(cut > 3);
             }
         });
     }

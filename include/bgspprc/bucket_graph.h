@@ -650,6 +650,29 @@ public:
         // counts what was kept, no more than with this off. No effect
         // without max_built_paths. On by default (#361).
         bool prune_to_built_paths = true;
+        // Joins a solve gathers before it keeps only the cheapest, 0 = no
+        // bound (#383). It bounds the memory of a join that keeps every path
+        // below theta: one without max_paths or max_built_paths, with
+        // max_built_paths but not prune_to_built_paths, or on a 2D grid with
+        // a multi-jump front. A candidate takes 40 bytes, so the default
+        // holds 0.67 GB of them. Up to it nothing changes. Past it each of the
+        // join's chunks keeps only its M cheapest joins, and the solve builds
+        // from the M cheapest of all. With a limit of K paths M is K (2K in
+        // symmetric mode), and the paths are those of a solve without the
+        // bound. Without a limit M is kPathsPastBound, or this bound if that
+        // is smaller, twice that in symmetric mode: a solve of one join more
+        // than the bound returns far fewer paths than one of as many.
+        // With a multi-jump front, which may join one path many times, M is
+        // the larger of the two. paths_cut() says when paths may be missing.
+        // The chunks count together, so neither the paths nor paths_cut()
+        // depend on the thread count, and they hold at most this many joins,
+        // and M and kJoinBatch more a thread. Merging the threads' allocates
+        // as much again, and has as much again in use with one thread, less
+        // with more: each thread's are freed once copied whole. The paths
+        // built come on top, some 250 bytes each: without a limit up to 4 GB
+        // at the default.
+        // Stage::Enumerate does not read it (max_enum_paths).
+        std::size_t max_join_candidates = std::size_t{1} << 24U;
         double theta = -1e-6;
         // Ignored, in symmetric mode too, on a view where an arc a label can
         // take consumes a negative amount of the first main resource: that
@@ -1451,6 +1474,7 @@ public:
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
         interrupted_ = false;
+        paths_cut_ = false;
         grid_whole_ = true;
         arcs_whole_ = true;
     }
@@ -1749,7 +1773,8 @@ public:
     /// has before each 32 labels of a bucket, after each warm label, at each
     /// pass of the completion bounds over an SCC, at each arc the join does not
     /// skip at once (with join_dominance, each vertex before it), at each path
-    /// it builds after the first 4096, and between these phases. It reads the
+    /// it builds after the first 4096, before the joins are merged and before
+    /// the candidate paths are sorted, and between these phases. It reads the
     /// clock at some of these looks only, aiming at 5 ms apart. So `poll_every`
     /// is a target and not a guarantee: in solves of minutes with ng sets of
     /// 24, up to 0.36 s was measured between two polls at 0.1 s. Zero polls at
@@ -1758,8 +1783,14 @@ public:
     /// What lies between two looks is not cut, nor is build(), the work before
     /// the first label (refreshing arc costs, ng reachability), the completion
     /// bounds' lap bound of a negative cycle, the compaction after each SCC,
-    /// the prune of backward labels before the join, sorting the candidate
-    /// paths, elimination and fixing.
+    /// the prune of backward labels before the join, elimination and fixing.
+    /// Nor are two steps after the join, once begun: merging the joins of the
+    /// threads, and sorting the candidate paths. Both grow with their number,
+    /// which max_join_candidates bounds: 34 million took 0.24 s to merge and
+    /// 4.3 s to sort on 4 threads (#383). A solve stopped before them passes
+    /// once over what it has and merges and sorts only the cheapest, at most
+    /// 4096 or max_built_paths (twice that in symmetric mode), a thread's in
+    /// the merge and in all in the sort.
     void set_interrupt(Interrupt interrupt,
                        std::chrono::steady_clock::duration poll_every = kPollInterval) {
         interrupt_ = interrupt;
@@ -2494,6 +2525,17 @@ public:
     /// them more than once (symmetric mode, a multi-jump front).
     int64_t path_candidates() const { return path_candidates_; }
 
+    /// True when the last solve() found more joins than
+    /// Options::max_join_candidates, kept the cheapest, and returned fewer
+    /// paths than max_paths and max_built_paths ask for, or neither is set:
+    /// dearer paths below theta may be missing (#383). It stays false where
+    /// every join was kept all the same, as in symmetric mode just past a bound
+    /// of 65,536 or less, which keeps twice as many. The paths returned are
+    /// still the cheapest, so exact_complete() does not go by it. It says
+    /// nothing of a solve that was interrupted(). False after build() until a
+    /// solve, and after one that threw.
+    bool paths_cut() const { return paths_cut_; }
+
     /// Bring back all eliminated arcs and fixed buckets. Elimination and
     /// fixing do nothing until the next solve(); exact_complete() stays as it
     /// was. When the executor or an allocation throws, the exception is
@@ -2695,6 +2737,7 @@ private:
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
         interrupted_ = false;
+        paths_cut_ = false;
         if (opts_.stage == Stage::Enumerate) {
             enum_complete_ = false;
         }
@@ -3713,12 +3756,14 @@ private:
             label_cap_hit_ = false;  // as Solver::rebuild drops it on any throw but a refusal
             memory_cap_hit_ = false;
             interrupted_ = false;
+            paths_cut_ = false;
             throw;
         }
         invalidate_proof();      // not a refusal, so a throw from here keeps no claim (#183)
         label_cap_hit_ = false;  // it reported the old grid's last solve (#190)
         memory_cap_hit_ = false;
         interrupted_ = false;
+        paths_cut_ = false;
 
         int n_total = 0;  // size_grid checked it fits
         for (const auto& nb : n_buckets) {
@@ -8072,6 +8117,8 @@ private:
         non_dominated_labels_ = 0;
         join_dominated_labels_ = 0;
         path_candidates_ = 0;
+        past_join_bound_ = false;
+        paths_cut_ = false;
         total_enum_labels_ = 0;
         enum_sink_labels_ = 0;
         fw_counters_.reset();
@@ -8647,6 +8694,10 @@ private:
             collect_sink_candidates(candidates, fw_labels_);
         }
         auto result = select_and_realize(candidates, left_out);
+        // The paths a limit asks for are all there if they are as many.
+        if (const std::size_t most = paths_wanted(); most > 0 && result.size() >= most) {
+            paths_cut_ = false;
+        }
         timings_.path_extraction = Clock_::now() - t_path_start;
 
         return result;
@@ -8923,6 +8974,24 @@ private:
         }
     };
 
+    /// Leaves the k cheapest of the candidates, in no order, and frees the
+    /// memory of the rest. In time linear in their number, without a sort.
+    static void keep_cheapest(std::vector<PathCandidate>& candidates, std::size_t k) {
+        if (candidates.size() <= k) {
+            return;
+        }
+        const auto end = candidates.begin() + static_cast<std::ptrdiff_t>(k);
+        std::nth_element(candidates.begin(), end, candidates.end(), CandidateOrder{});
+        candidates = std::vector<PathCandidate>(candidates.begin(), end);
+    }
+
+    /// The candidates a stopped solve sorts and builds from (#383): it
+    /// promises no more than some valid paths, so not all it has.
+    [[nodiscard]] std::size_t stopped_candidates_cap() const {
+        const std::size_t built = built_paths_cap();
+        return max_path_copies() * (built > 0 ? std::min(built, kUnpolledPaths) : kUnpolledPaths);
+    }
+
     void collect_sink_candidates(std::vector<PathCandidate>& candidates, const BucketLabels& bl) {
         auto [start, end] = vertex_bucket_range(pv_.sink);
         for (int bi = start; bi < end; ++bi) {
@@ -9104,6 +9173,14 @@ private:
                                      ? max_path_copies() * static_cast<std::size_t>(limit)
                                      : 0;
         const bool tighten = keep > 0 && opts_.stage != Stage::Enumerate;
+        // A chunk that keeps every join outside Enumerate also counts them for
+        // all chunks, and past max_join_candidates each turns to a heap of
+        // the past_bound cheapest (#383). The chunks pass it together or not
+        // at all, as the joins under theta are the same in any chunks.
+        const std::size_t bound_at =
+            keep == 0 && opts_.stage != Stage::Enumerate ? opts_.max_join_candidates : 0;
+        const std::size_t past_bound = bound_at > 0 ? candidates_past_bound() : 0;
+        const std::size_t count_to = cap > 0 ? cap : bound_at;
         // Opt-in (#210): the chunks also prune by the least of their heaps'
         // worst costs. A chunk whose heap is full at cost B holds `keep`
         // joins costing B or less, so a join costing more than B is not
@@ -9150,6 +9227,10 @@ private:
             std::vector<PathCandidate> local;
             std::size_t dropped = 0;
             std::size_t counted = 0;  // of local, in gathered
+            // The heap's size, 0 = keep every join, and whether it prunes:
+            // keep and tighten, until the chunk turns to a heap.
+            std::size_t heap_size = keep;
+            bool prunes = tighten;
             JoinRelaxations relaxed;
             if (side_bound) {
                 relaxed.slot.assign(buckets_.size(), JoinRelaxations::kUnread);
@@ -9192,19 +9273,36 @@ private:
                 }
                 return bound;
             };
+            auto lower_last = [&] {
+                if (prunes && local.size() == heap_size && local.front().reduced_cost < last) {
+                    last = local.front().reduced_cost;
+                    set_bound();
+                }
+            };
+            auto turn_to_heap = [&] {
+                heap_size = past_bound;
+                prunes = true;
+                keep_cheapest(local, heap_size);
+                std::ranges::make_heap(local, kOrder);
+                lower_last();
+            };
             auto emit = [&](const PathCandidate& c) {
-                if (keep == 0 || local.size() < keep) {
+                if (heap_size == 0 || local.size() < heap_size) {
                     local.push_back(c);
-                    if (keep > 0) {
+                    if (heap_size > 0) {
                         std::ranges::push_heap(local, kOrder);
-                    } else if (cap > 0 && local.size() - counted == kJoinBatch) {
+                    } else if (count_to > 0 && local.size() - counted == kJoinBatch) {
                         counted = local.size();
                         if (gathered.fetch_add(kJoinBatch, std::memory_order_relaxed) + kJoinBatch >
-                            cap) {
-                            // Nothing costs less than these: every test
-                            // against them skips the rest of the chunk.
-                            last = -INF;
-                            bound = -INF;
+                            count_to) {
+                            if (cap > 0) {
+                                // Nothing costs less than these: every test
+                                // against them skips the rest of the chunk.
+                                last = -INF;
+                                bound = -INF;
+                            } else {
+                                turn_to_heap();
+                            }
                         }
                     }
                 } else {
@@ -9216,14 +9314,12 @@ private:
                     local.back() = c;
                     std::ranges::push_heap(local, kOrder);
                 }
-                if (tighten && local.size() == keep && local.front().reduced_cost < last) {
-                    last = local.front().reduced_cost;
-                    set_bound();
-                    if (share) {
-                        double cur = shared_last.load(std::memory_order_relaxed);
-                        while (last < cur && !shared_last.compare_exchange_weak(
-                                                 cur, last, std::memory_order_relaxed)) {
-                        }
+                const double before = last;
+                lower_last();
+                if (share && last < before) {
+                    double cur = shared_last.load(std::memory_order_relaxed);
+                    while (last < cur && !shared_last.compare_exchange_weak(
+                                             cur, last, std::memory_order_relaxed)) {
                     }
                 }
             };
@@ -9243,10 +9339,12 @@ private:
 
                 double arc_cost = reduced_costs_ ? reduced_costs_[a] : pv_.arc_base_cost[a];
                 double arc_real_cost = pv_.arc_base_cost[a];
-                if (tighten) {
-                    arc_magnitude = std::abs(vertex_min_c_best_[i]) +
-                                    std::abs(vertex_min_bw_c_best_[j]) + std::abs(arc_cost) +
-                                    std::abs(min_dom_cost_);
+                // Also while the chunk prunes by theta alone: it may turn to a
+                // heap within this arc.
+                arc_magnitude = std::abs(vertex_min_c_best_[i]) +
+                                std::abs(vertex_min_bw_c_best_[j]) + std::abs(arc_cost) +
+                                std::abs(min_dom_cost_);
+                if (prunes) {
                     set_bound();
                 }
 
@@ -9260,9 +9358,13 @@ private:
                 if (stop_asked(pace)) {
                     break;
                 }
-                // Another chunk may have passed the cap.
-                if (cap > 0 && gathered.load(std::memory_order_relaxed) > cap) {
-                    break;
+                // Another chunk may have passed the cap, or the bound.
+                if (count_to > 0 && heap_size == 0 &&
+                    gathered.load(std::memory_order_relaxed) > count_to) {
+                    if (cap > 0) {
+                        break;
+                    }
+                    turn_to_heap();
                 }
 
                 auto [fw_start, fw_end] = vertex_bucket_range(i);
@@ -9543,27 +9645,56 @@ private:
                     }
                 }
             }
+            // So that without a chunk turned to a heap they are all counted.
+            if (bound_at > 0 && heap_size == 0) {
+                gathered.fetch_add(local.size() - counted, std::memory_order_relaxed);
+            }
             // Single move into the shared slot — only touches the shared
             // vector header once per chunk, not once per push_back.
             chunk_candidates[chunk_idx] = std::move(local);
             chunk_dropped[chunk_idx] = dropped;
         });
 
-        // Merge per-chunk results into output. Reserve once to avoid
-        // repeated reallocations as chunks are appended.
-        std::size_t total = candidates.size();
-        for (const auto& chunk : chunk_candidates) {
-            total += chunk.size();
-        }
-        if (cap > 0 && total > cap) {
+        auto count = [&] {
+            std::size_t total = candidates.size();
+            for (const auto& chunk : chunk_candidates) {
+                total += chunk.size();
+            }
+            return total;
+        };
+        if (const std::size_t total = count(); cap > 0 && total > cap) {
             path_candidates_ = static_cast<int64_t>(total);
             enum_complete_ = false;
             return 0;
         }
-        candidates.reserve(total);
+        // What is not to be sorted is not merged either: all but the few a
+        // stopped solve takes, or past max_join_candidates all but the
+        // cheapest, of the chunks that ended before it was passed too.
+        const bool stopped = stop_asked_between();
+        past_join_bound_ = bound_at > 0 && gathered.load(std::memory_order_relaxed) > bound_at;
+        if (stopped || past_join_bound_) {
+            const std::size_t most = stopped ? stopped_candidates_cap() : past_bound;
+            executor_.parallel_for(0, n_chunks,
+                                   [&](int c) { keep_cheapest(chunk_candidates[c], most); });
+        }
+        // Merge per-chunk results into output. Reserve once to avoid
+        // repeated reallocations as chunks are appended, and free each chunk
+        // once copied: the block allocated here is as large as all of them, but
+        // its pages are first written as they are filled, so what is in use
+        // beyond the joins is about the largest chunk at most. That is all of
+        // them with one thread. The sink's labels come next, and must not make
+        // it grow to twice its size.
+        std::size_t at_sink = 0;
+        for (auto [bi, end] = vertex_bucket_range(pv_.sink); bi < end; ++bi) {
+            at_sink += fw_labels_.at(bi).labels.size();
+        }
+        candidates.reserve(count() + at_sink);
         for (auto& chunk : chunk_candidates) {
-            candidates.insert(candidates.end(), std::make_move_iterator(chunk.begin()),
-                              std::make_move_iterator(chunk.end()));
+            candidates.insert(candidates.end(), chunk.begin(), chunk.end());
+            chunk = std::vector<PathCandidate>();
+        }
+        if (past_join_bound_) {
+            return 0;  // select_and_realize cuts the candidates itself
         }
         std::size_t dropped = 0;
         for (std::size_t d : chunk_dropped) {
@@ -9599,6 +9730,17 @@ private:
     /// (collect_concat_candidates); they count toward cutting Enumerate.
     std::vector<Path> select_and_realize(std::vector<PathCandidate>& candidates,
                                          std::size_t left_out = 0) {
+        // The sort is not polled, so a solve asked to stop by now sorts only
+        // the few it returns, and one past max_join_candidates its cheapest.
+        if (stop_asked_between()) {
+            keep_cheapest(candidates, stopped_candidates_cap());
+        } else if (past_join_bound_) {
+            const std::size_t most = candidates_past_bound();
+            // As many as that may be all there are, but a full heap does not
+            // say whether the search skipped more.
+            paths_cut_ = candidates.size() >= most;
+            keep_cheapest(candidates, most);
+        }
         path_candidates_ = static_cast<int64_t>(candidates.size());
         constexpr CandidateOrder kOrder;
 
@@ -9612,7 +9754,7 @@ private:
         int limit = static_cast<int>(candidates.size());
         if (const int most = path_limit();
             most > 0 && candidates.size() + left_out > static_cast<std::size_t>(most)) {
-            limit = most;
+            limit = std::min(limit, most);  // a stopped solve may hold fewer
             std::partial_sort(candidates.begin(), candidates.begin() + limit, candidates.end(),
                               kOrder);
             candidates.resize(limit);
@@ -9643,6 +9785,11 @@ private:
     /// milliseconds, and what a stopped solve returns at most of those it has.
     static constexpr std::size_t kUnpolledPaths = 4096;
 
+    /// The paths a solve without a limit on them returns once it is past
+    /// max_join_candidates (#383): many more than a caller prices with, and
+    /// few enough to keep that many joins a thread (2.6 MB).
+    static constexpr std::size_t kPathsPastBound = 65536;
+
     /// How many paths max_built_paths lets a solve build, 0 = all (#324).
     /// Stage::Enumerate ignores it: an enumeration returns every path.
     [[nodiscard]] std::size_t built_paths_cap() const {
@@ -9650,8 +9797,29 @@ private:
                                                : static_cast<std::size_t>(opts_.max_built_paths);
     }
 
-    /// The joins a chunk gathers before it counts them towards max_enum_paths,
-    /// so that the threads do not meet at the count for each.
+    /// The most paths a solve outside Stage::Enumerate returns, 0 = all: the
+    /// smaller of max_paths and max_built_paths.
+    [[nodiscard]] std::size_t paths_wanted() const {
+        const auto paths = static_cast<std::size_t>(std::max(opts_.max_paths, 0));
+        const std::size_t built = built_paths_cap();
+        return paths > 0 && built > 0 ? std::min(paths, built) : std::max(paths, built);
+    }
+
+    /// The candidates a solve past max_join_candidates sorts and builds from
+    /// (#383), and the size of a chunk's heap there: enough for the paths
+    /// wanted, but where a multi-jump front may find one path many times. With
+    /// no limit on the paths, or such a front, kPathsPastBound.
+    [[nodiscard]] std::size_t candidates_past_bound() const {
+        const bool multi_front = multi_jump_front_[0].load(std::memory_order_relaxed) ||
+                                 multi_jump_front_[1].load(std::memory_order_relaxed);
+        const std::size_t wanted = paths_wanted();
+        const std::size_t some = std::min(opts_.max_join_candidates, kPathsPastBound);
+        return max_path_copies() * (wanted == 0 || multi_front ? std::max(wanted, some) : wanted);
+    }
+
+    /// The joins a chunk gathers before it counts them towards max_enum_paths
+    /// or max_join_candidates, so that the threads do not meet at the count for
+    /// each.
     static constexpr std::size_t kJoinBatch = 256;
 
     /// The distinct paths this solve may find under max_enum_paths (#381), with
@@ -10433,6 +10601,8 @@ private:
     int bw_labels_pruned_ = 0;
     int64_t join_dominated_labels_ = 0;  // join_dominated_labels()
     int64_t path_candidates_ = 0;        // path_candidates()
+    bool past_join_bound_ = false;       // the join passed max_join_candidates
+    bool paths_cut_ = false;             // paths_cut()
     std::atomic<double> midpoint_{0.0};
     bool midpoint_initialized_ = false;
     // How far each direction ([0] forward, [1] backward) labels now: the

@@ -55,6 +55,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 | [Join skips extended labels](#bidirectional-labeling-and-concatenation) | off | `--join-skip-extended`; `Options::join_skip_extended` |
 | [Arrival prune](#bidirectional-labeling-and-concatenation) | off; a forward label past the midpoint is bounded by the next vertex's cheapest backward label | `--arrival-prune`; `Options::arrival_prune` |
 | [Paths built](#bidirectional-labeling-and-concatenation) | all | `--max-built-paths`; `Options::max_built_paths`, `Solver::set_max_built_paths` |
+| [Joins held](#bidirectional-labeling-and-concatenation) | at most 16777216, then the cheapest; acts where the join is not pruned to a number of paths | `--max-join-candidates`; `Options::max_join_candidates` |
 | [Join pruned to the paths built](#bidirectional-labeling-and-concatenation) | on; acts where the paths built are limited | `--prune-to-built-paths`, `--no-prune-to-built-paths`; `Options::prune_to_built_paths` |
 | [Concurrent setup](#bidirectional-labeling-and-concatenation) | on; fw and bw SCCs and completion bounds at once, with a parallel executor | `--concurrent-setup`, `--no-concurrent-setup`; `Options::concurrent_setup` |
 | [Midpoint](#bidirectional-labeling-and-concatenation) | fixed in the middle of the range (0.5); 0 moves it between exact solves | `--mid-frac`; `Options::mid_frac` |
@@ -415,6 +416,18 @@ returns every path or none, so which joins came first does not matter, and the
 result is the same at any number of threads. An enumeration whose labeling was
 cut is not joined.
 
+Outside enumeration a join that prunes to no $K$ keeps every path below $\theta$,
+up to `max_join_candidates` of them (#383). The chunks count them together in the
+same way, and once there are more each turns what it holds into a heap of the $M$
+cheapest and prunes by it from there on, as with `max_paths` $= M$. With $K$ paths
+to build, $M$ is $K$ ($2K$ in symmetric mode). With no such limit $M$ is the
+smaller of 65,536 and the bound (twice that in symmetric mode), and the solve
+returns no more paths than that. Where a 2D bucket has two jump arcs for one arc
+$M$ is the larger of the two, as one path may be among the $M$ more than once.
+Every join below $\theta$ is counted until the bound is passed, so whether it is
+does not depend on the number of threads, nor do the paths. The join holds at most
+the bound and $M + 256$ more for each chunk.
+
 A join is tested on the main resources and on cost first, and on the pack's
 resources last, label by label. With the side join bound on, a chunk keeps for
 each backward bucket it reads the least restrictive state of its labels, the
@@ -458,8 +471,12 @@ few of many. Enumeration ignores it, and `set_max_built_paths()` changes $K$
 between solves. With `prune_to_built_paths`, on by default, the join and the
 sort are pruned to that $K$ as well, as `max_paths` prunes them. Without it
 every join below $\theta$ is gathered and sorted, for the same paths in the
-same order. `path_candidates()` counts the joins kept and the forward labels at
-the sink, which are sorted.
+same order, up to `max_join_candidates` joins. `path_candidates()` counts the
+joins kept and the forward labels at the sink, which are sorted.
+
+The sort is not polled for an interrupt. A solve stopped before it sorts only the
+cheapest of the joins it has found and builds from those: `max_built_paths` or
+4096 of them, whichever is smaller, and twice that in symmetric mode (#383).
 
 ## Completion bounds, fixing and elimination
 

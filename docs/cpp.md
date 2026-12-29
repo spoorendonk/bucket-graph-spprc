@@ -117,6 +117,29 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   With `max_paths` set too the smaller is the cap. In symmetric mode it counts
   tours. With two main resources a path may be found more than once, and each
   time counts, so there fewer paths than the cap may end the enumeration.
+- **A bound on the joins held** (on by default, #383):
+  `Options::max_join_candidates`, 16,777,216 by default and 0 for none, bounds
+  the memory of a bidirectional pricing join that keeps every path below
+  `theta`: one with neither `max_paths` nor `max_built_paths`, or with
+  `max_built_paths` and `prune_to_built_paths` off. A join takes 40 bytes, so
+  the default holds 0.67 GB of them, over all threads together, and up to as much
+  again while the threads' joins are merged. Up to the bound nothing changes. Past it the join keeps only the cheapest:
+    - **With a limit on the paths** the same paths come back as without the
+      bound.
+    - **With no limit** only the 65,536 cheapest paths do (the bound, if that is
+      smaller; in symmetric mode up to twice as many), and **`paths_cut()`** is
+      true if that may leave any out. So a solve that finds one join more than the bound returns far fewer
+      paths than one that finds as many. `exact_complete()` stays true, as the
+      cheapest path is among them: test `paths_cut()` where you need them all.
+    - After elimination on two main resources a path may be found more than
+      once. There a solve may return fewer paths than its limit, and
+      `paths_cut()` says so.
+
+  Which of these holds does not depend on the number of threads. The paths
+  returned take more memory than the joins, some 250 bytes each: without a limit
+  about 4 GB just below the default bound. Set `max_built_paths`, or a lower
+  bound, where that is too much. Enumeration does not read it (`max_enum_paths`
+  above does that).
 - **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
   label dominated before it was extended back to the pool, and
   `release_parents` (#240, on by default since #248) also one that was

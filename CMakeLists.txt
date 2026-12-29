@@ -310,6 +310,7 @@ if(BGSPPRC_BUILD_TESTS)
         tests/test_cross_join_bidir.cpp
         tests/test_interrupt.cpp
         tests/test_enum_cap.cpp
+        tests/test_join_bound.cpp
         tests/test_grid_size.cpp
         tests/test_mode_options.cpp
         tests/test_small_instance.cpp
@@ -347,6 +348,15 @@ if(BGSPPRC_BUILD_TESTS)
         bgspprc_discover_tests(test_${_variant} ${_variant} TIMEOUT 30)
     endforeach()
     target_compile_definitions(test_thread_start_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
+
+    # The memory of a join under max_join_candidates (#383). Its own
+    # executables, since they replace operator new.
+    foreach(_variant join_memory join_memory_nosimd)
+        add_executable(test_${_variant} tests/test_join_memory.cpp)
+        target_link_libraries(test_${_variant} PRIVATE bgspprc Catch2::Catch2WithMain)
+        bgspprc_discover_tests(test_${_variant} ${_variant})
+    endforeach()
+    target_compile_definitions(test_join_memory_nosimd PRIVATE BGSPPRC_DISABLE_SIMD)
 
     # Randomized brute-force harness (#262): seeded scenarios checked against
     # an independent oracle. Its own main; with no arguments it runs the
@@ -579,7 +589,8 @@ if(BGSPPRC_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     # Every translation unit the build compiles; tidying them reaches every
     # header. See cmake/Lint.cmake.
     set(BGSPPRC_LINT_UNITS ${BGSPPRC_TEST_SOURCES} tests/test_stress.cpp tests/test_benchmarks.cpp
-        tests/test_thread_start.cpp tests/test_fuzz.cpp tests/test_fuzz_nosimd.cpp
+        tests/test_thread_start.cpp tests/test_join_memory.cpp tests/test_fuzz.cpp
+        tests/test_fuzz_nosimd.cpp
         docs/figures/bucket_graph.cpp)
     if(BGSPPRC_BUILD_CLI)
         list(APPEND BGSPPRC_LINT_UNITS cli/main.cpp cli/main_nosimd.cpp cli/main_ng2.cpp

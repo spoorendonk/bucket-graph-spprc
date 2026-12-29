@@ -68,6 +68,19 @@ public:
         /// max_paths it leaves enumeration alone, and set_max_built_paths()
         /// changes K. No effect without max_built_paths. On by default (#361).
         bool prune_to_built_paths = true;
+        /// Joins a solve gathers before it keeps only the cheapest, 0 = no
+        /// bound (#383): it bounds the memory of a join that keeps every path
+        /// below theta. Up to it nothing changes. Past it a solve with
+        /// max_paths or max_built_paths returns the same paths as without the
+        /// bound, and one with neither only the cheapest, 65,536 of them (or
+        /// the bound, if smaller; in symmetric mode up to twice as many), with
+        /// paths_cut() true if that may leave any out. On a 2D
+        /// grid that may find one path many times it may return fewer, and
+        /// paths_cut() says so. The same at any thread count. A join takes 40
+        /// bytes, a path built from it some 250 more: see
+        /// BucketGraph::Options::max_join_candidates. Enumeration does not
+        /// read it (max_enum_paths).
+        std::size_t max_join_candidates = std::size_t{1} << 24U;
         /// Only paths of reduced cost below theta are returned. The initial
         /// cutoff: set_theta() moves it between solves (#228).
         double theta = -1e-6;
@@ -517,6 +530,7 @@ public:
         label_cap_hit_ = bg_.label_cap_hit();
         memory_cap_hit_ = bg_.memory_cap_hit();
         interrupted_ = bg_.interrupted();
+        paths_cut_ = bg_.paths_cut();
         if (!interrupted_) {
             update_stage(paths);
         }
@@ -726,6 +740,14 @@ public:
     /// proves nothing. False after build(), and after one that threw.
     [[nodiscard]] bool interrupted() const { return interrupted_; }
 
+    /// Whether the last solve() passed Options::max_join_candidates and may
+    /// have left out paths below theta that max_paths and max_built_paths ask
+    /// for, all of them if neither is set (#383). Those returned are still the
+    /// cheapest, and exact_complete() does not go by it. False after build(),
+    /// after an enumeration, and after a solve that threw. See
+    /// BucketGraph::paths_cut().
+    [[nodiscard]] bool paths_cut() const { return paths_cut_; }
+
     /// Phase timing breakdown accumulated across all solve iterations
     /// (including A+ refinement retries).
     [[nodiscard]] const SolveTimings& solve_timings() const { return accumulated_timings_; }
@@ -758,6 +780,7 @@ public:
         label_cap_hit_ = bg_.label_cap_hit();
         memory_cap_hit_ = bg_.memory_cap_hit();
         interrupted_ = bg_.interrupted();
+        paths_cut_ = bg_.paths_cut();
         return paths;
     }
 
@@ -821,12 +844,14 @@ private:
             label_cap_hit_ = false;  // reports the last solve, which the grid no longer has
             memory_cap_hit_ = false;
             interrupted_ = false;
+            paths_cut_ = false;
             throw;
         }
         exact_complete_ = false;
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
         interrupted_ = false;
+        paths_cut_ = false;
         labelled_gap_ = NEG_INF;
     }
 
@@ -848,6 +873,7 @@ private:
         label_cap_hit_ = false;
         memory_cap_hit_ = false;
         interrupted_ = false;
+        paths_cut_ = false;
     }
 
     /// Label at `gap` when the last solve was exact but its bounds do not
@@ -913,6 +939,7 @@ private:
             .max_paths = o.max_paths,
             .max_built_paths = o.max_built_paths,
             .prune_to_built_paths = o.prune_to_built_paths,
+            .max_join_candidates = o.max_join_candidates,
             .theta = o.theta,
             .bidirectional = o.bidirectional,
             .symmetric = o.symmetric,
@@ -986,6 +1013,7 @@ private:
     bool exact_complete_ = false;
     bool label_cap_hit_ = false;
     bool memory_cap_hit_ = false;
+    bool paths_cut_ = false;
     bool interrupted_ = false;
     // Largest gap cover_gap labelled at since the last solve, enumerate,
     // build, reset_elimination or update_arc_costs; NEG_INF when none.

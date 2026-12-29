@@ -147,6 +147,12 @@ change or call. Check a change to `bucket_graph.h` against both.
   joins came before the cap depends on the threads. Count candidates against
   `enum_candidate_cap()`, which allows a tour both its orientations, and
   distinct paths against `enum_path_cap()`.
+- **`max_join_candidates` cuts by the count of joins alone** (#383). Whether a
+  solve is past it is decided by the exact number of joins below theta, so every
+  chunk that kept them all adds its last ones to `gathered` as it ends. Decide it
+  by anything a chunk saw on the way, and the paths depend on the threads.
+  Whatever leaves out a path the caller asked for sets `paths_cut_`: never drop
+  one silently. The flag is cleared wherever `interrupted_` is.
 - **Joining across the midpoint** (`cross_join`, #333, #357). Labelling and the join
   both ask `crosses()`: an arc neither takes loses a path, one both take joins it
   twice. Warm injection asks it too, and leaves such an arc to the join (#356).

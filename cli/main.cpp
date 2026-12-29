@@ -87,34 +87,35 @@ static std::string version_line() {
 struct Options {
     bool bidir = true;
     Stage stage = Stage::Exact;
-    int ng = -1;                     // -1 = use file default, 0 = disable ng-path
-    int ng_metric = -1;              // -1 = auto: cost everywhere (parity with Pathwyse)
-                                     //  0 = cost, 1 = distance
-    bool capacity_first = false;     // .graph: capacity, not time, is resource 0 (#291)
-    double step1 = 0, step2 = 0;     // 0 = per-type default
-    double xi = 0;                   // > 0: --xi X; 0: the Solver default
-    bool auto_steps = false;         // use per-vertex auto-computed steps
-    bool acyclic_steps = false;      // first step under the least arc use (#221)
-    bool no_jump_arcs = false;       // disable jump arcs (for ablation studies)
-    double theta = NAN;              // NAN = use Solver default (-1e-6)
-    int max_paths = 1;               // 0 = all, 1 = best only, N = top N
-    int max_built_paths = 0;         // > 0: build only the first N paths found (#324)
-    int max_scc_labels = 0;          // > 0: label cap per SCC, else the Solver default
-    int max_label_mib = 0;           // > 0: label pool cap in MiB (#230), else none
-    std::optional<double> mid_frac;  // --mid-frac F; none: the Solver default
-    bool stats = false;              // print solve statistics
-    bool csv = false;                // machine-readable CSV output
-    bool timing = false;             // print phase timing breakdown
-    bool parallel = true;            // use parallel executor (StdThreadExecutor)
-    bool parallel_bidir = true;      // concurrent fw/bw labeling (requires parallel)
-    int threads = 0;                 // > 0: at most this many threads, the caller's included
-    std::string write_sppg_dir;      // non-empty: convert to .sppg instead of solving
-    std::string write_ng_dir;        // non-empty: write the --ng K sets instead of solving
-    std::string write_routes_dir;    // non-empty: also write the routes found (kPricing)
-    std::string write_path_dir;      // non-empty: also write the best path (#315)
-    bool bucket_arcs = false;        // keep only the file's bucket arcs (kPricing, #288)
-    bool file_step = false;          // the first step is the file's bucket width (kPricing)
-    bool symmetric = false;          // one depot, the library's symmetric mode (kPricing, #317)
+    int ng = -1;                       // -1 = use file default, 0 = disable ng-path
+    int ng_metric = -1;                // -1 = auto: cost everywhere (parity with Pathwyse)
+                                       //  0 = cost, 1 = distance
+    bool capacity_first = false;       // .graph: capacity, not time, is resource 0 (#291)
+    double step1 = 0, step2 = 0;       // 0 = per-type default
+    double xi = 0;                     // > 0: --xi X; 0: the Solver default
+    bool auto_steps = false;           // use per-vertex auto-computed steps
+    bool acyclic_steps = false;        // first step under the least arc use (#221)
+    bool no_jump_arcs = false;         // disable jump arcs (for ablation studies)
+    double theta = NAN;                // NAN = use Solver default (-1e-6)
+    int max_paths = 1;                 // 0 = all, 1 = best only, N = top N
+    int max_built_paths = 0;           // > 0: build only the first N paths found (#324)
+    int64_t max_join_candidates = -1;  // >= 0: joins kept (#383), else the Solver default
+    int max_scc_labels = 0;            // > 0: label cap per SCC, else the Solver default
+    int max_label_mib = 0;             // > 0: label pool cap in MiB (#230), else none
+    std::optional<double> mid_frac;    // --mid-frac F; none: the Solver default
+    bool stats = false;                // print solve statistics
+    bool csv = false;                  // machine-readable CSV output
+    bool timing = false;               // print phase timing breakdown
+    bool parallel = true;              // use parallel executor (StdThreadExecutor)
+    bool parallel_bidir = true;        // concurrent fw/bw labeling (requires parallel)
+    int threads = 0;                   // > 0: at most this many threads, the caller's included
+    std::string write_sppg_dir;        // non-empty: convert to .sppg instead of solving
+    std::string write_ng_dir;          // non-empty: write the --ng K sets instead of solving
+    std::string write_routes_dir;      // non-empty: also write the routes found (kPricing)
+    std::string write_path_dir;        // non-empty: also write the best path (#315)
+    bool bucket_arcs = false;          // keep only the file's bucket arcs (kPricing, #288)
+    bool file_step = false;            // the first step is the file's bucket width (kPricing)
+    bool symmetric = false;            // one depot, the library's symmetric mode (kPricing, #317)
     // The join and the sort prune to max_built_paths (#332, #361).
     bool prune_to_built_paths = true;
     // An exact bidir solve chooses its midpoint (#328).
@@ -262,6 +263,7 @@ struct Result {
     std::vector<int> file_path;   // best_path as the instance file numbers it (--write-path)
     bool label_cap_hit = false;   // a label cap cut the solve: the result is not exact
     bool memory_cap_hit = false;  // --max-label-mib did it
+    bool paths_cut = false;       // --max-join-candidates left paths out (#383)
     bool unbounded = false;       // a cap hit, and the best path can lap a cycle for ever (#345)
     bool forced_mono = false;     // a negative consumption turned bidir off (#271)
 
@@ -353,6 +355,9 @@ Solver<Pack, Exec>::Options make_solver_opts(double s1, double s2, const Options
     }
     if (opts.max_scc_labels > 0) {
         so.max_scc_labels = opts.max_scc_labels;
+    }
+    if (opts.max_join_candidates >= 0) {
+        so.max_join_candidates = static_cast<std::size_t>(opts.max_join_candidates);
     }
     so.max_label_bytes = static_cast<std::size_t>(opts.max_label_mib) << 20U;
     if (opts.xi > 0) {
@@ -634,6 +639,7 @@ static void solve_into(Result& r, const ProblemView& pv, Pack pack, double s1, d
     r.timings = solver.solve_timings();
     r.label_cap_hit = solver.label_cap_hit();
     r.memory_cap_hit = solver.memory_cap_hit();
+    r.paths_cut = solver.paths_cut();
     r.forced_mono = opts.bidir && !solver.bidirectional();
     r.n_paths = static_cast<int>(paths.size());
     r.ms = ms_between(t0, t1);
@@ -1539,6 +1545,13 @@ static bool run_file(const std::string& path, const Options& opts, Exec executor
                          path);
         }
     }
+    if (r.paths_cut) {
+        flush_stdout();  // after the result, as above
+        std::println(stderr,
+                     "{}: warning: the join found more paths than it keeps: only the cheapest "
+                     "are returned (--max-join-candidates sets the bound)",
+                     path);
+    }
     if (r.forced_mono) {
         flush_stdout();  // after the result, as above
         std::println(stderr,
@@ -1695,6 +1708,13 @@ Options:
                   (--stats: n_path_candidates)
   --no-prune-to-built-paths  Turn that off: the join and the sort run over
                   every path found; the last of the two given wins
+  --max-join-candidates N  Joins a solve gathers before it keeps only the
+                  cheapest (0: no bound; default: 16777216, 0.67 GB). Same
+                  paths with --max-paths or --max-built-paths above 0.
+                  Without either, a solve past it returns the 65536
+                  cheapest paths (N, if smaller; up to twice that in
+                  symmetric mode), and a warning on stderr says so. Not read
+                  by --enumerate
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
@@ -2057,6 +2077,14 @@ static int run_main(int argc, char** argv) {
             if (!parse_number(argv[++i], opts.max_built_paths) || opts.max_built_paths < 0) {
                 std::println(stderr,
                              "Invalid max-built-paths: {} (expected a non-negative integer)",
+                             argv[i]);
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--max-join-candidates") == 0 && i + 1 < argc) {
+            if (!parse_number(argv[++i], opts.max_join_candidates) ||
+                opts.max_join_candidates < 0) {
+                std::println(stderr,
+                             "Invalid max-join-candidates: {} (expected a non-negative integer)",
                              argv[i]);
                 return 1;
             }

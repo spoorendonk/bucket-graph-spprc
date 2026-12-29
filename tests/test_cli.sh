@@ -825,6 +825,27 @@ check_built_paths() {
 }
 run_test "--prune-to-built-paths → same paths count, fewer candidates" check_built_paths
 
+# --max-join-candidates (#383): past it a solve without a limit returns that
+# many paths and warns, one with a limit the same as without the bound.
+join_bound() {
+  "$SOLVER" --ng 8 --threads 2 --max-paths 0 "$@" \
+    "$FIXTURES/spprclib/B-n45-k6-54.sppcc" 2>"$TMP/err"
+}
+check_join_bound() {
+  local all cut some
+  all=$(join_bound --max-join-candidates 0) && ! grep -q warning "$TMP/err" || return 1
+  all=$(grep -o "cost=.* paths=[0-9]* " <<<"$all") || return 1  # without the time
+  some=$(join_bound) && grep -qF -- "$all" <<<"$some" && ! grep -q warning "$TMP/err" || return 1
+  cut=$(join_bound --max-join-candidates 20) || return 1
+  grep -q "cost=-135225.000  paths=20 " <<<"$cut" && ! grep -q "paths=20 " <<<"$all" &&
+    [ "$(grep -c "warning: the join found more paths than it keeps" "$TMP/err")" -eq 1 ] ||
+    return 1
+  some=$(join_bound --max-join-candidates 20 --max-built-paths 5 --no-prune-to-built-paths) &&
+    grep -q "cost=-135225.000  paths=5 " <<<"$some" && ! grep -q warning "$TMP/err" || return 1
+  ! join_bound --max-join-candidates -1 >/dev/null && ! join_bound --max-join-candidates x >/dev/null
+}
+run_test "--max-join-candidates → the cheapest paths and a warning" check_join_bound
+
 # --ng-reachability (#338): the same optimum, fewer labels kept (on one thread
 # without the completion prune, which drops them first); nothing to do without
 # ng sets.

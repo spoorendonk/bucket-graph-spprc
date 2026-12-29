@@ -88,6 +88,7 @@ enum Opt : uint8_t {
     kMaxPaths,
     kMaxBuiltPaths,
     kPruneToBuiltPaths,
+    kMaxJoinCandidates,
     kMaxSccLabels,
     kMaxEnumLabels,
     kMaxEnumPaths,
@@ -163,6 +164,7 @@ const std::array<OptSpec, kNumOpts>& opt_specs() {
         {.name = "max_paths", .values = {0, 1, 3}},
         {.name = "max_built_paths", .values = {0, 1, 3}},
         {.name = "prune_to_built_paths", .values = {0, 1}},
+        {.name = "max_join_candidates", .values = {0, 1, 4, 300}},
         {.name = "max_scc_labels", .values = {500000, 3, 30}},
         {.name = "max_enum_labels", .values = {5000000, 10, 100}},
         {.name = "max_enum_paths", .values = {0, 1, 5, 1000}},
@@ -1166,6 +1168,7 @@ bgspprc::Solver<EmptyPack>::Options solver_options(const Scenario& sc) {
     o.max_paths = static_cast<int>(sc.opt(kMaxPaths));
     o.max_built_paths = static_cast<int>(sc.opt(kMaxBuiltPaths));
     o.prune_to_built_paths = sc.on(kPruneToBuiltPaths);
+    o.max_join_candidates = static_cast<std::size_t>(sc.opt(kMaxJoinCandidates));
     o.max_enum_labels = static_cast<int>(sc.opt(kMaxEnumLabels));
     o.max_enum_paths = static_cast<int>(sc.opt(kMaxEnumPaths));
     o.max_scc_labels = static_cast<int>(sc.opt(kMaxSccLabels));
@@ -1359,6 +1362,7 @@ private:
         to.max_paths = from.max_paths;
         to.max_built_paths = from.max_built_paths;
         to.prune_to_built_paths = from.prune_to_built_paths;
+        to.max_join_candidates = from.max_join_candidates;
         to.theta = from.theta;
         to.max_enum_labels = from.max_enum_labels;
         to.max_enum_paths = from.max_enum_paths;
@@ -1616,6 +1620,21 @@ private:
             return Failure{
                 .kind = "max_built_paths",
                 .message = std::format("{} paths, max_built_paths {}", paths.size(), built)};
+        }
+        // Only a pricing solve past max_join_candidates leaves paths out, and
+        // not when it has as many as a limit asks for (#383).
+        if (solver.paths_cut()) {
+            const auto built = static_cast<int64_t>(sc_.opt(kMaxBuiltPaths));
+            const auto reached = [&](int64_t most) {
+                return most > 0 && std::cmp_greater_equal(paths.size(), most);
+            };
+            if (stage == Stage::Enumerate || sc_.opt(kMaxJoinCandidates) == 0 || paths.empty() ||
+                reached(max_paths) || reached(built)) {
+                return Failure{.kind = "status",
+                               .message = std::format("paths_cut with {} paths, max_paths {}, "
+                                                      "max_built_paths {}",
+                                                      paths.size(), max_paths, built)};
+            }
         }
         // (b), (c) Every path.
         // A symmetric tour and its reverse are one path (#268): keyed as

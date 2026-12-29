@@ -87,6 +87,13 @@ Options:
                   (--stats: n_path_candidates)
   --no-prune-to-built-paths  Turn that off: the join and the sort run over
                   every path found; the last of the two given wins
+  --max-join-candidates N  Joins a solve gathers before it keeps only the
+                  cheapest (0: no bound; default: 16777216, 0.67 GB). Same
+                  paths with --max-paths or --max-built-paths above 0.
+                  Without either, a solve past it returns the 65536
+                  cheapest paths (N, if smaller; up to twice that in
+                  symmetric mode), and a warning on stderr says so. Not read
+                  by --enumerate
   --theta T       Pricing threshold theta (default: -1e-6); cost=0.000
                   paths=0 means no path below it
   --max-scc-labels N  Label cap per SCC (default: 500000); a solve it cuts is
