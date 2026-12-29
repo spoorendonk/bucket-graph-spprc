@@ -1440,8 +1440,8 @@ public:
         }
         backward_laid_ = lay_backward;
         // build_buckets released all four arc tables and each direction built
-        // here laid its bucket arcs at the current costs, with no jump arcs:
-        // nothing is left at stale costs (#258).
+        // here laid its bucket arcs, with no jump arcs: with the option on,
+        // at the current costs, so nothing is left at stale ones (#258).
         if (opts_.arc_costs_at_build) {
             keep_costs_for_backward();
             arc_costs_dirty_ = false;

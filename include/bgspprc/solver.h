@@ -645,8 +645,8 @@ public:
     /// Size of the compile-time resource state tuple in bytes.
     static constexpr std::size_t label_state_size() { return Pack::label_state_size(); }
 
-    /// Reset all elimination/fixing. It reads the costs last passed to
-    /// update_arc_costs(), as build() does.
+    /// Reset all elimination/fixing. With arc_costs_at_build it reads the
+    /// costs last passed to update_arc_costs(), as build() does.
     void reset_elimination() {
         forget_proof_on_throw([&] { bg_.reset_elimination(); });
         labelled_gap_ = NEG_INF;
