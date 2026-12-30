@@ -842,7 +842,8 @@ TEST_CASE("Symmetric: a finished tour ends the completion bound (#388)") {
 TEST_CASE("Symmetric: laps bound the way back to the depot by its own arc (#388)") {
     // One bucket a vertex, and 1-2-1 gains 2 a lap for a load of 2: at most 10
     // of load before the arc back, which costs 5. Its own load is not counted
-    // on top of the 10, which would give -6.
+    // on top of the 10, which would give -6 and prune less than a bound that
+    // goes on through the depot.
     using BG = BucketGraph<NgPack>;
     Graph g(3, 1, 10.0);
     for (const auto& [i, j, c] : {std::tuple{0, 1, 5.0}, {0, 2, 5.0}, {1, 2, -1.0}}) {

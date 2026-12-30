@@ -896,10 +896,11 @@ public:
         // refine its grid at another solve, as these go by the labels kept or
         // compared, dead ends too: others may then come back beside the
         // best), but labels_created() and label_slots() fall,
-        // non_dominated_labels() may differ by dead ends, and max_scc_labels
-        // or max_label_bytes may cut it later. It saves time where most labels
-        // built are dropped at once, over the bucket arcs a filter leaves as
-        // over whole arcs. Acts where completion_prune does and in
+        // non_dominated_labels() may differ by dead ends, as may the costs in
+        // label_path_bounds() where no path below the gap goes, and
+        // max_scc_labels or max_label_bytes may cut it later. It saves time
+        // where most labels built are dropped at once, over the bucket arcs a
+        // filter leaves as over whole arcs. Acts where completion_prune does and in
         // label_path_bounds(), so not in Stage::Enumerate. In the heuristic
         // stages other paths may come back. On by default.
         bool early_completion_prune = true;
@@ -6660,7 +6661,8 @@ private:
                     return;
                 }
             }
-            f(va.to_vertex == shared_depot_ ? kPathEnd : ba.to_bucket, ba.cost, va.d.data());
+            const bool ends = opts_.symmetric && va.to_vertex == shared_depot_;
+            f(ends ? kPathEnd : ba.to_bucket, ba.cost, va.d.data());
         });
         const CompletionJumps next = completion_jumps(bi, dir);
         for (int j = 0; j < next.n_jumps; ++j) {
@@ -6993,11 +6995,11 @@ private:
     /// their target's completion, which is settled (a later SCC in the
     /// topological order), and those that end the path at c − λ·dmax. Each
     /// bucket is seeded with its best exit or its edges' own seed (0 at the
-    /// terminal), then Dijkstra runs over the reversed inside arcs: c' ≥ 0 makes that exact in O(E
-    /// log V), where Bellman-Ford took |SCC| passes over every arc and was most of
-    /// compute_completion_bounds (#121). c' is clamped at 0, so a
-    /// rounding-level negative c' cannot reopen a settled bucket; the bound
-    /// moves by that rounding only.
+    /// terminal), then Dijkstra runs over the reversed inside arcs: c' ≥ 0
+    /// makes that exact in O(E log V), where Bellman-Ford took |SCC| passes
+    /// over every arc and was most of compute_completion_bounds (#121). c' is
+    /// clamped at 0, so a rounding-level negative c' cannot reopen a settled
+    /// bucket; the bound moves by that rounding only.
     template <typename Edges>
     void lap_shortest_paths(int scc, const std::vector<int>& scc_bs, Direction dir,
                             const Edges& edges, int r, double lambda, double dmax,

@@ -224,8 +224,8 @@ change or call. Check a change to `bucket_graph.h` against both.
   and `PollPace` to 64 bytes, `BucketLabelPool` to 128 (#366).
 - **Completion bounds** cover every move a label can make, the jump to a later
   bucket of its vertex included (`for_each_completion_edge`), and no more: an
-  arc into a depot that is source and sink ends the path (`kPathEnd`), as
-  nothing extends a label that is back there (#123, #388).
+  arc into the depot in symmetric mode ends the path (`kPathEnd`), as nothing
+  extends a label that is back there (#123, #388).
   They count no resource's cost, so none may be negative on extension (the
   `Resource` concept, #374).
   `completion_bounds()` holds nothing that labelling makes: a solve computes
