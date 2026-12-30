@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import run_comparison as rc
 import run_mode_ablation as ma
-from compute_means import Row
+from compute_means import ABLATION_MODES, Row
 
 # The runner pins arms with taskset, as the Linux machine its timed runs go to
 # has it.
@@ -116,6 +116,15 @@ def test_the_builds_of_a_direction_stay_together() -> None:
         assert sorted(names) == sorted(ma.NAMES)
         directions = [n.rsplit("_", 1)[0] for n in names]
         assert directions[::2] == directions[1::2]
+        # The two builds swap each repetition, and the directions shift by one.
+        assert names[0].endswith("_vec") == (i % 2 == 1)
+        assert directions[0] == list(ma.DIRECTIONS)[i % 3]
+
+
+def test_the_tables_read_the_modes_the_arms_write() -> None:
+    # run_benchmarks.sh ends the mode of a --threads 1 row in -t1.
+    arms = [a for group in ma.ARMS for a in group]
+    assert [a.name + ("-t1" if "--threads" in a.args else "") for a in arms] == ABLATION_MODES
 
 
 def test_one_thread_arms_are_pinned_to_one_cpu(fake: Fake) -> None:

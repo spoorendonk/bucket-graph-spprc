@@ -51,6 +51,9 @@ from compute_means import (
     join_pathwyse11,
     join_rcspp,
     main,
+    mode_ablation_claim,
+    mode_ablation_simd_claim,
+    mode_ablation_table,
     modes_table,
     pathwyse11_agreement,
     pathwyse11_agreement_rcspp,
@@ -1078,6 +1081,73 @@ class TestFailedBgspprcRunsExcluded:
         for i in "BC":
             assert f"excluded (no result): {i} ng8: bgspprc CAPPED" in err
 
+    # peak_kib is the only column of the merged rows after the status that counts.
+    ABLATION_HEADER = BG_STATUS_HEADER + ",peak_kib"
+
+    @staticmethod
+    def _ablation_rows(instance: str, **cells: str) -> list[str]:
+        """A row per mode, by default solved in 0.990 s with 2 MiB."""
+        directions = {"mono": "-t1", "bidir": "-t1", "para_bidir": ""}
+        return [
+            f"{instance},spprclib,8,{d}_{b}{end}," + cells.get(f"{d}_{b}", "-1,1,0.990,t,OK,2048")
+            for d, end in directions.items()
+            for b in ("base", "vec")
+        ]
+
+    def test_mode_ablation_table(self, tmp_path: Path) -> None:
+        rows = [
+            *self._ablation_rows("A", mono_vec="-1,1,0.490,t,OK,1024"),
+            # The memory limit's kill is unsolved, at 120 s, and its peak left out.
+            *self._ablation_rows("B", mono_base=",,,t,ERROR(137),9999999"),
+            "A,ng8,8,mono_base,-1,1,5.000,t,OK,1024",  # another set
+        ]
+        path = _write(tmp_path, "bgspprc.csv", self.ABLATION_HEADER, rows)
+        lines = _cells(mode_ablation_table(path, "spprclib"))
+        by_direction = {line[1]: line for line in lines}
+        sgm = (120.01 * 1.0) ** 0.5 - 0.01
+        vec = (0.5 * 1.0) ** 0.5 - 0.01
+        ratio = (120.01 * 2.0) ** 0.5
+        assert by_direction["mono"] == [
+            *("8", "mono", "1", f"{sgm:.3f}", f"**{vec:.3f}**", f"{ratio:.2f}"),
+            *("1/2", "2/2", "1.0"),
+        ]
+        assert by_direction["para_bidir"][2:6] == ["30", "0.990", "0.990", "1.00"]
+        assert by_direction["bidir"][6:] == ["2/2", "2/2", "2.0"]
+
+    def test_mode_ablation_claims(self, tmp_path: Path) -> None:
+        rows = self._ablation_rows(
+            "A", mono_vec="-1,1,1.990,t,OK,1", para_bidir_vec="-1,1,0.490,t,OK,1"
+        )
+        # A cell of another set where the default is not the fastest.
+        rows += [
+            r.replace("A,spprclib", "B,roberti")
+            for r in self._ablation_rows("A", mono_vec="-1,1,0.490,t,OK,1")
+        ]
+        path = _write(tmp_path, "bgspprc.csv", self.ABLATION_HEADER, rows)
+        assert mode_ablation_claim(path) == (
+            "the default has the smallest sgm of the six on 1 of the 2 cells (set, ng);"
+            " with SIMD, `mono` 0.50×–4.00× and `bidir` 1.00×–2.00× its sgm"
+        )
+        assert mode_ablation_simd_claim(path) == (
+            "scalar / SIMD is 0.50–2.00 for `mono`, 1.00–1.00 for `bidir`"
+            " and 1.00–2.00 for `para_bidir`"
+        )
+
+    @pytest.mark.parametrize(
+        ("rows", "problem"),
+        [
+            (["A,spprclib,8,mono_vec,-1,1,0.5,t,OK,1"], "the same instances"),
+            (["A,spprclib,8,mono_vec,,,,t,UNPARSED,1"], "UNPARSED is no result"),
+            (["A,spprclib,8,mono_vec,-1,1,0.5,t,OK,1"] * 2, "two rows"),
+        ],
+    )
+    def test_mode_ablation_table_refuses_a_run_with_holes(
+        self, tmp_path: Path, rows: list[str], problem: str
+    ) -> None:
+        path = _write(tmp_path, "bgspprc.csv", self.ABLATION_HEADER, rows)
+        with pytest.raises(ValueError, match=problem):
+            mode_ablation_table(path, "spprclib")
+
     def test_legacy_csv_reads_every_blank_row_as_a_timeout(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -2032,6 +2102,27 @@ class TestGapStudy:
         monkeypatch.setattr(compute_means, "GAP_DIR", results)
         assert gap_fix_page()["gap-fix-verdict-claim"]() == (
             "fixing pays for itself on none of the table's 1 lines, by either mean"
+        )
+
+    def test_elim_verdicts_keep_root_gap_0_apart(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        arm, cheap = "par-bound-jumps-x1", ("0.9", "400", "400")
+        results = _gap_dir(
+            tmp_path,
+            "elim",
+            {
+                arm: [_gap_row("R101", arm, times=("0.9", "400", "900"))],
+                f"gap0/{arm}": [_gap_row("C101", arm, times=cheap)],
+            },
+        )
+        monkeypatch.setattr(compute_means, "GAP_DIR", results)
+        page = gap_elim_page()
+        assert page["gap-elim-verdict-claim"]() == (
+            "elimination pays for itself on none of the table's 1 lines, by either mean"
+        )
+        assert page["gap-elim-zero-verdict-claim"]() == (
+            "elimination pays for itself on 1 of the table's 1 lines, by either mean"
         )
 
     @pytest.mark.parametrize(

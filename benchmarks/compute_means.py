@@ -36,6 +36,10 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              set, ng). Exits 1 where a cost differs or a row is missing.
   modes      bgspprc.csv per (set, ng, mode) — the 6-mode/SIMD ablation,
              bgspprc-only; on no page since #156.
+  mode-ablation
+             the ablation of labelling direction and SIMD (#378):
+             run_mode_ablation.py's merged rows, the committed ones
+             (mode-ablation/), one table per instance set. On the results page.
   gap-fix, gap-elim
              the bucket fixing (#279) and arc elimination (#265) studies:
              run_gap_study.py's merged rows, the committed ones (gap-study/)
@@ -116,6 +120,7 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1067,6 +1072,133 @@ def modes_table(csv_path: Path, shift: float = 1.0, tl: float = TIMEOUT) -> str:
     return "\n".join(lines) + note
 
 
+MODE_DIR = ROOT / "mode-ablation"  # run_mode_ablation.py's merged rows
+# The labelling directions, with the threads each had and the end of its mode in
+# the CSV: `-t1` is --threads 1, without which `mono` and `bidir` keep the pool.
+ABLATION_DIRECTIONS = {"mono": ("1", "-t1"), "bidir": ("1", "-t1"), "para_bidir": ("30", "")}
+ABLATION_MODES = [
+    f"{d}_{simd}{end}" for d, (_, end) in ABLATION_DIRECTIONS.items() for simd in ("base", "vec")
+]
+
+
+class AblationCell(NamedTuple):
+    """One (set, ng) of the ablation: its instances, and per mode their rows, and
+    their times in the same order, 120 s where unsolved."""
+
+    ng: str
+    names: list[str]
+    rows: dict[str, dict[str, Row]]
+    time: dict[str, list[float]]
+
+    def solved(self, mode: str) -> set[str]:
+        return {i for i, r in self.rows[mode].items() if r["status"] == "OK"}
+
+    def gain(self, slow: str, fast: str) -> float:
+        """The geometric mean of the two modes' shifted times' ratios per instance."""
+        pairs = zip(self.time[slow], self.time[fast], strict=True)
+        return shifted_geomean([(a + SHIFT) / (b + SHIFT) for a, b in pairs], 0.0)
+
+
+def mode_ablation_cells(csv_path: Path, family: str) -> tuple[list[AblationCell], str]:
+    """The ablation's (#378) cells of one instance set, and the footnote of
+    `split_unbounded`. A time limit or a solver's own failure (`solver_failure`,
+    as at the label cap or the memory limit) counts as unsolved, at 120 s; any
+    other failure, a second row of a solve, and a set of instances that differs
+    between modes, is a ValueError, as the runner's report lets neither pass."""
+    with open(csv_path) as f:
+        rows = [r for r in csv.DictReader(f) if SET_DISPLAY.get(r["set"], r["set"]) == family]
+    rows, note = split_unbounded(rows, lambda r: r["status"] == "OK")
+    if bad := [r for r in rows if script_failure(r["status"])]:
+        r = bad[0]
+        raise ValueError(f"{r['instance']} ng{r['ng']} {r['mode']}: {r['status']} is no result")
+    by_ng: dict[str, dict[str, dict[str, Row]]] = defaultdict(lambda: defaultdict(dict))
+    for r in rows:
+        in_mode = by_ng[r["ng"]][r["mode"]]
+        if r["instance"] in in_mode:
+            raise ValueError(f"{r['instance']} ng{r['ng']} {r['mode']}: two rows")
+        in_mode[r["instance"]] = r
+    cells = []
+    for ng in (ng for ng in NG_ORDER if ng in by_ng):
+        by_mode = by_ng[ng]
+        names = sorted({i for in_mode in by_mode.values() for i in in_mode})
+        if any(sorted(by_mode[m]) != names for m in ABLATION_MODES):
+            raise ValueError(f"{family} ng{ng}: the modes do not have the same instances")
+        time = {
+            m: [
+                float(by_mode[m][i]["time_s"]) if by_mode[m][i]["status"] == "OK" else TIMEOUT
+                for i in names
+            ]
+            for m in ABLATION_MODES
+        }
+        cells.append(AblationCell(ng, names, by_mode, time))
+    return cells, note
+
+
+def mode_ablation_table(csv_path: Path, family: str) -> str:
+    """The ablation on one instance set (`mode_ablation_cells`): a line per (ng,
+    direction), the solver without SIMD (`_base`) beside the one with it
+    (`_vec`), and the first's time over the second's (`AblationCell.gain`).
+    Memory is over the instances that every mode of the ng solves."""
+    cells, note = mode_ablation_cells(csv_path, family)
+    body = []
+    for cell in cells:
+        same = sorted(set.intersection(*map(cell.solved, ABLATION_MODES)))
+        sgm = {m: f"{shifted_geomean(cell.time[m], SHIFT):.3f}" for m in ABLATION_MODES}
+        best = min(sgm.values(), key=float)
+        for direction, (threads, end) in ABLATION_DIRECTIONS.items():
+            base, vec = f"{direction}_base{end}", f"{direction}_vec{end}"
+            kib = [int(cell.rows[vec][i]["peak_kib"]) / 1024 for i in same]
+            body.append(
+                [
+                    cell.ng,
+                    direction,
+                    threads,
+                    *(bold_if(sgm[m], sgm[m] == best) for m in (base, vec)),
+                    f"{cell.gain(base, vec):.2f}",
+                    *(f"{len(cell.solved(m))}/{len(cell.names)}" for m in (base, vec)),
+                    f"{shifted_geomean(kib, 0.0):.1f}" if kib else "",
+                ]
+            )
+    head = ["ng", "direction", "threads", "scalar sgm (s)", "SIMD sgm (s)", "scalar / SIMD"]
+    head += ["scalar solved", "SIMD solved", "SIMD mem geo (MiB)"]
+    return "\n".join(markdown(head, body, 2)) + note
+
+
+def mode_ablation_claim(csv_path: Path) -> str:
+    """The results page's claim on the ablation's directions: on how many cells
+    (set, ng) the default has the smallest sgm of the six, and how far the other
+    directions with SIMD are off its, by (their sgm + shift) / (its + shift)."""
+    default = "para_bidir_vec"
+    others: dict[str, list[float]] = {"mono": [], "bidir": []}
+    first = 0
+    cells = [c for s in SET_ORDER for c in mode_ablation_cells(csv_path, s)[0]]
+    if not cells:
+        raise ValueError("no ablation cells")
+    for cell in cells:
+        sgm = {m: shifted_geomean(cell.time[m], SHIFT) for m in ABLATION_MODES}
+        first += sgm[default] == min(sgm.values())
+        for d, ratios in others.items():
+            ratios.append((sgm[f"{d}_vec-t1"] + SHIFT) / (sgm[default] + SHIFT))
+    off = " and ".join(f"`{d}` {min(r):.2f}×–{max(r):.2f}×" for d, r in others.items())
+    return (
+        f"the default has the smallest sgm of the six on {first} of the {len(cells)} cells"
+        f" (set, ng); with SIMD, {off} its sgm"
+    )
+
+
+def mode_ablation_simd_claim(csv_path: Path) -> str:
+    """The results page's claim on SIMD: the range of scalar / SIMD over the
+    lines of the three tables, by direction."""
+    cells = [c for s in SET_ORDER for c in mode_ablation_cells(csv_path, s)[0]]
+    if not cells:
+        raise ValueError("no ablation cells")
+    said = []
+    for d, (_, end) in ABLATION_DIRECTIONS.items():
+        gains = [c.gain(f"{d}_base{end}", f"{d}_vec{end}") for c in cells]
+        said.append(f"{min(gains):.2f}–{max(gains):.2f} for `{d}`")
+    return f"scalar / SIMD is {said[0]}, {said[1]} and {said[2]}"
+
+
 def best_cells(stats: list[tuple[float, float, int, int]]) -> list[tuple[str, str, str]]:
     """The sgm, mean and solved cells of rows compared with each other, from
     (sgm, mean, solved, instances) each: the best value of each column bold,
@@ -1992,6 +2124,9 @@ def gap_elim_page() -> dict[str, Callable[[], str]]:
     def rows() -> list[Row]:
         return gap_page_rows("elim")
 
+    def at_gap(zero: bool) -> list[Row]:
+        return [r for r in rows() if (r["gap_group"] == GAP_ZERO) == zero]
+
     def classes(which: int) -> str:
         return gap_class_table(rows(), "elim", *GAP_SHARES["elim"][which])
 
@@ -2003,7 +2138,8 @@ def gap_elim_page() -> dict[str, Callable[[], str]]:
         "gap-elim-pay-claim": lambda: gap_pay(rows(), "elim", zero=False),
         "gap-elim-zero-claim": lambda: gap_pay(rows(), "elim", zero=True),
         "gap-elim-shares-claim": lambda: gap_elim_shares(rows()),
-        "gap-elim-verdict-claim": lambda: gap_verdict(rows(), "elim"),
+        "gap-elim-verdict-claim": lambda: gap_verdict(at_gap(zero=False), "elim"),
+        "gap-elim-zero-verdict-claim": lambda: gap_verdict(at_gap(zero=True), "elim"),
     }
 
 
@@ -2446,6 +2582,7 @@ def main() -> int:
             "rcspp-costs",
             "rcspp",
             "modes",
+            "mode-ablation",
             "gap-fix",
             "gap-elim",
             "prize-collecting",
@@ -2550,6 +2687,16 @@ def main() -> int:
             return 1
         print(text)
         return 0 if ok else 1
+    if args.table == "mode-ablation":
+        if args.rows:
+            ap.error("mode-ablation takes no --rows: they are its CSV")
+        try:
+            for s in SET_ORDER:
+                print(f"### {s}\n\n{mode_ablation_table(MODE_DIR / 'bgspprc.csv', s)}\n")
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.table == "rcspp-costs":
         if args.rows or not (args.theta_bg and args.theta_pw):
             ap.error("rcspp-costs takes --theta-bg and --theta-pw, and no --rows")
@@ -2606,6 +2753,14 @@ def main() -> int:
                 "pathwyse11-threads-claim": lambda: pathwyse11_threads_claim(bg11, pw11, shift),
                 "rcspp": lambda: rcspp_table(bg11, paper, shift),
                 "modes": lambda: modes_table(bg),
+                **{
+                    f"mode-ablation-{s}": partial(mode_ablation_table, MODE_DIR / "bgspprc.csv", s)
+                    for s in SET_ORDER
+                },
+                "mode-ablation-claim": lambda: mode_ablation_claim(MODE_DIR / "bgspprc.csv"),
+                "mode-ablation-simd-claim": (
+                    lambda: mode_ablation_simd_claim(MODE_DIR / "bgspprc.csv")
+                ),
                 "coverage": lambda: coverage_lines(bg11),
                 "pathwyse-claim": lambda: pathwyse_claim(bg, pw),
                 "pull-claim": lambda: pull_claim(bg11, paper, shift),
