@@ -1126,7 +1126,7 @@ class TestFailedBgspprcRunsExcluded:
         path = _write(tmp_path, "bgspprc.csv", self.ABLATION_HEADER, rows)
         assert mode_ablation_claim(path) == (
             "the default has the smallest sgm of the six on 1 of the 2 cells (set, ng);"
-            " with SIMD, `mono` 0.50×–4.00× and `bidir` 1.00×–2.00× its sgm"
+            " with SIMD, the ratio to it is 0.50–4.00 for `mono` and 1.00–2.00 for `bidir`"
         )
         assert mode_ablation_simd_claim(path) == (
             "scalar / SIMD is 0.50–2.00 for `mono`, 1.00–1.00 for `bidir`"

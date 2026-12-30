@@ -32,7 +32,8 @@
   (PathWyse time + 0.01) / (bgspprc time + 0.01), above 1 where bgspprc is
   faster; q1–q3 is the interquartile range over the instances. Between thread
   counts, and against pull labelling, it is (slower sgm + 0.01) / (faster sgm +
-  0.01).
+  0.01); of a labelling direction to the default, (its sgm + 0.01) / (the
+  default's sgm + 0.01).
 
 ## Known issues
 
@@ -227,10 +228,10 @@ page:
 The one-thread runs are pinned to one core. scalar / SIMD is the geometric mean
 of the per-instance (time without SIMD + 0.01) / (time with SIMD + 0.01), above 1
 where SIMD is faster. A solve that stops at the label cap is unsolved and counts
-as 120 s, as one that times out; none reached the memory limit of 64 GB. mem geo is over the instances that all six
-solve.
+as 120 s, as one that times out; none reached the memory limit of 64 GB. mem geo
+is over the instances that all six solve.
 
-- **Direction**: <!-- compute_means: mode-ablation-claim -->the default has the smallest sgm of the six on 9 of the 9 cells (set, ng); with SIMD, `mono` 1.21×–2.41× and `bidir` 1.19×–1.42× its sgm<!-- compute_means: end -->.
+- **Direction**: <!-- compute_means: mode-ablation-claim -->the default has the smallest sgm of the six on 9 of the 9 cells (set, ng); with SIMD, the ratio to it is 1.21–2.41 for `mono` and 1.19–1.42 for `bidir`<!-- compute_means: end -->.
 - **SIMD**: <!-- compute_means: mode-ablation-simd-claim -->scalar / SIMD is 1.03–1.23 for `mono`, 1.00–1.16 for `bidir` and 1.01–1.19 for `para_bidir`<!-- compute_means: end --> over the lines of the tables, without rank-1 cuts.
 
 The ablation in the paper on this solver is on another configuration: its `mono`

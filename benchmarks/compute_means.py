@@ -1179,10 +1179,10 @@ def mode_ablation_claim(csv_path: Path) -> str:
         first += sgm[default] == min(sgm.values())
         for d, ratios in others.items():
             ratios.append((sgm[f"{d}_vec-t1"] + SHIFT) / (sgm[default] + SHIFT))
-    off = " and ".join(f"`{d}` {min(r):.2f}×–{max(r):.2f}×" for d, r in others.items())
+    off = " and ".join(f"{min(r):.2f}–{max(r):.2f} for `{d}`" for d, r in others.items())
     return (
         f"the default has the smallest sgm of the six on {first} of the {len(cells)} cells"
-        f" (set, ng); with SIMD, {off} its sgm"
+        f" (set, ng); with SIMD, the ratio to it is {off}"
     )
 
 
