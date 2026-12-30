@@ -6617,6 +6617,11 @@ private:
 
     // ── Completion bound computation (cost-to-go) ──
 
+    /// The target of a completion edge that ends the path, which leads to no
+    /// bucket: what is left after it costs 0 (for_each_completion_edge).
+    /// Equal to CompletionScratch::parent's "none", so no cycle goes over it.
+    static constexpr int kPathEnd = -1;
+
     /// Calls f(to, cost, resource) for each move of a label out of bucket bi
     /// that the completion bounds cover: its bucket arcs, with the arc's main
     /// resource consumption, and the jumps to the next bucket of its vertex,
@@ -6634,6 +6639,12 @@ private:
     /// valid bounds): with a non-negative consumption it changes none, as
     /// its target is a bucket of the same vertex at or past bi in the
     /// direction, which bi's jumps reach anyway.
+    ///
+    /// In symmetric mode an arc into the depot has kPathEnd for `to` (#388):
+    /// the tour is finished there and nothing is left to pay, where the depot
+    /// bucket's own bound is that of a label yet to leave, over whole tours.
+    /// compute_sccs keeps such an arc too, which again only makes an SCC
+    /// coarser.
     template <typename F>
     void for_each_completion_edge(int bi, Direction dir, F&& f) const {
         [[maybe_unused]] int refused_vertex = -1;
@@ -6649,7 +6660,7 @@ private:
                     return;
                 }
             }
-            f(ba.to_bucket, ba.cost, va.d.data());
+            f(va.to_vertex == shared_depot_ ? kPathEnd : ba.to_bucket, ba.cost, va.d.data());
         });
         const CompletionJumps next = completion_jumps(bi, dir);
         for (int j = 0; j < next.n_jumps; ++j) {
@@ -6886,9 +6897,12 @@ private:
     /// where a load passes its window by that (over_window), and the last at
     /// most d_max: the last inside arc's target bucket may lie in
     /// the SCC while its label jumps out. Its cost is at least
-    /// Σc' + λΣd ≥ dist'(b) + λ (span(b) + d_max), the bound kept. With two
-    /// main resources each one gives a valid bound; take the one whose
-    /// worst lap term λ (max span + d_max) is smallest in magnitude.
+    /// Σc' + λΣd ≥ dist'(b) + λ (span(b) + d_max), the bound kept. An arc that
+    /// ends the path (kPathEnd) starts at a label inside the SCC, whose inside
+    /// arcs, the last one too, consume at most span(b): dist' prices it
+    /// c − λ d_max, which takes d_max back out (#388). With two main
+    /// resources each one gives a valid bound; take the one whose worst
+    /// lap term λ (max span + d_max) is smallest in magnitude.
     template <typename Edges>
     bool lap_bounded_completion(int scc, const std::vector<int>& scc_bs, Direction dir,
                                 const Edges& edges, std::vector<double>& completion) {
@@ -6915,7 +6929,7 @@ private:
                 lo = std::min(lo, buckets_[bi].lb[r]);
                 hi = std::max(hi, buckets_[bi].ub[r]);
                 edges.for_each_edge(bi, [&](int to, double cost, const double* res) {
-                    if (res == nullptr || bucket_scc[to] != scc) {
+                    if (res == nullptr || to == kPathEnd || bucket_scc[to] != scc) {
                         return;
                     }
                     const double d = res[r];
@@ -6944,7 +6958,7 @@ private:
             return false;
         }
 
-        lap_shortest_paths(scc, scc_bs, dir, edges, best_r, best_lambda, completion);
+        lap_shortest_paths(scc, scc_bs, dir, edges, best_r, best_lambda, best_dmax, completion);
         for (int bi : scc_bs) {
             if (completion[bi] < INF) {
                 const double span =
@@ -6977,16 +6991,16 @@ private:
     /// dist'(b) for lap_bounded_completion: the cost-to-go from b with arcs
     /// inside the SCC priced c' = c − λ·d[r] ≥ 0 and arcs out of it at c plus
     /// their target's completion, which is settled (a later SCC in the
-    /// topological order). Each bucket is seeded with its best exit or its
-    /// edges' own seed (0 at the terminal), then Dijkstra runs over the
-    /// reversed inside arcs: c' ≥ 0 makes that exact in O(E log V), where
-    /// Bellman-Ford took |SCC| passes over every arc and was most of
+    /// topological order), and those that end the path at c − λ·dmax. Each
+    /// bucket is seeded with its best exit or its edges' own seed (0 at the
+    /// terminal), then Dijkstra runs over the reversed inside arcs: c' ≥ 0 makes that exact in O(E
+    /// log V), where Bellman-Ford took |SCC| passes over every arc and was most of
     /// compute_completion_bounds (#121). c' is clamped at 0, so a
     /// rounding-level negative c' cannot reopen a settled bucket; the bound
     /// moves by that rounding only.
     template <typename Edges>
     void lap_shortest_paths(int scc, const std::vector<int>& scc_bs, Direction dir,
-                            const Edges& edges, int r, double lambda,
+                            const Edges& edges, int r, double lambda, double dmax,
                             std::vector<double>& completion) {
         const auto& bucket_scc =
             (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
@@ -7008,7 +7022,9 @@ private:
             const int bi = scc_bs[i];
             s.lap_dist[i] = edges.seed(bi);
             edges.for_each_edge(bi, [&](int to, double cost, const double*) {
-                if (bucket_scc[to] == scc) {
+                if (to == kPathEnd) {
+                    s.lap_dist[i] = std::min(s.lap_dist[i], cost - (lambda * dmax));
+                } else if (bucket_scc[to] == scc) {
                     ++s.lap_rev_start[s.lap_local[to] + 1];
                 } else if (completion[to] < INF) {
                     s.lap_dist[i] = std::min(s.lap_dist[i], cost + completion[to]);
@@ -7022,7 +7038,7 @@ private:
         s.lap_rev_fill.assign(s.lap_rev_start.begin(), s.lap_rev_start.end() - 1);
         for (int i = 0; i < n; ++i) {
             edges.for_each_edge(scc_bs[i], [&](int to, double cost, const double* res) {
-                if (bucket_scc[to] != scc) {
+                if (to == kPathEnd || bucket_scc[to] != scc) {
                     return;
                 }
                 const double c = (res != nullptr) ? cost - lambda * res[r] : cost;
@@ -7175,7 +7191,7 @@ private:
 
     /// The pass itself, into `completion`: a bucket's bound is the least of
     /// its seed and, over its edges, the edge's cost plus the bound of the
-    /// bucket it leads to (ArcCompletion, PartnerCompletion).
+    /// bucket it leads to, 0 for kPathEnd (ArcCompletion, PartnerCompletion).
     template <typename Edges>
     void completion_bounds_pass(Direction dir, const Edges& edges, std::vector<double>& completion,
                                 bool may_stop = true) {
@@ -7259,12 +7275,12 @@ private:
                 2.0 * static_cast<double>(scc_bs.size()) * std::numeric_limits<double>::epsilon();
             bool changed = false;
             auto relax = [&](int bi, int to, double cost) {
-                if (completion[to] >= INF) {
+                const double rest = to == kPathEnd ? 0.0 : completion[to];
+                if (rest >= INF) {
                     return;
                 }
-                double candidate = cost + completion[to];
-                const double tol =
-                    std::min(EPS, round_tol * (std::abs(cost) + std::abs(completion[to])));
+                double candidate = cost + rest;
+                const double tol = std::min(EPS, round_tol * (std::abs(cost) + std::abs(rest)));
                 if (candidate < completion[bi] - tol) {
                     completion[bi] = candidate;
                     s.parent[bi] = to;
@@ -7297,7 +7313,7 @@ private:
                 if (iter == 0) {
                     for (int bi : scc_bs) {
                         edges.for_each_edge(bi, [&](int to, double cost, const double*) {
-                            if (multi ? bucket_scc[to] == scc : to == bi) {
+                            if (multi ? to != kPathEnd && bucket_scc[to] == scc : to == bi) {
                                 flat.push_back({bi, to, cost});
                             }
                             relax(bi, to, cost);

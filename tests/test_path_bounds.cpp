@@ -805,6 +805,178 @@ TEST_CASE("Symmetric: bounds laid late are those of the solve (#372)") {
     CHECK(fixed > 0);
 }
 
+TEST_CASE("Symmetric: a finished tour ends the completion bound (#388)") {
+    // Tour 0-1-0 costs -20. A bound that goes on through the depot takes it
+    // again and again, as often as the horizon allows.
+    using BG = BucketGraph<NgPack>;
+    Graph g(3, 1, 10.0);
+    const auto both = [&](int i, int j, double c) {
+        g.add(i, j, c, 1.0);
+        g.add(j, i, c, 1.0);
+    };
+    both(0, 1, -10.0);
+    both(0, 2, 3.0);
+    both(1, 2, 1.0);
+    g.finish(0);
+    BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))),
+          exact_options<BG>(Mode::Symmetric, 1, 1.0));
+    bg.build();
+    CHECK(best_cost(bg.solve()) == approx(-20.0));
+    bg.eliminate_arcs(1e5);  // lays the backward side; removes dead ends alone
+    const std::array least = {-20.0, -10.0, -9.0};  // at the depot, a whole tour
+    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+        const auto bounds = bg.completion_bounds(dir);
+        REQUIRE(std::ssize(bounds) == bg.n_buckets());
+        for (int bi = 0; bi < bg.n_buckets(); ++bi) {
+            const Bucket& b = bg.bucket(bi);
+            CAPTURE(static_cast<int>(dir), b.vertex, b.lb[0]);
+            // Where the rest of the tour fits; elsewhere it may be dearer.
+            const bool fits = dir == Direction::Forward ? b.ub[0] <= 8.0 : b.lb[0] >= 2.0;
+            const double want = least[static_cast<std::size_t>(b.vertex)];
+            CHECK((fits ? bounds[static_cast<std::size_t>(bi)] == approx(want)
+                        : bounds[static_cast<std::size_t>(bi)] >= want - kTol));
+        }
+    }
+}
+
+TEST_CASE("Symmetric: laps bound the way back to the depot by its own arc (#388)") {
+    // One bucket a vertex, and 1-2-1 gains 2 a lap for a load of 2: at most 10
+    // of load before the arc back, which costs 5. Its own load is not counted
+    // on top of the 10, which would give -6.
+    using BG = BucketGraph<NgPack>;
+    Graph g(3, 1, 10.0);
+    for (const auto& [i, j, c] : {std::tuple{0, 1, 5.0}, {0, 2, 5.0}, {1, 2, -1.0}}) {
+        g.add(i, j, c, 1.0);
+        g.add(j, i, c, 1.0);
+    }
+    g.finish(0);
+    BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))),
+          exact_options<BG>(Mode::Symmetric, 1, 10.0));
+    bg.build();
+    bg.solve();
+    bg.eliminate_arcs(1e5);  // lays the backward side
+    REQUIRE(bg.n_buckets() == 3);
+    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+        const auto bounds = bg.completion_bounds(dir);
+        REQUIRE(bounds.size() == 3);
+        for (int bi = 0; bi < 3; ++bi) {
+            if (bg.bucket(bi).vertex != 0) {
+                CHECK(bounds[static_cast<std::size_t>(bi)] == approx(-5.0));
+            }
+        }
+    }
+}
+
+TEST_CASE("Symmetric: the completion bound prunes beside a very cheap tour (#388)") {
+    // 0-1-0 costs -20 and little load; between the others every arc costs. A
+    // label more than 20 above the best tour is on no path below theta = 0,
+    // which a bound over several tours does not see.
+    using BG = BucketGraph<NgPack>;
+    Graph g(13, 1, 30.0);
+    const auto both = [&](int i, int j, double c) {
+        g.add(i, j, c, 1.0);
+        g.add(j, i, c, 1.0);
+    };
+    both(0, 1, -10.0);
+    for (int i = 1; i < g.n; ++i) {
+        if (i > 1) {
+            both(0, i, 4.0 + (0.1 * i));
+        }
+        for (int j = i + 1; j < g.n; ++j) {
+            both(i, j, 3.0 + (0.01 * ((7 * i * j) % 11)));
+        }
+    }
+    g.finish(0);
+    const auto created = [&](bool prune) {
+        auto options = exact_options<BG>(Mode::Symmetric, 1, 1.0);
+        options.theta = -1e-6;
+        options.completion_prune = prune;
+        BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))), options);
+        bg.build();
+        CHECK(best_cost(bg.solve()) == approx(-20.0));
+        CHECK(bg.exact_complete());
+        return bg.labels_created();
+    };
+    // 168 against 278 when written; the bound over several tours saved none.
+    CHECK(created(true) * 4 < created(false) * 3);
+}
+
+TEST_CASE("Symmetric: solves, elimination, fixing and enumeration against all tours (#388)") {
+    // Each tour once, whichever way round it was found.
+    using Tours = std::vector<std::vector<int>>;
+    const auto add_tour = [](Tours& tours, std::vector<int> vertices) {
+        std::vector<int> back(vertices.rbegin(), vertices.rend());
+        if (back < vertices) {
+            vertices.swap(back);
+        }
+        tours.push_back(std::move(vertices));
+    };
+    using BG = BucketGraph<NgPack>;
+    std::int64_t gone = 0;
+    int fixed = 0;
+    std::size_t n_tours = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (unsigned seed = 1; seed <= 25; ++seed) {
+            Graph g(6, n_main, 18.0);
+            fill_with_loop(g, seed, Mode::Symmetric);
+            const Sets sets = sets_of(g.n, 3, seed % 2 == 0);
+            const auto routes = all_routes(g, sets);
+            for (const double theta : {-8.0, 0.0, 8.0}) {
+                CAPTURE(n_main, seed, theta);
+                double best = INF;
+                Tours want;
+                for (const Route& route : routes) {
+                    if (route.cost() < theta) {
+                        best = std::min(best, route.cost());
+                        add_tour(want, route.vertices);
+                    }
+                }
+                std::ranges::sort(want);
+                want.erase(std::ranges::unique(want).begin(), want.end());
+                n_tours += want.size();
+
+                auto options = exact_options<BG>(Mode::Symmetric, n_main);
+                options.theta = theta;
+                BG bg(g.pv, NgPack(g.ng<NgPathResource>(sets)), options);
+                bg.build();
+                const auto enumerated = [&] {
+                    bg.set_stage(Stage::Enumerate);
+                    Tours got;
+                    for (const auto& p : bg.solve()) {
+                        std::vector<int> vertices{0};
+                        for (const int a : p.arcs) {
+                            vertices.push_back(g.pv.arc_to[a]);
+                        }
+                        CHECK(p.reduced_cost == approx(cost_of(g.pv, p.arcs)));
+                        add_tour(got, std::move(vertices));
+                    }
+                    CHECK(bg.enumeration_complete());
+                    bg.set_stage(Stage::Exact);
+                    std::ranges::sort(got);
+                    return got;
+                };
+                CHECK(enumerated() == want);
+                // The first solve on the whole grid, the second on what
+                // elimination and fixing at its own theta leave of it.
+                for (int round = 0; round < 2; ++round) {
+                    CAPTURE(round);
+                    CHECK(same(best_cost(bg.solve()), best));
+                    REQUIRE(bg.exact_complete());
+                    bg.eliminate_arcs(theta);
+                    bg.fix_buckets(theta);
+                    CHECK(too_high(found(bg.path_bounds()), routes, theta) == 0);
+                }
+                gone += bg.eliminated_bucket_arcs();
+                fixed += bg.n_fixed_buckets();
+                CHECK(enumerated() == want);
+            }
+        }
+    }
+    CHECK(gone > 0);
+    CHECK(fixed > 0);
+    CHECK(n_tours > 500);
+}
+
 TEST_CASE("path_bounds() is empty when the last labelling proves nothing (#302)") {
     each_case(2, [](Mode mode, int n_main, unsigned seed) {
         using Pack = ResourcePack<NgPathResource, ProbeResource>;

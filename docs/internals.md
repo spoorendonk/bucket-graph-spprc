@@ -482,7 +482,10 @@ cheapest of the joins it has found and builds from those: `max_built_paths` or
 
 The completion bound $\mathrm{fw}(b)$ of a bucket is the cheapest way on from
 it to $t$ over the bucket graph, ignoring every resource but the main ones;
-$\mathrm{bw}(b)$ is the same back to $s$. With $g$ the gap given to
+$\mathrm{bw}(b)$ is the same back to $s$. In symmetric mode $s$ and $t$ are one
+vertex, the depot, and a path ends when it comes back there: an arc into the
+depot counts its own cost and nothing after it, so no bound runs over a second
+tour (#388). With $g$ the gap given to
 `fix_buckets` and `eliminate_arcs` (UB − LB in column generation [1, eq.
 (16)]), a bucket arc is eliminated when lower bounds show that no path through
 it costs $g$ or less [1, §4]. Fixing asks the same of a whole bucket; that is
@@ -505,7 +508,7 @@ compute $\mathrm{bw}$ (#372).
 \For{each SCC $C$ in reverse topological order}
   \Repeat
     \For{each bucket $b$ of $C$ and each move $(b, b')$: a bucket arc, $\gamma = \bar c_a$, or the step to the next bucket of $b$'s vertex, $\gamma = 0$}
-      \State $\mathrm{fw}(b) \gets \min\lbrace \mathrm{fw}(b),\ \gamma + \mathrm{fw}(b') \rbrace$
+      \State $\mathrm{fw}(b) \gets \min\lbrace \mathrm{fw}(b),\ \gamma + \mathrm{fw}(b') \rbrace$, with $0$ for $\mathrm{fw}(b')$ on an arc into the depot in symmetric mode
     \EndFor
   \Until{nothing changes, or after $|C| + 1$ passes: a negative cycle, bounded by how often the main resource lets a path lap it}
 \EndFor
