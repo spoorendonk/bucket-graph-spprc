@@ -10,9 +10,10 @@
 - **Code**: bgspprc v0.3.0 at its CLI defaults and PathWyse 1.1.0, both built
   with GCC 15.2 and `-O3 -march=native -flto`. Every bgspprc row was measured at
   commit [7acaf7d](https://github.com/spoorendonk/bucket-graph-spprc/commit/7acaf7d),
-  on 2026-12-29 and 30, in a build without rank-1 cuts (`BGSPPRC_R1C_WORDS` empty), with
-  the local remap for the ng sets (`BGSPPRC_NG_WORDS=0`, the default) but for the
-  prize-collecting instances, which take global sets of two words (`=2`).
+  on 2026-12-29 and 30. The build has no rank-1 cuts (`BGSPPRC_R1C_WORDS` empty)
+  except for [VRPSolver's pricing problems](#vrpsolvers-pricing-problems), and
+  the local remap for the ng sets (`BGSPPRC_NG_WORDS=0`, the default) except for
+  the prize-collecting instances, which take global sets of two words (`=2`).
 - **Kernels**: bgspprc ran on Linux 7.0.0-56. PathWyse has not changed and was
   not run again: its rows are those of 2026-12-24 to 27, on Linux 7.0.0-48 but
   for the 600 s runs of the prize-collecting instances, on 7.0.0-56. An unchanged
@@ -188,6 +189,65 @@ By class, times shifted by 0.1 s:
 | size         | 50  |        48 |        45 |         45 |              45 |   45 |  0.218 |        0.359 |
 | size         | 100 |        48 |        43 |         43 |              41 |   41 |  0.452 |        1.404 |
 <!-- compute_means: end -->
+
+## VRPSolver's pricing problems
+
+311 pricing problems from root-node runs of VRPSolver
+([Pessoa et al. 2020](https://doi.org/10.1007/s10107-020-01523-z)) on 11 CVRP
+instances of the X set
+([Uchoa et al. 2017](https://doi.org/10.1016/j.ejor.2016.08.012)), with 119 to 297
+customers: exact pricing calls only, 66 of them without cuts and 245 with up to
+almost 900 of its limited-memory rank-1 cuts. VRPSolver prices by the bucket graph
+labelling of Sadykov, Uchoa and Pessoa
+([2021](https://doi.org/10.1287/trsc.2020.0985)), developed further in the
+meta-solver of Sadykov et al.
+([2026](https://inria.hal.science/hal-05486295v2)); the full references are on the
+[method page](internals.md#references).
+
+- **Same problem**: ng-route relaxation with the files' own neighbourhoods of 8,
+  and only the bucket arcs that VRPSolver still had after its reduced cost
+  fixing, on its bucket grid (`--threads 1 --symmetric --bucket-arcs
+  --file-step`). A bucket that one of those arcs meets in part keeps it whole,
+  and the join is not filtered by them; both only enlarge bgspprc's problem.
+- **Same optimum**: bgspprc solves all 311 within 120 s, each to VRPSolver's best
+  reduced cost.
+- **Different machines, nothing scaled**: VRPSolver's times came with the files,
+  taken by its authors on one core of an Intel Core i7-12800H. bgspprc ran
+  pinned to one core of the AMD Ryzen 9 3950X, in a build with cut states of one
+  to five words (`BGSPPRC_R1C_WORDS="1;2;3;4;5"`).
+- **Different spans**: VRPSolver's time is its labelling call alone, bgspprc's is
+  setup plus solve. The column "solve alone" leaves bgspprc's setup out.
+- **Ratio**: unlike in the other sections, bgspprc's time over VRPSolver's, per
+  file and without a shift: above 1 where bgspprc takes longer.
+
+By geometric mean the two are about level. As the machines differ, no ratio here
+shows that either code is faster, those with many cuts included. The files come
+from 11 instances, so they are not independent of each other, and none has time
+windows.
+
+| group               | files | bgspprc sgm (s) | mean (s) | max (s) | VRPSolver sgm (s) | ratio | q1 / median / q3   | ratio, solve alone | labels created, geo | non-dominated, geo | peak MiB, median / max |
+|---------------------|------:|----------------:|---------:|--------:|------------------:|------:|-------------------:|-------------------:|--------------------:|-------------------:|-----------------------:|
+| all                 |   311 |           1.022 |    1.976 |   11.38 |             0.947 |  1.09 | 0.83 / 1.07 / 1.35 |               1.00 |            3.24e+06 |           2.67e+05 |               71 / 318 |
+| no cuts             |    66 |           0.627 |    1.302 |    6.14 |             0.378 |  1.69 | 1.47 / 1.65 / 1.87 |               1.57 |            5.87e+06 |           1.05e+05 |                31 / 73 |
+| vertex, 1–200       |    58 |           0.961 |    1.987 |    7.64 |             0.939 |  1.02 | 0.83 / 1.07 / 1.24 |               0.91 |            3.67e+06 |           3.40e+05 |              112 / 216 |
+| vertex, 201–400     |    35 |           2.094 |    2.953 |    6.12 |             2.626 |  0.80 | 0.72 / 0.77 / 0.91 |               0.75 |            3.76e+06 |           4.96e+05 |              128 / 238 |
+| vertex, over 400    |    20 |           1.636 |    2.000 |    4.17 |             2.410 |  0.68 | 0.62 / 0.68 / 0.71 |               0.66 |            2.06e+06 |           4.30e+05 |               86 / 204 |
+| arc, 1–200          |    29 |           0.548 |    1.001 |    3.35 |             0.437 |  1.26 | 1.21 / 1.27 / 1.35 |               1.10 |            2.11e+06 |           2.43e+05 |               83 / 219 |
+| arc, 201–400        |    48 |           0.880 |    2.027 |   11.38 |             0.825 |  1.07 | 0.97 / 1.05 / 1.19 |               0.94 |            2.05e+06 |           2.65e+05 |               71 / 263 |
+| arc, over 400       |    55 |           1.651 |    2.611 |    6.98 |             1.785 |  0.92 | 0.82 / 0.88 / 1.09 |               0.87 |            2.80e+06 |           3.80e+05 |              123 / 318 |
+| first call          |   105 |           1.049 |    2.051 |   11.38 |             1.008 |  1.05 | 0.83 / 1.02 / 1.28 |               0.96 |            3.27e+06 |           2.71e+05 |               71 / 318 |
+| middle call         |   101 |           1.039 |    2.004 |    8.91 |             0.940 |  1.11 | 0.84 / 1.11 / 1.39 |               1.02 |            3.32e+06 |           2.68e+05 |               73 / 314 |
+| last call           |   105 |           0.981 |    1.872 |    8.57 |             0.895 |  1.10 | 0.83 / 1.11 / 1.36 |               1.01 |            3.14e+06 |           2.62e+05 |               71 / 313 |
+
+Groups are the cuts' memory type and number, then the call within a column
+generation convergence. Labels are bgspprc's; VRPSolver's counts are not
+available.
+
+The files are not public; they are available on request. So the rows per file are
+not in the repository, and `compute_means.py` neither makes nor checks this table:
+it was grouped from the merged rows of `benchmarks/run_pricing_comparison.py`, and
+recomputed from the single runs by a second script
+([#278](https://github.com/spoorendonk/bucket-graph-spprc/issues/278#issuecomment-8211033146)).
 
 ## Parallel pull labelling
 

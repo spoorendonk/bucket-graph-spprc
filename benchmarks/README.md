@@ -524,7 +524,9 @@ with its own mirror, so `t1-sym-grid` is the arm to set against them
 ([#359](https://github.com/spoorendonk/bucket-graph-spprc/issues/359)). Its
 cost is checked against the reference; a difference from `t1-grid` is only
 reported, since the two are different relaxations when the file's step does not
-divide the capacity (`dev/formats.md`).
+divide the capacity (`dev/formats.md`). Its group table is on
+[the results page](../docs/results.md#vrpsolvers-pricing-problems), entered by
+hand: the rows per file stay private.
 
 #### The prize-collecting run
 

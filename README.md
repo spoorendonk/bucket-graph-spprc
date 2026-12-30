@@ -100,6 +100,27 @@ by the times that Petersen & Spoorendonk (2025) published for 32 threads, not re
 On [prize-collecting instances](docs/results.md#prize-collecting-instances), solved to a proven elementary
 optimum on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.314 s and 0.708 s<!-- compute_means: end -->.
 
+On 311 root-node pricing problems of VRPSolver with its limited-memory rank-1 cuts (Sadykov, Uchoa
+& Pessoa [2021](https://doi.org/10.1287/trsc.2020.0985); Sadykov et al.
+[2026](https://inria.hal.science/hal-05486295v2)), bgspprc finds VRPSolver's optimum on every one, and
+by geometric mean the two take about the same time:
+
+| cuts (memory, number) | files | bgspprc sgm (s) | VRPSolver sgm (s) | bgspprc / VRPSolver (q1–q3) |
+|-----------------------|------:|----------------:|------------------:|----------------------------:|
+| none                  |    66 |           0.627 |             0.378 |            1.69 (1.47–1.87) |
+| vertex, 1–200         |    58 |           0.961 |             0.939 |            1.02 (0.83–1.24) |
+| vertex, 201–400       |    35 |           2.094 |             2.626 |            0.80 (0.72–0.91) |
+| vertex, over 400      |    20 |           1.636 |             2.410 |            0.68 (0.62–0.71) |
+| arc, 1–200            |    29 |           0.548 |             0.437 |            1.26 (1.21–1.35) |
+| arc, 201–400          |    48 |           0.880 |             0.825 |            1.07 (0.97–1.19) |
+| arc, over 400         |    55 |           1.651 |             1.785 |            0.92 (0.82–1.09) |
+| all                   |   311 |           1.022 |             0.947 |            1.09 (0.83–1.35) |
+
+Here a ratio above 1 means that bgspprc takes longer. Both label symmetrically on one thread, on
+VRPSolver's bucket arcs and grid, but **on different machines, and nothing is scaled**: VRPSolver's times
+came with the problems, so the ratios do not show which code is faster
+([setup and full table](docs/results.md#vrpsolvers-pricing-problems)).
+
 Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
 
 ## Usage

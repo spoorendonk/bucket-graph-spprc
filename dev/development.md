@@ -343,7 +343,10 @@ scripts and how to reproduce each table. Beside what it says:
 - Every table and every number from runs in the README and `docs/results.md`
   comes from `benchmarks/compute_means.py`: `--check` (the `results_tables`
   test) fails where a page differs, `--write` rewrites the marked tables and
-  claims. Never commit a materialized join CSV.
+  claims. The one exception is the tables on VRPSolver's pricing problems and the
+  text beside them: the rows per file are private, so nothing checks them, and
+  after a rerun of `run_pricing_comparison.py` both pages are edited by hand.
+  Never commit a materialized join CSV.
   `python3 benchmarks/compute_means.py pathwyse11-summary` prints the README's
   results table (Python 3.10 or later; on macOS `.venv/bin/python`), and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
   runs the benchmark smoke and the table check.
