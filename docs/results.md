@@ -16,8 +16,8 @@
   the prize-collecting instances, which take global sets of two words (`=2`).
   PathWyse has not changed and was not run again: its rows are those of
   2026-12-24 to 27.
-- **Time**: setup plus solve with the instance in memory, for both solvers: the
-  median of three runs after a warm-up.
+- **Time**: setup plus solve with the instance in memory, for bgspprc and
+  PathWyse: the median of three runs after a warm-up.
 - **Metric**: sgm, the geometric mean of the times shifted by 0.01 s; geo, the
   same without a shift; mean, the arithmetic mean. A solve that times out is
   unsolved and counts as 120 s. In the PathWyse table so does one that stops at
@@ -207,8 +207,10 @@ meta-solver of Sadykov et al.
   taken by its authors on one core of an Intel Core i7-12800H. bgspprc ran
   pinned to one core of the AMD Ryzen 9 3950X, in a build with cut states of one
   to five words (`BGSPPRC_R1C_WORDS="1;2;3;4;5"`).
-- **Different spans**: VRPSolver's time is its labelling call alone, bgspprc's is
-  setup plus solve. The column "solve alone" leaves bgspprc's setup out.
+- **Different spans**: VRPSolver's time is its exact labelling call alone, join
+  included: one time per file, and the files do not say how often it was taken.
+  bgspprc's is setup plus solve, the median of three runs after a warm-up as
+  above. The column "solve alone" leaves bgspprc's setup out.
 - **Ratio**: unlike in the other sections, bgspprc's time over VRPSolver's, per
   file and without a shift: above 1 where bgspprc takes longer.
 

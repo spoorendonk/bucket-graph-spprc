@@ -117,7 +117,8 @@ by geometric mean the two take about the same time:
 
 Here a ratio above 1 means that bgspprc takes longer. Both label symmetrically on one thread, on
 VRPSolver's bucket arcs and grid, but **on different machines, and nothing is scaled**: VRPSolver's times
-came with the problems, so the ratios do not show which code is faster
+came with the problems, so the ratios do not show which code is faster. They are its labelling call
+alone, while bgspprc's include its setup; for the solve alone the ratio over all files is 1.00
 ([setup and full table](docs/results.md#vrpsolvers-pricing-problems)).
 
 Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
