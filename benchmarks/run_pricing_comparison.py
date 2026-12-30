@@ -5,6 +5,7 @@ Usage:
     python3 benchmarks/run_pricing_comparison.py --data PKG --out DIR status
     python3 benchmarks/run_pricing_comparison.py --data PKG --out DIR JOB
     python3 benchmarks/run_pricing_comparison.py --data PKG --out DIR report
+    python3 benchmarks/run_pricing_comparison.py --data PKG --out DIR report-arcs
 
 PKG is the package of pricing files as shared, outside every repository: its
 `instances/*.json` and `tools/check_routes.py`. Nothing from it goes into the
@@ -42,18 +43,31 @@ The jobs, in the order to run them:
                  reference times were taken; 150 paths, 120 s, a warm-up and
                  three repetitions, as in run_comparison.py
 
+A smaller run of its own (#385), what fewer arcs save at our own bucket width,
+needs `build` and `checks` and none of the validations and blocks above:
+
+  validate-t1-arcs
+                 as the validations above, for `t1` with --bucket-arcs and not
+                 --file-step, on its one thread: the best is the reference
+  arcs-01 ... arcs-03
+                 that arm (`t1-arcs`) on every file, timed as in the blocks,
+                 and beside it `t1` again on every 10th file of the manifest,
+                 which shows how far the machine has drifted from the blocks
+
 The blocks are the manifest, sorted by memory type, call, cut count, customers
 and name, dealt over 20 blocks back and forth (0 to 19, 19 to 0, ...), so that
 each has the same mix. A job starts no call once it is 45 min old (`--minutes`)
 and exits 3 with some left: give the same command again. The blocks stop once
-they have taken 15 h (DIR/hours.csv), and go on only with --over-15h; `status`
-projects their total from the solves done.
+they have taken 15 h (DIR/hours.csv), the arcs jobs once they have taken 1.5 h,
+and go on only with --over-stop; `status` projects their total from the solves
+done.
 
 `report` merges the repetitions of all 20 blocks into DIR/results/timed/ARM.csv
 and checks `par` against `t1` on each grid, and the costs against the
 reference. Where `t1-grid` and `t1-sym-grid` differ it only says so: when the
 step does not divide the capacity they are different relaxations
-(dev/formats.md).
+(dev/formats.md). `report-arcs` merges those of the arcs jobs into
+DIR/results/arcs/ARM.csv and checks their costs against the reference.
 """
 
 from __future__ import annotations
@@ -71,15 +85,20 @@ import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import run_comparison as rc
+from compute_means import Row
 from merge_repetitions import COST_TOLERANCE, MergeError, read_runs
 
 BLOCKS = 20
-STOP_HOURS = 15.0  # the blocks stop here until the hub says go on
+STOP_HOURS = 15.0  # the blocks stop here until someone says go on
+ARCS_JOBS = 3
+ARCS_STOP_HOURS = 1.5  # the same for the arcs jobs
+SAMPLE_EVERY = 10  # `t1` runs again beside `t1-arcs` on every 10th file
 SECONDS = 120  # a solve's limit, timed or not
 REFERENCE_TOLERANCE = 1e-5  # the validation's, against the reference
 MAX_PATHS = "150"
@@ -109,10 +128,21 @@ PAR_GRID = pricing("par-grid", *GRID, pinned=False)
 T1_GRID = pricing("t1-grid", "--threads", "1", *GRID)
 T1_SYM_GRID = pricing("t1-sym-grid", "--threads", "1", *SYM_GRID)
 ARMS = (PAR, T1, PAR_GRID, T1_GRID, T1_SYM_GRID)
-GROUPS = tuple((arm,) for arm in ARMS)  # each its own, so that the order shifts by an arm
-GRID_ARMS = (PAR_GRID, T1_GRID, T1_SYM_GRID)
+# VRPSolver's arcs at our own bucket width, not one of the blocks' arms (#385).
+OWN_WIDTH = ("--threads", "1", "--bucket-arcs")
+T1_ARCS = pricing("t1-arcs", *OWN_WIDTH)
+ARCS_ARMS = (T1_ARCS, T1)
+CHECKED_ARMS = (*ARMS, T1_ARCS)
+BUCKET_ARC_ARMS = (PAR_GRID, T1_GRID, T1_SYM_GRID, T1_ARCS)  # their cost is the reference
 EXTREME_ARMS = (T1, T1_GRID, T1_SYM_GRID)
-VALIDATIONS = {"validate-arcs": (), "validate-grid": GRID, "validate-sym-grid": SYM_GRID}
+BLOCK_VALIDATIONS = {"validate-arcs": (), "validate-grid": GRID, "validate-sym-grid": SYM_GRID}
+ARCS_VALIDATIONS = {"validate-t1-arcs": OWN_WIDTH}
+VALIDATIONS: dict[str, tuple[str, ...]] = BLOCK_VALIDATIONS | ARCS_VALIDATIONS
+
+
+def apart(arms: tuple[rc.Arm, ...]) -> tuple[tuple[rc.Arm, ...], ...]:
+    """Each arm a group of its own, so that the order shifts by an arm."""
+    return tuple((arm,) for arm in arms)
 
 
 # ── The files ──
@@ -188,12 +218,12 @@ def read_manifest(run: rc.Run, data: Path) -> list[Entry]:
     return entries
 
 
-def blocks(entries: list[Entry]) -> list[list[Entry]]:
-    """The entries dealt over the blocks back and forth: 0 to 19, 19 to 0, ..."""
-    dealt: list[list[Entry]] = [[] for _ in range(BLOCKS)]
+def blocks(entries: list[Entry], n: int = BLOCKS) -> list[list[Entry]]:
+    """The entries dealt over n blocks back and forth: 0 to 19, 19 to 0, ..."""
+    dealt: list[list[Entry]] = [[] for _ in range(n)]
     for i, e in enumerate(entries):
-        lap, k = divmod(i, BLOCKS)
-        dealt[k if lap % 2 == 0 else BLOCKS - 1 - k].append(e)
+        lap, k = divmod(i, n)
+        dealt[k if lap % 2 == 0 else n - 1 - k].append(e)
     return dealt
 
 
@@ -226,11 +256,13 @@ class PricingRun(rc.Run):
             args.checker or self.data / "tools" / "check_routes.py"
         ).resolve()
         self.entries: list[Entry] = []
+        self.sample: set[rc.Solve] = set()
         self.ids: dict[str, str] = {}
         self.names: list[tuple[str, str]] = []
 
     def use(self, entries: list[Entry]) -> None:
         self.entries = entries
+        self.sample = set(self.solves(entries[::SAMPLE_EVERY]))
         self.ids = {e.name: e.id for e in entries}
         names: dict[str, str] = {}
         for e in entries:
@@ -243,6 +275,16 @@ class PricingRun(rc.Run):
 
     def solves(self, entries: list[Entry]) -> tuple[rc.Solve, ...]:
         return tuple((self.path(e), "") for e in entries)
+
+    def due(self, job: rc.Job, arm: rc.Arm, solves: Iterable[rc.Solve]) -> list[rc.Solve]:
+        """The solves that the arm has in the job: all, but `t1` beside
+        `t1-arcs` has the sample alone."""
+        return [s for s in solves if job.experiment != "arcs" or arm != T1 or s in self.sample]
+
+    def left(
+        self, job: rc.Job, rep: str, arm: rc.Arm, solves: Iterable[rc.Solve]
+    ) -> list[rc.Solve]:
+        return super().left(job, rep, arm, self.due(job, arm, solves))
 
     def redact(self, text: str) -> str:
         """The text with each file named by its id."""
@@ -287,11 +329,31 @@ class PricingRun(rc.Run):
             raise rc.JobError(f"a call exited with {code}: see {self.out / 'log' / f'{job}.log'}")
 
 
-def jobs(run: PricingRun) -> list[rc.Job]:
-    return [
-        rc.Job(f"block-{b + 1:02d}", "timed", GROUPS, run.solves(block), SECONDS)
+@dataclass(frozen=True)
+class Plan:
+    """Timed jobs with one stop, and what must pass before them."""
+
+    name: str
+    arms: tuple[rc.Arm, ...]
+    jobs: tuple[rc.Job, ...]
+    stop_hours: float
+    validations: tuple[str, ...]
+
+
+def plans(run: PricingRun) -> tuple[Plan, Plan]:
+    """The blocks, and the arcs jobs."""
+    timed = tuple(
+        rc.Job(f"block-{b + 1:02d}", "timed", apart(ARMS), run.solves(block), SECONDS)
         for b, block in enumerate(blocks(run.entries))
-    ]
+    )
+    arcs = tuple(
+        rc.Job(f"arcs-{b + 1:02d}", "arcs", apart(ARCS_ARMS), run.solves(part), SECONDS)
+        for b, part in enumerate(blocks(run.entries, ARCS_JOBS))
+    )
+    return (
+        Plan("blocks", ARMS, timed, STOP_HOURS, tuple(BLOCK_VALIDATIONS)),
+        Plan("arcs jobs", ARCS_ARMS, arcs, ARCS_STOP_HOURS, tuple(ARCS_VALIDATIONS)),
+    )
 
 
 # ── Build and checks ──
@@ -352,12 +414,13 @@ def check_rows(run: PricingRun) -> str | None:
     """Every arm on one small file: each column filled, the reference cost;
     None when out of time."""
     e = small_first(run.entries)
-    job = rc.Job("checks", "checks", GROUPS, run.solves([e]), SECONDS, repeated=False)
+    groups = apart(CHECKED_ARMS)
+    job = rc.Job("checks", "checks", groups, run.solves([e]), SECONDS, repeated=False)
     if not run.solve(job):
         return None
     want = expected_cost(e)
     costs: dict[str, float] = {}
-    for arm in ARMS:
+    for arm in CHECKED_ARMS:
         for r in read_runs(run.csv("checks", rc.REPS[0], arm))[1].values():
             # A pricing file has no order and its own ng sets.
             empty = [c for c, v in r.items() if not v and c not in ("first_resource", "ng")]
@@ -366,7 +429,7 @@ def check_rows(run: PricingRun) -> str | None:
                     f"{arm.name} {e.id}: nothing in {', '.join(empty)} ({r['status']})"
                 )
             costs[arm.name] = cost = float(r["cost"])
-            if arm in GRID_ARMS:
+            if arm in BUCKET_ARC_ARMS:
                 bad = abs(cost - want) > COST_TOLERANCE
             else:
                 bad = cost > want + COST_TOLERANCE
@@ -379,7 +442,7 @@ def check_rows(run: PricingRun) -> str | None:
 
 
 def check_records(run: PricingRun) -> str:
-    for arm in ARMS:
+    for arm in CHECKED_ARMS:
         record = run.csv("checks", rc.REPS[0], arm).with_suffix(".build.txt")
         last = record.read_text().splitlines()[-1]
         if last != "benchmark flags: yes":
@@ -416,8 +479,7 @@ def check_extremes(run: PricingRun) -> str | None:
     """The arms on one thread on the extremes, as counts by status; None when
     out of time."""
     picked = extremes(run.entries)
-    groups = tuple((arm,) for arm in EXTREME_ARMS)
-    job = rc.Job("checks", "extremes", groups, run.solves(picked), SECONDS, False)
+    job = rc.Job("checks", "extremes", apart(EXTREME_ARMS), run.solves(picked), SECONDS, False)
     if not run.solve(job):
         return None
     said = []
@@ -511,7 +573,7 @@ def verdict(
     run: PricingRun, e: Entry, name: str, checker: Any, result: tuple[int | None, str, str]
 ) -> dict[str, Any]:
     """What one file's validation found: its verdict, and what it rests on."""
-    grid = bool(VALIDATIONS[name])
+    exact = "--bucket-arcs" in VALIDATIONS[name]
     code, stdout, stderr = result
     text = stdout + stderr
     routes_file = run.out / "validate" / "routes" / f"{Path(e.name).stem}.routes.json"
@@ -552,9 +614,9 @@ def verdict(
         return found | {"verdict": "capped"}
     if e.reference is None:
         return found | {"verdict": "FAIL no reference"}
-    if grid and abs(best - e.reference) > REFERENCE_TOLERANCE:
+    if exact and abs(best - e.reference) > REFERENCE_TOLERANCE:
         return found | {"verdict": "FAIL not the reference"}
-    if not grid and best > e.reference + REFERENCE_TOLERANCE:
+    if not exact and best > e.reference + REFERENCE_TOLERANCE:
         return found | {"verdict": "FAIL above reference"}
     return found
 
@@ -609,12 +671,12 @@ def validate(run: PricingRun, name: str) -> int:
     return 0 if len(done) == len(run.entries) else 3
 
 
-def check_ready(run: PricingRun) -> None:
-    """The blocks start only once the checks are done and every file passes
-    every validation."""
+def check_ready(run: PricingRun, plan: Plan) -> None:
+    """A plan's jobs start only once the checks are done and every file passes
+    each of its validations."""
     if not checked(run):
         raise rc.JobError("the checks are not done on this build: run the job `checks` first")
-    for name in VALIDATIONS:
+    for name in plan.validations:
         done = validated(run, name)
         passed = sum(r["verdict"] == "pass" for r in done.values())
         if passed != len(run.entries):
@@ -624,7 +686,7 @@ def check_ready(run: PricingRun) -> None:
 # ── Status, report and the command line ──
 
 
-def status(run: PricingRun, timed: list[rc.Job]) -> None:
+def status(run: PricingRun, timed: Iterable[Plan]) -> None:
     print(f"{'build':<18} {'done' if built(run) else 'not done'}")
     print(f"{'checks':<18} {'done' if checked(run) else 'not done'}")
     if not run.entries:
@@ -634,34 +696,68 @@ def status(run: PricingRun, timed: list[rc.Job]) -> None:
         done = validated(run, name)
         passed = sum(r["verdict"] == "pass" for r in done.values())
         print(f"{name:<18} {len(done)} of {len(run.entries)} files, {passed} pass")
+    for plan in timed:
+        plan_status(run, plan)
+
+
+def plan_status(run: PricingRun, plan: Plan) -> None:
     planned = left = 0
-    for job in timed:
+    for job in plan.jobs:
         n = run.solves_left(job)
-        planned += len(job.solves) * len(ARMS) * len(rc.REPS)
+        planned += sum(len(run.due(job, arm, job.solves)) for arm in plan.arms) * len(rc.REPS)
         left += n
         taken = rc.hours(run, {job.name})
         print(f"{job.name:<18} {f'{n} solves left' if n else 'done':<18} {taken:.2f} h")
-    taken = rc.hours(run, {j.name for j in timed})
+    taken = rc.hours(run, {j.name for j in plan.jobs})
     if planned > left:
         projected = taken * planned / (planned - left)
         print(
-            f"blocks: {taken:.2f} h for {planned - left} of {planned} solves,"
+            f"{plan.name}: {taken:.2f} h for {planned - left} of {planned} solves,"
             f" {projected:.1f} h projected"
         )
 
 
-def report(run: PricingRun, timed: list[rc.Job]) -> bool:
-    """The merged rows of all blocks and their checks, as counts."""
-    if left := sum(run.solves_left(j) for j in timed):
-        raise rc.JobError(f"the blocks have {left} solves left")
-    rows = rc.merged(run, ARMS, "timed", apart=True)
-    by_stem = {Path(e.name).stem: e for e in run.entries}
-    if unknown := sum(r["instance"] not in by_stem for arm in ARMS for r in rows[arm.name]):
+def merged(run: PricingRun, plan: Plan, experiment: str) -> dict[str, list[Row]]:
+    """The merged rows of a plan's jobs by arm, once none is left, and their
+    counts by status."""
+    if left := sum(run.solves_left(j) for j in plan.jobs):
+        raise rc.JobError(f"the {plan.name} have {left} solves left")
+    rows = rc.merged(run, plan.arms, experiment, apart=True)
+    stems = {Path(e.name).stem for e in run.entries}
+    if unknown := sum(r["instance"] not in stems for arm in plan.arms for r in rows[arm.name]):
         raise rc.JobError(f"{unknown} rows of files not in the manifest: give a new --out")
-    ok = True
-    for arm in ARMS:
+    for arm in plan.arms:
         counts = Counter(r["status"] if r["cost"] else "no cost" for r in rows[arm.name])
         print(f"{arm.name}: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+    return rows
+
+
+def costs_as_reference(run: PricingRun, plan: Plan, rows: dict[str, list[Row]]) -> bool:
+    """Whether each arm's costs are the reference, or on whole arcs at most it."""
+    by_stem = {Path(e.name).stem: e for e in run.entries}
+    ok = True
+    for arm in plan.arms:
+        exact = arm in BUCKET_ARC_ARMS
+        bad_ids = []
+        for r in rows[arm.name]:
+            if r["status"] != "OK" or not r["cost"]:
+                continue
+            want, cost = expected_cost(by_stem[r["instance"]]), float(r["cost"])
+            if abs(cost - want) > COST_TOLERANCE if exact else cost > want + COST_TOLERANCE:
+                bad_ids.append(by_stem[r["instance"]].id)
+        what = "the reference" if exact else "at most the reference"
+        print(
+            f"{arm.name}: {len(bad_ids)} costs not {what}"
+            + (f": {' '.join(bad_ids)}" if bad_ids else "")
+        )
+        ok = ok and not bad_ids
+    return ok
+
+
+def report(run: PricingRun, plan: Plan) -> bool:
+    """The merged rows of all blocks and their checks, as counts."""
+    rows = merged(run, plan, "timed")
+    ok = True
     for a, b in (("par", "t1"), ("par-grid", "t1-grid")):
         n, bad = rc.cost_differences(rows, a, b)
         print(f"{a} and {b}: {n} files both solve, {len(bad)} costs differ")
@@ -673,22 +769,13 @@ def report(run: PricingRun, timed: list[rc.Job]) -> bool:
     print(f"t1-grid and t1-sym-grid: {n} files both solve, {len(bad)} costs differ, no failure")
     for line in bad:
         print(f"  {run.redact(line)}")
-    for arm in ARMS:
-        grid = arm in GRID_ARMS
-        bad_ids = []
-        for r in rows[arm.name]:
-            if r["status"] != "OK" or not r["cost"]:
-                continue
-            want, cost = expected_cost(by_stem[r["instance"]]), float(r["cost"])
-            if abs(cost - want) > COST_TOLERANCE if grid else cost > want + COST_TOLERANCE:
-                bad_ids.append(by_stem[r["instance"]].id)
-        what = "the reference" if grid else "at most the reference"
-        print(
-            f"{arm.name}: {len(bad_ids)} costs not {what}"
-            + (f": {' '.join(bad_ids)}" if bad_ids else "")
-        )
-        ok = ok and not bad_ids
-    return ok
+    return costs_as_reference(run, plan, rows) and ok
+
+
+def report_arcs(run: PricingRun, plan: Plan) -> bool:
+    """The same of the arcs jobs. `t1` on whole arcs may cost less than
+    `t1-arcs`, so the two are not compared."""
+    return costs_as_reference(run, plan, merged(run, plan, "arcs"))
 
 
 def check_cpu(cpus: str) -> None:
@@ -696,20 +783,20 @@ def check_cpu(cpus: str) -> None:
         raise rc.JobError(f"--cpu {cpus}: `t1` takes one CPU")
 
 
-def run_job(run: PricingRun, name: str, timed: list[rc.Job], args: argparse.Namespace) -> int:
+def run_job(run: PricingRun, name: str, timed: Iterable[Plan], args: argparse.Namespace) -> int:
     """A job by name: 0 when it is complete, 1 when a validation fails, 3
     when some is left."""
-    block_names = {j.name for j in timed}
-    if name in block_names:
-        check_ready(run)
-        if not args.over_15h:
-            if (taken := rc.hours(run, block_names)) >= STOP_HOURS:
+    due = [(plan, job) for plan in timed for job in plan.jobs if job.name == name]
+    for plan, _ in due:
+        check_ready(run, plan)
+        if not args.over_stop:
+            if (taken := rc.hours(run, {j.name for j in plan.jobs})) >= plan.stop_hours:
                 raise rc.JobError(
-                    f"the blocks have taken {taken:.1f} h, their stop is at {STOP_HOURS:.0f} h:"
-                    " ask first, then give --over-15h"
+                    f"the {plan.name} have taken {taken:.1f} h, their stop is at"
+                    f" {plan.stop_hours:g} h: ask first, then give --over-stop"
                 )
-            # A block under way stops there too, as at its time guard.
-            run.deadline = min(run.deadline, time.monotonic() + 3600 * (STOP_HOURS - taken))
+            # A job under way stops there too, as at its time guard.
+            run.deadline = min(run.deadline, time.monotonic() + 3600 * (plan.stop_hours - taken))
     check_cpu(run.cpus)
     if name != "build":
         rc.check_commit(run)
@@ -726,7 +813,7 @@ def run_job(run: PricingRun, name: str, timed: list[rc.Job], args: argparse.Name
                 raise rc.JobError("the checks are not done on this build: run `checks` first")
             code = validate(run, name)
         else:
-            job = next(j for j in timed if j.name == name)
+            job = due[0][1]
             code = 0 if run.solve(job) else 3
             print(
                 f"{name}: " + ("complete" if code == 0 else f"{run.solves_left(job)} solves left")
@@ -741,7 +828,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("job", metavar="JOB", help="a job, `status` or `report`")
+    ap.add_argument("job", metavar="JOB", help="a job, `status`, `report` or `report-arcs`")
     ap.add_argument("--data", type=Path, required=True, metavar="PKG", help="the files' package")
     ap.add_argument("--out", type=Path, required=True, metavar="DIR", help="the run's directory")
     ap.add_argument("--checker", type=Path, help="default: PKG/tools/check_routes.py")
@@ -754,24 +841,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--max-busy", type=float, default=0.05, help="CPU share in use at the start (default: 0.05)"
     )
-    ap.add_argument("--over-15h", action="store_true", help="go on past the blocks' 15 h stop")
+    ap.add_argument(
+        "--over-stop",
+        action="store_true",
+        help="go on past the stop: 15 h of blocks, 1.5 h of arcs jobs",
+    )
     args = ap.parse_args(argv)
     run = PricingRun(args)
     run.out.mkdir(parents=True, exist_ok=True)
-    names = ["build", "checks", *VALIDATIONS, *(f"block-{b + 1:02d}" for b in range(BLOCKS))]
-    if args.job not in (*names, "status", "report"):
-        ap.error(f"no job {args.job}: one of {', '.join(names)}, status or report")
+    names = ["build", "checks", *VALIDATIONS]
+    names += [f"block-{b + 1:02d}" for b in range(BLOCKS)]
+    names += [f"arcs-{b + 1:02d}" for b in range(ARCS_JOBS)]
+    if args.job not in (*names, "status", "report", "report-arcs"):
+        ap.error(f"no job {args.job}: one of {', '.join(names)}, status, report or report-arcs")
     try:
         if args.job not in ("build", "checks") and (
             args.job != "status" or manifest_path(run).exists()
         ):
             run.use(read_manifest(run, run.data))
-        timed = jobs(run)
+        timed = plans(run)
         if args.job == "status":
             status(run, timed)
             return 0
         if args.job == "report":
-            return 0 if report(run, timed) else 1
+            return 0 if report(run, timed[0]) else 1
+        if args.job == "report-arcs":
+            return 0 if report_arcs(run, timed[1]) else 1
         return run_job(run, args.job, timed, args)
     except (rc.JobError, MergeError) as e:
         print(f"error: {run.redact(str(e))}", file=sys.stderr)

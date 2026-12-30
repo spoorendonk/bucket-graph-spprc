@@ -506,7 +506,7 @@ and its errors name a file by its id in `DIR/files.json`. The jobs are `build`,
 `checks` (with `--digests`, the files' `shasum -a 256`), `validate-arcs`,
 `validate-grid`, `validate-sym-grid` (every route through the package's
 checker; any failure stops the plan) and `block-01` to `block-20`, which stop
-at 15 h (`--over-15h` goes on); `--help` has the rest. A validation whose call
+at 15 h (`--over-stop` goes on); `--help` has the rest. A validation whose call
 never reached the solver, as when `systemd-run` cannot connect, is tried again a
 few times and then stops with an error that names the launch, with no verdict
 recorded: give the same command again.
@@ -518,6 +518,7 @@ recorded: give the same command again.
 | `par-grid` | all | `--bucket-arcs --file-step` |
 | `t1-grid` | one, pinned | `--threads 1 --bucket-arcs --file-step` |
 | `t1-sym-grid` | one, pinned | `--threads 1 --symmetric --bucket-arcs --file-step` |
+| `t1-arcs` | one, pinned | `--threads 1 --bucket-arcs` |
 
 VRPSolver's reference times come from symmetric labelling, one direction joined
 with its own mirror, so `t1-sym-grid` is the arm to set against them
@@ -527,6 +528,15 @@ reported, since the two are different relaxations when the file's step does not
 divide the capacity (`dev/formats.md`). Its group table is on
 [the results page](../docs/results.md#vrpsolvers-pricing-problems), entered by
 hand: the rows per file stay private.
+
+`t1-arcs` is not in the blocks. It has VRPSolver's arcs at our own bucket width,
+so that `t1` over it is what fewer arcs save, without the change of grid that
+`t1-grid` brings
+([#385](https://github.com/spoorendonk/bucket-graph-spprc/issues/385)). Its jobs
+need `build` and `checks` but none of the validations above: `validate-t1-arcs`
+(its best cost is the reference), `arcs-01` to `arcs-03`, which stop at 1.5 h,
+and `report-arcs`. They time `t1` again on every 10th file, so that a run whose
+`t1` rows are from another day shows the drift between the two.
 
 #### The prize-collecting run
 

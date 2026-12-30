@@ -32,7 +32,8 @@ one = out.stem.startswith("t1")
 assert (args[args.index("--threads") + 1] if "--threads" in args else "") == ("1" if one else "")
 assert os.environ["RUN_PREFIX"] == ("taskset -c 4" if one else "")
 assert ("--symmetric" in args) == (out.stem == "t1-sym-grid")
-assert ("--file-step" in args) == ("--bucket-arcs" in args) == out.stem.endswith("-grid")
+assert ("--file-step" in args) == out.stem.endswith("-grid")
+assert ("--bucket-arcs" in args) == out.stem.endswith(("-grid", "-arcs"))
 offsets = Path(__file__).parent / "offsets.json"
 offset = json.loads(offsets.read_text()).get(out.stem, 0.0) if offsets.exists() else 0.0
 with open(Path(__file__).parent / "calls.txt", "a") as f:
@@ -80,7 +81,8 @@ found = [] if plan.get(path.stem) == 10 else [[0, 1, 7]]
 routes = Path(args[args.index("--write-routes") + 1]) / f"{{path.stem}}.routes.json"
 routes.write_text(json.dumps(found) + "\\n")
 (Path(__file__).parent / "theta.txt").open("a").write(
-    f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}} {{'--symmetric' in args}}\\n"
+    f"{{path.stem}} {{'--theta' in args}} {{'--file-step' in args}} {{'--symmetric' in args}}"
+    f" {{'--bucket-arcs' in args}} {{'--threads' in args}}\\n"
 )
 print(f"{{path}}: solved", file=sys.stderr)
 print("name,type,cost,n_paths,n_labels_created")
@@ -121,7 +123,7 @@ os.execv(command[0], command)
 MEMORY = ("arc", "vertex", "none")
 CALLS = ("first", "last")
 PER_GROUP = 4
-VALIDATIONS = ("validate-arcs", "validate-grid", "validate-sym-grid")
+VALIDATIONS = ("validate-arcs", "validate-grid", "validate-sym-grid")  # the blocks'
 
 
 def synthetic(memory: str, call: str, i: int) -> dict[str, Any]:
@@ -248,10 +250,10 @@ def test_the_whole_job_list_runs_in_order_and_names_no_file(
     calls = fake.calls()
     # One solve per arm, then those on one thread on the extremes.
     arms = ["par", "t1", "par-grid", "t1-grid", "t1-sym-grid"]
-    assert [c[:2] for c in calls[:5]] == [["warmup", a] for a in arms]
+    assert [c[:2] for c in calls[:6]] == [["warmup", a] for a in (*arms, "t1-arcs")]
     extremes = 2 * len(MEMORY) * len(CALLS)
-    assert {c[1] for c in calls[5:]} == {"t1", "t1-grid", "t1-sym-grid"}
-    assert sum(len(c) - 2 for c in calls[5:]) == 3 * extremes
+    assert {c[1] for c in calls[6:]} == {"t1", "t1-grid", "t1-sym-grid"}
+    assert sum(len(c) - 2 for c in calls[6:]) == 3 * extremes
     assert fake.run("block-01") == 1  # before the validations
     for name in VALIDATIONS:
         assert fake.run(name) == 0
@@ -259,7 +261,7 @@ def test_the_whole_job_list_runs_in_order_and_names_no_file(
     assert all((s.split()[1] == "True") == ("-last-" in s) for s in seen)
     # The options --file-step and --symmetric of each validation, on every file.
     options = [("False", "False"), ("True", "False"), ("True", "True")]
-    assert [tuple(s.split()[2:]) for s in seen] == [o for o in options for _ in fake.stems]
+    assert [tuple(s.split()[2:4]) for s in seen] == [o for o in options for _ in fake.stems]
     for b in range(prc.BLOCKS):
         assert fake.run(f"block-{b + 1:02d}") == 0
     calls = fake.calls()
@@ -281,6 +283,85 @@ def test_the_whole_job_list_runs_in_order_and_names_no_file(
     for text in (out, err, fake.logs(), (fake.out / "hours.csv").read_text()):
         assert "secret" not in text
     assert "f000" in fake.logs()
+
+
+def test_the_arcs_jobs_run_on_their_own_validation_and_a_sample_of_t1(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.run("checks") == 0
+    fake.calls()
+    assert fake.run("arcs-01") == 1  # before the validation
+    assert "validate-t1-arcs: 0 of 24 files pass" in capsys.readouterr().err
+    assert fake.run("validate-t1-arcs") == 0
+    seen = (fake.solver_dir / "theta.txt").read_text().splitlines()
+    # On VRPSolver's arcs, not on its step, on one thread.
+    assert [s.split()[2:] for s in seen] == [["False", "False", "True", "True"]] * len(fake.stems)
+    assert fake.run("report-arcs") == 1
+    assert "the arcs jobs have" in capsys.readouterr().err
+    for b in range(prc.ARCS_JOBS):
+        assert fake.run(f"arcs-{b + 1:02d}") == 0
+    calls = fake.calls()
+    sample = [Path(e.name).stem for e in prc.scan(fake.data)[:: prc.SAMPLE_EVERY]]
+    assert len(sample) == 3
+    for rep in rc.REPS:
+        for arm, stems in (("t1-arcs", fake.stems), ("t1", sample)):
+            ran = [s for c in calls if c[:2] == [rep, arm] for s in c[2:]]
+            assert sorted(ran) == sorted(stems)
+    capsys.readouterr()
+    assert fake.run("status") == 0
+    planned = (len(fake.stems) + len(sample)) * len(rc.REPS)
+    assert f"for {planned} of {planned} solves" in capsys.readouterr().out
+    assert fake.run("report-arcs") == 0
+    out = capsys.readouterr().out
+    assert "t1-arcs: 24 OK" in out and "t1: 3 OK" in out
+    assert "t1-arcs: 0 costs not the reference" in out and "secret" not in out
+    assert (fake.out / "results" / "arcs" / "t1-arcs.csv").exists()
+    # The blocks' rows and validations are their own.
+    assert not (fake.out / "timed").exists()
+    assert fake.run("block-01") == 1
+
+
+def test_the_arcs_arm_must_cost_the_reference(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    offsets = fake.bench / "offsets.json"
+    offsets.write_text(json.dumps({"t1-arcs": -0.01}))
+    assert fake.run("checks") == 1
+    assert "t1-arcs f000: cost" in capsys.readouterr().err
+    shutil.rmtree(fake.out / "checks")
+    offsets.unlink()
+    assert fake.run("checks") == 0
+    # Below the reference too: a route the file's arcs do not allow.
+    fake.plan(**{"secret-arc-first-2": -0.5})
+    assert fake.run("validate-t1-arcs") == 1
+    assert "1 FAIL not the reference, 23 pass" in capsys.readouterr().out
+    fake.plan()
+    (fake.out / "validate" / "t1-arcs.jsonl").unlink()
+    assert fake.run("validate-t1-arcs") == 0
+    # `t1` on whole arcs may cost less, `t1-arcs` may not.
+    offsets.write_text(json.dumps({"t1-arcs": -0.01, "t1": -0.01}))
+    for b in range(prc.ARCS_JOBS):
+        assert fake.run(f"arcs-{b + 1:02d}") == 0
+    capsys.readouterr()
+    assert fake.run("report-arcs") == 1
+    out = capsys.readouterr().out
+    assert "t1-arcs: 24 costs not the reference" in out
+    assert "t1: 0 costs not at most the reference" in out
+
+
+def test_the_arcs_jobs_stop_at_an_hour_and_a_half(
+    fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for job in ("checks", "validate-t1-arcs"):
+        assert fake.run(job) == 0
+    with open(fake.out / "hours.csv", "a") as f:
+        f.write("block-01,t,9.0\narcs-01,t,0.9\n")
+    assert fake.run("arcs-02") == 0
+    with open(fake.out / "hours.csv", "a") as f:
+        f.write("arcs-02,t,0.6\n")
+    assert fake.run("arcs-03") == 1
+    assert "stop is at 1.5 h" in capsys.readouterr().err
+    assert fake.run("arcs-03", "--over-stop") == 0
 
 
 def test_a_validation_failure_stops_the_plan(
@@ -428,7 +509,7 @@ def test_the_blocks_stop_at_15_hours(fake: Fake, capsys: pytest.CaptureFixture[s
         f.write("block-01,t,9.0\nvalidate-arcs,t,9.0\nblock-02,t,6.0\n")
     assert fake.run("block-03") == 1
     assert "stop is at 15 h" in capsys.readouterr().err
-    assert fake.run("block-03", "--over-15h") == 0
+    assert fake.run("block-03", "--over-stop") == 0
 
 
 def test_checks_refuse_other_digests(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
