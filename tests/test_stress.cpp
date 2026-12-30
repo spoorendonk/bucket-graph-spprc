@@ -8399,7 +8399,8 @@ TEST_CASE("early_completion_prune: the same paths from fewer labels built (#374)
 
 // Without completion_prune it does nothing, nor in an enumeration, which has
 // its own prune; label_path_bounds(), which prunes whatever the options, skips
-// labels with it and gives the same bounds, but for dead ends (#374, #388).
+// labels with it and gives the same bounds, but for dead ends: the cost of one
+// it does not build is missing from its vertex (#374, #388).
 TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
     using Pack = ResourcePack<NgPathResource>;
     int found = 0;
@@ -8449,20 +8450,21 @@ TEST_CASE("early_completion_prune: only where completion_prune acts (#374)") {
             const PathBounds want = want_or.value_or(PathBounds{});
             const PathBounds got = got_or.value_or(PathBounds{});
             CHECK(got.through == want.through);
-            // A dead end leaves its cost only where it is built (#388): then
-            // no path below the gap may go over the vertex.
-            const auto off_paths = [&](int v) {
-                for (int a = 0; a < in.pv.n_arcs; ++a) {
-                    if ((in.pv.arc_from[a] == v || in.pv.arc_to[a] == v) && want.through[a] < gap) {
-                        return false;
-                    }
-                }
-                return true;
-            };
+            // A dead end leaves its cost only where it is built (#388), so
+            // the vertex values may be higher, but not above a path below
+            // the gap that goes over the vertex.
             for (int v = 0; v < in.pv.n_vertices; ++v) {
                 CAPTURE(v);
-                CHECK((got.prefix(v) == want.prefix(v) || (got.prefix(v) == INF && off_paths(v))));
-                CHECK((got.suffix(v) == want.suffix(v) || (got.suffix(v) == INF && off_paths(v))));
+                CHECK(got.prefix(v) >= want.prefix(v));
+                CHECK(got.suffix(v) >= want.suffix(v));
+            }
+            for (int a = 0; a < in.pv.n_arcs; ++a) {
+                if (want.through[a] < gap) {
+                    CAPTURE(a);
+                    for (const int v : {in.pv.arc_from[a], in.pv.arc_to[a]}) {
+                        CHECK(got.prefix(v) + got.suffix(v) <= want.through[a] + 1e-6);
+                    }
+                }
             }
             CHECK(on->labels_created() <= off->labels_created());
             saved[mode] += off->labels_created() - on->labels_created();

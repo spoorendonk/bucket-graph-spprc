@@ -897,10 +897,11 @@ public:
         // compared, dead ends too: others may then come back beside the
         // best), but labels_created() and label_slots() fall,
         // non_dominated_labels() may differ by dead ends, as may the costs in
-        // label_path_bounds() where no path below the gap goes, and
-        // max_scc_labels or max_label_bytes may cut it later. It saves time
-        // where most labels built are dropped at once, over the bucket arcs a
-        // filter leaves as over whole arcs. Acts where completion_prune does and in
+        // label_path_bounds() (a dead end built is a partial path like any
+        // other), and max_scc_labels or max_label_bytes may cut it later. It
+        // saves time where most labels built are dropped at once, over the
+        // bucket arcs a filter leaves as over whole arcs. Acts where
+        // completion_prune does and in
         // label_path_bounds(), so not in Stage::Enumerate. In the heuristic
         // stages other paths may come back. On by default.
         bool early_completion_prune = true;
@@ -1203,6 +1204,7 @@ private:
         bool bidirectional = false;
         std::array<bool, 2> main_nondisposable = {false, false};
         bool whole_loads = false;
+        bool tours_end_at_depot = false;
         std::vector<double> bw_mid_offset;
     };
     static_assert(std::is_nothrow_move_assignable_v<std::vector<double>>);  // build_buckets
@@ -1219,10 +1221,21 @@ private:
             s.main_nondisposable[r] = pv_.resource_nondisposable && pv_.resource_nondisposable[r];
         }
         s.whole_loads = main_loads_whole();
+        s.tours_end_at_depot = opts_.symmetric && !has_depot_loop();
         s.bw_mid_offset = s.bidirectional && !opts_.symmetric
                               ? least_consumption_in()
                               : std::vector<double>(pv_.n_vertices, 0.0);
         return s;
+    }
+
+    /// Whether the graph has a loop at the depot that source and sink share.
+    [[nodiscard]] bool has_depot_loop() const {
+        for (int a = 0; a < pv_.n_arcs; ++a) {
+            if (pv_.arc_from[a] == shared_depot_ && pv_.arc_to[a] == shared_depot_) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Whether every main resource consumption and window is a whole number, so
@@ -1255,6 +1268,7 @@ private:
                                                    .excludes_cross_join = excludes_cross_join()});
         main_nondisposable_ = s.main_nondisposable;
         whole_loads_ = s.whole_loads;
+        tours_end_at_depot_ = s.tours_end_at_depot;
         bw_mid_offset_ = std::move(s.bw_mid_offset);
     }
 
@@ -6644,8 +6658,14 @@ private:
     /// In symmetric mode an arc into the depot has kPathEnd for `to` (#388):
     /// the tour is finished there and nothing is left to pay, where the depot
     /// bucket's own bound is that of a label yet to leave, over whole tours.
-    /// compute_sccs keeps such an arc too, which again only makes an SCC
-    /// coarser.
+    /// Not in a graph with a loop at the depot (tours_end_at_depot_): a label
+    /// that took only such loops has not left yet (never_left) and goes on, and
+    /// as the join's partner, mirrored, it adds them after the arc into the
+    /// depot. There that arc leads to the depot's bucket, whose bound covers
+    /// both. compute_sccs keeps the arcs that end the path, which again only
+    /// makes an SCC coarser. It goes by opts_.symmetric, not by the mode in
+    /// force: a symmetric graph labelled forward only (#277) has the depot's
+    /// arcs and single tours all the same.
     template <typename F>
     void for_each_completion_edge(int bi, Direction dir, F&& f) const {
         [[maybe_unused]] int refused_vertex = -1;
@@ -6661,7 +6681,7 @@ private:
                     return;
                 }
             }
-            const bool ends = opts_.symmetric && va.to_vertex == shared_depot_;
+            const bool ends = tours_end_at_depot_ && va.to_vertex == shared_depot_;
             f(ends ? kPathEnd : ba.to_bucket, ba.cost, va.d.data());
         });
         const CompletionJumps next = completion_jumps(bi, dir);
@@ -10324,6 +10344,9 @@ private:
     std::array<bool, 2> derived_step_ = {false, false};  // step r follows ξ
     std::array<bool, 2> main_nondisposable_ = {false, false};
     bool whole_loads_ = false;  // see main_loads_whole()
+    // Whether an arc into the depot ends the completion bound's path: in
+    // symmetric mode without a loop at the depot (for_each_completion_edge).
+    bool tours_end_at_depot_ = false;
     // Read by dominates() and the column keys while ng_reach_on_, which each
     // solve sets (prepare_ng_reachability, #338).
     bool ng_reach_on_ = false;

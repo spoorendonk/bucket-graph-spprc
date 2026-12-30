@@ -485,7 +485,8 @@ it to $t$ over the bucket graph, ignoring every resource but the main ones;
 $\mathrm{bw}(b)$ is the same back to $s$. In symmetric mode $s$ and $t$ are one
 vertex, the depot, and a path ends when it comes back there: an arc into the
 depot counts its own cost and nothing after it, so no bound runs over a second
-tour (#388). With $g$ the gap given to
+tour (#388; not in a graph with a loop at the depot, which a path may take
+before it leaves). With $g$ the gap given to
 `fix_buckets` and `eliminate_arcs` (UB − LB in column generation [1, eq.
 (16)]), a bucket arc is eliminated when lower bounds show that no path through
 it costs $g$ or less [1, §4]. Fixing asks the same of a whole bucket; that is

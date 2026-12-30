@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <random>
 #include <span>
@@ -866,6 +867,76 @@ TEST_CASE("Symmetric: laps bound the way back to the depot by its own arc (#388)
             }
         }
     }
+}
+
+TEST_CASE("Symmetric: a loop at the depot does not end the completion bound (#388)") {
+    // A label that took 0-0 has not left the depot yet and goes on (never_left),
+    // so the best route takes the loop as often as the load allows and then the
+    // tour 0-1-0: 8 * -3 - 20. A bound that ends with the loop sees -20 at most
+    // left to gain, and at theta = -25 drops the label after the first loop.
+    using BG = BucketGraph<NgPack>;
+    Graph g(2, 1, 10.0);
+    g.add(0, 1, -10.0, 1.0);
+    g.add(1, 0, -10.0, 1.0);
+    g.add(0, 0, -3.0, 1.0);
+    g.finish(0);
+    for (const double step : {1.0, 2.0, 10.0}) {
+        for (const bool prune : {false, true}) {
+            CAPTURE(step, prune);
+            auto options = exact_options<BG>(Mode::Symmetric, 1, step);
+            options.theta = -25.0;
+            options.completion_prune = prune;
+            BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))), options);
+            bg.build();
+            CHECK(best_cost(bg.solve()) == approx(-44.0));
+            REQUIRE(bg.exact_complete());
+            bg.eliminate_arcs(-25.0);
+            bg.fix_buckets(-25.0);
+            CHECK(best_cost(bg.solve()) == approx(-44.0));
+        }
+    }
+}
+
+TEST_CASE("Symmetric: bounds keep the best route beside a loop at the depot (#388)") {
+    // The join mirrors a label that took the loop first, so a half that has not
+    // taken it needs a bound with the loop after the way back. Against solves
+    // without the prune: the walk oracle ends a tour at a loop.
+    using BG = BucketGraph<NgPack>;
+    int looped = 0;
+    for (int n_main = 1; n_main <= 2; ++n_main) {
+        for (unsigned seed = 1; seed <= 25; ++seed) {
+            Graph g(6, n_main, 18.0);
+            fill_random(g, seed, Mode::Symmetric);
+            g.add(0, 0, -2.0, 3.0, 2.0);
+            g.finish(0);
+            const Sets sets = make_sets(g.n, 3);
+            const auto graph = [&](bool prune, double theta) {
+                auto options = exact_options<BG>(Mode::Symmetric, n_main);
+                options.theta = theta;
+                options.completion_prune = prune;
+                auto bg = std::make_unique<BG>(g.pv, NgPack(g.ng<NgPathResource>(sets)), options);
+                bg->build();
+                return bg;
+            };
+            const auto all = graph(false, 1e6)->solve();
+            const double best = best_cost(all);
+            for (const auto& p : all) {
+                looped += p.reduced_cost == approx(best) && p.arcs.size() > 1 &&
+                                  g.pv.arc_to[p.arcs.front()] == 0
+                              ? 1
+                              : 0;
+            }
+            CAPTURE(n_main, seed, best);
+            const double theta = best + 0.5;  // tight, so that the prune acts
+            const auto bg = graph(true, theta);
+            CHECK(same(best_cost(bg->solve()), best));
+            REQUIRE(bg->exact_complete());
+            bg->eliminate_arcs(theta);
+            bg->fix_buckets(theta);
+            CHECK(same(best_cost(bg->solve()), best));
+        }
+    }
+    CHECK(looped > 0);
 }
 
 TEST_CASE("Symmetric: the completion bound prunes beside a very cheap tour (#388)") {
