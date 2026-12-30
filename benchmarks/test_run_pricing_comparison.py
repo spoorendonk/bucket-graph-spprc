@@ -327,7 +327,7 @@ def test_the_arcs_arm_must_cost_the_reference(
     offsets = fake.bench / "offsets.json"
     offsets.write_text(json.dumps({"t1-arcs": -0.01}))
     assert fake.run("checks") == 1
-    assert "t1-arcs f000: cost" in capsys.readouterr().err
+    assert "t1-arcs f000: cost -0.01 from the reference\n" in capsys.readouterr().err
     shutil.rmtree(fake.out / "checks")
     offsets.unlink()
     assert fake.run("checks") == 0
@@ -406,7 +406,7 @@ def test_the_symmetric_arm_fails_on_the_reference_not_on_t1_grid(
     # Past the tolerance from the reference, the check on one small file stops.
     offsets.write_text(json.dumps({"t1-sym-grid": -0.01}))
     assert fake.run("checks") == 1
-    assert "t1-sym-grid f000: cost" in capsys.readouterr().err
+    assert "t1-sym-grid f000: cost -0.01 from the reference\n" in capsys.readouterr().err
     shutil.rmtree(fake.out / "checks")
     offsets.unlink()
     for job in ("checks", *VALIDATIONS):

@@ -434,10 +434,12 @@ def check_rows(run: PricingRun) -> str | None:
             else:
                 bad = cost > want + COST_TOLERANCE
             if bad:
-                raise rc.JobError(f"{arm.name} {e.id}: cost {cost}, the reference gives {want}")
+                # The difference alone: a private file's costs are not printed.
+                off = f"{cost - want:+.1g}"
+                raise rc.JobError(f"{arm.name} {e.id}: cost {off} from the reference")
     for a, b in (("par", "t1"), ("par-grid", "t1-grid")):
         if abs(costs[a] - costs[b]) > COST_TOLERANCE:
-            raise rc.JobError(f"{e.id}: {a} costs {costs[a]}, {b} {costs[b]}")
+            raise rc.JobError(f"{e.id}: {a} costs {costs[a] - costs[b]:+.1g} from {b}")
     return f"{len(costs)} solves of {e.id} with every column and the reference cost"
 
 
