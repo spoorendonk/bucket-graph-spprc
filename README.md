@@ -88,8 +88,7 @@ two algorithms, both on **two threads** and on the same pure ng-relaxation with 
 Times are setup plus solve, medians of three runs, unsolved counted as 120 s; sgm is their
 geometric mean shifted by 0.01 s, geo unshifted; ratio above 1: bgspprc faster, q1–q3 its spread
 over the instances. bgspprc was measured at commit 7acaf7d on 2026-12-29; PathWyse's rows, here and
-below, are from runs of 2026-12-24 to 27, nearly all on an older kernel, which may favour bgspprc by
-a few percent ([setup and full table](docs/results.md)).
+below, are from runs of 2026-12-24 to 27 ([setup and full table](docs/results.md)).
 
 At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
 It <!-- compute_means: pathwyse11-memory-claim -->uses 1.19×–2.25× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean,

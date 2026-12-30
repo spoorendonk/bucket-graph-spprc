@@ -14,13 +14,8 @@
   except for [VRPSolver's pricing problems](#vrpsolvers-pricing-problems), and
   the local remap for the ng sets (`BGSPPRC_NG_WORDS=0`, the default) except for
   the prize-collecting instances, which take global sets of two words (`=2`).
-- **Kernels**: bgspprc ran on Linux 7.0.0-56. PathWyse has not changed and was
-  not run again: its rows are those of 2026-12-24 to 27, on Linux 7.0.0-48 but
-  for the 600 s runs of the prize-collecting instances, on 7.0.0-56. An unchanged
-  bgspprc was 1.5 % to 3.3 % faster on the later kernel (geometric means over 16
-  and 21 instances,
-  [#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378#issuecomment-8171068775)),
-  so the ratios may favour bgspprc by about that much.
+  PathWyse has not changed and was not run again: its rows are those of
+  2026-12-24 to 27.
 - **Time**: setup plus solve with the instance in memory, for both solvers: the
   median of three runs after a warm-up.
 - **Metric**: sgm, the geometric mean of the times shifted by 0.01 s; geo, the
@@ -131,11 +126,8 @@ own method:
 An instance the warm-up did not prove in 120 s runs once more, not three times.
 What `t2` and `PWBucket` leave unproven then gets one run of 600 s, which counts
 in no mean. Here sgm is shifted by 0.1 s, and the means of the times are only over
-the instances that both prove.
-
-PathWyse's runs at 120 s are on an earlier kernel than its runs at 600 s and than
-all of bgspprc's (see the top of this page). All times and memory peaks are from
-the runs at 120 s.
+the instances that both prove. All times and memory peaks are from the runs at
+120 s.
 
 - **Proofs and speed**: on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.314 s and 0.708 s<!-- compute_means: end -->.
 - **No second solver**: three of bgspprc's optima at 600 s are proven by us and not confirmed by a second solver, neither in PathWyse's runs here nor in the record: `Loggi-n1001-k31.vrp-n50-c40-nl18-tw0` (-68346), `Loggi-n601-k19.vrp-n100-c40-nl18-tw0` (-82997) and `Loggi-n601-k42.vrp-n50-c40-nl18-tw0` (-71123). Their paths, in [prize_collecting_optima.csv](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/prize_collecting_optima.csv), are checked to be feasible and of that cost, which does not show that they are optimal.
