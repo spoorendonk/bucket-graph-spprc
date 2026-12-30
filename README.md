@@ -70,12 +70,12 @@ Sadykov, Uchoa & Pessoa's (2021) algorithm with the resource interface of Sadyko
 <!-- compute_means: pathwyse11-summary -->
 | set      | ng | bgspprc sgm / geo (s) | PWDefault sgm / geo (s) | PWBucket sgm / geo (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) | peak memory, geo (MiB, bgspprc / PWDefault / PWBucket) |
 |----------|---:|----------------------:|------------------------:|-----------------------:|---------------------:|--------------------:|----------------------------------------:|------------------------------------------------------------:|
-| spprclib |  8 |         0.047 / 0.043 |           0.082 / 0.066 |  **0.036** / **0.029** |    1.61× (0.82–1.92) |   0.80× (0.67–0.87) |          **44** / **44** / **44** of 44 |                                           29.3 / 11.5 / 9.0 |
-| spprclib | 24 | **0.167** / **0.149** |           1.419 / 1.332 |          0.848 / 0.787 |   8.07× (3.84–19.09) |   4.85× (3.22–9.19) |                  **44** / 39 / 41 of 44 |                                          41.2 / 25.1 / 20.4 |
-| roberti  |  8 | **0.119** / **0.114** |           0.196 / 0.180 |          0.171 / 0.157 |    1.60× (0.91–1.99) |   1.41× (0.87–1.62) |          **31** / **31** / **31** of 31 |                                          50.3 / 13.5 / 12.0 |
-| roberti  | 24 | **1.153** / **1.098** |           7.361 / 7.298 |        18.635 / 18.516 |   6.34× (4.51–11.16) | 16.03× (9.49–37.34) |                  **28** / 25 / 16 of 31 |                                         106.3 / 46.9 / 41.8 |
-| rcspp    |  8 | **0.054** / **0.045** |           0.063 / 0.046 |          0.076 / 0.060 |    1.15× (0.78–1.51) |   1.36× (0.92–1.88) |          **56** / **56** / **56** of 56 |                                            19.2 / 9.9 / 9.7 |
-| rcspp    | 24 | **0.108** / **0.086** |           0.140 / 0.099 |          0.183 / 0.139 |    1.28× (0.78–1.95) |   1.64× (0.94–2.67) |                  **56** / 52 / 52 of 56 |                                          22.0 / 12.7 / 12.1 |
+| spprclib |  8 | **0.032** / **0.028** |           0.082 / 0.066 |          0.036 / 0.029 |    2.18× (1.15–2.75) |   1.09× (0.91–1.19) |          **44** / **44** / **44** of 44 |                                           17.5 / 11.5 / 9.0 |
+| spprclib | 24 | **0.107** / **0.089** |           1.419 / 1.332 |          0.848 / 0.787 |  12.27× (6.43–28.97) |  7.36× (4.42–14.89) |                  **44** / 39 / 41 of 44 |                                          29.9 / 25.1 / 20.4 |
+| roberti  |  8 | **0.075** / **0.069** |           0.196 / 0.180 |          0.171 / 0.157 |    2.43× (1.38–3.01) |   2.14× (1.42–2.39) |          **31** / **31** / **31** of 31 |                                          27.0 / 13.5 / 12.0 |
+| roberti  | 24 | **0.664** / **0.603** |           7.361 / 7.298 |        18.635 / 18.516 |  10.94× (7.57–20.42) | 27.67× (16.90–70.00) |                  **28** / 25 / 16 of 31 |                                          88.0 / 46.9 / 41.8 |
+| rcspp    |  8 | **0.040** / **0.033** |           0.063 / 0.046 |          0.076 / 0.060 |    1.45× (0.93–1.87) |   1.71× (1.07–2.38) |          **56** / **56** / **56** of 56 |                                            13.7 / 9.9 / 9.7 |
+| rcspp    | 24 | **0.073** / **0.056** |           0.140 / 0.099 |          0.183 / 0.139 |    1.81× (0.96–2.59) |   2.32× (1.12–3.90) |                  **56** / 52 / 52 of 56 |                                          17.2 / 12.7 / 12.1 |
 
 G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
 reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
@@ -87,17 +87,18 @@ table names, 120 s each, AMD Ryzen 9 3950X; bgspprc v0.3.0 at its defaults and P
 two algorithms, both on **two threads** and on the same pure ng-relaxation with the same ng sets.
 Times are setup plus solve, medians of three runs, unsolved counted as 120 s; sgm is their
 geometric mean shifted by 0.01 s, geo unshifted; ratio above 1: bgspprc faster, q1–q3 its spread
-over the instances ([setup and full table](docs/results.md)).
+over the instances. bgspprc was measured at commit 7acaf7d on 2026-12-29; PathWyse's rows, here and
+below, are from runs of 2026-12-24 to 27, nearly all on an older kernel, which may favour bgspprc by
+a few percent ([setup and full table](docs/results.md)).
 
-At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 11 of 12 cells and slower in 1 (ratios 0.80×–16.03×; PWBucket is faster on spprclib at ng 8), and solves at least as many instances in each<!-- compute_means: end -->.
-It <!-- compute_means: pathwyse11-memory-claim -->uses 1.64×–4.19× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean,
-and its 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.04×–1.11× slower than two at every set and ng<!-- compute_means: end -->.
-On 30 threads it is <!-- compute_means: pull-claim -->1.07×–1.22× faster than parallel pull labelling at every ng<!-- compute_means: end --> on the Solomon RCSPP set,
+At two threads each, bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
+It <!-- compute_means: pathwyse11-memory-claim -->uses 1.19×–2.25× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean,
+and its 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.05×–1.16× slower than two at every set and ng<!-- compute_means: end -->.
+On 30 threads it is <!-- compute_means: pull-claim -->1.32×–1.67× faster than parallel pull labelling at every ng<!-- compute_means: end --> on the Solomon RCSPP set,
 by the times that Petersen & Spoorendonk (2025) published for 32 threads, not rerun here.
 
 On [prize-collecting instances](docs/results.md#prize-collecting-instances), solved to a proven elementary
-optimum on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 85 of the 96 optima in 120 s and PathWyse 86; with 600 s, 89 and 88. On the 85 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.568 s and 0.668 s<!-- compute_means: end -->.
-The runs of 600 s are on a later kernel than those of 120 s.
+optimum on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.314 s and 0.708 s<!-- compute_means: end -->.
 
 Known issue: v0.2.0 can miss or misprice paths; use v0.3.0 ([known issues](docs/results.md#known-issues)).
 

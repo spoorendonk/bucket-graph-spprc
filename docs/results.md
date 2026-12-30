@@ -8,7 +8,18 @@
   Two-thread runs are pinned to two cores; bgspprc's default, every thread it
   may use, is 30 here.
 - **Code**: bgspprc v0.3.0 at its CLI defaults and PathWyse 1.1.0, both built
-  with GCC 15.2 and `-O3 -march=native -flto`.
+  with GCC 15.2 and `-O3 -march=native -flto`. Every bgspprc row was measured at
+  commit [7acaf7d](https://github.com/spoorendonk/bucket-graph-spprc/commit/7acaf7d),
+  on 2026-12-29 and 30, in a build without rank-1 cuts (`BGSPPRC_R1C_WORDS` empty), with
+  the local remap for the ng sets (`BGSPPRC_NG_WORDS=0`, the default) but for the
+  prize-collecting instances, which take global sets of two words (`=2`).
+- **Kernels**: bgspprc ran on Linux 7.0.0-56. PathWyse has not changed and was
+  not run again: its rows are those of 2026-12-24 to 27, on Linux 7.0.0-48 but
+  for the 600 s runs of the prize-collecting instances, on 7.0.0-56. An unchanged
+  bgspprc was 1.5 % to 3.3 % faster on the later kernel (geometric means over 16
+  and 21 instances,
+  [#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378#issuecomment-8171068775)),
+  so the ratios may favour bgspprc by about that much.
 - **Time**: setup plus solve with the instance in memory, for both solvers: the
   median of three runs after a warm-up.
 - **Metric**: sgm, the geometric mean of the times shifted by 0.01 s; geo, the
@@ -39,50 +50,50 @@ line `t2` is bgspprc on two threads, as on the README, and `par` on 30; both
 are compared with the same PathWyse runs. The setup in full:
 [benchmarks/README.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md#pathwyse-110-comparison).
 
-- **Speed**: on two threads, bgspprc is <!-- compute_means: pathwyse11-claim -->faster than PathWyse 1.1.0 in 11 of 12 cells and slower in 1 (ratios 0.80×–16.03×; PWBucket is faster on spprclib at ng 8), and solves at least as many instances in each<!-- compute_means: end -->.
-- **Memory**: on two threads, bgspprc <!-- compute_means: pathwyse11-memory-claim -->uses 1.64×–4.19× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean.
-- **Threads**: bgspprc's 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.04×–1.11× slower than two at every set and ng<!-- compute_means: end -->.
+- **Speed**: on two threads, bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
+- **Memory**: on two threads, bgspprc <!-- compute_means: pathwyse11-memory-claim -->uses 1.19×–2.25× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->, by geometric mean.
+- **Threads**: bgspprc's 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.05×–1.16× slower than two at every set and ng<!-- compute_means: end -->.
 - **Costs**: on spprclib and Roberti, <!-- compute_means: pathwyse11-agreement -->bgspprc and PathWyse agree in all 542 comparisons (instance, ng, line, algorithm) where both found an optimum<!-- compute_means: end -->; <!-- compute_means: pathwyse11-agreement-rcspp -->of the 432 comparisons (instance, ng, line, algorithm) on rcspp that both solved, 344 have equal costs, 88 confirm that no path has a negative cost, and 0 disagree<!-- compute_means: end -->. Where no path has a negative cost bgspprc returns none and PathWyse its cheapest, which counts as agreeing. On nearly all of rcspp the optimum is 0 but for rounding, so equal costs there show little.
 
 <!-- compute_means: pathwyse11 -->
 | set      | ng | line | solver    | threads | sgm (s) | geo (s) | solved | ratio | q1–q3       | mem geo (MiB) | mem max (MiB) |
 |----------|---:|------|-----------|--------:|--------:|--------:|-------:|------:|-------------|--------------:|--------------:|
-| spprclib |  8 | par  | bgspprc   |      30 |   0.053 |   0.050 |  44/44  |       |             |          28.0 |         159.9 |
-| spprclib |  8 | par  | PWDefault |       2 |   0.082 |   0.066 |  44/44  |  1.45 | 0.75–1.72   |          11.5 |         123.8 |
-| spprclib |  8 | par  | PWBucket  |       2 |   0.036 |   0.029 |  44/44  |  0.72 | 0.60–0.79   |           9.0 |          25.6 |
-| spprclib |  8 | t2   | bgspprc   |       2 |   0.047 |   0.043 |  44/44  |       |             |          29.3 |         161.2 |
-| spprclib |  8 | t2   | PWDefault |       2 |   0.082 |   0.066 |  44/44  |  1.61 | 0.82–1.92   |          11.5 |         123.8 |
-| spprclib |  8 | t2   | PWBucket  |       2 |   0.036 |   0.029 |  44/44  |  0.80 | 0.67–0.87   |           9.0 |          25.6 |
-| spprclib | 24 | par  | bgspprc   |      30 |   0.181 |   0.163 |  44/44  |       |             |          39.8 |         300.4 |
-| spprclib | 24 | par  | PWDefault |       2 |   1.419 |   1.332 |  39/44  |  7.46 | 3.45–17.60  |          25.1 |         200.3 |
-| spprclib | 24 | par  | PWBucket  |       2 |   0.848 |   0.787 |  41/44  |  4.48 | 2.88–8.28   |          20.4 |         221.4 |
-| spprclib | 24 | t2   | bgspprc   |       2 |   0.167 |   0.149 |  44/44  |       |             |          41.2 |         302.7 |
-| spprclib | 24 | t2   | PWDefault |       2 |   1.419 |   1.332 |  39/44  |  8.07 | 3.84–19.09  |          25.1 |         200.3 |
-| spprclib | 24 | t2   | PWBucket  |       2 |   0.848 |   0.787 |  41/44  |  4.85 | 3.22–9.19   |          20.4 |         221.4 |
-| roberti  |  8 | par  | bgspprc   |      30 |   0.128 |   0.123 |  31/31  |       |             |          48.8 |         155.2 |
-| roberti  |  8 | par  | PWDefault |       2 |   0.196 |   0.180 |  31/31  |  1.49 | 0.87–1.83   |          13.5 |         127.6 |
-| roberti  |  8 | par  | PWBucket  |       2 |   0.171 |   0.157 |  31/31  |  1.31 | 0.84–1.51   |          12.0 |          63.9 |
-| roberti  |  8 | t2   | bgspprc   |       2 |   0.119 |   0.114 |  31/31  |       |             |          50.3 |         156.5 |
-| roberti  |  8 | t2   | PWDefault |       2 |   0.196 |   0.180 |  31/31  |  1.60 | 0.91–1.99   |          13.5 |         127.6 |
-| roberti  |  8 | t2   | PWBucket  |       2 |   0.171 |   0.157 |  31/31  |  1.41 | 0.87–1.62   |          12.0 |          63.9 |
-| roberti  | 24 | par  | bgspprc   |      30 |   1.223 |   1.168 |  28/31  |       |             |         104.4 |         862.4 |
-| roberti  | 24 | par  | PWDefault |       2 |   7.361 |   7.298 |  25/31  |  5.98 | 4.36–9.70   |          46.9 |         210.8 |
-| roberti  | 24 | par  | PWBucket  |       2 |  18.635 |  18.516 |  16/31  | 15.12 | 8.59–33.70  |          41.8 |         126.7 |
-| roberti  | 24 | t2   | bgspprc   |       2 |   1.153 |   1.098 |  28/31  |       |             |         106.3 |         862.3 |
-| roberti  | 24 | t2   | PWDefault |       2 |   7.361 |   7.298 |  25/31  |  6.34 | 4.51–11.16  |          46.9 |         210.8 |
-| roberti  | 24 | t2   | PWBucket  |       2 |  18.635 |  18.516 |  16/31  | 16.03 | 9.49–37.34  |          41.8 |         126.7 |
-| rcspp    |  8 | par  | bgspprc   |      30 |   0.058 |   0.050 |  56/56  |       |             |          17.9 |          52.8 |
-| rcspp    |  8 | par  | PWDefault |       2 |   0.063 |   0.046 |  56/56  |  1.08 | 0.73–1.41   |           9.9 |          62.4 |
-| rcspp    |  8 | par  | PWBucket  |       2 |   0.076 |   0.060 |  56/56  |  1.27 | 0.87–1.88   |           9.7 |          38.7 |
-| rcspp    |  8 | t2   | bgspprc   |       2 |   0.054 |   0.045 |  56/56  |       |             |          19.2 |          54.6 |
-| rcspp    |  8 | t2   | PWDefault |       2 |   0.063 |   0.046 |  56/56  |  1.15 | 0.78–1.51   |           9.9 |          62.4 |
-| rcspp    |  8 | t2   | PWBucket  |       2 |   0.076 |   0.060 |  56/56  |  1.36 | 0.92–1.88   |           9.7 |          38.7 |
-| rcspp    | 24 | par  | bgspprc   |      30 |   0.112 |   0.091 |  56/56  |       |             |          20.6 |         165.4 |
-| rcspp    | 24 | par  | PWDefault |       2 |   0.140 |   0.099 |  52/56  |  1.23 | 0.76–1.89   |          12.7 |         186.4 |
-| rcspp    | 24 | par  | PWBucket  |       2 |   0.183 |   0.139 |  52/56  |  1.58 | 0.90–2.48   |          12.1 |         106.1 |
-| rcspp    | 24 | t2   | bgspprc   |       2 |   0.108 |   0.086 |  56/56  |       |             |          22.0 |         167.9 |
-| rcspp    | 24 | t2   | PWDefault |       2 |   0.140 |   0.099 |  52/56  |  1.28 | 0.78–1.95   |          12.7 |         186.4 |
-| rcspp    | 24 | t2   | PWBucket  |       2 |   0.183 |   0.139 |  52/56  |  1.64 | 0.94–2.67   |          12.1 |         106.1 |
+| spprclib |  8 | par  | bgspprc   |      30 |   0.039 |   0.035 |  44/44  |       |             |          16.9 |          64.8 |
+| spprclib |  8 | par  | PWDefault |       2 |   0.082 |   0.066 |  44/44  |  1.88 | 1.03–2.42   |          11.5 |         123.8 |
+| spprclib |  8 | par  | PWBucket  |       2 |   0.036 |   0.029 |  44/44  |  0.94 | 0.76–1.05   |           9.0 |          25.6 |
+| spprclib |  8 | t2   | bgspprc   |       2 |   0.032 |   0.028 |  44/44  |       |             |          17.5 |          67.0 |
+| spprclib |  8 | t2   | PWDefault |       2 |   0.082 |   0.066 |  44/44  |  2.18 | 1.15–2.75   |          11.5 |         123.8 |
+| spprclib |  8 | t2   | PWBucket  |       2 |   0.036 |   0.029 |  44/44  |  1.09 | 0.91–1.19   |           9.0 |          25.6 |
+| spprclib | 24 | par  | bgspprc   |      30 |   0.120 |   0.103 |  44/44  |       |             |          29.4 |         325.7 |
+| spprclib | 24 | par  | PWDefault |       2 |   1.419 |   1.332 |  39/44  | 11.03 | 5.71–27.98  |          25.1 |         200.3 |
+| spprclib | 24 | par  | PWBucket  |       2 |   0.848 |   0.787 |  41/44  |  6.62 | 3.82–12.93  |          20.4 |         221.4 |
+| spprclib | 24 | t2   | bgspprc   |       2 |   0.107 |   0.089 |  44/44  |       |             |          29.9 |         326.5 |
+| spprclib | 24 | t2   | PWDefault |       2 |   1.419 |   1.332 |  39/44  | 12.27 | 6.43–28.97  |          25.1 |         200.3 |
+| spprclib | 24 | t2   | PWBucket  |       2 |   0.848 |   0.787 |  41/44  |  7.36 | 4.42–14.89  |          20.4 |         221.4 |
+| roberti  |  8 | par  | bgspprc   |      30 |   0.083 |   0.078 |  31/31  |       |             |          26.4 |          72.1 |
+| roberti  |  8 | par  | PWDefault |       2 |   0.196 |   0.180 |  31/31  |  2.21 | 1.25–2.84   |          13.5 |         127.6 |
+| roberti  |  8 | par  | PWBucket  |       2 |   0.171 |   0.157 |  31/31  |  1.94 | 1.27–2.31   |          12.0 |          63.9 |
+| roberti  |  8 | t2   | bgspprc   |       2 |   0.075 |   0.069 |  31/31  |       |             |          27.0 |          73.7 |
+| roberti  |  8 | t2   | PWDefault |       2 |   0.196 |   0.180 |  31/31  |  2.43 | 1.38–3.01   |          13.5 |         127.6 |
+| roberti  |  8 | t2   | PWBucket  |       2 |   0.171 |   0.157 |  31/31  |  2.14 | 1.42–2.39   |          12.0 |          63.9 |
+| roberti  | 24 | par  | bgspprc   |      30 |   0.709 |   0.657 |  28/31  |       |             |          87.3 |        1680.5 |
+| roberti  | 24 | par  | PWDefault |       2 |   7.361 |   7.298 |  25/31  | 10.25 | 7.02–18.56  |          46.9 |         210.8 |
+| roberti  | 24 | par  | PWBucket  |       2 |  18.635 |  18.516 |  16/31  | 25.92 | 15.79–65.91 |          41.8 |         126.7 |
+| roberti  | 24 | t2   | bgspprc   |       2 |   0.664 |   0.603 |  28/31  |       |             |          88.0 |        1638.2 |
+| roberti  | 24 | t2   | PWDefault |       2 |   7.361 |   7.298 |  25/31  | 10.94 | 7.57–20.42  |          46.9 |         210.8 |
+| roberti  | 24 | t2   | PWBucket  |       2 |  18.635 |  18.516 |  16/31  | 27.67 | 16.90–70.00 |          41.8 |         126.7 |
+| rcspp    |  8 | par  | bgspprc   |      30 |   0.045 |   0.038 |  56/56  |       |             |          13.6 |          43.7 |
+| rcspp    |  8 | par  | PWDefault |       2 |   0.063 |   0.046 |  56/56  |  1.33 | 0.80–1.77   |           9.9 |          62.4 |
+| rcspp    |  8 | par  | PWBucket  |       2 |   0.076 |   0.060 |  56/56  |  1.56 | 0.97–2.21   |           9.7 |          38.7 |
+| rcspp    |  8 | t2   | bgspprc   |       2 |   0.040 |   0.033 |  56/56  |       |             |          13.7 |          43.3 |
+| rcspp    |  8 | t2   | PWDefault |       2 |   0.063 |   0.046 |  56/56  |  1.45 | 0.93–1.87   |           9.9 |          62.4 |
+| rcspp    |  8 | t2   | PWBucket  |       2 |   0.076 |   0.060 |  56/56  |  1.71 | 1.07–2.38   |           9.7 |          38.7 |
+| rcspp    | 24 | par  | bgspprc   |      30 |   0.078 |   0.061 |  56/56  |       |             |          17.0 |         200.9 |
+| rcspp    | 24 | par  | PWDefault |       2 |   0.140 |   0.099 |  52/56  |  1.72 | 0.90–2.53   |          12.7 |         186.4 |
+| rcspp    | 24 | par  | PWBucket  |       2 |   0.183 |   0.139 |  52/56  |  2.20 | 1.07–3.37   |          12.1 |         106.1 |
+| rcspp    | 24 | t2   | bgspprc   |       2 |   0.073 |   0.056 |  56/56  |       |             |          17.2 |         199.0 |
+| rcspp    | 24 | t2   | PWDefault |       2 |   0.140 |   0.099 |  52/56  |  1.81 | 0.96–2.59   |          12.7 |         186.4 |
+| rcspp    | 24 | t2   | PWBucket  |       2 |   0.183 |   0.139 |  52/56  |  2.32 | 1.12–3.90   |          12.1 |         106.1 |
 
 G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
 reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
@@ -120,61 +131,61 @@ What `t2` and `PWBucket` leave unproven then gets one run of 600 s, which counts
 in no mean. Here sgm is shifted by 0.1 s, and the means of the times are only over
 the instances that both prove.
 
-The machine's kernel was updated between the two passes: the runs at 120 s are on
-Linux 7.0.0-48 and those at 600 s on 7.0.0-56, so the counts at the two limits,
-side by side below, are from different kernels. All times and memory peaks are from
-the first.
+PathWyse's runs at 120 s are on an earlier kernel than its runs at 600 s and than
+all of bgspprc's (see the top of this page). All times and memory peaks are from
+the runs at 120 s.
 
-- **Proofs and speed**: on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 85 of the 96 optima in 120 s and PathWyse 86; with 600 s, 89 and 88. On the 85 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.568 s and 0.668 s<!-- compute_means: end -->.
-- **By class**, over the instances that both prove in 120 s, `t2` against `PWBucket` by sgm is <!-- compute_means: prize-collecting-class-claim -->faster without time windows, at node limit 8, at capacity 40, at size 100; not faster with time windows, at node limit 18, at capacity 25, at size 50<!-- compute_means: end -->.
+- **Proofs and speed**: on two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s) are 0.314 s and 0.708 s<!-- compute_means: end -->.
+- **No second solver**: three of bgspprc's optima at 600 s are proven by us and not confirmed by a second solver, neither in PathWyse's runs here nor in the record: `Loggi-n1001-k31.vrp-n50-c40-nl18-tw0` (-68346), `Loggi-n601-k19.vrp-n100-c40-nl18-tw0` (-82997) and `Loggi-n601-k42.vrp-n50-c40-nl18-tw0` (-71123). Their paths, in [prize_collecting_optima.csv](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/prize_collecting_optima.csv), are checked to be feasible and of that cost, which does not show that they are optimal.
+- **By class**, over the instances that both prove in 120 s, `t2` against `PWBucket` by sgm is <!-- compute_means: prize-collecting-class-claim -->faster without time windows, with time windows, at node limit 8, at capacity 25, at capacity 40, at size 50, at size 100; not faster at node limit 18<!-- compute_means: end -->.
 
 <!-- compute_means: prize-collecting -->
 Proven elementary optima:
 
 | arm      | proven in 120 s | no windows | windows | proven in 600 s | no windows | windows | the others at 120 s |
 |----------|----------------:|-----------:|--------:|----------------:|-----------:|--------:|--------------------:|
-| t2       |           85/96 |      37/48 |   48/48 |           89/96 |      41/48 |   48/48 |          11 TIMEOUT |
-| par      |           85/96 |      37/48 |   48/48 |                 |            |         |          11 TIMEOUT |
+| t2       |           88/96 |      40/48 |   48/48 |           91/96 |      43/48 |   48/48 |           8 TIMEOUT |
+| par      |           88/96 |      40/48 |   48/48 |                 |            |         |           8 TIMEOUT |
 | PWBucket |           86/96 |      38/48 |   48/48 |           88/96 |      40/48 |   48/48 |          10 TIMEOUT |
 
 Times in seconds, geometric means shifted by 0.1 s and not:
 
 | arm | rows both prove | time            | arm sgm 0.1 s | PWBucket | ratio | arm geo | PWBucket | ratio |
 |-----|-----------------|-----------------|--------------:|---------:|------:|--------:|---------:|------:|
-| t2  | 85              | setup and solve |         0.568 |    0.668 |  1.18 |   0.401 |    0.469 |  1.17 |
-| t2  | 85              | wall            |         0.595 |    0.693 |  1.16 |   0.442 |    0.515 |  1.17 |
-| par | 85              | setup and solve |         0.628 |    0.668 |  1.06 |   0.464 |    0.469 |  1.01 |
-| par | 85              | wall            |         0.662 |    0.693 |  1.05 |   0.512 |    0.515 |  1.01 |
+| t2  | 86              | setup and solve |         0.314 |    0.708 |  2.26 |   0.208 |    0.496 |  2.38 |
+| t2  | 86              | wall            |         0.336 |    0.734 |  2.18 |   0.240 |    0.544 |  2.27 |
+| par | 86              | setup and solve |         0.346 |    0.708 |  2.04 |   0.249 |    0.496 |  1.99 |
+| par | 86              | wall            |         0.372 |    0.734 |  1.97 |   0.284 |    0.544 |  1.92 |
 
 Instances proven within a factor of the faster arm's time:
 
 | arms          | arm      | ≤ 1× | ≤ 2× | ≤ 5× | ≤ 10× | ≤ 100× | proven |
 |---------------|----------|-----:|-----:|-----:|------:|-------:|-------:|
-| t2, PWBucket  | t2       |  47% |  53% |  80% |   85% |    89% |    89% |
-| t2, PWBucket  | PWBucket |  43% |  60% |  72% |   78% |    90% |    90% |
-| par, PWBucket | par      |  44% |  52% |  78% |   84% |    89% |    89% |
-| par, PWBucket | PWBucket |  46% |  61% |  74% |   83% |    90% |    90% |
+| t2, PWBucket  | t2       |  54% |  74% |  91% |   92% |    92% |    92% |
+| t2, PWBucket  | PWBucket |  38% |  44% |  57% |   70% |    88% |    90% |
+| par, PWBucket | par      |  54% |  71% |  90% |   92% |    92% |    92% |
+| par, PWBucket | PWBucket |  38% |  48% |  62% |   72% |    89% |    90% |
 
 Peak memory:
 
-| arm      | geo MiB, 85 rows all prove | max of them | max of all |
+| arm      | geo MiB, 86 rows all prove | max of them | max of all |
 |----------|---------------------------:|------------:|-----------:|
-| t2       |                         40 |         172 |        358 |
-| par      |                         54 |         599 |        836 |
+| t2       |                         28 |         167 |        415 |
+| par      |                         36 |         393 |       1133 |
 | PWBucket |                         19 |         130 |        195 |
 
 By class, times shifted by 0.1 s:
 
 | class        |     | instances | t2 proven | par proven | PWBucket proven | both | t2 sgm | PWBucket sgm |
 |--------------|-----|----------:|----------:|-----------:|----------------:|-----:|-------:|-------------:|
-| time windows | no  |        48 |        37 |         37 |              38 |   37 |  0.967 |        1.446 |
-| time windows | yes |        48 |        48 |         48 |              48 |   48 |  0.365 |        0.348 |
-| node limit   | 8   |        48 |        48 |         48 |              48 |   48 |  0.151 |        0.535 |
-| node limit   | 18  |        48 |        37 |         37 |              38 |   37 |  2.270 |        0.882 |
-| capacity     | 25  |        48 |        47 |         47 |              47 |   47 |  0.447 |        0.271 |
-| capacity     | 40  |        48 |        38 |         38 |              39 |   38 |  0.755 |        1.789 |
-| size         | 50  |        48 |        44 |         44 |              45 |   44 |  0.333 |        0.310 |
-| size         | 100 |        48 |        41 |         41 |              41 |   41 |  0.963 |        1.404 |
+| time windows | no  |        48 |        40 |         40 |              38 |   38 |  0.442 |        1.604 |
+| time windows | yes |        48 |        48 |         48 |              48 |   48 |  0.234 |        0.348 |
+| node limit   | 8   |        48 |        48 |         48 |              48 |   48 |  0.072 |        0.535 |
+| node limit   | 18  |        48 |        40 |         40 |              38 |   38 |  1.149 |        0.995 |
+| capacity     | 25  |        48 |        48 |         48 |              47 |   47 |  0.226 |        0.271 |
+| capacity     | 40  |        48 |        40 |         40 |              39 |   39 |  0.451 |        1.966 |
+| size         | 50  |        48 |        45 |         45 |              45 |   45 |  0.218 |        0.359 |
+| size         | 100 |        48 |        43 |         43 |              41 |   41 |  0.452 |        1.404 |
 <!-- compute_means: end -->
 
 ## Parallel pull labelling
@@ -193,12 +204,88 @@ time above 120 s counts as unsolved, at 120 s.
 <!-- compute_means: rcspp -->
 | ng | solver   |    sgm (s) |    geo (s) |   mean (s) |    solved |
 |---:|----------|-----------:|-----------:|-----------:|----------:|
-|  8 | bgspprc  |  **0.058** |  **0.050** |  **0.144** | **56/56** |
+|  8 | bgspprc  |  **0.045** |  **0.038** |  **0.101** | **56/56** |
 |  8 | paper    |      0.063 |      0.053 |      0.406 | **56/56** |
-| 16 | bgspprc  |  **0.085** |  **0.070** |  **0.753** | **56/56** |
+| 16 | bgspprc  |  **0.063** |  **0.050** |  **0.342** | **56/56** |
 | 16 | paper    |      0.106 |      0.086 |      3.010 | **56/56** |
-| 24 | bgspprc  |  **0.112** |  **0.091** |  **2.817** | **56/56** |
+| 24 | bgspprc  |  **0.078** |  **0.061** |  **0.921** | **56/56** |
 | 24 | paper    |      0.136 |      0.108 |      9.123 |     53/56 |
+<!-- compute_means: end -->
+
+## Labelling direction and SIMD
+
+Three ways to label, each in the solver with SIMD and in the one without
+(`bgspprc-solve-nosimd`), all six from one build of the code at the top of this
+page:
+
+- `mono`: forward labels only, on one thread (`--mono --threads 1`);
+- `bidir`: both directions, one after the other, on one thread
+  (`--no-parallel-bidir --threads 1`);
+- `para_bidir`: both directions at once, on 30 threads. With SIMD this is the
+  default.
+
+The one-thread runs are pinned to one core. scalar / SIMD is the geometric mean
+of the per-instance (time without SIMD + 0.01) / (time with SIMD + 0.01), above 1
+where SIMD is faster. A solve that stops at the label cap is unsolved and counts
+as 120 s, as one that times out; none reached the memory limit of 64 GB. mem geo is over the instances that all six
+solve.
+
+- **Direction**: <!-- compute_means: mode-ablation-claim -->the default has the smallest sgm of the six on 9 of the 9 cells (set, ng); with SIMD, `mono` 1.21×–2.41× and `bidir` 1.19×–1.42× its sgm<!-- compute_means: end -->.
+- **SIMD**: <!-- compute_means: mode-ablation-simd-claim -->scalar / SIMD is 1.03–1.23 for `mono`, 1.00–1.16 for `bidir` and 1.01–1.19 for `para_bidir`<!-- compute_means: end --> over the lines of the tables, without rank-1 cuts.
+
+The ablation in the paper on this solver is on another configuration: its `mono`
+and `bidir` rows kept the thread pool.
+
+### spprclib
+
+<!-- compute_means: mode-ablation-spprclib -->
+| ng | direction  | threads | scalar sgm (s) | SIMD sgm (s) | scalar / SIMD | scalar solved | SIMD solved | SIMD mem geo (MiB) |
+|----|------------|--------:|---------------:|-------------:|--------------:|--------------:|------------:|-------------------:|
+| 8  | mono       |       1 |          0.053 |        0.051 |          1.03 |         44/44 |       44/44 |               15.7 |
+| 8  | bidir      |       1 |          0.056 |        0.056 |          1.00 |         44/44 |       44/44 |               17.9 |
+| 8  | para_bidir |      30 |          0.041 |    **0.040** |          1.01 |         44/44 |       44/44 |               17.0 |
+| 16 | mono       |       1 |          0.136 |        0.122 |          1.10 |         44/44 |       44/44 |               22.7 |
+| 16 | bidir      |       1 |          0.095 |        0.090 |          1.05 |         44/44 |       44/44 |               21.8 |
+| 16 | para_bidir |      30 |          0.072 |    **0.067** |          1.06 |         44/44 |       44/44 |               21.1 |
+| 24 | mono       |       1 |          0.365 |        0.310 |          1.17 |         44/44 |       44/44 |               38.1 |
+| 24 | bidir      |       1 |          0.170 |        0.156 |          1.08 |         44/44 |       44/44 |               29.4 |
+| 24 | para_bidir |      30 |          0.132 |    **0.123** |          1.07 |         44/44 |       44/44 |               29.3 |
+
+G-n262-k25-316 is left out at ng 8, 16 and 24: with the ng sets of these runs, ranked by
+reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
+negative cost uses no capacity, and a path may repeat it without end.
+<!-- compute_means: end -->
+
+### Roberti
+
+<!-- compute_means: mode-ablation-roberti -->
+| ng | direction  | threads | scalar sgm (s) | SIMD sgm (s) | scalar / SIMD | scalar solved | SIMD solved | SIMD mem geo (MiB) |
+|----|------------|--------:|---------------:|-------------:|--------------:|--------------:|------------:|-------------------:|
+| 8  | mono       |       1 |          0.116 |        0.110 |          1.05 |         31/31 |       31/31 |               23.3 |
+| 8  | bidir      |       1 |          0.123 |        0.121 |          1.02 |         31/31 |       31/31 |               26.8 |
+| 8  | para_bidir |      30 |          0.089 |    **0.082** |          1.07 |         31/31 |       31/31 |               26.2 |
+| 16 | mono       |       1 |          0.503 |        0.416 |          1.20 |         29/31 |       31/31 |               37.4 |
+| 16 | bidir      |       1 |          0.374 |        0.320 |          1.16 |         31/31 |       31/31 |               37.7 |
+| 16 | para_bidir |      30 |          0.294 |    **0.245** |          1.19 |         31/31 |       31/31 |               39.5 |
+| 24 | mono       |       1 |          1.470 |        1.191 |          1.23 |         28/31 |       28/31 |               63.7 |
+| 24 | bidir      |       1 |          0.974 |        0.836 |          1.16 |         28/31 |       28/31 |               56.9 |
+| 24 | para_bidir |      30 |          0.834 |    **0.703** |          1.18 |         28/31 |       28/31 |               63.8 |
+<!-- compute_means: end -->
+
+### Solomon RCSPP
+
+<!-- compute_means: mode-ablation-rcspp -->
+| ng | direction  | threads | scalar sgm (s) | SIMD sgm (s) | scalar / SIMD | scalar solved | SIMD solved | SIMD mem geo (MiB) |
+|----|------------|--------:|---------------:|-------------:|--------------:|--------------:|------------:|-------------------:|
+| 8  | mono       |       1 |          0.085 |        0.078 |          1.08 |         56/56 |       56/56 |               13.7 |
+| 8  | bidir      |       1 |          0.069 |        0.066 |          1.05 |         56/56 |       56/56 |               14.1 |
+| 8  | para_bidir |      30 |          0.048 |    **0.045** |          1.06 |         56/56 |       56/56 |               13.6 |
+| 16 | mono       |       1 |          0.134 |        0.119 |          1.11 |         55/56 |       55/56 |               15.5 |
+| 16 | bidir      |       1 |          0.096 |        0.088 |          1.08 |         56/56 |       56/56 |               15.4 |
+| 16 | para_bidir |      30 |          0.071 |    **0.064** |          1.10 |         56/56 |       56/56 |               14.9 |
+| 24 | mono       |       1 |          0.168 |        0.149 |          1.12 |         54/56 |       54/56 |               16.5 |
+| 24 | bidir      |       1 |          0.121 |        0.108 |          1.11 |         56/56 |       56/56 |               16.2 |
+| 24 | para_bidir |      30 |          0.091 |    **0.080** |          1.13 |         56/56 |       56/56 |               15.6 |
 <!-- compute_means: end -->
 
 ## Arc elimination
@@ -211,13 +298,19 @@ eliminates at a gap (T_elim), and solves again **at the same costs** (T1). The
 code, the build, the machine and the repetitions are those at the top of this
 page.
 
-- **Second solve**: with a root gap, <!-- compute_means: gap-elim-pay-claim -->T0/T1 is 0.97–1.03 over the table's lines with the means' shift and 1.00–1.11 without, and T_elim + T1 is 2.02–3.66 and 2.66–5.47 times T0; T_elim + T1 is below T0 on 0 of 1840 rows (instance, ng, gap, arm)<!-- compute_means: end -->.
+- **Second solve**: with a root gap, <!-- compute_means: gap-elim-pay-claim -->T0/T1 is 0.98–1.02 over the table's lines with the means' shift and 1.03–1.15 without, and T_elim + T1 is 1.96–3.75 and 2.41–5.99 times T0; T_elim + T1 is below T0 on 0 of 1840 rows (instance, ng, gap, arm)<!-- compute_means: end -->.
 - **Arcs removed**: with a root gap, per ng and gap, <!-- compute_means: gap-elim-shares-claim -->bound-based elimination removes a median of 1.2–4.9 % of the bucket arcs with jump arcs and 0.8–2.0 % without, label-based 21.9–26.3 % and 8.3–10.8 %<!-- compute_means: end -->.
-- **Root gap 0**: on those instances, <!-- compute_means: gap-elim-zero-claim -->T0/T1 is 0.94–1.17 over the table's lines with the means' shift and 1.10–1.43 without, and T_elim + T1 is 1.10–3.05 and 1.18–3.72 times T0; T_elim + T1 is below T0 on 17 of 392 rows (instance, ng, gap, arm)<!-- compute_means: end -->.
+- **Root gap 0**: on those instances, <!-- compute_means: gap-elim-zero-claim -->T0/T1 is 0.94–1.17 over the table's lines with the means' shift and 1.13–1.38 without, and T_elim + T1 is 0.94–3.69 and 0.81–4.87 times T0; T_elim + T1 is below T0 on 85 of 392 rows (instance, ng, gap, arm)<!-- compute_means: end -->.
 - **Checks**: <!-- compute_means: gap-elim-status-claim -->all 2232 rows (instance, ng, gap, arm) finished within 120 s; each keeps the costs of one run, and in none of them the second solve ended at another cost than the first<!-- compute_means: end -->.
 
-So over one more solve at the same costs and at this cutoff,
-<!-- compute_means: gap-elim-verdict-claim -->elimination pays for itself on none of the table's 72 lines, by either mean<!-- compute_means: end -->.
+So over one more solve at the same costs and at this cutoff, with a root gap,
+<!-- compute_means: gap-elim-verdict-claim -->elimination pays for itself on none of the table's 48 lines, by either mean<!-- compute_means: end -->.
+At root gap 0, <!-- compute_means: gap-elim-zero-verdict-claim -->elimination pays for itself on 6 of the table's 24 lines, by either mean<!-- compute_means: end -->.
+Those are the lines of bound-based elimination without jump arcs, where T_elim is
+under 1 ms and T0 6 to 39 ms; four of the six are below T0 by the unshifted mean
+alone. Not all of it need be elimination's doing: after
+[bucket fixing](#bucket-fixing) the second solve of these instances is mostly
+faster too by the unshifted mean, at equal counts of labels on nearly every row.
 What it saves over later pricing calls, whose costs differ, was not measured.
 A likely reason with a root gap, which was not checked: both solves only look for
 paths of reduced cost below 1e-3 (`--theta 1e-3`), far under the gaps, and that
@@ -249,78 +342,78 @@ their column generation converged, and R208 has no root bound at this ng.
 <!-- compute_means: gap-elim -->
 | ng | gap | threads | elimination | jump arcs | solved |          T0 (s) |      T_elim (s) |          T1 (s) |       T0/T1 | (T_elim+T1)/T0 |     % arcs elim. |     % jump arcs | mem geo (MiB) | mem max (MiB) | cost ≠ |
 |----|-----|---------|-------------|-----------|-------:|----------------:|----------------:|----------------:|------------:|---------------:|-----------------:|----------------:|--------------:|--------------:|-------:|
-| 8  | 1   | par     | bound       | jumps     |  40/40 | 0.1016 / 0.0562 | 0.1500 / 0.0991 | 0.1042 / 0.0562 | 0.97 / 1.00 |    2.23 / 2.79 |   1.2 (0.1–83.5) |  0.6 (0.0–15.3) |          25.9 |          85.2 |      0 |
-| 8  | 1   | par     | bound       | nojumps   |  40/40 | 0.1010 / 0.0566 | 0.1485 / 0.0962 | 0.1033 / 0.0560 | 0.98 / 1.01 |    2.22 / 2.71 |   0.8 (0.0–83.1) |   0.0 (0.0–0.0) |          26.9 |          82.1 |      0 |
-| 8  | 1   | par     | label       | jumps     |  40/40 | 0.1014 / 0.0560 | 0.2876 / 0.2197 | 0.1023 / 0.0538 | 0.99 / 1.04 |    3.54 / 4.97 |  21.9 (0.5–84.7) |  9.7 (0.5–21.7) |          33.9 |          96.3 |      0 |
-| 8  | 1   | par     | label       | nojumps   |  40/40 | 0.0988 / 0.0546 | 0.2736 / 0.2069 | 0.1010 / 0.0534 | 0.98 / 1.02 |    3.48 / 4.86 |   8.3 (0.0–84.2) |   0.0 (0.0–0.0) |          32.3 |          91.1 |      0 |
-| 8  | 1   | t2      | bound       | jumps     |  40/40 | 0.0923 / 0.0474 | 0.1406 / 0.0887 | 0.0906 / 0.0434 | 1.02 / 1.09 |    2.22 / 2.83 |   1.2 (0.1–83.5) |  0.6 (0.0–15.3) |          26.4 |          77.9 |      0 |
-| 8  | 1   | t2      | bound       | nojumps   |  40/40 | 0.0924 / 0.0474 | 0.1393 / 0.0872 | 0.0907 / 0.0436 | 1.02 / 1.09 |    2.20 / 2.80 |   0.8 (0.0–83.1) |   0.0 (0.0–0.0) |          27.6 |          75.1 |      0 |
-| 8  | 1   | t2      | label       | jumps     |  40/40 | 0.0922 / 0.0473 | 0.2762 / 0.2088 | 0.0899 / 0.0441 | 1.03 / 1.07 |    3.66 / 5.47 |  21.9 (0.5–84.7) |  9.7 (0.5–21.7) |          34.4 |          89.3 |      0 |
-| 8  | 1   | t2      | label       | nojumps   |  40/40 | 0.0923 / 0.0474 | 0.2640 / 0.1961 | 0.0903 / 0.0441 | 1.02 / 1.07 |    3.52 / 5.20 |   8.3 (0.0–84.2) |   0.0 (0.0–0.0) |          33.2 |          84.8 |      0 |
-| 8  | 1/2 | par     | bound       | jumps     |  40/40 | 0.1014 / 0.0555 | 0.1495 / 0.0966 | 0.1035 / 0.0552 | 0.98 / 1.01 |    2.22 / 2.76 |   1.2 (0.4–86.6) |  0.6 (0.0–15.6) |          26.1 |          84.7 |      0 |
-| 8  | 1/2 | par     | bound       | nojumps   |  40/40 | 0.1027 / 0.0574 | 0.1471 / 0.0951 | 0.1027 / 0.0559 | 1.00 / 1.03 |    2.17 / 2.66 |   0.8 (0.0–86.3) |   0.0 (0.0–0.0) |          26.7 |          82.9 |      0 |
-| 8  | 1/2 | par     | label       | jumps     |  40/40 | 0.1019 / 0.0564 | 0.2445 / 0.1903 | 0.1014 / 0.0525 | 1.01 / 1.07 |    3.11 / 4.41 |  24.7 (0.5–87.7) | 10.5 (0.5–21.9) |          34.3 |          97.5 |      0 |
-| 8  | 1/2 | par     | label       | nojumps   |  40/40 | 0.1028 / 0.0574 | 0.2318 / 0.1766 | 0.1014 / 0.0527 | 1.01 / 1.09 |    2.96 / 4.09 |   8.8 (0.0–87.2) |   0.0 (0.0–0.0) |          32.1 |          92.0 |      0 |
-| 8  | 1/4 | par     | bound       | jumps     |  40/40 | 0.1022 / 0.0566 | 0.1493 / 0.0977 | 0.1048 / 0.0566 | 0.98 / 1.00 |    2.21 / 2.75 |   1.2 (0.5–87.8) |  0.6 (0.0–15.7) |          26.1 |          84.1 |      0 |
-| 8  | 1/4 | par     | bound       | nojumps   |  40/40 | 0.1014 / 0.0561 | 0.1487 / 0.0960 | 0.1021 / 0.0555 | 0.99 / 1.01 |    2.20 / 2.72 |   0.8 (0.0–87.5) |   0.0 (0.0–0.0) |          26.7 |          82.0 |      0 |
-| 8  | 1/4 | par     | label       | jumps     |  40/40 | 0.1000 / 0.0562 | 0.2309 / 0.1799 | 0.1013 / 0.0533 | 0.99 / 1.06 |    3.05 / 4.26 |  25.0 (0.6–88.7) | 11.0 (0.4–21.9) |          34.3 |          98.2 |      0 |
-| 8  | 1/4 | par     | label       | nojumps   |  40/40 | 0.1014 / 0.0569 | 0.2199 / 0.1673 | 0.1010 / 0.0523 | 1.00 / 1.09 |    2.89 / 3.96 |   8.9 (0.0–88.4) |   0.0 (0.0–0.0) |          32.2 |          91.7 |      0 |
-| 8  | 0   | par     | bound       | jumps     |  16/16 | 0.0197 / 0.0128 | 0.0071 / 0.0045 | 0.0198 / 0.0104 | 1.00 / 1.23 |    1.35 / 1.27 |  18.8 (0.7–96.4) |  3.7 (0.0–35.8) |          15.6 |          40.6 |      0 |
-| 8  | 0   | par     | bound       | nojumps   |  16/16 | 0.0192 / 0.0126 | 0.0057 / 0.0044 | 0.0196 / 0.0101 | 0.98 / 1.24 |    1.30 / 1.30 |  11.6 (0.6–96.4) |   0.0 (0.0–0.0) |          15.2 |          42.1 |      0 |
-| 8  | 0   | par     | label       | jumps     |  16/16 | 0.0190 / 0.0121 | 0.0360 / 0.0263 | 0.0163 / 0.0087 | 1.17 / 1.38 |    2.67 / 3.15 | 37.5 (12.6–96.5) |  8.5 (0.0–38.3) |          19.9 |          54.0 |      0 |
-| 8  | 0   | par     | label       | nojumps   |  16/16 | 0.0195 / 0.0129 | 0.0305 / 0.0225 | 0.0176 / 0.0090 | 1.11 / 1.43 |    2.40 / 2.72 |  28.7 (2.7–96.5) |   0.0 (0.0–0.0) |          18.2 |          51.5 |      0 |
-| 8  | 0   | t2      | bound       | jumps     |  16/16 | 0.0160 / 0.0096 | 0.0068 / 0.0038 | 0.0155 / 0.0068 | 1.03 / 1.41 |    1.37 / 1.23 |  18.8 (0.7–96.4) |  3.7 (0.0–35.8) |          16.5 |          42.6 |      0 |
-| 8  | 0   | t2      | bound       | nojumps   |  16/16 | 0.0160 / 0.0096 | 0.0050 / 0.0037 | 0.0154 / 0.0067 | 1.04 / 1.42 |    1.25 / 1.27 |  11.6 (0.6–96.4) |   0.0 (0.0–0.0) |          16.3 |          43.5 |      0 |
-| 8  | 0   | t2      | label       | jumps     |  16/16 | 0.0160 / 0.0096 | 0.0348 / 0.0252 | 0.0157 / 0.0069 | 1.02 / 1.38 |    3.05 / 3.72 | 37.5 (12.6–96.5) |  8.5 (0.0–38.3) |          20.8 |          55.3 |      0 |
-| 8  | 0   | t2      | label       | nojumps   |  16/16 | 0.0160 / 0.0096 | 0.0287 / 0.0209 | 0.0155 / 0.0068 | 1.03 / 1.40 |    2.68 / 3.25 |  28.7 (2.7–96.5) |   0.0 (0.0–0.0) |          19.5 |          53.0 |      0 |
-| 16 | 1   | par     | bound       | jumps     |  40/40 | 0.1777 / 0.0815 | 0.2647 / 0.1500 | 0.1820 / 0.0811 | 0.98 / 1.01 |    2.12 / 2.86 |   2.4 (0.1–83.6) |  0.7 (0.0–16.7) |          28.5 |         172.8 |      0 |
-| 16 | 1   | par     | bound       | nojumps   |  40/40 | 0.1799 / 0.0836 | 0.2632 / 0.1497 | 0.1815 / 0.0811 | 0.99 / 1.03 |    2.08 / 2.79 |   1.2 (0.0–83.2) |   0.0 (0.0–0.0) |          29.0 |         170.7 |      0 |
-| 16 | 1   | par     | label       | jumps     |  40/40 | 0.1780 / 0.0806 | 0.4058 / 0.2925 | 0.1787 / 0.0769 | 1.00 / 1.05 |    2.90 / 4.72 |  22.8 (0.5–84.7) | 10.9 (0.4–22.5) |          36.6 |         185.0 |      0 |
-| 16 | 1   | par     | label       | nojumps   |  40/40 | 0.1806 / 0.0825 | 0.3922 / 0.2769 | 0.1805 / 0.0777 | 1.00 / 1.06 |    2.79 / 4.42 |   8.9 (0.0–84.2) |   0.0 (0.0–0.0) |          34.6 |         179.0 |      0 |
-| 16 | 1   | t2      | bound       | jumps     |  40/40 | 0.1700 / 0.0704 | 0.2547 / 0.1379 | 0.1685 / 0.0651 | 1.01 / 1.08 |    2.08 / 2.93 |   2.4 (0.1–83.6) |  0.7 (0.0–16.7) |          28.9 |         157.7 |      0 |
-| 16 | 1   | t2      | bound       | nojumps   |  40/40 | 0.1697 / 0.0704 | 0.2521 / 0.1353 | 0.1682 / 0.0652 | 1.01 / 1.08 |    2.06 / 2.90 |   1.2 (0.0–83.2) |   0.0 (0.0–0.0) |          29.8 |         154.8 |      0 |
-| 16 | 1   | t2      | label       | jumps     |  40/40 | 0.1698 / 0.0703 | 0.3949 / 0.2807 | 0.1679 / 0.0666 | 1.01 / 1.06 |    2.93 / 5.13 |  22.8 (0.5–84.7) | 10.9 (0.4–22.5) |          37.2 |         170.1 |      0 |
-| 16 | 1   | t2      | label       | nojumps   |  40/40 | 0.1698 / 0.0704 | 0.3806 / 0.2648 | 0.1682 / 0.0666 | 1.01 / 1.06 |    2.84 / 4.87 |   8.9 (0.0–84.2) |   0.0 (0.0–0.0) |          35.4 |         164.5 |      0 |
-| 16 | 1/2 | par     | bound       | jumps     |  40/40 | 0.1792 / 0.0814 | 0.2637 / 0.1465 | 0.1812 / 0.0799 | 0.99 / 1.02 |    2.09 / 2.81 |   2.7 (0.4–86.8) |  0.7 (0.0–17.0) |          28.7 |         172.8 |      0 |
-| 16 | 1/2 | par     | bound       | nojumps   |  40/40 | 0.1791 / 0.0822 | 0.2628 / 0.1466 | 0.1811 / 0.0802 | 0.99 / 1.03 |    2.08 / 2.78 |   1.2 (0.0–86.5) |   0.0 (0.0–0.0) |          29.0 |         168.9 |      0 |
-| 16 | 1/2 | par     | label       | jumps     |  40/40 | 0.1784 / 0.0833 | 0.3753 / 0.2708 | 0.1800 / 0.0776 | 0.99 / 1.07 |    2.74 / 4.32 |  25.2 (0.6–87.9) | 11.6 (0.5–22.7) |          37.1 |         186.6 |      0 |
-| 16 | 1/2 | par     | label       | nojumps   |  40/40 | 0.1792 / 0.0819 | 0.3589 / 0.2529 | 0.1796 / 0.0771 | 1.00 / 1.06 |    2.63 / 4.15 |   9.4 (0.0–87.4) |   0.0 (0.0–0.0) |          34.6 |         180.1 |      0 |
-| 16 | 1/4 | par     | bound       | jumps     |  40/40 | 0.1782 / 0.0807 | 0.2638 / 0.1472 | 0.1820 / 0.0799 | 0.98 / 1.01 |    2.10 / 2.84 |   2.8 (0.5–88.0) |  0.7 (0.0–17.1) |          29.0 |         175.5 |      0 |
-| 16 | 1/4 | par     | bound       | nojumps   |  40/40 | 0.1809 / 0.0845 | 0.2621 / 0.1451 | 0.1822 / 0.0806 | 0.99 / 1.05 |    2.06 / 2.69 |   1.3 (0.0–87.8) |   0.0 (0.0–0.0) |          28.9 |         171.8 |      0 |
-| 16 | 1/4 | par     | label       | jumps     |  40/40 | 0.1784 / 0.0820 | 0.3635 / 0.2604 | 0.1801 / 0.0770 | 0.99 / 1.07 |    2.67 / 4.25 |  25.5 (0.6–89.1) | 11.7 (0.4–22.8) |          37.3 |         189.8 |      0 |
-| 16 | 1/4 | par     | label       | nojumps   |  40/40 | 0.1785 / 0.0799 | 0.3487 / 0.2437 | 0.1790 / 0.0762 | 1.00 / 1.05 |    2.58 / 4.12 |   9.6 (0.0–88.7) |   0.0 (0.0–0.0) |          34.8 |         181.9 |      0 |
-| 16 | 0   | par     | bound       | jumps     |  16/16 | 0.0476 / 0.0178 | 0.0080 / 0.0047 | 0.0493 / 0.0154 | 0.97 / 1.16 |    1.19 / 1.28 |  16.6 (0.7–96.5) |  2.5 (0.0–26.6) |          16.6 |          62.1 |      0 |
-| 16 | 0   | par     | bound       | nojumps   |  16/16 | 0.0489 / 0.0191 | 0.0068 / 0.0050 | 0.0498 / 0.0164 | 0.98 / 1.17 |    1.14 / 1.31 |   7.9 (0.1–96.4) |   0.0 (0.0–0.0) |          16.4 |          66.0 |      0 |
-| 16 | 0   | par     | label       | jumps     |  16/16 | 0.0494 / 0.0189 | 0.0457 / 0.0297 | 0.0456 / 0.0135 | 1.08 / 1.40 |    1.70 / 2.65 |  36.8 (6.4–96.5) |  7.1 (0.1–31.0) |          21.0 |          74.7 |      0 |
-| 16 | 0   | par     | label       | nojumps   |  16/16 | 0.0486 / 0.0186 | 0.0394 / 0.0249 | 0.0449 / 0.0135 | 1.08 / 1.37 |    1.57 / 2.36 |  28.8 (0.2–96.5) |   0.0 (0.0–0.0) |          19.9 |          75.4 |      0 |
-| 16 | 0   | t2      | bound       | jumps     |  16/16 | 0.0439 / 0.0144 | 0.0074 / 0.0040 | 0.0430 / 0.0106 | 1.02 / 1.36 |    1.13 / 1.18 |  16.6 (0.7–96.5) |  2.5 (0.0–26.6) |          17.5 |          60.3 |      0 |
-| 16 | 0   | t2      | bound       | nojumps   |  16/16 | 0.0438 / 0.0143 | 0.0062 / 0.0040 | 0.0429 / 0.0105 | 1.02 / 1.36 |    1.10 / 1.23 |   7.9 (0.1–96.4) |   0.0 (0.0–0.0) |          17.6 |          67.2 |      0 |
-| 16 | 0   | t2      | label       | jumps     |  16/16 | 0.0439 / 0.0143 | 0.0442 / 0.0282 | 0.0431 / 0.0106 | 1.02 / 1.35 |    1.82 / 3.21 |  36.8 (6.4–96.5) |  7.1 (0.1–31.0) |          22.0 |          74.9 |      0 |
-| 16 | 0   | t2      | label       | nojumps   |  16/16 | 0.0439 / 0.0144 | 0.0381 / 0.0237 | 0.0426 / 0.0106 | 1.03 / 1.35 |    1.66 / 2.82 |  28.8 (0.2–96.5) |   0.0 (0.0–0.0) |          20.9 |          76.7 |      0 |
-| 24 | 1   | par     | bound       | jumps     |  35/35 | 0.1741 / 0.0738 | 0.2583 / 0.1380 | 0.1774 / 0.0725 | 0.98 / 1.02 |    2.07 / 2.88 |   3.8 (0.0–84.8) |  2.0 (0.0–15.9) |          27.1 |         196.7 |      0 |
-| 24 | 1   | par     | bound       | nojumps   |  35/35 | 0.1738 / 0.0738 | 0.2566 / 0.1351 | 0.1786 / 0.0732 | 0.97 / 1.01 |    2.06 / 2.85 |   1.8 (0.0–84.4) |   0.0 (0.0–0.0) |          27.4 |         196.3 |      0 |
-| 24 | 1   | par     | label       | jumps     |  35/35 | 0.1742 / 0.0717 | 0.3853 / 0.2690 | 0.1747 / 0.0689 | 1.00 / 1.04 |    2.81 / 4.86 |  23.9 (0.0–85.6) | 11.7 (0.0–21.8) |          34.9 |         198.1 |      0 |
-| 24 | 1   | par     | label       | nojumps   |  35/35 | 0.1750 / 0.0733 | 0.3727 / 0.2541 | 0.1757 / 0.0696 | 1.00 / 1.05 |    2.72 / 4.55 |  10.0 (0.0–85.0) |   0.0 (0.0–0.0) |          32.9 |         198.3 |      0 |
-| 24 | 1   | t2      | bound       | jumps     |  35/35 | 0.1659 / 0.0629 | 0.2488 / 0.1260 | 0.1645 / 0.0574 | 1.01 / 1.10 |    2.04 / 2.96 |   3.8 (0.0–84.8) |  2.0 (0.0–15.9) |          27.6 |         178.3 |      0 |
-| 24 | 1   | t2      | bound       | nojumps   |  35/35 | 0.1660 / 0.0629 | 0.2467 / 0.1242 | 0.1642 / 0.0575 | 1.01 / 1.09 |    2.02 / 2.94 |   1.8 (0.0–84.4) |   0.0 (0.0–0.0) |          28.3 |         180.9 |      0 |
-| 24 | 1   | t2      | label       | jumps     |  35/35 | 0.1658 / 0.0627 | 0.3754 / 0.2581 | 0.1638 / 0.0588 | 1.01 / 1.07 |    2.84 / 5.26 |  23.9 (0.0–85.6) | 11.7 (0.0–21.8) |          35.5 |         178.2 |      0 |
-| 24 | 1   | t2      | label       | nojumps   |  35/35 | 0.1660 / 0.0628 | 0.3612 / 0.2425 | 0.1642 / 0.0587 | 1.01 / 1.07 |    2.74 / 4.98 |  10.0 (0.0–85.0) |   0.0 (0.0–0.0) |          33.6 |         178.0 |      0 |
-| 24 | 1/2 | par     | bound       | jumps     |  35/35 | 0.1754 / 0.0738 | 0.2571 / 0.1347 | 0.1765 / 0.0710 | 0.99 / 1.04 |    2.03 / 2.81 |   4.5 (0.0–88.0) |  2.5 (0.0–16.2) |          27.6 |         203.8 |      0 |
-| 24 | 1/2 | par     | bound       | nojumps   |  35/35 | 0.1745 / 0.0747 | 0.2556 / 0.1348 | 0.1781 / 0.0720 | 0.98 / 1.04 |    2.05 / 2.80 |   1.9 (0.0–87.6) |   0.0 (0.0–0.0) |          27.7 |         204.2 |      0 |
-| 24 | 1/2 | par     | label       | jumps     |  35/35 | 0.1758 / 0.0753 | 0.3608 / 0.2505 | 0.1751 / 0.0687 | 1.00 / 1.10 |    2.64 / 4.38 |  25.9 (0.0–88.6) | 12.4 (0.0–22.0) |          35.2 |         203.4 |      0 |
-| 24 | 1/2 | par     | label       | nojumps   |  35/35 | 0.1745 / 0.0741 | 0.3442 / 0.2305 | 0.1738 / 0.0680 | 1.00 / 1.09 |    2.55 / 4.14 |  10.6 (0.0–88.2) |   0.0 (0.0–0.0) |          33.0 |         200.9 |      0 |
-| 24 | 1/4 | par     | bound       | jumps     |  35/35 | 0.1752 / 0.0737 | 0.2584 / 0.1372 | 0.1765 / 0.0718 | 0.99 / 1.03 |    2.05 / 2.86 |   4.9 (0.0–89.3) |  2.6 (0.0–16.3) |          27.4 |         192.8 |      0 |
-| 24 | 1/4 | par     | bound       | nojumps   |  35/35 | 0.1744 / 0.0737 | 0.2546 / 0.1340 | 0.1758 / 0.0704 | 0.99 / 1.05 |    2.03 / 2.80 |   2.0 (0.0–89.0) |   0.0 (0.0–0.0) |          27.5 |         203.8 |      0 |
-| 24 | 1/4 | par     | label       | jumps     |  35/35 | 0.1761 / 0.0761 | 0.3528 / 0.2413 | 0.1747 / 0.0684 | 1.01 / 1.11 |    2.59 / 4.19 |  26.3 (0.0–89.7) | 12.4 (0.0–22.1) |          35.3 |         204.9 |      0 |
-| 24 | 1/4 | par     | label       | nojumps   |  35/35 | 0.1735 / 0.0722 | 0.3375 / 0.2243 | 0.1743 / 0.0680 | 1.00 / 1.06 |    2.53 / 4.16 |  10.8 (0.0–89.3) |   0.0 (0.0–0.0) |          32.9 |         204.9 |      0 |
-| 24 | 0   | par     | bound       | jumps     |  17/17 | 0.0264 / 0.0161 | 0.0075 / 0.0050 | 0.0270 / 0.0147 | 0.98 / 1.10 |    1.28 / 1.34 |  15.3 (0.9–96.1) |  2.9 (0.0–28.0) |          16.1 |          42.2 |      0 |
-| 24 | 0   | par     | bound       | nojumps   |  17/17 | 0.0255 / 0.0163 | 0.0063 / 0.0051 | 0.0273 / 0.0149 | 0.94 / 1.10 |    1.30 / 1.35 |   8.9 (0.2–95.5) |   0.0 (0.0–0.0) |          16.0 |          42.5 |      0 |
-| 24 | 0   | par     | label       | jumps     |  17/17 | 0.0259 / 0.0159 | 0.0405 / 0.0290 | 0.0241 / 0.0126 | 1.07 / 1.26 |    2.38 / 2.85 | 36.1 (12.7–96.3) |  9.7 (0.6–31.0) |          20.8 |          55.1 |      0 |
-| 24 | 0   | par     | label       | nojumps   |  17/17 | 0.0258 / 0.0157 | 0.0341 / 0.0246 | 0.0243 / 0.0128 | 1.06 / 1.23 |    2.15 / 2.58 |  25.8 (1.4–95.7) |   0.0 (0.0–0.0) |          19.4 |          52.1 |      0 |
-| 24 | 0   | t2      | bound       | jumps     |  17/17 | 0.0224 / 0.0128 | 0.0072 / 0.0044 | 0.0216 / 0.0103 | 1.03 / 1.24 |    1.26 / 1.28 |  15.3 (0.9–96.1) |  2.9 (0.0–28.0) |          17.0 |          42.7 |      0 |
-| 24 | 0   | t2      | bound       | nojumps   |  17/17 | 0.0224 / 0.0128 | 0.0056 / 0.0040 | 0.0213 / 0.0102 | 1.05 / 1.26 |    1.18 / 1.25 |   8.9 (0.2–95.5) |   0.0 (0.0–0.0) |          17.1 |          43.8 |      0 |
-| 24 | 0   | t2      | label       | jumps     |  17/17 | 0.0224 / 0.0127 | 0.0394 / 0.0279 | 0.0228 / 0.0105 | 0.98 / 1.21 |    2.63 / 3.29 | 36.1 (12.7–96.3) |  9.7 (0.6–31.0) |          21.8 |          56.0 |      0 |
-| 24 | 0   | t2      | label       | nojumps   |  17/17 | 0.0225 / 0.0128 | 0.0329 / 0.0233 | 0.0228 / 0.0104 | 0.99 / 1.23 |    2.34 / 2.89 |  25.8 (1.4–95.7) |   0.0 (0.0–0.0) |          20.4 |          53.6 |      0 |
+| 8  | 1   | par     | bound       | jumps     |  40/40 | 0.0804 / 0.0448 | 0.1167 / 0.0737 | 0.0819 / 0.0437 | 0.98 / 1.03 |    2.21 / 2.65 |   1.2 (0.1–83.5) |  0.6 (0.0–15.3) |          20.1 |          74.1 |      0 |
+| 8  | 1   | par     | bound       | nojumps   |  40/40 | 0.0818 / 0.0469 | 0.1144 / 0.0691 | 0.0814 / 0.0429 | 1.00 / 1.09 |    2.13 / 2.41 |   0.8 (0.0–83.1) |   0.0 (0.0–0.0) |          19.5 |          75.3 |      0 |
+| 8  | 1   | par     | label       | jumps     |  40/40 | 0.0817 / 0.0459 | 0.2302 / 0.1750 | 0.0804 / 0.0412 | 1.02 / 1.11 |    3.50 / 4.81 |  21.9 (0.5–84.7) |  9.7 (0.5–21.7) |          27.6 |          85.5 |      0 |
+| 8  | 1   | par     | label       | nojumps   |  40/40 | 0.0805 / 0.0450 | 0.2226 / 0.1689 | 0.0804 / 0.0415 | 1.00 / 1.08 |    3.46 / 4.78 |   8.3 (0.0–84.2) |   0.0 (0.0–0.0) |          25.1 |          85.5 |      0 |
+| 8  | 1   | t2      | bound       | jumps     |  40/40 | 0.0713 / 0.0332 | 0.1092 / 0.0637 | 0.0711 / 0.0308 | 1.00 / 1.08 |    2.23 / 2.90 |   1.2 (0.1–83.5) |  0.6 (0.0–15.3) |          18.6 |          64.5 |      0 |
+| 8  | 1   | t2      | bound       | nojumps   |  40/40 | 0.0710 / 0.0331 | 0.1059 / 0.0585 | 0.0708 / 0.0308 | 1.00 / 1.07 |    2.19 / 2.74 |   0.8 (0.0–83.1) |   0.0 (0.0–0.0) |          18.0 |          64.1 |      0 |
+| 8  | 1   | t2      | label       | jumps     |  40/40 | 0.0712 / 0.0332 | 0.2199 / 0.1620 | 0.0707 / 0.0323 | 1.01 / 1.03 |    3.75 / 5.99 |  21.9 (0.5–84.7) |  9.7 (0.5–21.7) |          26.0 |          75.5 |      0 |
+| 8  | 1   | t2      | label       | nojumps   |  40/40 | 0.0715 / 0.0336 | 0.2129 / 0.1546 | 0.0706 / 0.0319 | 1.01 / 1.05 |    3.63 / 5.69 |   8.3 (0.0–84.2) |   0.0 (0.0–0.0) |          23.5 |          74.2 |      0 |
+| 8  | 1/2 | par     | bound       | jumps     |  40/40 | 0.0813 / 0.0458 | 0.1157 / 0.0702 | 0.0817 / 0.0424 | 1.00 / 1.08 |    2.16 / 2.48 |   1.2 (0.4–86.6) |  0.6 (0.0–15.6) |          20.0 |          74.1 |      0 |
+| 8  | 1/2 | par     | bound       | nojumps   |  40/40 | 0.0806 / 0.0443 | 0.1125 / 0.0659 | 0.0817 / 0.0428 | 0.99 / 1.04 |    2.14 / 2.47 |   0.8 (0.0–86.3) |   0.0 (0.0–0.0) |          19.5 |          74.7 |      0 |
+| 8  | 1/2 | par     | label       | jumps     |  40/40 | 0.0801 / 0.0450 | 0.1980 / 0.1540 | 0.0806 / 0.0412 | 0.99 / 1.09 |    3.20 / 4.46 |  24.7 (0.5–87.7) | 10.5 (0.5–21.9) |          27.8 |          87.4 |      0 |
+| 8  | 1/2 | par     | label       | nojumps   |  40/40 | 0.0813 / 0.0459 | 0.1898 / 0.1451 | 0.0805 / 0.0412 | 1.01 / 1.12 |    3.05 / 4.16 |   8.8 (0.0–87.2) |   0.0 (0.0–0.0) |          24.9 |          85.9 |      0 |
+| 8  | 1/4 | par     | bound       | jumps     |  40/40 | 0.0805 / 0.0445 | 0.1166 / 0.0729 | 0.0821 / 0.0430 | 0.98 / 1.03 |    2.20 / 2.63 |   1.2 (0.5–87.8) |  0.6 (0.0–15.7) |          20.3 |          75.9 |      0 |
+| 8  | 1/4 | par     | bound       | nojumps   |  40/40 | 0.0810 / 0.0459 | 0.1134 / 0.0680 | 0.0822 / 0.0438 | 0.98 / 1.05 |    2.15 / 2.45 |   0.8 (0.0–87.5) |   0.0 (0.0–0.0) |          19.5 |          75.5 |      0 |
+| 8  | 1/4 | par     | label       | jumps     |  40/40 | 0.0798 / 0.0441 | 0.1864 / 0.1437 | 0.0800 / 0.0406 | 1.00 / 1.09 |    3.07 / 4.30 |  25.0 (0.6–88.7) | 11.0 (0.4–21.9) |          27.9 |          88.5 |      0 |
+| 8  | 1/4 | par     | label       | nojumps   |  40/40 | 0.0805 / 0.0445 | 0.1812 / 0.1400 | 0.0808 / 0.0415 | 1.00 / 1.07 |    2.98 / 4.20 |   8.9 (0.0–88.4) |   0.0 (0.0–0.0) |          25.0 |          85.7 |      0 |
+| 8  | 0   | par     | bound       | jumps     |  16/16 | 0.0162 / 0.0099 | 0.0047 / 0.0021 | 0.0148 / 0.0078 | 1.10 / 1.27 |    1.20 / 1.21 |  18.8 (0.7–96.4) |  3.7 (0.0–35.8) |          12.1 |          22.3 |      0 |
+| 8  | 0   | par     | bound       | nojumps   |  16/16 | 0.0164 / 0.0104 | 0.0005 / 0.0005 | 0.0150 / 0.0076 | 1.10 / 1.38 |    0.94 / 0.81 |  11.6 (0.6–96.4) |   0.0 (0.0–0.0) |          11.0 |          18.0 |      0 |
+| 8  | 0   | par     | label       | jumps     |  16/16 | 0.0152 / 0.0099 | 0.0310 / 0.0228 | 0.0136 / 0.0072 | 1.11 / 1.38 |    2.89 / 3.35 | 37.5 (12.6–96.5) |  8.5 (0.0–38.3) |          16.0 |          34.0 |      0 |
+| 8  | 0   | par     | label       | nojumps   |  16/16 | 0.0144 / 0.0094 | 0.0269 / 0.0201 | 0.0136 / 0.0073 | 1.05 / 1.30 |    2.76 / 3.20 |  28.7 (2.7–96.5) |   0.0 (0.0–0.0) |          14.2 |          26.8 |      0 |
+| 8  | 0   | t2      | bound       | jumps     |  16/16 | 0.0106 / 0.0058 | 0.0045 / 0.0019 | 0.0099 / 0.0044 | 1.07 / 1.30 |    1.35 / 1.37 |  18.8 (0.7–96.4) |  3.7 (0.0–35.8) |          11.9 |          22.4 |      0 |
+| 8  | 0   | t2      | bound       | nojumps   |  16/16 | 0.0105 / 0.0057 | 0.0008 / 0.0006 | 0.0100 / 0.0045 | 1.05 / 1.27 |    1.02 / 0.97 |  11.6 (0.6–96.4) |   0.0 (0.0–0.0) |          10.8 |          18.3 |      0 |
+| 8  | 0   | t2      | label       | jumps     |  16/16 | 0.0105 / 0.0057 | 0.0285 / 0.0201 | 0.0111 / 0.0050 | 0.94 / 1.13 |    3.69 / 4.87 | 37.5 (12.6–96.5) |  8.5 (0.0–38.3) |          15.8 |          34.1 |      0 |
+| 8  | 0   | t2      | label       | nojumps   |  16/16 | 0.0105 / 0.0059 | 0.0252 / 0.0187 | 0.0104 / 0.0048 | 1.01 / 1.23 |    3.30 / 4.39 |  28.7 (2.7–96.5) |   0.0 (0.0–0.0) |          14.1 |          28.0 |      0 |
+| 16 | 1   | par     | bound       | jumps     |  40/40 | 0.1326 / 0.0616 | 0.1921 / 0.1059 | 0.1327 / 0.0573 | 1.00 / 1.08 |    2.07 / 2.67 |   2.4 (0.1–83.6) |  0.7 (0.0–16.7) |          23.4 |         181.1 |      0 |
+| 16 | 1   | par     | bound       | nojumps   |  40/40 | 0.1328 / 0.0625 | 0.1871 / 0.0958 | 0.1321 / 0.0574 | 1.01 / 1.09 |    2.02 / 2.47 |   1.2 (0.0–83.2) |   0.0 (0.0–0.0) |          22.7 |         181.3 |      0 |
+| 16 | 1   | par     | label       | jumps     |  40/40 | 0.1323 / 0.0612 | 0.3066 / 0.2210 | 0.1315 / 0.0555 | 1.01 / 1.10 |    2.93 / 4.65 |  22.8 (0.5–84.7) | 10.9 (0.4–22.5) |          31.2 |         195.6 |      0 |
+| 16 | 1   | par     | label       | nojumps   |  40/40 | 0.1333 / 0.0629 | 0.2988 / 0.2106 | 0.1312 / 0.0556 | 1.02 / 1.13 |    2.85 / 4.35 |   8.9 (0.0–84.2) |   0.0 (0.0–0.0) |          28.4 |         191.4 |      0 |
+| 16 | 1   | t2      | bound       | jumps     |  40/40 | 0.1228 / 0.0467 | 0.1836 / 0.0923 | 0.1220 / 0.0431 | 1.01 / 1.08 |    2.08 / 2.95 |   2.4 (0.1–83.6) |  0.7 (0.0–16.7) |          21.8 |         160.3 |      0 |
+| 16 | 1   | t2      | bound       | nojumps   |  40/40 | 0.1221 / 0.0465 | 0.1792 / 0.0850 | 0.1218 / 0.0431 | 1.00 / 1.08 |    2.05 / 2.79 |   1.2 (0.0–83.2) |   0.0 (0.0–0.0) |          21.1 |         160.1 |      0 |
+| 16 | 1   | t2      | label       | jumps     |  40/40 | 0.1223 / 0.0463 | 0.2961 / 0.2052 | 0.1211 / 0.0447 | 1.01 / 1.04 |    3.01 / 5.58 |  22.8 (0.5–84.7) | 10.9 (0.4–22.5) |          29.6 |         172.9 |      0 |
+| 16 | 1   | t2      | label       | nojumps   |  40/40 | 0.1221 / 0.0463 | 0.2873 / 0.1958 | 0.1219 / 0.0450 | 1.00 / 1.03 |    2.95 / 5.38 |   8.9 (0.0–84.2) |   0.0 (0.0–0.0) |          26.8 |         170.1 |      0 |
+| 16 | 1/2 | par     | bound       | jumps     |  40/40 | 0.1336 / 0.0617 | 0.1909 / 0.1032 | 0.1324 / 0.0565 | 1.01 / 1.09 |    2.04 / 2.61 |   2.7 (0.4–86.8) |  0.7 (0.0–17.0) |          23.6 |         183.5 |      0 |
+| 16 | 1/2 | par     | bound       | nojumps   |  40/40 | 0.1339 / 0.0640 | 0.1867 / 0.0964 | 0.1326 / 0.0578 | 1.01 / 1.11 |    2.01 / 2.43 |   1.2 (0.0–86.5) |   0.0 (0.0–0.0) |          22.6 |         184.6 |      0 |
+| 16 | 1/2 | par     | label       | jumps     |  40/40 | 0.1308 / 0.0601 | 0.2821 / 0.2010 | 0.1308 / 0.0545 | 1.00 / 1.10 |    2.78 / 4.38 |  25.2 (0.6–87.9) | 11.6 (0.5–22.7) |          31.6 |         197.4 |      0 |
+| 16 | 1/2 | par     | label       | nojumps   |  40/40 | 0.1320 / 0.0602 | 0.2725 / 0.1897 | 0.1309 / 0.0548 | 1.01 / 1.10 |    2.68 / 4.18 |   9.4 (0.0–87.4) |   0.0 (0.0–0.0) |          28.5 |         194.0 |      0 |
+| 16 | 1/4 | par     | bound       | jumps     |  40/40 | 0.1325 / 0.0617 | 0.1910 / 0.1024 | 0.1328 / 0.0565 | 1.00 / 1.09 |    2.06 / 2.60 |   2.8 (0.5–88.0) |  0.7 (0.0–17.1) |          23.6 |         189.7 |      0 |
+| 16 | 1/4 | par     | bound       | nojumps   |  40/40 | 0.1330 / 0.0618 | 0.1854 / 0.0932 | 0.1331 / 0.0576 | 1.00 / 1.07 |    2.01 / 2.46 |   1.3 (0.0–87.8) |   0.0 (0.0–0.0) |          22.8 |         190.7 |      0 |
+| 16 | 1/4 | par     | label       | jumps     |  40/40 | 0.1318 / 0.0607 | 0.2739 / 0.1951 | 0.1302 / 0.0542 | 1.01 / 1.12 |    2.70 / 4.24 |  25.5 (0.6–89.1) | 11.7 (0.4–22.8) |          31.6 |         203.3 |      0 |
+| 16 | 1/4 | par     | label       | nojumps   |  40/40 | 0.1319 / 0.0608 | 0.2654 / 0.1851 | 0.1313 / 0.0548 | 1.00 / 1.11 |    2.64 / 4.06 |   9.6 (0.0–88.7) |   0.0 (0.0–0.0) |          28.5 |         199.4 |      0 |
+| 16 | 0   | par     | bound       | jumps     |  16/16 | 0.0375 / 0.0140 | 0.0045 / 0.0020 | 0.0390 / 0.0119 | 0.96 / 1.18 |    1.17 / 1.25 |  16.6 (0.7–96.5) |  2.5 (0.0–26.6) |          13.2 |          54.7 |      0 |
+| 16 | 0   | par     | bound       | nojumps   |  16/16 | 0.0385 / 0.0146 | 0.0006 / 0.0005 | 0.0388 / 0.0122 | 0.99 / 1.20 |    1.02 / 0.92 |   7.9 (0.1–96.4) |   0.0 (0.0–0.0) |          12.2 |          54.0 |      0 |
+| 16 | 0   | par     | label       | jumps     |  16/16 | 0.0396 / 0.0144 | 0.0397 / 0.0266 | 0.0371 / 0.0106 | 1.07 / 1.36 |    1.78 / 2.98 |  36.8 (6.4–96.5) |  7.1 (0.1–31.0) |          17.3 |          66.6 |      0 |
+| 16 | 0   | par     | label       | nojumps   |  16/16 | 0.0375 / 0.0139 | 0.0354 / 0.0227 | 0.0374 / 0.0114 | 1.00 / 1.22 |    1.77 / 2.82 |  28.8 (0.2–96.5) |   0.0 (0.0–0.0) |          15.6 |          62.6 |      0 |
+| 16 | 0   | t2      | bound       | jumps     |  16/16 | 0.0328 / 0.0086 | 0.0042 / 0.0018 | 0.0324 / 0.0068 | 1.01 / 1.26 |    1.12 / 1.34 |  16.6 (0.7–96.5) |  2.5 (0.0–26.6) |          12.8 |          48.8 |      0 |
+| 16 | 0   | t2      | bound       | nojumps   |  16/16 | 0.0329 / 0.0086 | 0.0008 / 0.0006 | 0.0325 / 0.0069 | 1.01 / 1.25 |    1.01 / 0.97 |   7.9 (0.1–96.4) |   0.0 (0.0–0.0) |          11.9 |          48.2 |      0 |
+| 16 | 0   | t2      | label       | jumps     |  16/16 | 0.0327 / 0.0088 | 0.0371 / 0.0233 | 0.0327 / 0.0074 | 1.00 / 1.20 |    1.95 / 4.06 |  36.8 (6.4–96.5) |  7.1 (0.1–31.0) |          16.9 |          61.7 |      0 |
+| 16 | 0   | t2      | label       | nojumps   |  16/16 | 0.0328 / 0.0089 | 0.0335 / 0.0210 | 0.0326 / 0.0074 | 1.00 / 1.22 |    1.82 / 3.72 |  28.8 (0.2–96.5) |   0.0 (0.0–0.0) |          15.3 |          58.0 |      0 |
+| 24 | 1   | par     | bound       | jumps     |  35/35 | 0.1274 / 0.0553 | 0.1835 / 0.0933 | 0.1267 / 0.0507 | 1.01 / 1.09 |    2.02 / 2.63 |   3.8 (0.0–84.8) |  2.0 (0.0–15.9) |          22.5 |         232.6 |      0 |
+| 24 | 1   | par     | bound       | nojumps   |  35/35 | 0.1268 / 0.0560 | 0.1804 / 0.0888 | 0.1267 / 0.0518 | 1.00 / 1.08 |    2.01 / 2.53 |   1.8 (0.0–84.4) |   0.0 (0.0–0.0) |          21.9 |         232.9 |      0 |
+| 24 | 1   | par     | label       | jumps     |  35/35 | 0.1264 / 0.0545 | 0.2812 / 0.1956 | 0.1249 / 0.0490 | 1.01 / 1.11 |    2.82 / 4.63 |  23.9 (0.0–85.6) | 11.7 (0.0–21.8) |          30.1 |         234.0 |      0 |
+| 24 | 1   | par     | label       | nojumps   |  35/35 | 0.1260 / 0.0537 | 0.2740 / 0.1898 | 0.1244 / 0.0490 | 1.01 / 1.10 |    2.77 / 4.59 |  10.0 (0.0–85.0) |   0.0 (0.0–0.0) |          27.5 |         231.8 |      0 |
+| 24 | 1   | t2      | bound       | jumps     |  35/35 | 0.1160 / 0.0402 | 0.1754 / 0.0826 | 0.1153 / 0.0368 | 1.01 / 1.09 |    2.05 / 3.02 |   3.8 (0.0–84.8) |  2.0 (0.0–15.9) |          21.1 |         198.7 |      0 |
+| 24 | 1   | t2      | bound       | nojumps   |  35/35 | 0.1159 / 0.0404 | 0.1709 / 0.0756 | 0.1158 / 0.0373 | 1.00 / 1.08 |    2.02 / 2.83 |   1.8 (0.0–84.4) |   0.0 (0.0–0.0) |          20.3 |         198.5 |      0 |
+| 24 | 1   | t2      | label       | jumps     |  35/35 | 0.1163 / 0.0405 | 0.2721 / 0.1831 | 0.1154 / 0.0391 | 1.01 / 1.03 |    2.91 / 5.70 |  23.9 (0.0–85.6) | 11.7 (0.0–21.8) |          28.6 |         198.7 |      0 |
+| 24 | 1   | t2      | label       | nojumps   |  35/35 | 0.1158 / 0.0400 | 0.2648 / 0.1750 | 0.1156 / 0.0386 | 1.00 / 1.04 |    2.86 / 5.53 |  10.0 (0.0–85.0) |   0.0 (0.0–0.0) |          25.8 |         198.6 |      0 |
+| 24 | 1/2 | par     | bound       | jumps     |  35/35 | 0.1260 / 0.0545 | 0.1840 / 0.0953 | 0.1269 / 0.0512 | 0.99 / 1.07 |    2.05 / 2.71 |   4.5 (0.0–88.0) |  2.5 (0.0–16.2) |          22.6 |         238.9 |      0 |
+| 24 | 1/2 | par     | bound       | nojumps   |  35/35 | 0.1258 / 0.0542 | 0.1773 / 0.0824 | 0.1262 / 0.0507 | 1.00 / 1.07 |    1.99 / 2.47 |   1.9 (0.0–87.6) |   0.0 (0.0–0.0) |          21.9 |         238.8 |      0 |
+| 24 | 1/2 | par     | label       | jumps     |  35/35 | 0.1264 / 0.0543 | 0.2644 / 0.1835 | 0.1250 / 0.0488 | 1.01 / 1.11 |    2.69 / 4.42 |  25.9 (0.0–88.6) | 12.4 (0.0–22.0) |          30.4 |         240.1 |      0 |
+| 24 | 1/2 | par     | label       | nojumps   |  35/35 | 0.1268 / 0.0552 | 0.2547 / 0.1727 | 0.1248 / 0.0489 | 1.02 / 1.13 |    2.60 / 4.13 |  10.6 (0.0–88.2) |   0.0 (0.0–0.0) |          27.4 |         237.7 |      0 |
+| 24 | 1/4 | par     | bound       | jumps     |  35/35 | 0.1275 / 0.0553 | 0.1835 / 0.0939 | 0.1263 / 0.0502 | 1.01 / 1.10 |    2.02 / 2.63 |   4.9 (0.0–89.3) |  2.6 (0.0–16.3) |          22.8 |         244.3 |      0 |
+| 24 | 1/4 | par     | bound       | nojumps   |  35/35 | 0.1280 / 0.0556 | 0.1781 / 0.0847 | 0.1262 / 0.0506 | 1.01 / 1.10 |    1.96 / 2.45 |   2.0 (0.0–89.0) |   0.0 (0.0–0.0) |          21.9 |         246.4 |      0 |
+| 24 | 1/4 | par     | label       | jumps     |  35/35 | 0.1273 / 0.0555 | 0.2589 / 0.1774 | 0.1249 / 0.0482 | 1.02 / 1.15 |    2.62 / 4.19 |  26.3 (0.0–89.7) | 12.4 (0.0–22.1) |          30.5 |         242.7 |      0 |
+| 24 | 1/4 | par     | label       | nojumps   |  35/35 | 0.1252 / 0.0524 | 0.2483 / 0.1676 | 0.1247 / 0.0482 | 1.00 / 1.09 |    2.58 / 4.25 |  10.8 (0.0–89.3) |   0.0 (0.0–0.0) |          27.5 |         243.5 |      0 |
+| 24 | 0   | par     | bound       | jumps     |  17/17 | 0.0216 / 0.0136 | 0.0046 / 0.0022 | 0.0210 / 0.0111 | 1.03 / 1.22 |    1.19 / 1.19 |  15.3 (0.9–96.1) |  2.9 (0.0–28.0) |          12.5 |          22.8 |      0 |
+| 24 | 0   | par     | bound       | nojumps   |  17/17 | 0.0209 / 0.0126 | 0.0006 / 0.0005 | 0.0207 / 0.0109 | 1.01 / 1.16 |    1.01 / 0.94 |   8.9 (0.2–95.5) |   0.0 (0.0–0.0) |          11.4 |          18.1 |      0 |
+| 24 | 0   | par     | label       | jumps     |  17/17 | 0.0223 / 0.0134 | 0.0351 / 0.0265 | 0.0191 / 0.0097 | 1.17 / 1.38 |    2.33 / 2.97 | 36.1 (12.7–96.3) |  9.7 (0.6–31.0) |          16.6 |          33.8 |      0 |
+| 24 | 0   | par     | label       | nojumps   |  17/17 | 0.0213 / 0.0134 | 0.0298 / 0.0221 | 0.0193 / 0.0098 | 1.10 / 1.36 |    2.20 / 2.62 |  25.8 (1.4–95.7) |   0.0 (0.0–0.0) |          14.9 |          28.4 |      0 |
+| 24 | 0   | t2      | bound       | jumps     |  17/17 | 0.0158 / 0.0084 | 0.0043 / 0.0020 | 0.0152 / 0.0071 | 1.04 / 1.18 |    1.22 / 1.36 |  15.3 (0.9–96.1) |  2.9 (0.0–28.0) |          12.2 |          23.5 |      0 |
+| 24 | 0   | t2      | bound       | nojumps   |  17/17 | 0.0162 / 0.0083 | 0.0008 / 0.0006 | 0.0154 / 0.0070 | 1.05 / 1.19 |    1.00 / 0.98 |   8.9 (0.2–95.5) |   0.0 (0.0–0.0) |          11.2 |          18.9 |      0 |
+| 24 | 0   | t2      | label       | jumps     |  17/17 | 0.0157 / 0.0081 | 0.0323 / 0.0223 | 0.0164 / 0.0071 | 0.96 / 1.15 |    2.94 / 3.95 | 36.1 (12.7–96.3) |  9.7 (0.6–31.0) |          16.4 |          34.8 |      0 |
+| 24 | 0   | t2      | label       | nojumps   |  17/17 | 0.0157 / 0.0081 | 0.0280 / 0.0195 | 0.0156 / 0.0068 | 1.01 / 1.19 |    2.64 / 3.55 |  25.8 (1.4–95.7) |   0.0 (0.0–0.0) |          14.6 |          28.6 |      0 |
 <!-- compute_means: end -->
 
 Arcs eliminated by Solomon class, on 30 threads: the median and the range, in
@@ -420,10 +513,10 @@ once every later bucket of its vertex is fixed too, to backward labels once ever
 earlier one is. Labelling keeps out of closed buckets only. Fixing adds no jump
 arcs, so there is no run without them.
 
-- **Second solve**: with a root gap, <!-- compute_means: gap-fix-pay-claim -->T0/T1 is 0.98–1.02 over the table's lines with the means' shift and 0.96–1.06 without, and T_fix + T1 is 1.94–2.11 and 2.48–2.66 times T0; T_fix + T1 is below T0 on 0 of 690 rows (instance, ng, gap, threads)<!-- compute_means: end -->.
+- **Second solve**: with a root gap, <!-- compute_means: gap-fix-pay-claim -->T0/T1 is 0.97–1.01 over the table's lines with the means' shift and 1.01–1.07 without, and T_fix + T1 is 1.98–2.16 and 2.39–2.77 times T0; T_fix + T1 is below T0 on 0 of 690 rows (instance, ng, gap, threads)<!-- compute_means: end -->.
 - **Labels**: <!-- compute_means: gap-fix-work-claim -->the second solve creates, compares and keeps exactly as many labels as the first on 690 of 690 rows with a root gap and 94 of 98 rows without; on the others no count changes by more than 0.08 %<!-- compute_means: end -->. Where the counts are equal, fixing saved no labelling, and T0/T1 away from 1 is not its doing.
 - **Buckets fixed**: with a root gap, per ng and gap, <!-- compute_means: gap-fix-shares-claim -->a median of 0.0–2.4 % of the buckets is fixed, 0.0–0.0 % closed to forward and 0.0–2.3 % to backward labels; no bucket is fixed on 342 of the 342 rows (instance, ng, gap, threads) with wide time windows (the classes ending in 2) and on 0 of the 348 rows with tight ones<!-- compute_means: end -->. The medians are those on 30 threads.
-- **Root gap 0**: on those instances, <!-- compute_means: gap-fix-zero-claim -->T0/T1 is 0.93–1.04 over the table's lines with the means' shift and 0.99–1.09 without, and T_fix + T1 is 0.96–1.08 and 0.92–1.02 times T0; T_fix + T1 is below T0 on 66 of 98 rows (instance, ng, gap, threads)<!-- compute_means: end -->. There <!-- compute_means: gap-fix-zero-step-claim -->T_fix is at most 0.2 ms, and on 64 of the 66 rows below T0 the second solve's counts of labels are the first's<!-- compute_means: end -->, so being below T0 is no sign of a saving. Fixing is quick because the first solve's cutoff is above the gap, so its bounds serve. At the other gaps T_fix includes labelling again, up to the gap.
+- **Root gap 0**: on those instances, <!-- compute_means: gap-fix-zero-claim -->T0/T1 is 0.96–1.08 over the table's lines with the means' shift and 1.00–1.12 without, and T_fix + T1 is 0.93–1.05 and 0.89–1.01 times T0; T_fix + T1 is below T0 on 73 of 98 rows (instance, ng, gap, threads)<!-- compute_means: end -->. There <!-- compute_means: gap-fix-zero-step-claim -->T_fix is at most 0.2 ms, and on 70 of the 73 rows below T0 the second solve's counts of labels are the first's<!-- compute_means: end -->, so being below T0 is no sign of a saving. Fixing is quick because the first solve's cutoff is above the gap, so its bounds serve. At the other gaps T_fix includes labelling again, up to the gap.
 - **Checks**: <!-- compute_means: gap-fix-status-claim -->all 788 rows (instance, ng, gap, threads) finished within 120 s; each keeps the costs of one run, and in none of them the second solve ended at another cost than the first<!-- compute_means: end -->.
 
 So over one more solve at the same costs and at this cutoff, with a root gap,
@@ -439,30 +532,30 @@ to backward labels. Two threads (`t2`) ran at every gap.
 <!-- compute_means: gap-fix -->
 | ng | gap | threads | solved |          T0 (s) |       T_fix (s) |          T1 (s) |       T0/T1 | (T_fix+T1)/T0 |        % fixed |    % closed fw |    % closed bw | mem geo (MiB) | mem max (MiB) | cost ≠ |
 |----|-----|---------|-------:|----------------:|----------------:|----------------:|------------:|--------------:|---------------:|---------------:|---------------:|--------------:|--------------:|-------:|
-| 8  | 1   | par     |  40/40 | 0.1028 / 0.0569 | 0.1394 / 0.0832 | 0.1030 / 0.0567 | 1.00 / 1.00 |   2.08 / 2.48 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          24.2 |          82.3 |      0 |
-| 8  | 1   | t2      |  40/40 | 0.0923 / 0.0474 | 0.1297 / 0.0746 | 0.0907 / 0.0448 | 1.02 / 1.06 |   2.10 / 2.54 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          24.4 |          75.1 |      0 |
-| 8  | 1/2 | par     |  40/40 | 0.1015 / 0.0564 | 0.1379 / 0.0829 | 0.1036 / 0.0573 | 0.98 / 0.99 |   2.11 / 2.50 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          24.0 |          81.4 |      0 |
-| 8  | 1/2 | t2      |  40/40 | 0.0921 / 0.0473 | 0.1293 / 0.0737 | 0.0907 / 0.0447 | 1.02 / 1.06 |   2.10 / 2.52 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          24.4 |          75.1 |      0 |
-| 8  | 1/4 | par     |  40/40 | 0.1009 / 0.0558 | 0.1383 / 0.0821 | 0.1029 / 0.0557 | 0.98 / 1.00 |   2.11 / 2.49 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          24.2 |          81.7 |      0 |
-| 8  | 1/4 | t2      |  40/40 | 0.0921 / 0.0473 | 0.1290 / 0.0734 | 0.0905 / 0.0447 | 1.02 / 1.06 |   2.10 / 2.52 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          24.3 |          75.1 |      0 |
-| 8  | 0   | par     |  16/16 | 0.0191 / 0.0125 | 0.0001 / 0.0001 | 0.0194 / 0.0125 | 0.99 / 1.00 |   1.02 / 1.01 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          13.5 |          32.5 |      0 |
-| 8  | 0   | t2      |  16/16 | 0.0160 / 0.0096 | 0.0000 / 0.0000 | 0.0154 / 0.0087 | 1.04 / 1.09 |   0.96 / 0.92 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          14.2 |          33.4 |      0 |
-| 16 | 1   | par     |  40/40 | 0.1804 / 0.0828 | 0.2513 / 0.1273 | 0.1809 / 0.0815 | 1.00 / 1.02 |   2.00 / 2.54 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          26.6 |         169.8 |      0 |
-| 16 | 1   | t2      |  40/40 | 0.1701 / 0.0706 | 0.2418 / 0.1178 | 0.1687 / 0.0670 | 1.01 / 1.05 |   1.99 / 2.64 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          26.9 |         154.8 |      0 |
-| 16 | 1/2 | par     |  40/40 | 0.1800 / 0.0817 | 0.2508 / 0.1292 | 0.1816 / 0.0818 | 0.99 / 1.00 |   2.00 / 2.60 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          26.7 |         170.8 |      0 |
-| 16 | 1/2 | t2      |  40/40 | 0.1701 / 0.0705 | 0.2413 / 0.1168 | 0.1688 / 0.0670 | 1.01 / 1.05 |   1.99 / 2.63 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          26.8 |         153.9 |      0 |
-| 16 | 1/4 | par     |  40/40 | 0.1799 / 0.0806 | 0.2509 / 0.1266 | 0.1817 / 0.0802 | 0.99 / 1.00 |   2.00 / 2.59 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          26.6 |         173.0 |      0 |
-| 16 | 1/4 | t2      |  40/40 | 0.1704 / 0.0707 | 0.2413 / 0.1162 | 0.1689 / 0.0670 | 1.01 / 1.06 |   1.99 / 2.62 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          26.8 |         151.7 |      0 |
-| 16 | 0   | par     |  16/16 | 0.0492 / 0.0186 | 0.0001 / 0.0001 | 0.0498 / 0.0188 | 0.99 / 0.99 |   1.01 / 1.02 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          14.7 |          59.1 |      0 |
-| 16 | 0   | t2      |  16/16 | 0.0439 / 0.0144 | 0.0000 / 0.0000 | 0.0435 / 0.0134 | 1.01 / 1.07 |   0.99 / 0.93 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          15.4 |          57.2 |      0 |
-| 24 | 1   | par     |  35/35 | 0.1748 / 0.0748 | 0.2429 / 0.1170 | 0.1780 / 0.0739 | 0.98 / 1.01 |   1.97 / 2.57 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          25.4 |         197.9 |      0 |
-| 24 | 1   | t2      |  35/35 | 0.1660 / 0.0629 | 0.2353 / 0.1066 | 0.1644 / 0.0594 | 1.01 / 1.06 |   1.95 / 2.66 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          25.6 |         180.8 |      0 |
-| 24 | 1/2 | par     |  35/35 | 0.1740 / 0.0724 | 0.2436 / 0.1153 | 0.1785 / 0.0753 | 0.98 / 0.96 |   1.98 / 2.66 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          25.4 |         203.2 |      0 |
-| 24 | 1/2 | t2      |  35/35 | 0.1660 / 0.0629 | 0.2347 / 0.1051 | 0.1645 / 0.0595 | 1.01 / 1.06 |   1.94 / 2.64 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          25.5 |         178.1 |      0 |
-| 24 | 1/4 | par     |  35/35 | 0.1750 / 0.0739 | 0.2436 / 0.1155 | 0.1784 / 0.0748 | 0.98 / 0.99 |   1.97 / 2.59 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          25.5 |         204.3 |      0 |
-| 24 | 1/4 | t2      |  35/35 | 0.1660 / 0.0631 | 0.2346 / 0.1048 | 0.1647 / 0.0596 | 1.01 / 1.06 |   1.94 / 2.63 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          25.6 |         173.9 |      0 |
-| 24 | 0   | par     |  17/17 | 0.0258 / 0.0165 | 0.0001 / 0.0001 | 0.0276 / 0.0163 | 0.93 / 1.01 |   1.08 / 1.00 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          14.0 |          33.1 |      0 |
-| 24 | 0   | t2      |  17/17 | 0.0224 / 0.0128 | 0.0000 / 0.0000 | 0.0216 / 0.0119 | 1.04 / 1.08 |   0.97 / 0.93 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          14.9 |          34.0 |      0 |
+| 8  | 1   | par     |  40/40 | 0.0804 / 0.0449 | 0.1128 / 0.0676 | 0.0819 / 0.0441 | 0.98 / 1.02 |   2.15 / 2.51 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          19.6 |          75.1 |      0 |
+| 8  | 1   | t2      |  40/40 | 0.0715 / 0.0334 | 0.1050 / 0.0566 | 0.0705 / 0.0318 | 1.01 / 1.05 |   2.16 / 2.67 |  0.0 (0.0–8.8) |  0.0 (0.0–3.4) |  0.0 (0.0–5.4) |          18.0 |          64.3 |      0 |
+| 8  | 1/2 | par     |  40/40 | 0.0815 / 0.0451 | 0.1112 / 0.0631 | 0.0822 / 0.0437 | 0.99 / 1.03 |   2.11 / 2.39 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          19.4 |          74.9 |      0 |
+| 8  | 1/2 | t2      |  40/40 | 0.0713 / 0.0332 | 0.1043 / 0.0550 | 0.0706 / 0.0312 | 1.01 / 1.06 |   2.15 / 2.63 |  0.0 (0.0–9.8) |  0.0 (0.0–3.7) |  0.0 (0.0–6.1) |          17.9 |          64.4 |      0 |
+| 8  | 1/4 | par     |  40/40 | 0.0792 / 0.0441 | 0.1108 / 0.0623 | 0.0820 / 0.0435 | 0.97 / 1.01 |   2.16 / 2.42 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          19.6 |          75.0 |      0 |
+| 8  | 1/4 | t2      |  40/40 | 0.0712 / 0.0335 | 0.1038 / 0.0547 | 0.0704 / 0.0313 | 1.01 / 1.07 |   2.15 / 2.59 | 0.0 (0.0–10.9) |  0.0 (0.0–3.9) |  0.0 (0.0–7.0) |          17.9 |          64.4 |      0 |
+| 8  | 0   | par     |  16/16 | 0.0159 / 0.0100 | 0.0001 / 0.0001 | 0.0163 / 0.0093 | 0.98 / 1.08 |   1.03 / 0.95 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          11.0 |          17.6 |      0 |
+| 8  | 0   | t2      |  16/16 | 0.0110 / 0.0058 | 0.0000 / 0.0000 | 0.0102 / 0.0051 | 1.08 / 1.12 |   0.93 / 0.89 | 4.5 (0.0–30.3) |  0.4 (0.0–9.5) | 3.8 (0.0–20.9) |          10.8 |          18.3 |      0 |
+| 16 | 1   | par     |  40/40 | 0.1315 / 0.0596 | 0.1863 / 0.0930 | 0.1331 / 0.0589 | 0.99 / 1.01 |   2.04 / 2.57 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          22.7 |         182.3 |      0 |
+| 16 | 1   | t2      |  40/40 | 0.1225 / 0.0473 | 0.1777 / 0.0823 | 0.1218 / 0.0445 | 1.01 / 1.06 |   2.03 / 2.71 |  1.1 (0.0–8.8) |  0.0 (0.0–3.5) |  1.1 (0.0–5.3) |          21.1 |         160.3 |      0 |
+| 16 | 1/2 | par     |  40/40 | 0.1325 / 0.0604 | 0.1848 / 0.0918 | 0.1327 / 0.0591 | 1.00 / 1.02 |   2.01 / 2.52 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          22.8 |         185.3 |      0 |
+| 16 | 1/2 | t2      |  40/40 | 0.1223 / 0.0469 | 0.1768 / 0.0800 | 0.1215 / 0.0438 | 1.01 / 1.07 |   2.02 / 2.67 |  1.1 (0.0–9.8) |  0.0 (0.0–3.5) |  1.1 (0.0–6.2) |          21.0 |         158.4 |      0 |
+| 16 | 1/4 | par     |  40/40 | 0.1322 / 0.0603 | 0.1844 / 0.0895 | 0.1326 / 0.0582 | 1.00 / 1.04 |   2.01 / 2.47 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          22.8 |         189.6 |      0 |
+| 16 | 1/4 | t2      |  40/40 | 0.1222 / 0.0476 | 0.1762 / 0.0802 | 0.1216 / 0.0452 | 1.00 / 1.05 |   2.02 / 2.66 | 1.2 (0.0–11.1) |  0.0 (0.0–3.6) |  1.2 (0.0–7.5) |          21.0 |         154.8 |      0 |
+| 16 | 0   | par     |  16/16 | 0.0385 / 0.0141 | 0.0001 / 0.0001 | 0.0401 / 0.0141 | 0.96 / 1.00 |   1.05 / 1.01 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          12.2 |          53.4 |      0 |
+| 16 | 0   | t2      |  16/16 | 0.0325 / 0.0086 | 0.0000 / 0.0000 | 0.0323 / 0.0078 | 1.01 / 1.10 |   0.99 / 0.91 | 3.7 (0.0–27.4) |  0.2 (0.0–8.8) | 3.4 (0.0–18.6) |          11.8 |          48.3 |      0 |
+| 24 | 1   | par     |  35/35 | 0.1271 / 0.0565 | 0.1779 / 0.0840 | 0.1270 / 0.0529 | 1.00 / 1.07 |   1.98 / 2.44 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          21.8 |         231.9 |      0 |
+| 24 | 1   | t2      |  35/35 | 0.1160 / 0.0402 | 0.1697 / 0.0726 | 0.1153 / 0.0378 | 1.01 / 1.06 |   2.00 / 2.77 |  2.2 (0.0–9.8) |  0.0 (0.0–3.4) |  2.2 (0.0–6.4) |          20.3 |         198.7 |      0 |
+| 24 | 1/2 | par     |  35/35 | 0.1258 / 0.0538 | 0.1773 / 0.0827 | 0.1267 / 0.0523 | 0.99 / 1.03 |   2.00 / 2.53 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          21.8 |         238.7 |      0 |
+| 24 | 1/2 | t2      |  35/35 | 0.1162 / 0.0403 | 0.1690 / 0.0708 | 0.1154 / 0.0376 | 1.01 / 1.07 |   1.99 / 2.72 | 2.3 (0.0–10.8) |  0.0 (0.0–3.8) |  2.2 (0.0–7.0) |          20.3 |         198.0 |      0 |
+| 24 | 1/4 | par     |  35/35 | 0.1263 / 0.0554 | 0.1772 / 0.0822 | 0.1271 / 0.0527 | 0.99 / 1.05 |   1.99 / 2.45 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          21.9 |         241.5 |      0 |
+| 24 | 1/4 | t2      |  35/35 | 0.1160 / 0.0402 | 0.1685 / 0.0699 | 0.1155 / 0.0378 | 1.00 / 1.06 |   1.99 / 2.70 | 2.4 (0.0–11.2) |  0.0 (0.0–3.8) |  2.3 (0.0–7.4) |          20.3 |         194.6 |      0 |
+| 24 | 0   | par     |  17/17 | 0.0207 / 0.0126 | 0.0001 / 0.0001 | 0.0215 / 0.0123 | 0.96 / 1.03 |   1.05 / 0.99 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          11.4 |          19.0 |      0 |
+| 24 | 0   | t2      |  17/17 | 0.0158 / 0.0083 | 0.0000 / 0.0000 | 0.0154 / 0.0077 | 1.03 / 1.08 |   0.97 / 0.93 | 3.2 (0.0–28.0) | 0.2 (0.0–12.1) | 3.0 (0.0–15.9) |          11.1 |          18.9 |      0 |
 <!-- compute_means: end -->
 
 Buckets fixed by Solomon class, on 30 threads: the median and the range, in
@@ -536,6 +629,8 @@ benchmarks/fetch_prize_collecting.sh
 python3 benchmarks/compute_means.py prize-collecting --pc benchmarks/prize-collecting
 # Parallel pull labelling table
 python3 benchmarks/compute_means.py rcspp
+# Labelling direction and SIMD tables
+python3 benchmarks/compute_means.py mode-ablation
 # Arc elimination and bucket fixing tables
 python3 benchmarks/compute_means.py gap-elim
 python3 benchmarks/compute_means.py gap-fix
@@ -551,4 +646,8 @@ python3 benchmarks/run_comparison.py --out DIR status
 # report, and this page's from DIR/results/{elim,fix} copied to benchmarks/gap-study
 python3 benchmarks/run_gap_study.py --out DIR status
 python3 benchmarks/run_gap_study.py --out DIR report
+# Rerun the direction and SIMD ablation, likewise; this page's tables come from
+# DIR/results/modes/bgspprc.csv copied to benchmarks/mode-ablation
+python3 benchmarks/run_mode_ablation.py --out DIR status
+python3 benchmarks/run_mode_ablation.py --out DIR report
 ```

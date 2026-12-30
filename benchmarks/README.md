@@ -29,7 +29,7 @@ benchmarks/
 ├── bgspprc.csv            unified bgspprc results (all sets, all ng values)
 ├── pathwyse.csv           unified Pathwyse 0.2.0 results (run_pathwyse.sh --pathwyse 0.2.0)
 ├── pathwyse-1.1.0/        PathWyse 1.1.0 rerun: bgspprc.csv + pathwyse.csv (written by the
-│                          rerun below; the run of 2026-12-24/25, #254, is committed)
+│                          rerun below; the runs of #254 and, for bgspprc.csv, #378 are committed)
 ├── prize-collecting/      the prize-collecting run's merged rows, {main,long}/ARM.csv (#341)
 ├── pull_algo_runtimes.csv reference runtimes from Petersen & Spoorendonk 2025 (arXiv:2511.01397)
 ├── fetch_instances.sh     download all instance sets
@@ -43,8 +43,10 @@ benchmarks/
 ├── run_comparison.py      the next published comparison, job by job (#254): drives the scripts above
 ├── run_pricing_comparison.py  the same for VRPSolver's pricing files (#278), kept outside the repository
 ├── run_prize_collecting.py  the timed run on the prize-collecting family (#341), PathWyse 1.1.0 beside it
+├── run_mode_ablation.py   the ablation of labelling direction and SIMD (#378)
+├── mode-ablation/         its merged rows, bgspprc.csv (run of 2026-12-30, #378)
 ├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
-├── gap-study/             its merged rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv, STUDY elim (#265) or fix (#279) (run of 2026-12-25)
+├── gap-study/             its merged rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv, STUDY elim (#265) or fix (#279) (run of 2026-12-29, #378)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
 ├── compare_mono_bidir.sh  compare mono vs bidir mode
 ├── measure.py             run a command, record its wall time and peak memory (run_*.sh use it)
@@ -216,11 +218,12 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' stays 0.1 s) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; `mode-ablation`, labelling direction and SIMD; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' stays 0.1 s, and the ablation's 0.01 s) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/`, `mode-ablation/bgspprc.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
 | `run_prize_collecting.py` | The timed run on the prize-collecting family (#341), both solvers to a proven elementary optimum ([below](#the-prize-collecting-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
+| `run_mode_ablation.py` | The ablation of labelling direction and SIMD (#378), six arms at ng 8, 16 and 24 ([below](#the-direction-and-simd-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
@@ -459,9 +462,11 @@ the column `setup_solve_s`, which the tables read where the CSV has it, as the
 committed one does. A PathWyse built without the patch (`--build flags` or
 `released`) leaves the column empty.
 
-The committed `pathwyse-1.1.0/` CSVs are the run of 2026-12-24/25
-([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)):
-bgspprc at 422a013, spprclib, roberti and rcspp at ng 8 and 24, the `par` and
+The committed `pathwyse-1.1.0/` CSVs are two runs. `pathwyse.csv` is of
+2026-12-24/25 on Linux 7.0.0-48
+([#254](https://github.com/spoorendonk/bucket-graph-spprc/issues/254)) and was
+not run again; `bgspprc.csv` is of 2026-12-29 on 7.0.0-56, at 7acaf7d
+([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)). Both: spprclib, roberti and rcspp at ng 8 and 24, the `par` and
 `t2` lines (PathWyse `--parallel 1` only), 120 s, medians of three repetitions,
 GCC 15.2 with the benchmark flags for both solvers, on the AMD Ryzen 9 3950X.
 `bgspprc.csv` there also has `par` on rcspp at ng 16, for the pull labelling
@@ -566,14 +571,43 @@ optimum's path does not have its cost or repetitions disagree, and lists the
 optima that neither file has. Its rows are described
 [below](#prize-collecting-rows).
 
-The committed `prize-collecting/` is `DIR/results/` of the run of 2026-12-26/27:
-bgspprc at 422a013 on two-word ng sets and PathWyse 1.1.0 with the timer patch,
-both built with GCC 15.2 and the benchmark flags, on the AMD Ryzen 9 3950X at
-nice 10, `par` on 30 threads, `t2` and `PWBucket` pinned to two cores. `warmup`
-and `main` ran on Linux 7.0.0-48 and `long`, all 21 solves of it, on 7.0.0-56,
-after a kernel update; `long` gives counts only. `compute_means.py
+The committed `prize-collecting/` is `DIR/results/` of two runs: bgspprc's rows
+are of 2026-12-29 at 7acaf7d
+([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)) on
+two-word ng sets, PathWyse 1.1.0's, with the timer patch, of 2026-12-26/27 and
+not run again. Both were built with GCC 15.2 and the benchmark flags, on the AMD
+Ryzen 9 3950X at nice 10, `par` on 30 threads, `t2` and `PWBucket` pinned to two
+cores. PathWyse's `warmup` and `main` ran on Linux 7.0.0-48, before a kernel update, and
+everything else on 7.0.0-56; `long` gives counts only. `compute_means.py
 prize-collecting --pc benchmarks/prize-collecting` prints its tables, which the
 results page shows, and checks its costs.
+
+#### The direction and SIMD run
+
+`run_mode_ablation.py` runs the same machinery on six arms, three labelling
+directions each with SIMD (`_vec`, `bgspprc-solve`) and without (`_base`,
+`bgspprc-solve-nosimd`), on spprclib, roberti and rcspp at ng 8, 16 and 24
+([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)):
+
+| Arm | Threads | Options |
+|-----|---------|---------|
+| `mono` | one, pinned | `--mono --threads 1` |
+| `bidir` | one, pinned | `--no-parallel-bidir --threads 1` |
+| `para_bidir` | all | |
+
+`--no-parallel-bidir` alone labels the two directions in turn but keeps the
+thread pool for the rest, so rows of `run_benchmarks.sh` without `--threads 1`
+are another configuration. The jobs are `build`, `checks` and one per set and
+ng, such as `roberti-ng16`; they stop at 13 h (`--over` goes on). A solve killed
+at the memory limit or stopped at the label cap counts as unsolved. After each job every cost is compared
+with the other arms' and the reference tables', and `report --against DIR2`
+sets `para_bidir_vec` against the `par` rows of a `run_comparison.py` run.
+
+The committed `mode-ablation/bgspprc.csv` is `DIR/results/modes/bgspprc.csv` of
+2026-12-30 at 7acaf7d: GCC 15.2 and the benchmark flags, on the AMD Ryzen 9
+3950X with Linux 7.0.0-56, at nice 10, the one-thread arms pinned to CPU 4 and
+`para_bidir` on 30 threads. Its one-thread modes end in `-t1`. `compute_means.py
+mode-ablation` prints its tables, which the results page shows.
 
 ### Fixing and elimination at the root gap (rcspp)
 
@@ -679,10 +713,11 @@ python3 benchmarks/run_gap_study.py --out DIR report   # θ = 0 rows apart, in r
 ```
 
 The committed `gap-study/elim/` and `gap-study/fix/` are `DIR/results/elim/` and
-`DIR/results/fix/` of the run of 2026-12-25/26
-([#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265),
-[#279](https://github.com/spoorendonk/bucket-graph-spprc/issues/279)): bgspprc
-at 422a013 with the benchmark flags, on the AMD Ryzen 9 3950X, `par` on 30
+`DIR/results/fix/` of the run of 2026-12-29
+([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378); the
+studies are [#265](https://github.com/spoorendonk/bucket-graph-spprc/issues/265)
+and [#279](https://github.com/spoorendonk/bucket-graph-spprc/issues/279)): bgspprc
+at 7acaf7d with the benchmark flags, on the AMD Ryzen 9 3950X, `par` on 30
 threads and `t2` pinned to two cores, medians of three repetitions. `report`
 found every run of it, the warm-up included, exact and at equal costs; a merged
 row keeps the verdict of one run. `compute_means.py gap-elim` and `gap-fix` print
