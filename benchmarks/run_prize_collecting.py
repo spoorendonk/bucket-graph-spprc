@@ -19,7 +19,7 @@ on the 96 instances fetch_prize_collecting.sh fetches (PC_MAIN=binding):
              limit (the outer `timeout` decides) and its data collection (off)
 
 With --symmetric, in a DIR of its own, one arm instead, on the 48 instances
-without time windows, which alone are symmetric (#393):
+without time windows, which alone are symmetric (#393), and no `long`:
 
   sym-t1     bgspprc as `t2` but for --symmetric and one thread
 
@@ -249,8 +249,13 @@ class PrizeRun(rc.Run):
         self.data: Path = args.instances.resolve() / FAMILY
         self.symmetric: bool = args.symmetric
         self.arms: tuple[rc.Arm, ...] = (SYM,) if self.symmetric else ARMS
-        self.long_arms: tuple[rc.Arm, ...] = (SYM,) if self.symmetric else LONG_ARMS
+        self.long_arms: tuple[rc.Arm, ...] = () if self.symmetric else LONG_ARMS
         self.easy = EASY_SYMMETRIC if self.symmetric else EASY
+
+    def checked(self) -> str:
+        """What `checks` leaves for the jobs after it: the commit and the mode."""
+        mode = "symmetric\n" if self.symmetric else ""
+        return (self.out / "commit.txt").read_text() + mode
 
     def files(self) -> list[str]:
         return sorted(p.stem for p in (self.data / "sppg").glob("*.sppg"))
@@ -331,7 +336,7 @@ class PrizeRun(rc.Run):
             return self.missing("main", rc.REPS[:1], self.arms, names)
         if job == "main":
             return self.missing("main", rc.REPS[1:], self.arms, names)
-        return self.missing("long", ["once"], self.long_arms, names)
+        return self.missing("long", ["once"], self.long_arms, names) if self.long_arms else []
 
     def missing(
         self, experiment: str, reps: Iterable[str], arms: tuple[rc.Arm, ...], names: list[str]
@@ -472,7 +477,7 @@ def checks(run: PrizeRun) -> None:
             raise rc.JobError(f"{name}'s build record: {last}")
     print("builds: with the benchmark flags", flush=True)
     print(f"memory: {rc.check_memory()}", flush=True)
-    done.write_text((run.out / "commit.txt").read_text())
+    done.write_text(run.checked())
 
 
 # ── Status, report and the command line ──
@@ -545,7 +550,7 @@ def run_job(run: PrizeRun, name: str, over: bool) -> int:
         rc.check_commit(run)
     if name in ("warmup", "main", "long"):
         done = run.out / "checks.txt"
-        if not done.exists() or done.read_text() != (run.out / "commit.txt").read_text():
+        if not done.exists() or done.read_text() != run.checked():
             raise rc.JobError("the checks are not done on this build: run the job `checks` first")
         before = {"main": ("warmup",), "long": ("warmup", "main")}.get(name, ())
         for job in before:

@@ -397,6 +397,10 @@ def test_the_symmetric_run_is_one_arm_without_time_windows(
     assert fake.run("report", "--symmetric") == 0
     assert set(fake.rows("results", "main", "sym-t1.csv")) == set(untimed)
     assert "sym-t1 proven" in capsys.readouterr().out
+    # The checks are of one mode, and there is no long pass.
+    assert fake.run("warmup") == 1
+    assert fake.run("long", "--symmetric") == 0
+    assert fake.calls() == []
 
 
 def test_the_smoke_takes_one_base_and_its_own_report(
