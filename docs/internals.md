@@ -509,7 +509,7 @@ compute $\mathrm{bw}$ (#372).
 \For{each SCC $C$ in reverse topological order}
   \Repeat
     \For{each bucket $b$ of $C$ and each move $(b, b')$: a bucket arc, $\gamma = \bar c_a$, or the step to the next bucket of $b$'s vertex, $\gamma = 0$}
-      \State $\mathrm{fw}(b) \gets \min\lbrace \mathrm{fw}(b),\ \gamma + \mathrm{fw}(b') \rbrace$, with $0$ for $\mathrm{fw}(b')$ on an arc into the depot in symmetric mode
+      \State $\mathrm{fw}(b) \gets \min\lbrace \mathrm{fw}(b),\ \gamma + \mathrm{fw}(b') \rbrace$, with $0$ for $\mathrm{fw}(b')$ on an arc into the depot in symmetric mode (no loop there)
     \EndFor
   \Until{nothing changes, or after $|C| + 1$ passes: a negative cycle, bounded by how often the main resource lets a path lap it}
 \EndFor
