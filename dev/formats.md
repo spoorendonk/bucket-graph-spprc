@@ -35,6 +35,13 @@ sink, is the last vertex. Both need every keyword and section named above,
 depot; other keywords, and the data under them, are skipped, and so is all
 after `EOF`. The multi-capacity (`MULTICAP`) variants are refused.
 
+As read, no arc of the two is like its arc back, since it carries its head's
+dual and demand. With `--symmetric` (#391, off by default) an arc and its arc
+back both take the mean of their two costs and of their two demands, once the ng
+sets are computed, and the sink joins the depot. Where the distances are
+symmetric every route keeps its cost and its load; a file whose distances are
+not is refused, with no tolerance. Routes are in the file's numbering.
+
 ## `.graph`
 
 DIMACS-like Solomon RCSPP instances, with `c` comment lines. `p name n m k`
@@ -110,7 +117,7 @@ these files, and such a build also has `--write-routes DIR`, which writes the
 routes returned to `DIR/<stem>.routes.json`; a directory's files so named are
 not taken for instances.
 
-`--symmetric` (#317, off by default) solves a file in the library's symmetric
+`--symmetric` (#317, off by default) solves a `.json` in the library's symmetric
 mode: one depot, the sink joined to the source, and forward labels joined with
 their own reverses. Each depot arc then carries half of `route_fixed_cost`, and
 the cuts' memories leave the depot out, where a sum is 0 or no longer read; no
@@ -128,9 +135,9 @@ mirrored buckets are not the backward ones: the two are different relaxations
 and their optima may differ.
 `--symmetric` is refused with `--mono`, `--acyclic-steps`,
 `--eliminate-label-based`, `--balance-midpoint`, a `--mid-frac` other than 0
-and 0.5, and the other formats: the `.sppcc`, `.vrp` and `.graph` readers charge
-an arc its head's demand, so it has no arc back alike, and a `.sppg`, whose arcs
-may be symmetric, is not read for this mode. `--arrival-join-bound` (#349, on
+and 0.5, and with `.graph`, whose time windows make a route and its reverse
+differ, and `.sppg`, whose arcs may be symmetric but which is not read for this
+mode. `--arrival-join-bound` (#349, on
 by default; `--no-arrival-join-bound` turns it off) spares the symmetric join
 work and changes no route; without `--symmetric` it does nothing.
 

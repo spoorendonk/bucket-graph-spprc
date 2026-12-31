@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <istream>
 #include <iterator>
 #include <limits>
@@ -748,6 +749,65 @@ inline Instance read_roberti_vrp(detail::InputFile& file) {
 inline Instance load_roberti_vrp(const std::string& path) {
     detail::InputFile file = detail::open_input(path, "vrp");
     return read_roberti_vrp(file);
+}
+
+/// Makes the sink of a problem the source: the arcs, their ids and so their
+/// load intervals stay.
+inline void join_depots(Instance& inst) {
+    std::ranges::replace(inst.arc_to, inst.sink, inst.source);
+    inst.n_vertices = inst.sink;  // the last vertex goes
+    inst.sink = inst.source;
+    const auto n = static_cast<std::size_t>(inst.n_vertices);
+    inst.cap_lb.resize(n);
+    inst.cap_ub.resize(n);
+    inst.ng_neighbors.resize(n);
+}
+
+/// Puts a .sppcc or .vrp instance in the form symmetric mode solves (#391),
+/// its ng sets, if any, already computed. As read, an arc carries its head's
+/// dual and demand; here an arc and its arc back both take the mean of their
+/// two costs and of their two demands, and the sink becomes the depot. Where
+/// the distances are symmetric every route keeps its cost and its load, and its
+/// reverse has the same. Throws std::runtime_error, with the file's ids, where
+/// they are not.
+inline void to_symmetric_form(Instance& inst) {
+    const auto n = static_cast<std::size_t>(inst.n_orig);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const double out = inst.ng_dist[(i * n) + j];
+            const double back = inst.ng_dist[(j * n) + i];
+            if (out != back) {
+                throw std::runtime_error(
+                    std::format("not symmetric: the distance from {} to {} is {}, and back {}",
+                                i + 1, j + 1, out, back));
+            }
+        }
+    }
+    join_depots(inst);
+    constexpr auto kNone = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> arc_of(n * n, kNone);  // by (tail, head)
+    const auto ends = [&inst, n](std::size_t a) {
+        return std::pair{static_cast<std::size_t>(inst.arc_from[a]),
+                         static_cast<std::size_t>(inst.arc_to[a])};
+    };
+    for (std::size_t a = 0; a < inst.arc_from.size(); ++a) {
+        const auto [i, j] = ends(a);
+        arc_of[(i * n) + j] = a;
+    }
+    for (std::size_t a = 0; a < inst.arc_from.size(); ++a) {
+        const auto [i, j] = ends(a);
+        const std::size_t back = arc_of[(j * n) + i];
+        if (back == kNone) {
+            throw std::runtime_error(
+                std::format("not symmetric: no arc from {} back to {}", j + 1, i + 1));
+        }
+        if (a < back) {  // each pair once
+            const double cost = (inst.arc_cost[a] + inst.arc_cost[back]) / 2;
+            const double demand = (inst.arc_demand[a] + inst.arc_demand[back]) / 2;
+            inst.arc_cost[a] = inst.arc_cost[back] = cost;
+            inst.arc_demand[a] = inst.arc_demand[back] = demand;
+        }
+    }
 }
 
 /// The size of the ng sets of a .graph file that gives neither sets nor a size.

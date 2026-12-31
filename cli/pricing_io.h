@@ -471,18 +471,6 @@ inline void to_one_depot_memory(const Raw& raw, const std::vector<int>& back, Ra
     }
 }
 
-/// Makes the sink of a problem the source: the arcs, their ids and so their
-/// load intervals stay.
-inline void join_depots(Instance& inst) {
-    std::ranges::replace(inst.arc_to, inst.sink, inst.source);
-    inst.n_vertices = inst.sink;  // the last vertex goes
-    inst.sink = inst.source;
-    const auto n = static_cast<std::size_t>(inst.n_vertices);
-    inst.cap_lb.resize(n);
-    inst.cap_ub.resize(n);
-    inst.ng_neighbors.resize(n);
-}
-
 /// The problem of a file's fields, checked. Every route leaves the source
 /// once, so the arcs out of it carry the route's constant cost; arc (i, j)
 /// consumes half the demand of both ends, and the load lies in [0, Q] at every

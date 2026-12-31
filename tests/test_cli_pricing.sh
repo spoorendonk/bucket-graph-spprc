@@ -192,7 +192,7 @@ for other in "--mono" "--acyclic-steps" "--balance-midpoint" "--mid-frac 0.4" "-
   expect_error "--symmetric joins forward labels" \
     "$SOLVE" --symmetric $other "$DIR/sym_arc.json"
 done
-expect_error "--symmetric takes only .json" "$SOLVE" --symmetric "$3/tiny.sppcc"
+expect_error "--symmetric takes .sppcc, .vrp and .json" "$SOLVE" --symmetric "$3/tiny.graph"
 
 # --cross-join finds the same optima from fewer labels, with --symmetric (#333)
 # and without (#357).
@@ -231,6 +231,5 @@ expect_error "--cross-join joins across" \
 if [[ "$("$DEFAULT" --version)" != *"cut states"* ]]; then
   expect_error "unknown extension" "$DEFAULT" "$DIR/tiny_arc.json"
   expect_error "Unknown option: --write-routes" "$DEFAULT" --write-routes "$TMP" "$DIR/tiny_arc.json"
-  expect_error "Unknown option: --symmetric" "$DEFAULT" --symmetric "$DIR/sym_arc.json"
 fi
 echo "PASS"

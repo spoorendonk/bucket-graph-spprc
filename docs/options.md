@@ -20,6 +20,18 @@ Options:
   --mono          Use mono solver (default: bidir, but mono with a warning
                   where an arc consumes a negative amount of the first main
                   resource)
+  --symmetric     Label forward only and join the labels with their own
+                  reverses (default: off, forward and backward); same best
+                  cost. Takes .sppcc and .vrp, and refuses a file that is
+                  not symmetric, one whose distance from i to j is not the
+                  one from j to i. A route may come back as its reverse. Not
+                  with --mono, --acyclic-steps, --eliminate-label-based,
+                  --balance-midpoint or a --mid-frac other than 0 and 0.5
+  --arrival-join-bound  With --symmetric, have the join pass over a label at
+                  once where no label it could join is cheap enough (default:
+                  on); same paths
+  --no-arrival-join-bound  Walk the buckets it could join in instead; the last
+                  of the two given wins
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,
@@ -251,7 +263,8 @@ Options:
                   to backward labels), the jump arcs (always 0: fixing adds
                   none) and the second solve's cost and labels (default:
                   off). G is the cutoff on a path's reduced cost,
-                  UB - LB + min(0, z) (BG2021 eq. 16); exact stage only.
+                  UB - LB + min(0, z) (Sadykov et al. (2021), eq. 16);
+                  exact stage only.
                   check=ok says both best costs agree, none that neither
                   solve found a path: give --theta above the optimum to
                   compare them
@@ -292,14 +305,10 @@ Options:
 
 A build with `-DBGSPPRC_R1C_WORDS="1;2"` also reads VRPSolver's pricing
 problems (`.json`, with rank-1 cuts), and its `--help` goes on with their
-options: `--write-routes DIR`, `--bucket-arcs`, `--file-step`, `--symmetric`,
-`--arrival-join-bound` and `--no-arrival-join-bound`. `--symmetric` solves a symmetric file, one whose every arc has an arc back at the
-same reduced cost, by labelling forward only and joining the labels with their
-own reverses; it is off by default, finds the same optimum (with
-`--bucket-arcs`, a different relaxation, maybe another one), and refuses a file
-that is not symmetric.
-`--arrival-join-bound`, on by default, only spares its join work. With `--cross-join` the other
-routes such a solve returns are usually worse
+options: `--write-routes DIR`, `--bucket-arcs` and `--file-step`. There
+`--symmetric` takes a `.json` too, one whose every arc has an arc back at the
+same reduced cost. With `--bucket-arcs` it solves a different relaxation, whose
+optimum may differ
 ([grammar and options](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/dev/formats.md#json)).
 
 ## Instance formats

@@ -115,7 +115,7 @@ struct Options {
     std::string write_path_dir;        // non-empty: also write the best path (#315)
     bool bucket_arcs = false;          // keep only the file's bucket arcs (kPricing, #288)
     bool file_step = false;            // the first step is the file's bucket width (kPricing)
-    bool symmetric = false;            // one depot, the library's symmetric mode (kPricing, #317)
+    bool symmetric = false;            // one depot, the library's symmetric mode (#317, #391)
     // The join and the sort prune to max_built_paths (#332, #361).
     bool prune_to_built_paths = true;
     // An exact bidir solve chooses its midpoint (#328).
@@ -702,6 +702,19 @@ static void compute_ng(io::Instance& inst, const Options& opts, bool use_distanc
     io::compute_ng_neighbors(inst, opts.ng, use_distance, ng_set_entries(inst.n_vertices));
 }
 
+/// A one-depot solve's routes in the file's numbering: its sink is the vertex
+/// the one-depot form dropped, and a route ends there.
+static void split_depot(Result& r, int sink) {
+    r.n_verts = sink + 1;
+    const auto end_at_sink = [sink](std::vector<int>& route) {
+        if (!route.empty()) {
+            route.back() = sink;
+        }
+    };
+    end_at_sink(r.best_path);
+    std::ranges::for_each(r.routes, end_at_sink);
+}
+
 /// path as a .sppcc or .vrp file numbers its vertices (#315): their loaders
 /// read the file's vertex v + 1 as v and add the sink, a copy of the depot,
 /// whose id in the file is depot_id.
@@ -724,9 +737,15 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
     r.name = fs::path(path).stem().string();
     r.type = "sppcc";
 
+    const int sink = inst.sink;
     if (opts.ng > 0) {
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
         compute_ng(inst, opts, use_dist);
+    }
+    if (opts.symmetric) {
+        io::to_symmetric_form(inst);  // after the ng sets, which rank the costs as read
+    }
+    if (opts.ng > 0) {
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
             solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
@@ -735,7 +754,10 @@ static Result run_sppcc(const std::string& path, const Options& opts, Exec execu
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
-    r.file_path = depot_file_ids(r.best_path, inst.sink, inst.source + 1);  // the depot is 1
+    if (opts.symmetric) {
+        split_depot(r, sink);
+    }
+    r.file_path = depot_file_ids(r.best_path, sink, inst.source + 1);  // the depot is 1
     return r;
 }
 
@@ -749,9 +771,15 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
     r.name = fs::path(path).stem().string();
     r.type = "vrp";
 
+    const int sink = inst.sink;
     if (opts.ng > 0) {
         bool use_dist = opts.ng_metric == 1;  // auto (-1) defaults to cost (parity with Pathwyse)
         compute_ng(inst, opts, use_dist);
+    }
+    if (opts.symmetric) {
+        io::to_symmetric_form(inst);  // after the ng sets, which rank the costs as read
+    }
+    if (opts.ng > 0) {
         auto pv = inst.problem_view();
         with_ng(pv, inst.ng_neighbors, [&](auto ng) {
             solve_into(r, pv, make_resource_pack(std::move(ng)), s1, s2, opts.auto_steps, opts,
@@ -760,7 +788,10 @@ static Result run_vrp(const std::string& path, const Options& opts, Exec executo
     } else {
         solve_into(r, inst.problem_view(), EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
     }
-    r.file_path = depot_file_ids(r.best_path, inst.sink, inst.source + 1);  // the DEPOT_SECTION's
+    if (opts.symmetric) {
+        split_depot(r, sink);
+    }
+    r.file_path = depot_file_ids(r.best_path, sink, inst.source + 1);  // the DEPOT_SECTION's
     return r;
 }
 
@@ -983,17 +1014,7 @@ static Result run_pricing(const std::string& path, const Options& opts, Exec exe
         }
     });
     if (opts.symmetric) {
-        // Back to the file's numbering: its sink is the vertex the one-depot
-        // form dropped, and a route ends there.
-        const int sink = pricing.inst.n_vertices;
-        r.n_verts = sink + 1;
-        const auto end_at_sink = [sink](std::vector<int>& route) {
-            if (!route.empty()) {
-                route.back() = sink;
-            }
-        };
-        end_at_sink(r.best_path);
-        std::ranges::for_each(r.routes, end_at_sink);
+        split_depot(r, pricing.inst.n_vertices);
     }
     return r;
 }
@@ -1010,12 +1031,13 @@ static Result run_instance(const std::string& path, const Options& opts, Exec ex
         r.error = "--bucket-arcs and --file-step read only .json pricing files";
         return r;
     }
-    if (opts.symmetric && ext != ".json") {
-        // Only the pricing reader joins the depot's two ends and checks that
-        // each arc has an arc back alike (#317).
+    if (opts.symmetric && (ext == ".graph" || ext == ".sppg")) {
+        // Only the other readers check for symmetry and join the depot's two
+        // ends (#317, #391).
         Result r;
         r.name = fs::path(path).filename().string();
-        r.error = "--symmetric takes only .json pricing files";
+        r.error = kPricing ? "--symmetric takes .sppcc, .vrp and .json files"
+                           : "--symmetric takes .sppcc and .vrp files";
         return r;
     }
     if (ext == ".sppcc") {
@@ -1641,6 +1663,18 @@ Options:
   --mono          Use mono solver (default: bidir, but mono with a warning
                   where an arc consumes a negative amount of the first main
                   resource)
+  --symmetric     Label forward only and join the labels with their own
+                  reverses (default: off, forward and backward); same best
+                  cost. Takes .sppcc and .vrp, and refuses a file that is
+                  not symmetric, one whose distance from i to j is not the
+                  one from j to i. A route may come back as its reverse. Not
+                  with --mono, --acyclic-steps, --eliminate-label-based,
+                  --balance-midpoint or a --mid-frac other than 0 and 0.5
+  --arrival-join-bound  With --symmetric, have the join pass over a label at
+                  once where no label it could join is cheap enough (default:
+                  on); same paths
+  --no-arrival-join-bound  Walk the buckets it could join in instead; the last
+                  of the two given wins
   --stage STAGE   heuristic1|heuristic2|exact (default: exact; an unknown
                   STAGE warns and runs exact)
   --ng K          ng-neighborhood size, at most 31: a larger K is cut to 31,
@@ -1872,7 +1906,8 @@ Options:
                   to backward labels), the jump arcs (always 0: fixing adds
                   none) and the second solve's cost and labels (default:
                   off). G is the cutoff on a path's reduced cost,
-                  UB - LB + min(0, z) (BG2021 eq. 16); exact stage only.
+                  UB - LB + min(0, z) (Sadykov et al. (2021), eq. 16);
+                  exact stage only.
                   check=ok says both best costs agree, none that neither
                   solve found a path: give --theta above the optimum to
                   compare them
@@ -1920,18 +1955,9 @@ with the ng sets and the rank-1 cuts of the file (not with --ng), and takes:
                   arc's load ranges, backward through the mirrored arc's.
                   Without it the list is read and checked only
   --file-step     Take the file's bucket width as the first step
-  --symmetric     Label forward only and join the labels with their own
-                  reverses (default: off, forward and backward). Refuses a
-                  file that is not symmetric: an arc without an arc back at
-                  exactly its reduced cost, or a cut's arc memory without the
-                  arc back of one in it. A route may come back as its reverse.
-                  Not with --mono, --acyclic-steps, --eliminate-label-based
-                  or a --mid-frac other than 0 and 0.5
-  --arrival-join-bound  With --symmetric, have the join pass over a label at
-                  once where no label it could join is cheap enough (default:
-                  on); same paths
-  --no-arrival-join-bound  Walk the buckets it could join in instead; the last
-                  of the two given wins)";
+  --symmetric     Takes a .json too, and refuses one with an arc without an
+                  arc back at exactly its reduced cost, or a cut's arc memory
+                  without the arc back of one in it)";
 
 static void print_usage(std::FILE* out) {
     std::println(out, "{}", kUsage);
@@ -2218,11 +2244,11 @@ static int run_main(int argc, char** argv) {
             opts.bucket_arcs = true;
         } else if (kPricing && std::strcmp(argv[i], "--file-step") == 0) {
             opts.file_step = true;
-        } else if (kPricing && std::strcmp(argv[i], "--symmetric") == 0) {
+        } else if (std::strcmp(argv[i], "--symmetric") == 0) {
             opts.symmetric = true;
-        } else if (kPricing && std::strcmp(argv[i], "--arrival-join-bound") == 0) {
+        } else if (std::strcmp(argv[i], "--arrival-join-bound") == 0) {
             opts.arrival_join_bound = true;
-        } else if (kPricing && std::strcmp(argv[i], "--no-arrival-join-bound") == 0) {
+        } else if (std::strcmp(argv[i], "--no-arrival-join-bound") == 0) {
             opts.arrival_join_bound = false;
         } else if (std::strcmp(argv[i], "--cross-join") == 0) {
             opts.cross_join = true;

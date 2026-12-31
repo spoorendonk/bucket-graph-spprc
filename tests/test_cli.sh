@@ -343,6 +343,51 @@ run_test "--write-path: a .vrp's ids from 1, the sink its depot" \
   check_write_path "$FIXTURES/tiny.vrp" "" "# elementary: yes  exact: yes" "cost 6" "path 1 2 1"
 run_test "--write-path: a .vrp's sink is the DEPOT_SECTION's vertex" \
   check_write_path "$TMP/depot2.vrp" "" "# elementary: yes  exact: yes" "cost 6" "path 2 1 2"
+# --symmetric on .sppcc and .vrp (#391): the default mode's best cost from
+# fewer labels, the routes in the file's numbering, and an error for a file
+# whose distances are not symmetric.
+symmetric_field() { # NAME ARGS...: NAME=value of a --stats solve
+  local name="$1"
+  shift
+  "$SOLVER" --stats "$@" 2>&1 | sed -n "s/.*[[:space:]]$name=\([-0-9.]*\).*/\1/p" | head -1
+}
+check_symmetric() {
+  local off on
+  off=$(symmetric_field cost "$@") && on=$(symmetric_field cost --symmetric "$@") || return 1
+  [ -n "$off" ] && [ "$off" == "$on" ] || return 1
+  off=$(symmetric_field n_labels_created --no-parallel "$@")
+  on=$(symmetric_field n_labels_created --no-parallel --symmetric "$@")
+  [ -n "$off" ] && [ -n "$on" ] && [ "$on" -le "$off" ]
+}
+for file in spprclib/B-n45-k6-54.sppcc spprclib/B-n50-k8-40.sppcc; do
+  for opts in "--ng 8" "--ng 16" "--ng 8 --ng-metric distance" "--ng 8 --no-cross-join" \
+    "--ng 8 --steps 1,1" "--ng 8 --fix 20 --eliminate 20"; do
+    # shellcheck disable=SC2086 # opts is a list of words
+    run_test "--symmetric $opts $file: the same cost, no more labels" \
+      check_symmetric $opts "$FIXTURES/$file"
+  done
+done
+run_test "--symmetric without ng sets: the same cost" \
+  check_symmetric --theta 1e9 "$FIXTURES/tiny.vrp"
+run_test "--symmetric --write-path: a .sppcc's own ids" \
+  check_write_path "$FIXTURES/tiny.sppcc" "--symmetric" "# elementary: yes  exact: yes" \
+  "cost 10" "path 1 3 1"
+run_test "--symmetric --write-path: a .vrp whose depot is vertex 2" \
+  check_write_path "$TMP/depot2.vrp" "--symmetric" "# elementary: yes  exact: yes" "cost 6" \
+  "path 2 1 2"
+sed 's/^ 10  0  3  8$/ 10  0  4  8/' "$FIXTURES/tiny.sppcc" >"$TMP/asymmetric.sppcc"
+run_test "an asymmetric .sppcc solves without --symmetric" \
+  expect_exit_and_output 0 "cost=" "$SOLVER" "$TMP/asymmetric.sppcc"
+run_test "--symmetric: an asymmetric .sppcc → exit 1, with the arc" \
+  expect_exit_and_output 1 "not symmetric: the distance from 2 to 3 is 4, and back 3" \
+  "$SOLVER" --symmetric "$TMP/asymmetric.sppcc"
+for ext in graph sppg; do
+  run_test "--symmetric: a .$ext → exit 1" \
+    expect_exit_and_output 1 "symmetric takes .sppcc" "$SOLVER" --symmetric "$FIXTURES/tiny.$ext"
+done
+run_test "--symmetric --mono → exit 1" \
+  expect_exit_and_output 1 "drop --mono" "$SOLVER" --symmetric --mono "$FIXTURES/tiny.sppcc"
+
 run_test "--write-path: a .graph's own ids" \
   check_write_path "$FIXTURES/tiny.graph" "" "# elementary: yes  exact: yes" "cost 9" "path 0 2 3 4"
 run_test "--write-path: a .sppg's own ids" \
