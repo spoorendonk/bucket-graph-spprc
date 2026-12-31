@@ -30,6 +30,7 @@ struct SideResources {
     const double* const* vertex_lb;
     const double* const* vertex_ub;
     const bool* resource_nondisposable;
+    int n_vertices;
     int source;
     int sink;
     int first;  // the view's index of side resource 0
@@ -42,6 +43,7 @@ struct SideResources {
           vertex_lb(pv.vertex_lb),
           vertex_ub(pv.vertex_ub),
           resource_nondisposable(pv.resource_nondisposable),
+          n_vertices(pv.n_vertices),
           source(pv.source),
           sink(pv.sink),
           first(first_),
@@ -57,7 +59,26 @@ struct SideResources {
         }
     }
 
-    [[nodiscard]] bool symmetric() const { return false; }
+    /// Whether the symmetric join reads a forward state as the reverse's: every
+    /// resource disposable, with one window [0, ub] at all vertices. That an arc
+    /// consumes what its arc back does is the caller's to see to.
+    [[nodiscard]] bool symmetric() const {
+        if (source != sink) {
+            return false;
+        }
+        for (int i = 0; i < n; ++i) {
+            if (resource_nondisposable != nullptr && resource_nondisposable[first + i]) {
+                return false;
+            }
+            for (int v = 0; v < n_vertices; ++v) {
+                if (vertex_lb[first + i][v] != 0.0 ||
+                    vertex_ub[first + i][v] != vertex_ub[first + i][source]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     [[nodiscard]] State init_state(Direction dir) const {
         State s{};

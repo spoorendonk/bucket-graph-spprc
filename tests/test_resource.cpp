@@ -2362,6 +2362,44 @@ TEST_CASE("BucketGraph refuses a view without readable main resources") {
     }
 }
 
+TEST_CASE("SideResources is symmetric only with one window from 0, disposable, one depot") {
+    const std::array<int, 4> from = {0, 1, 1, 2};
+    const std::array<int, 4> to = {1, 0, 2, 1};
+    const std::array<double, 4> cost = {0.0, 0.0, 0.0, 0.0};
+    const std::array<double, 4> use = {1.0, 1.0, 1.0, 1.0};
+    std::array<double, 3> lb = {0.0, 0.0, 0.0};
+    std::array<double, 3> ub = {4.0, 4.0, 4.0};
+    const std::array<const double*, 1> arcs = {use.data()};
+    const std::array<const double*, 1> lbs = {lb.data()};
+    const std::array<const double*, 1> ubs = {ub.data()};
+    std::array<bool, 1> nondisposable = {false};
+    ProblemView pv;
+    pv.n_vertices = 3;
+    pv.source = 0;
+    pv.sink = 0;
+    pv.n_arcs = 4;
+    pv.arc_from = from.data();
+    pv.arc_to = to.data();
+    pv.arc_base_cost = cost.data();
+    pv.n_resources = 1;
+    pv.arc_resource = arcs.data();
+    pv.vertex_lb = lbs.data();
+    pv.vertex_ub = ubs.data();
+    pv.resource_nondisposable = nondisposable.data();
+    CHECK(SideResources(pv, 0, 1).symmetric());
+    ub[2] = 3.0;
+    CHECK_FALSE(SideResources(pv, 0, 1).symmetric());
+    ub[2] = 4.0;
+    lb[1] = 1.0;
+    CHECK_FALSE(SideResources(pv, 0, 1).symmetric());
+    lb[1] = 0.0;
+    nondisposable[0] = true;
+    CHECK_FALSE(SideResources(pv, 0, 1).symmetric());
+    nondisposable[0] = false;
+    pv.sink = 2;
+    CHECK_FALSE(SideResources(pv, 0, 1).symmetric());
+}
+
 TEST_CASE("SideResources refuses resources outside the view, and outlives it") {
     const SideInstance inst;
     const ProblemView pv = inst.view();

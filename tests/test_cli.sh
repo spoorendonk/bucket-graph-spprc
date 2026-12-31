@@ -351,16 +351,20 @@ symmetric_field() { # NAME ARGS...: NAME=value of a --stats solve
   shift
   "$SOLVER" --stats "$@" 2>&1 | sed -n "s/.*[[:space:]]$name=\([-0-9.]*\).*/\1/p" | head -1
 }
-check_symmetric() {
+check_symmetric_cost() {
   local off on
   off=$(symmetric_field cost "$@") && on=$(symmetric_field cost --symmetric "$@") || return 1
-  [ -n "$off" ] && [ "$off" == "$on" ] || return 1
+  [ -n "$off" ] && [ "$off" == "$on" ]
+}
+check_symmetric() {
+  local off on
+  check_symmetric_cost "$@" || return 1
   off=$(symmetric_field n_labels_created --no-parallel "$@")
   on=$(symmetric_field n_labels_created --no-parallel --symmetric "$@")
   [ -n "$off" ] && [ -n "$on" ] && [ "$on" -le "$off" ]
 }
 for file in spprclib/B-n45-k6-54.sppcc spprclib/B-n50-k8-40.sppcc; do
-  for opts in "--ng 8" "--ng 16" "--ng 8 --ng-metric distance" "--ng 8 --no-cross-join" \
+  for opts in "--ng 8" "--ng 24" "--ng 8 --ng-metric distance" "--ng 8 --no-cross-join" \
     "--ng 8 --steps 1,1" "--ng 8 --fix 20 --eliminate 20"; do
     # shellcheck disable=SC2086 # opts is a list of words
     run_test "--symmetric $opts $file: the same cost, no more labels" \
@@ -381,10 +385,64 @@ run_test "an asymmetric .sppcc solves without --symmetric" \
 run_test "--symmetric: an asymmetric .sppcc → exit 1, with the arc" \
   expect_exit_and_output 1 "not symmetric: the distance from 2 to 3 is 4, and back 3" \
   "$SOLVER" --symmetric "$TMP/asymmetric.sppcc"
-for ext in graph sppg; do
-  run_test "--symmetric: a .$ext → exit 1" \
-    expect_exit_and_output 1 "symmetric takes .sppcc" "$SOLVER" --symmetric "$FIXTURES/tiny.$ext"
+run_test "--symmetric: a .graph → exit 1" \
+  expect_exit_and_output 1 "symmetric takes .sppcc" "$SOLVER" --symmetric "$FIXTURES/tiny.graph"
+# .sppg (#393): the .sppcc and .vrp files converted, whose arcs carry their
+# head's dual and demand, then with a node limit as a resource of its own: a
+# main one, or one past the first two.
+mkdir "$TMP/sppg" "$TMP/limit" "$TMP/side"
+"$SOLVER" --write-sppg "$TMP/sppg" "$FIXTURES/spprclib/B-n45-k6-54.sppcc" \
+  "$FIXTURES/tiny.vrp" >/dev/null 2>&1
+node_limit() { # FILE N_MAIN MOST: FILE and a node limit, the source counted
+  awk -v main="$2" -v most="$3" '
+    $1 == "p" { $6 = 2; $7 = main }
+    $1 == "t" { source = $2 }
+    $1 == "w" { $0 = $0 " " ($2 == source) " " most }
+    $1 == "a" { $0 = $0 " 1" }
+    { print }' "$1"
+}
+B45="$TMP/sppg/B-n45-k6-54.sppg"
+node_limit "$B45" 2 6 >"$TMP/limit/B45.sppg"
+node_limit "$B45" 1 6 >"$TMP/side/B45.sppg"
+for file in "$B45" "$TMP/sppg/tiny.sppg" "$TMP/limit/B45.sppg" "$TMP/side/B45.sppg"; do
+  for opts in "--ng 8" "--ng 8 --dynamic-ng" "--ng 8 --threads 1"; do
+    # shellcheck disable=SC2086
+    run_test "--symmetric $opts ${file#"$TMP/"}: the same cost (#393)" \
+      check_symmetric_cost --theta 1e9 $opts "$file"
+  done
 done
+check_node_limit() { # the limit binds, so the cases above test its join
+  local free limited side
+  free=$(symmetric_field cost --symmetric --ng 8 "$B45") || return 1
+  limited=$(symmetric_field cost --symmetric --ng 8 "$TMP/limit/B45.sppg") || return 1
+  side=$(symmetric_field cost --symmetric --ng 8 "$TMP/side/B45.sppg") || return 1
+  [[ -n "$free" && "$free" != "$limited" && "$limited" == "$side" ]]
+}
+run_test "--symmetric: a node limit of an .sppg binds, main or not (#393)" check_node_limit
+run_test "--symmetric --write-path: an .sppg's own ids (#393)" \
+  check_write_path "$TMP/sppg/tiny.sppg" "--symmetric --ng 8" \
+  "# elementary: yes  exact: yes" "cost 6" "path 0 1 4"
+refused_sppg() { # REASON AWK: B45 with a node limit, changed by AWK
+  awk "$2 { print }" "$TMP/side/B45.sppg" >"$TMP/refused.sppg"
+  expect_exit_and_output 1 "$1" "$SOLVER" --symmetric "$TMP/refused.sppg"
+}
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg arc unlike its arc back → exit 1 (#393)" \
+  refused_sppg "not symmetric: the cost" '$1 == "a" && $2 == 3 && $3 == 7 { $4 += 1 }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg consumption unlike the arc back's → exit 1 (#393)" \
+  refused_sppg "not symmetric: the consumption of resource 1" \
+  '$1 == "a" && $2 == 3 && $3 == 7 { $6 = 2 }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg with one vertex's own window → exit 1 (#393)" \
+  refused_sppg "resource 1 has another window at vertex 5" '$1 == "w" && $2 == 5 { $6 = 4 }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg resource that is not disposable → exit 1 (#393)" \
+  refused_sppg "resource 1 is not disposable" '$1 == "t" { print; $0 = "k d n" }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg arc into the source → exit 1 (#393)" \
+  refused_sppg "no arc into the source" '$1 == "a" && $2 == 3 && $3 == 7 { $3 = 0 }'
+
 run_test "--symmetric --mono → exit 1" \
   expect_exit_and_output 1 "drop --mono" "$SOLVER" --symmetric --mono "$FIXTURES/tiny.sppcc"
 

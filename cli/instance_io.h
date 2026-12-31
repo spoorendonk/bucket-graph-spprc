@@ -19,6 +19,7 @@
 #include <istream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <streambuf>
@@ -807,6 +808,128 @@ inline void to_symmetric_form(Instance& inst) {
             inst.arc_cost[a] = inst.arc_cost[back] = cost;
             inst.arc_demand[a] = inst.arc_demand[back] = demand;
         }
+    }
+}
+
+/// Sets x[a], the cost or a consumption of arc a, and x[back_of[a]] to their
+/// mean. Throws unless the two differ by node potentials p, x(i, j) - x(j, i) =
+/// p_j - p_i up to rounding: then every closed route keeps its sum, and its
+/// reverse has the same. what names x in the error.
+inline void average_arc_pairs(const Instance& inst, const std::vector<std::size_t>& back_of,
+                              std::vector<double>& x, const std::string& what) {
+    const auto n = static_cast<std::size_t>(inst.n_vertices);
+    std::vector<std::vector<std::size_t>> out(n);
+    for (std::size_t a = 0; a < x.size(); ++a) {
+        out[static_cast<std::size_t>(inst.arc_from[a])].push_back(a);
+    }
+    std::vector<double> p(n, 0.0);
+    std::vector<bool> seen(n, false);
+    std::vector<std::size_t> open;
+    for (std::size_t root = 0; root < n; ++root) {
+        if (seen[root]) {
+            continue;
+        }
+        seen[root] = true;
+        open.push_back(root);
+        while (!open.empty()) {
+            const std::size_t i = open.back();
+            open.pop_back();
+            for (const std::size_t a : out[i]) {
+                const auto j = static_cast<std::size_t>(inst.arc_to[a]);
+                const double there = x[a];
+                const double back = x[back_of[a]];
+                if (!seen[j]) {
+                    seen[j] = true;
+                    p[j] = p[i] + there - back;
+                    open.push_back(j);
+                }
+                const double scale = std::max(
+                    {1.0, std::abs(there), std::abs(back), std::abs(p[i]), std::abs(p[j])});
+                if (std::abs((there - back) - (p[j] - p[i])) > 1e-9 * scale) {
+                    throw std::runtime_error(
+                        std::format("not symmetric: the {} from {} to {} is {}, and back {}", what,
+                                    i, j, there, back));
+                }
+            }
+        }
+    }
+    for (std::size_t a = 0; a < x.size(); ++a) {
+        if (a < back_of[a]) {
+            x[a] = x[back_of[a]] = (x[a] + x[back_of[a]]) / 2;
+        }
+    }
+}
+
+/// Puts an .sppg instance in the form symmetric mode solves (#393), its ng
+/// sets, if any, already computed: the sink becomes the source, every window
+/// [0, ub], and an arc equal to its arc back in cost and consumption. Throws
+/// std::runtime_error where a route and its reverse can differ, or where one
+/// depot would allow routes the file does not.
+inline void general_to_symmetric_form(Instance& inst) {
+    if (inst.source == inst.sink || inst.sink != inst.n_vertices - 1) {
+        throw std::runtime_error(
+            "--symmetric needs a sink that is the last vertex, not the source");
+    }
+    const auto depot = static_cast<std::size_t>(inst.source);
+    for (std::size_t r = 0; r < inst.res_arc.size(); ++r) {
+        auto& lb = inst.res_lb[r];
+        auto& ub = inst.res_ub[r];
+        const double start = lb[depot];
+        const double most = ub[depot];
+        if (inst.res_nondisposable != nullptr && inst.res_nondisposable[r]) {
+            throw std::runtime_error(
+                std::format("not symmetric: resource {} is not disposable", r));
+        }
+        if (!std::isfinite(start) ||
+            std::ranges::any_of(inst.res_arc[r], [](double q) { return q < 0.0; })) {
+            throw std::runtime_error(std::format(
+                "--symmetric needs a finite start and no negative consumption of resource {}", r));
+        }
+        for (std::size_t v = 0; v < ub.size(); ++v) {
+            if (ub[v] != most || lb[v] > start) {
+                throw std::runtime_error(std::format(
+                    "not symmetric: resource {} has another window at vertex {} than at the source",
+                    r, v));
+            }
+        }
+        // The join adds the two halves, so what a route starts with leaves the
+        // windows: it would count twice.
+        std::ranges::fill(lb, 0.0);
+        std::ranges::fill(ub, most - start);
+        lb.pop_back();
+        ub.pop_back();
+    }
+    std::map<std::pair<int, int>, std::size_t> arc_of;  // by (tail, head)
+    for (std::size_t a = 0; a < inst.arc_from.size(); ++a) {
+        if (inst.arc_to[a] == inst.source || inst.arc_from[a] == inst.sink) {
+            throw std::runtime_error("--symmetric needs no arc into the source or out of the sink");
+        }
+        if (inst.arc_to[a] == inst.sink) {
+            inst.arc_to[a] = inst.source;
+        }
+        if (!arc_of.emplace(std::pair{inst.arc_from[a], inst.arc_to[a]}, a).second) {
+            throw std::runtime_error("--symmetric needs at most one arc from a vertex to another");
+        }
+    }
+    inst.n_vertices = inst.sink;
+    inst.sink = inst.source;
+    if (!inst.ng_neighbors.empty()) {
+        inst.ng_neighbors.pop_back();
+    }
+    std::vector<std::size_t> back_of;
+    back_of.reserve(inst.arc_from.size());
+    for (std::size_t a = 0; a < inst.arc_from.size(); ++a) {
+        const auto back = arc_of.find({inst.arc_to[a], inst.arc_from[a]});
+        if (back == arc_of.end()) {
+            throw std::runtime_error(std::format("not symmetric: no arc from {} back to {}",
+                                                 inst.arc_to[a], inst.arc_from[a]));
+        }
+        back_of.push_back(back->second);
+    }
+    average_arc_pairs(inst, back_of, inst.arc_cost, "cost");
+    for (std::size_t r = 0; r < inst.res_arc.size(); ++r) {
+        average_arc_pairs(inst, back_of, inst.res_arc[r],
+                          std::format("consumption of resource {}", r));
     }
 }
 

@@ -904,6 +904,11 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
         }
         compute_ng(*inst, opts, false);
     }
+    const int sink = inst->sink;
+    if (opts.symmetric) {
+        io::general_to_symmetric_form(*inst);
+        pv = inst->problem_view();
+    }
     const double s1 = opts.step1;
     const double s2 = opts.step2;
     if (ng && n_side > 0) {
@@ -922,6 +927,9 @@ static Result run_sppg(const std::string& path, const Options& opts, Exec execut
                    opts.auto_steps, opts, executor);
     } else {
         solve_into(r, pv, EmptyPack{}, s1, s2, opts.auto_steps, opts, executor);
+    }
+    if (opts.symmetric) {
+        split_depot(r, sink);
     }
     r.file_path = r.best_path;  // the file's own ids
     return r;
@@ -1031,13 +1039,13 @@ static Result run_instance(const std::string& path, const Options& opts, Exec ex
         r.error = "--bucket-arcs and --file-step read only .json pricing files";
         return r;
     }
-    if (opts.symmetric && (ext == ".graph" || ext == ".sppg")) {
-        // Only the other readers check for symmetry and join the depot's two
-        // ends (#317, #391).
+    if (opts.symmetric && ext == ".graph") {
+        // Time windows make a route and its reverse differ; the other readers
+        // check for symmetry and join the depot's two ends (#317, #391, #393).
         Result r;
         r.name = fs::path(path).filename().string();
-        r.error = kPricing ? "--symmetric takes .sppcc, .vrp and .json files"
-                           : "--symmetric takes .sppcc and .vrp files";
+        r.error = kPricing ? "--symmetric takes .sppcc, .vrp, .sppg and .json files"
+                           : "--symmetric takes .sppcc, .vrp and .sppg files";
         return r;
     }
     if (ext == ".sppcc") {
@@ -1665,9 +1673,9 @@ Options:
                   resource)
   --symmetric     Label forward only and join the labels with their own
                   reverses (default: off, forward and backward); same best
-                  cost. Takes .sppcc and .vrp, and refuses a file that is
-                  not symmetric, one whose distance from i to j is not the
-                  one from j to i. A route may come back as its reverse. Not
+                  cost. Takes .sppcc, .vrp and .sppg, and refuses a file
+                  where a route and its reverse can differ in cost or in what
+                  they consume. A route may come back as its reverse. Not
                   with --mono, --acyclic-steps, --eliminate-label-based,
                   --balance-midpoint or a --mid-frac other than 0 and 0.5
   --arrival-join-bound  With --symmetric, have the join pass over a label at

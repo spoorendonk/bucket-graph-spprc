@@ -22,9 +22,9 @@ Options:
                   resource)
   --symmetric     Label forward only and join the labels with their own
                   reverses (default: off, forward and backward); same best
-                  cost. Takes .sppcc and .vrp, and refuses a file that is
-                  not symmetric, one whose distance from i to j is not the
-                  one from j to i. A route may come back as its reverse. Not
+                  cost. Takes .sppcc, .vrp and .sppg, and refuses a file
+                  where a route and its reverse can differ in cost or in what
+                  they consume. A route may come back as its reverse. Not
                   with --mono, --acyclic-steps, --eliminate-label-based,
                   --balance-midpoint or a --mid-frac other than 0 and 0.5
   --arrival-join-bound  With --symmetric, have the join pass over a label at

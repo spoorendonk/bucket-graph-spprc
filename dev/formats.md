@@ -66,6 +66,17 @@ per `l` line.
 
 `--write-sppg DIR` converts any of these to `.sppg` instead of solving.
 
+`--symmetric` (#393, off by default) takes an `.sppg` whose routes cost and
+consume the same as their reverses, and refuses any other with the reason. The
+sink is the last vertex and not the source, no arc enters the source or leaves
+the sink, and there is at most one arc from a vertex to another. Every resource
+is disposable, with no negative consumption and one upper bound at all vertices,
+and no lower bound above what the source starts with. Each arc has an arc back,
+and the two may differ, in cost and in each consumption, by a difference of
+vertex potentials, up to rounding (1e-9 relative): charging a dual or a demand
+on the arc into a vertex is one. They are then averaged, and the source's start
+is taken off the windows, so no route's cost or feasibility changes.
+
 ## `.json`
 
 VRPSolver's pricing problems, `"format": "vrpsolver-pricing-2"` (#281), read
@@ -136,8 +147,7 @@ and their optima may differ.
 `--symmetric` is refused with `--mono`, `--acyclic-steps`,
 `--eliminate-label-based`, `--balance-midpoint`, a `--mid-frac` other than 0
 and 0.5, and with `.graph`, whose time windows make a route and its reverse
-differ, and `.sppg`, whose arcs may be symmetric but which is not read for this
-mode. `--arrival-join-bound` (#349, on
+differ. `--arrival-join-bound` (#349, on
 by default; `--no-arrival-join-bound` turns it off) spares the symmetric join
 work and changes no route; without `--symmetric` it does nothing.
 
