@@ -2431,7 +2431,8 @@ def pc_claim(results: Path) -> str:
 
 def pc_new_claim() -> str:
     """The optima the record leaves open and bgspprc proved, and how many of
-    them PathWyse 1.1.0 proves too, given longer (the CSV's pathwyse_s)."""
+    them PathWyse 1.1.0 proves too, given longer: the CSV's pathwyse_s, which
+    is entered only where the cost is the same."""
     rows = read_csv(PC_OPTIMA)
     times = [float(r["pathwyse_s"]) for r in rows if r["pathwyse_s"]]
     claim = f"bgspprc proves {len(rows)} optima that the published results leave open"

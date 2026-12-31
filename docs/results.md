@@ -4,7 +4,8 @@ bgspprc against PathWyse, VRPSolver and parallel pull labelling, and its own
 modes against each other.
 
 - **Times** are in seconds, setup and solve, as geometric means shifted by 0.01 s
-  (sgm). A solve that is not done in 120 s counts as 120 s.
+  (sgm); geo is without the shift. A solve that is not done in 120 s counts as
+  120 s, unless the section says otherwise.
 - **Ratios** are the other solver's or mode's time over bgspprc's: above 1,
   bgspprc is faster. q1–q3 is the interquartile range over the instances.
 
@@ -24,8 +25,8 @@ modes against each other.
 <!-- compute_means: end -->
 
 PathWyse is the faster of its two algorithms on each row, and both solvers have
-two threads there. The prize-collecting times are over the instances that both
-prove. VRPSolver's times are from another machine.
+two threads there. On prize-collecting only its `PWBucket` ran, and the times are
+over the instances that both prove. VRPSolver's times are from another machine.
 
 ## PathWyse
 
@@ -157,7 +158,8 @@ On CVRP pricing a path and its reverse cost the same, so
 | roberti  | 24 |  28/31 |                     0.352 |                          0.488 |                           0.389 |          1.38 (1.24–1.48) |           1.10 (1.03–1.17) |                     1.44 / 1.64 |
 <!-- compute_means: end -->
 
-Ratios are the time, or the peak memory, over symmetric mode's.
+Times are over the instances solved in 120 s. Ratios are the time, or the peak
+memory, over symmetric mode's.
 
 ## Parallel pull labelling
 
@@ -252,10 +254,9 @@ Details: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main
   -flto`. Medians of three runs after a warm-up.
 - **Instances**: [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset).
   VRPSolver's files are not public; they are available on request.
-- **Symmetric form**: the spprclib and Roberti files were put in it before the
-  timer started.
-- **Engine**: commit 48fc4c4 for symmetric mode, VRPSolver's problems included, and
-  7acaf7d for the other rows.
+- **Engine**: commit 48fc4c4 for the section on symmetric labelling, `sym-t1` and
+  VRPSolver's problems, 7acaf7d for everything else. Symmetric mode averages an arc
+  and its arc back before the timer starts.
 
 Every table is built from the committed CSVs, VRPSolver's from one of group
 means. This checks them:

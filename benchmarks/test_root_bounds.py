@@ -130,7 +130,7 @@ def test_summary_counts_zero_gaps() -> None:
 
 def test_main_writes_the_csv(tmp_path: Path) -> None:
     instances = tmp_path / "rcspp"
-    for ng in ("ng8", "ng16", "ng24"):
+    for ng in ("ng8", "ng24"):
         (instances / ng).mkdir(parents=True)
         write_graph(instances / ng / "SYN.graph", arcs())
     optima = tmp_path / "optima.csv"
@@ -140,7 +140,7 @@ def test_main_writes_the_csv(tmp_path: Path) -> None:
     assert main(["--instances", str(instances), "--optima", str(optima), "--out", str(out)]) == 0
     with out.open(newline="") as f:
         rows = list(csv.DictReader(f))
-    assert [r["ng"] for r in rows] == ["8", "16", "24"]
+    assert [r["ng"] for r in rows] == ["8", "24"]
     lb = sum(PI.values()) / 10.0
     assert math.isclose(float(rows[0]["lb"]), lb, abs_tol=1e-4)
     assert math.isclose(float(rows[0]["theta"]), 10.0 * (ub - lb), abs_tol=1e-3)
@@ -148,7 +148,7 @@ def test_main_writes_the_csv(tmp_path: Path) -> None:
 
 def test_main_without_an_optimum_fails(tmp_path: Path) -> None:
     instances = tmp_path / "rcspp"
-    for ng in ("ng8", "ng16", "ng24"):
+    for ng in ("ng8", "ng24"):
         (instances / ng).mkdir(parents=True)
         write_graph(instances / ng / "SYN.graph", arcs())
     optima = tmp_path / "optima.csv"

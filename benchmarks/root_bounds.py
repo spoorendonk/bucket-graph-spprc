@@ -52,7 +52,7 @@ from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 
-NG_SETS = ("ng8", "ng16", "ng24")
+NG_SETS = ("ng8", "ng24")
 
 # (ng set, instance) rows left out, with why (#264).
 EXCLUDED: dict[tuple[str, str], str] = {

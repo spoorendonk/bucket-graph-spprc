@@ -153,6 +153,10 @@ objective, and is skipped without the record.
 `prize_collecting_optima.csv` holds the optima bgspprc proved where
 `PC_results.csv` has none, each with the commit and command that proved it:
 an elementary best path from `--dynamic-ng` whose last solve was exact.
+`pathwyse_s` is PathWyse 1.1.0's time (`PWBucket`, two threads) where it proves
+the same cost: from the committed rows, or, for the two times above 600 s, from
+solves of 2026-12-31 with a limit of 3000 s, beside other work. It is empty where
+PathWyse did not finish.
 
 ## Quick start
 
@@ -220,7 +224,7 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; `mode-ablation`, labelling direction and SIMD; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' and the ablation's stay at that) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/`, `mode-ablation/bgspprc.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`overview`, the README's; `pathwyse11-summary`; `pathwyse11`; `symmetric`; `vrpsolver`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; `mode-ablation`, labelling direction and SIMD; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' and the ablation's stay at that) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/`, `mode-ablation/bgspprc.csv`, `prize-collecting/`, `symmetric/medians.csv`, `vrpsolver/groups.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
@@ -228,7 +232,7 @@ and says on stderr when it is not the benchmark build.
 | `run_mode_ablation.py` | The ablation of labelling direction and SIMD (#378), six arms at ng 8 and 24 ([below](#the-direction-and-simd-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
-| `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
+| `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
 
 ## How to reproduce
 

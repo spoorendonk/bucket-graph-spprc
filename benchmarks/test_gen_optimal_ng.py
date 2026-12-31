@@ -18,16 +18,16 @@ def _run(tmp_path: Path, *rows: str) -> Path:
 def test_consensus_marks_the_rows_of_no_path(tmp_path: Path) -> None:
     run = _run(
         tmp_path,
-        "a,roberti,16,mono_base,0.000,0",
-        "a,roberti,16,bidir_base,0.000,0",
-        "b,roberti,16,mono_base,-0.000,1",
-        "b,roberti,16,bidir_base,0.000,0",
-        "c,roberti,16,mono_base,-2.000,3",
+        "a,roberti,24,mono_base,0.000,0",
+        "a,roberti,24,bidir_base,0.000,0",
+        "b,roberti,24,mono_base,-0.000,1",
+        "b,roberti,24,bidir_base,0.000,0",
+        "c,roberti,24,mono_base,-2.000,3",
     )
     cons, no_path = gen.consensus(run, ["roberti"])
-    assert cons[("roberti", "16")] == {"a": 0.0, "b": 0.0, "c": -2.0}
+    assert cons[("roberti", "24")] == {"a": 0.0, "b": 0.0, "c": -2.0}
     # b has a path from one mode: its cost is a value, not only a bound.
-    assert no_path == {("roberti", "16", "a")}
+    assert no_path == {("roberti", "24", "a")}
 
 
 def test_no_path_agrees_with_a_value_of_0_or_more() -> None:
