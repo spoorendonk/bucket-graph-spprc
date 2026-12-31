@@ -20,7 +20,7 @@ ratio above 1 means that bgspprc is faster; q1–q3 is its interquartile range.
 <!-- compute_means: end -->
 
 PathWyse is the faster of its two algorithms; prize-collecting ran `PWBucket` only,
-and its times are over the instances that both solve.
+and its times are over the instances that both solve. VRPSolver ran on another machine.
 
 ## PathWyse
 
