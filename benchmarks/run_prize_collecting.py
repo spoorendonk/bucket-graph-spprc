@@ -18,7 +18,12 @@ on the 96 instances fetch_prize_collecting.sh fetches (PC_MAIN=binding):
              (`bucket_node`, faster here than the record's `ordered`), its time
              limit (the outer `timeout` decides) and its data collection (off)
 
-`t2` and `PWBucket` are pinned to --cpus. The jobs, in the order to run them:
+With --symmetric, in a DIR of its own, one arm instead, on the 48 instances
+without time windows, which alone are symmetric (#393):
+
+  sym-t1     bgspprc as `t2` but for --symmetric and one thread
+
+`t2` and `PWBucket` are pinned to --cpus, `sym-t1` to the first. The jobs, in the order to run them:
 
   build    both solvers with the benchmark flags, in DIR/builds; every other
            job refuses another commit
@@ -77,6 +82,7 @@ SECONDS = 120
 LONG_SECONDS = 600
 SMOKE_SECONDS = 30
 EASY = "Loggi-n401-k23.vrp-n50-c25-nl8-tw1"
+EASY_SYMMETRIC = "Loggi-n401-k23.vrp-n50-c25-nl8-tw0"
 SMOKE_BASE = "Loggi-n401-k23.vrp"
 FIXTURE = rc.REPO / "tests" / "fixtures" / "spprclib" / "B-n45-k6-54.sppcc"
 # What changes in the record's settings. The join is the one PathWyse's
@@ -111,6 +117,7 @@ PAR = rc.Arm("par", "bgspprc", "bench", DYNAMIC, pinned=False)
 PWBUCKET = rc.Arm("PWBucket", "pathwyse", "pathwyse-patched", ())
 ARMS = (T2, PAR, PWBUCKET)
 LONG_ARMS = (T2, PWBUCKET)
+SYM = rc.Arm("sym-t1", "bgspprc", "bench", (*DYNAMIC, "--symmetric", "--threads", "1"))
 
 Row = cm.Row
 
@@ -240,12 +247,23 @@ class PrizeRun(rc.Run):
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__(args)
         self.data: Path = args.instances.resolve() / FAMILY
+        self.symmetric: bool = args.symmetric
+        self.arms: tuple[rc.Arm, ...] = (SYM,) if self.symmetric else ARMS
+        self.long_arms: tuple[rc.Arm, ...] = (SYM,) if self.symmetric else LONG_ARMS
+        self.easy = EASY_SYMMETRIC if self.symmetric else EASY
+
+    def files(self) -> list[str]:
+        return sorted(p.stem for p in (self.data / "sppg").glob("*.sppg"))
 
     def instances(self) -> list[str]:
-        return sorted(p.stem for p in (self.data / "sppg").glob("*.sppg"))
+        """Those the arms solve: a symmetric one has no time windows."""
+        return [n for n in self.files() if not self.symmetric or cm.pc_class(n)["tw"] == "0"]
 
     def rows(self, experiment: str, rep: str, arm: rc.Arm) -> dict[str, Row]:
         return read_rows(self.csv(experiment, rep, arm))
+
+    def pin(self, arm: rc.Arm) -> str:
+        return self.cpus.split(",")[0] if arm == SYM else self.cpus
 
     def solver_command(self, arm: rc.Arm, name: str) -> list[str]:
         if arm.solver == "bgspprc":
@@ -268,7 +286,7 @@ class PrizeRun(rc.Run):
                 Path(tmp, "pathwyse.set").write_text(settings(record))
             command = [
                 *self.limits(),
-                *(("taskset", "-c", self.cpus) if arm.pinned else ()),
+                *(("taskset", "-c", self.pin(arm)) if arm.pinned else ()),
                 *(sys.executable, str(rc.BENCH / "measure.py"), str(measured)),
                 # In the job's process group, so that Ctrl-C reaches the solver
                 # and leaves none running on the CPUs of the next job.
@@ -308,12 +326,12 @@ class PrizeRun(rc.Run):
         names = self.instances()
         if job == "smoke":
             picked = [n for n in names if n.startswith(SMOKE_BASE)]
-            return self.missing(job, ["once"], ARMS, picked)
+            return self.missing(job, ["once"], self.arms, picked)
         if job == "warmup":
-            return self.missing("main", rc.REPS[:1], ARMS, names)
+            return self.missing("main", rc.REPS[:1], self.arms, names)
         if job == "main":
-            return self.missing("main", rc.REPS[1:], ARMS, names)
-        return self.missing("long", ["once"], LONG_ARMS, names)
+            return self.missing("main", rc.REPS[1:], self.arms, names)
+        return self.missing("long", ["once"], self.long_arms, names)
 
     def missing(
         self, experiment: str, reps: Iterable[str], arms: tuple[rc.Arm, ...], names: list[str]
@@ -403,6 +421,9 @@ def build(run: PrizeRun) -> None:
     run.call("build", ["cmake", "--build", str(solver.parent), "--target", solver.name, "-j4"])
     record = [sys.executable, str(rc.BENCH / "build_record.py"), str(run.out / "bgspprc.build.txt")]
     run.call("build", [*record, str(solver.parent), solver.name])
+    if run.symmetric:
+        (run.out / "commit.txt").write_text(commit + "\n")
+        return
     # run_pathwyse.sh clones, patches and builds PathWyse, records its flags
     # and refuses others, then solves the instance it is given.
     env = {
@@ -421,7 +442,7 @@ def check_record(run: PrizeRun) -> str:
     stamp = run.data / ".record"
     if not stamp.exists() or stamp.read_text().strip() != STAMP:
         raise rc.JobError(f"{run.data} is not `{STAMP}`: run fetch_prize_collecting.sh")
-    names = run.instances()
+    names = run.files()
     if len(names) != cm.PC_INSTANCES:
         raise rc.JobError(f"{len(names)} instances, not {cm.PC_INSTANCES}")
     for name in names:
@@ -435,21 +456,21 @@ def checks(run: PrizeRun) -> None:
     done = run.out / "checks.txt"
     done.unlink(missing_ok=True)
     print(f"record: {check_record(run)}", flush=True)
-    optimum = cm.pc_references(run.data / "PC_results.csv")[EASY]
-    for arm in ARMS:
-        row = run.solve_one("checks", arm, EASY, SECONDS)
+    optimum = cm.pc_references(run.data / "PC_results.csv")[run.easy]
+    for arm in run.arms:
+        row = run.solve_one("checks", arm, run.easy, SECONDS)
         ours = arm.solver == "bgspprc"
         empty = [c for c in COLUMNS if (ours or c != "rounds") and not row.get(c)]
         if row["status"] != "OK" or empty:
-            raise rc.JobError(f"{arm.name} {EASY}: {row['status']}, nothing in {empty}")
+            raise rc.JobError(f"{arm.name} {run.easy}: {row['status']}, nothing in {empty}")
         if abs(float(row["cost"]) - optimum) > cm.PC_TOLERANCE:
-            raise rc.JobError(f"{arm.name} {EASY}: {row['cost']}, the optimum is {optimum}")
-    print(f"rows: {len(ARMS)} arms prove {EASY}, every column filled", flush=True)
-    for name in ("bgspprc", "pathwyse"):
+            raise rc.JobError(f"{arm.name} {run.easy}: {row['cost']}, the optimum is {optimum}")
+    print(f"rows: {len(run.arms)} arms prove {run.easy}, every column filled", flush=True)
+    for name in sorted({a.solver for a in run.arms}):
         last = (run.out / f"{name}.build.txt").read_text().splitlines()[-1]
         if last != "benchmark flags: yes":
             raise rc.JobError(f"{name}'s build record: {last}")
-    print("builds: both have the benchmark flags", flush=True)
+    print("builds: with the benchmark flags", flush=True)
     print(f"memory: {rc.check_memory()}", flush=True)
     done.write_text((run.out / "commit.txt").read_text())
 
@@ -463,7 +484,7 @@ def projected(run: PrizeRun, job: str) -> float:
     todo = run.todo(job)
     if job == "long":
         return len(todo) * LONG_SECONDS / 3600
-    warm = {a.name: run.rows("main", rc.REPS[0], a) for a in ARMS}
+    warm = {a.name: run.rows("main", rc.REPS[0], a) for a in run.arms}
     return sum(float(warm[a.name][n]["wall_s"] or SECONDS) for _, a, n in todo) / 3600
 
 
@@ -491,7 +512,7 @@ def report(run: PrizeRun, smoke: bool) -> bool:
     if smoke:
         if left := len(run.todo("smoke")):
             raise rc.JobError(f"smoke has {left} solves left")
-        for arm in ARMS:
+        for arm in run.arms:
             write_rows(
                 results / "main" / f"{arm.name}.csv", run.rows("smoke", "once", arm).values()
             )
@@ -499,9 +520,9 @@ def report(run: PrizeRun, smoke: bool) -> bool:
         for job in ("warmup", "main"):
             if left := len(run.todo(job)):
                 raise rc.JobError(f"{job} has {left} solves left")
-        for arm in ARMS:
+        for arm in run.arms:
             write_rows(results / "main" / f"{arm.name}.csv", run.merged(arm))
-        for arm in LONG_ARMS:
+        for arm in run.long_arms:
             write_rows(results / "long" / f"{arm.name}.csv", run.rows("long", "once", arm).values())
         if left := len(run.todo("long")):
             print(f"The long pass has {left} solves left: its counts are not final.\n")
@@ -566,6 +587,11 @@ def main(argv: list[str] | None = None) -> int:
         "--max-busy", type=float, default=0.05, help="CPU share in use at the start (default: 0.05)"
     )
     ap.add_argument("--over-8h", action="store_true", help="go on past the main pass's 8 h stop")
+    ap.add_argument(
+        "--symmetric",
+        action="store_true",
+        help="run sym-t1 alone, on the instances without time windows",
+    )
     ap.add_argument("--smoke", action="store_true", help="report: on the smoke's rows")
     args = ap.parse_args(argv)
     run = PrizeRun(args)

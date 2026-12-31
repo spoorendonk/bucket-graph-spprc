@@ -2185,6 +2185,7 @@ class MarkError(Exception):
 
 PC_INSTANCES = 96
 PC_ARMS = ("t2", "par", "PWBucket")
+PC_SYMMETRIC = "sym-t1"  # an arm of the instances without time windows alone (#393)
 PC_OPTIMA = ROOT / "prize_collecting_optima.csv"
 PC_RECORD = ROOT / "instances" / "prize_collecting" / "PC_results.csv"
 PC_DIR = ROOT / "prize-collecting"  # the committed run's {main,long}/ARM.csv
@@ -2217,8 +2218,8 @@ def pc_references(record: Path) -> dict[str, float]:
 
 def pc_rows(results: Path, which: str) -> PcRows:
     """The rows of a pass, `main` or `long`: an arm without a CSV has none."""
-    rows: PcRows = {arm: {} for arm in PC_ARMS}
-    for arm in PC_ARMS:
+    rows: PcRows = {arm: {} for arm in (*PC_ARMS, PC_SYMMETRIC)}
+    for arm in rows:
         path = results / which / f"{arm}.csv"
         if path.exists():
             with open(path, newline="") as f:
@@ -2352,11 +2353,42 @@ def pc_by_class(main: PcRows) -> str:
     return "\n".join(markdown(head, body, 2))
 
 
+def pc_symmetric(main: PcRows) -> str:
+    """Symmetric mode on one thread beside the arms on two, over the instances
+    without time windows: what each proves, all and per class, and the shifted
+    means over the rows that all of them prove."""
+    arms = [a for a in ("t2", PC_SYMMETRIC, "PWBucket") if main[a]]
+    names = {n for n in main[PC_SYMMETRIC] if pc_class(n)["tw"] == "0"}
+    if any(names - main[a].keys() for a in arms):
+        raise ValueError("an arm lacks rows of the instances without time windows")
+    every = names.intersection(*(pc_proven(main[a]) for a in arms))
+    head = ["class", "", "instances", *(f"{a} proven" for a in arms), "all prove"]
+    head += [f"{a} sgm" for a in arms]
+    groups = [("all", "", names)]
+    for key, title in PC_CLASSES:
+        if key != "tw":
+            for value in sorted({pc_class(n)[key] for n in names}, key=int):
+                groups.append((title, value, {n for n in names if pc_class(n)[key] == value}))
+    body = []
+    for title, value, group in groups:
+        line = [title, value, str(len(group))]
+        line += [str(len(group & pc_proven(main[a]))) for a in arms]
+        line.append(str(len(group & every)))
+        for a in arms:
+            times = [float(main[a][n]["time_s"]) for n in sorted(group & every)]
+            line.append(f"{shifted_geomean(times, PC_SHIFT):.3f}" if times else "")
+        body.append(line)
+    return "\n".join(markdown(head, body, 2))
+
+
 def pc_tables(results: Path) -> str:
     """Every table of the family, without the record."""
     main, long = pc_rows(results, "main"), pc_rows(results, "long")
     if not any(main.values()):
         raise ValueError(f"no rows in {results / 'main'}")
+    symmetric = f"Without time windows, symmetric mode on one thread, shifted by {PC_SHIFT:g} s"
+    if not any(main[a] for a in PC_ARMS):
+        return f"{symmetric}:\n\n{pc_symmetric(main)}"
     parts = [
         ("Proven elementary optima", pc_counts(main, long)),
         (f"Times in seconds, geometric means shifted by {PC_SHIFT:g} s and not", pc_means(main)),
@@ -2364,6 +2396,8 @@ def pc_tables(results: Path) -> str:
         ("Peak memory", pc_memory(main)),
         (f"By class, times shifted by {PC_SHIFT:g} s", pc_by_class(main)),
     ]
+    if main[PC_SYMMETRIC]:
+        parts.append((symmetric, pc_symmetric(main)))
     return "\n\n".join(f"{title}:\n\n{table}" for title, table in parts)
 
 
@@ -2460,6 +2494,130 @@ def pc_costs(results: Path, record: Path) -> tuple[str, bool]:
 def pc_report(results: Path, record: Path) -> tuple[str, bool]:
     costs, ok = pc_costs(results, record)
     return f"{pc_tables(results)}\n\n{costs}", ok
+
+
+# ── Symmetric labelling, VRPSolver and the overview ──
+
+SYM_CSV = ROOT / "symmetric" / "medians.csv"
+SYM_ARM = "sym-t1"
+SYM_OTHERS = {"bidir-t1": "one thread", "bidir-t2": "two threads"}
+VRPSOLVER_CSV = ROOT / "vrpsolver" / "groups.csv"
+
+
+def read_csv(path: Path) -> list[Row]:
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def symmetric_groups(path: Path) -> list[tuple[str, str, list[Row], int]]:
+    """Per (set, ng): the rows that every arm solves, and how many there are.
+    The unbounded relaxation counts in neither."""
+    groups = []
+    rows = [r for r in read_csv(path) if (r["set"], r["instance"]) != UNBOUNDED_NG]
+    for s in SET_ORDER:
+        for ng in NG_ORDER:
+            rs = [r for r in rows if (r["set"], r["ng"]) == (s, ng)]
+            if rs:
+                arms = (SYM_ARM, *SYM_OTHERS)
+                groups.append((s, ng, [r for r in rs if all(r[f"s_{a}"] for a in arms)], len(rs)))
+    return groups
+
+
+def symmetric_ratios(
+    rows: list[Row], arm: str, column: str = "s", shift: float = SHIFT
+) -> list[float]:
+    """An arm's value over the symmetric arm's, per row, both shifted."""
+    return [
+        (float(r[f"{column}_{arm}"]) + shift) / (float(r[f"{column}_{SYM_ARM}"]) + shift)
+        for r in rows
+    ]
+
+
+def symmetric_table(path: Path, shift: float = SHIFT) -> str:
+    """One row per (set, ng): the arms' sgm, then per arm in two directions its
+    time and peak memory over the symmetric arm's, as geometric means."""
+    head = ["set", "ng", "solved", "symmetric, one thread (s)"]
+    head += [f"two directions, {t} (s)" for t in SYM_OTHERS.values()]
+    head += [f"ratio, {t} (q1–q3)" for t in SYM_OTHERS.values()]
+    head += ["memory ratio, one / two threads"]
+    body = []
+    for s, ng, rows, n in symmetric_groups(path):
+        line = [s, ng, f"{len(rows)}/{n}"]
+        for arm in (SYM_ARM, *SYM_OTHERS):
+            line.append(f"{shifted_geomean([float(r[f's_{arm}']) for r in rows], shift):.3f}")
+        for arm in SYM_OTHERS:
+            ratios = symmetric_ratios(rows, arm, shift=shift)
+            q1, _, q3 = quartiles(ratios)
+            line.append(f"{shifted_geomean(ratios, 0.0):.2f} ({q1:.2f}–{q3:.2f})")
+        memory = [
+            shifted_geomean(symmetric_ratios(rows, arm, "peak_mib", 0.0), 0.0) for arm in SYM_OTHERS
+        ]
+        body.append([*line, " / ".join(f"{m:.2f}" for m in memory)])
+    return "\n".join(markdown(head, body, 1))
+
+
+def symmetric_claim(path: Path) -> str:
+    """Two directions on one thread against symmetric mode, over the cells."""
+    means = []
+    slower = total = 0
+    for _, _, rows, _ in symmetric_groups(path):
+        ratios = symmetric_ratios(rows, "bidir-t1")
+        means.append(shifted_geomean(ratios, 0.0))
+        slower += sum(1 for x in ratios if x < 1)
+        total += len(ratios)
+    where = f"on all {total} solves" if not slower else f"on {total - slower} of {total} solves"
+    return f"{min(means):.2f}×–{max(means):.2f}× faster than two directions, and faster {where}"
+
+
+def vrpsolver_table(path: Path) -> str:
+    """The groups of VRPSolver's pricing files. The rows per file are private,
+    so the CSV has the groups alone."""
+    head = ["cuts (memory, number)", "files", "bgspprc sgm (s)", "VRPSolver sgm (s)"]
+    head += ["ratio (q1–q3)", "ratio, solve alone", "peak MiB, median / max"]
+    body = [
+        [
+            r["group"],
+            r["files"],
+            f"{float(r['bgspprc_sgm_s']):.3f}",
+            f"{float(r['vrpsolver_sgm_s']):.3f}",
+            f"{float(r['ratio']):.2f} ({float(r['ratio_q1']):.2f}–{float(r['ratio_q3']):.2f})",
+            f"{float(r['ratio_solve']):.2f}",
+            f"{r['peak_mib_median']} / {r['peak_mib_max']}",
+        ]
+        for r in read_csv(path)
+    ]
+    return "\n".join(markdown(head, body, 1))
+
+
+def overview(bg: Path, pw: Path, pc: Path, vrpsolver: Path, shift: float = SHIFT) -> str:
+    """The README's table, a row per set and ng: bgspprc against the PathWyse
+    algorithm with the smaller sgm there, both on two threads, and against
+    VRPSolver. Ratios are the other solver's time over bgspprc's."""
+    head = ["instances", "problem", "against", "bgspprc (s)", "other (s)", "ratio"]
+    head += ["solved, bgspprc", "solved, other"]
+    body = []
+    for c in pathwyse11_cells(pathwyse11_rows(bg, pw)[0], shift):
+        if c.line != PW11_README_LINE:
+            continue
+        best = min(PW11_ALGOS, key=lambda a: c.sgm[a])
+        line = [f"{c.set} ({c.instances})", f"ng {c.ng}", f"PathWyse, {best}"]
+        line += [f"{c.sgm['bgspprc']:.3f}", f"{c.sgm[best]:.3f}", f"{c.ratio[best][0]:.2f}"]
+        body.append([*line, *(f"{c.solved[k]}/{c.instances}" for k in ("bgspprc", best))])
+    main = pc_rows(pc, "main")
+    proven = [pc_proven(main[a]) for a in ("t2", "PWBucket")]
+    both = sorted(proven[0] & proven[1])
+    times = [[float(main[a][n]["time_s"]) for n in both] for a in ("t2", "PWBucket")]
+    n = len(main["t2"])
+    ratios = [(t + shift) / (b + shift) for b, t in zip(*times, strict=True)]
+    line = [f"prize-collecting ({n})", "elementary", "PathWyse, PWBucket"]
+    line += [f"{shifted_geomean(t, shift):.3f}" for t in times]
+    body.append([*line, f"{shifted_geomean(ratios, 0.0):.2f}", *(f"{len(p)}/{n}" for p in proven)])
+    r = next(r for r in read_csv(vrpsolver) if r["group"] == "all")
+    line = [f"VRPSolver ({r['files']})", "ng 8, rank-1 cuts", "VRPSolver"]
+    line += [f"{float(r[k]):.3f}" for k in ("bgspprc_sgm_s", "vrpsolver_sgm_s")]
+    solved = f"{r['files']}/{r['files']}"
+    body.append([*line, f"{float(r['ratio']):.2f}", solved, solved])
+    return "\n".join(markdown(head, body, 3))
 
 
 def regenerate(
@@ -2766,6 +2924,15 @@ def main() -> int:
                 "pull-claim": lambda: pull_claim(bg11, paper, shift),
                 **gap_elim_page(),
                 **gap_fix_page(),
+                "overview": lambda: overview(bg11, pw11, PC_DIR, VRPSOLVER_CSV, shift),
+                "symmetric": lambda: symmetric_table(SYM_CSV, shift),
+                "symmetric-claim": lambda: symmetric_claim(SYM_CSV),
+                "vrpsolver": lambda: vrpsolver_table(VRPSOLVER_CSV),
+                "prize-collecting-counts": lambda: pc_counts(
+                    pc_rows(PC_DIR, "main"), pc_rows(PC_DIR, "long")
+                ),
+                "prize-collecting-by-class": lambda: pc_by_class(pc_rows(PC_DIR, "main")),
+                "prize-collecting-symmetric": lambda: pc_symmetric(pc_rows(PC_DIR, "main")),
                 "prize-collecting": lambda: pc_tables(PC_DIR),
                 "prize-collecting-claim": lambda: pc_claim(PC_DIR),
                 "prize-collecting-class-claim": lambda: pc_class_claim(PC_DIR),

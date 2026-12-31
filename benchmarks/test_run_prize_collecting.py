@@ -255,7 +255,8 @@ class Fake:
             FAKE.format(
                 python=sys.executable,
                 root=str(tmp_path),
-                arm='"t2" if "--threads" in sys.argv else "par"',
+                arm='"sym-t1" if "--symmetric" in sys.argv else'
+                ' "t2" if "--threads" in sys.argv else "par"',
                 proof=bgspprc_out(),
                 path=PATH_FILE,
             ),
@@ -306,7 +307,7 @@ class Fake:
         calls = []
         for line in lines:
             arm, name, *given = line.split()
-            cpus = "all" if arm == "par" else "4,5"
+            cpus = {"par": "all", "sym-t1": "4"}.get(arm, "4,5")
             changed = ["1", "0"] if arm == "PWBucket" else ["0", "1"]
             assert given == [cpus, limit, *changed]
             calls.append((arm, name))
@@ -381,6 +382,21 @@ def test_the_whole_job_list(fake: Fake, capsys: pytest.CaptureFixture[str]) -> N
     assert fake.rows("results", "main", "t2.csv")[SMALL]["rounds"] == "2"
     long_rows = fake.rows("results", "long", "PWBucket.csv")
     assert long_rows[HARD]["status"] == "OK" and long_rows[HARD]["limit_s"] == "600"
+
+
+def test_the_symmetric_run_is_one_arm_without_time_windows(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    untimed = [n for n in (SMALL, HARD, OTHER) if cm.pc_class(n)["tw"] == "0"]
+    monkeypatch.setattr(rpc, "EASY_SYMMETRIC", untimed[0])
+    assert fake.run("checks", "--symmetric") == 0
+    assert fake.calls() == [("sym-t1", untimed[0])]
+    for job, repetitions in (("warmup", 1), ("main", 3)):
+        assert fake.run(job, "--symmetric") == 0
+        assert sorted(fake.calls()) == sorted([("sym-t1", n) for n in untimed] * repetitions)
+    assert fake.run("report", "--symmetric") == 0
+    assert set(fake.rows("results", "main", "sym-t1.csv")) == set(untimed)
+    assert "sym-t1 proven" in capsys.readouterr().out
 
 
 def test_the_smoke_takes_one_base_and_its_own_report(
@@ -467,6 +483,7 @@ def test_repetitions_are_merged_without_losing_a_wrong_answer(fake: Fake) -> Non
             minutes=45,
             memory="none",
             max_busy=0.05,
+            symmetric=False,
         )
     )
 
