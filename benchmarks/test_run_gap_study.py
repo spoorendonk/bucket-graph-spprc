@@ -108,7 +108,6 @@ CLI_HEADER = [
     "enum_complete",
 ]
 GAPS = {("C101", "8"): 0.0, ("R101", "8"): 10.0, ("RC105", "8"): 4.0, ("R101", "24"): 8.0}
-GAPS[("R101", "16")] = 6.0
 
 
 class Fake:
@@ -279,20 +278,20 @@ def test_a_job_refuses_another_commit(fake: Fake, capsys: pytest.CaptureFixture[
 
 
 def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
-    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+    for job in ("fix-ng8", "fix-ng24"):
         assert fake.run(job) == 0
     assert fake.run("report") == 0
     out = capsys.readouterr().out
-    # 4 rows at 1× and 4 at 0.5×, on two arms, four runs each; C101's gap is
+    # 3 rows at 1× and 3 at 0.5×, on two arms, four runs each; C101's gap is
     # 0, so it runs at 1× only and is counted and merged apart.
-    assert "elim: 64 solves left" in out
-    assert f"rows: {4 * 16} OK" in out and f"rows of gap 0: {4 * 2} OK" in out
+    assert "elim: 48 solves left" in out
+    assert f"rows: {4 * 12} OK" in out and f"rows of gap 0: {4 * 2} OK" in out
     # Then the study's tables (compute_means.py's gap-fix), gap 0 apart.
     assert "| ng | gap | threads | solved |" in out and "T_fix (s) |" in out
     assert "% fixed by Solomon class, on `par`:" in out
     assert "| 8  | 0   | par     |    1/1 |" in out
     merged = read_runs(fake.out / "results" / "fix" / "par-x1.csv")[1]
-    assert sorted(k[0] for k in merged) == ["R101", "R101", "R101", "RC105"]
+    assert sorted(k[0] for k in merged) == ["R101", "R101", "RC105"]
     zero = read_runs(fake.out / "results" / "fix" / "gap0" / "par-x1.csv")[1]
     assert [k[0] for k in zero] == ["C101"]
     assert not (fake.out / "results" / "fix" / "gap0" / "par-x0.5.csv").exists()
@@ -300,7 +299,7 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
     # One repetition only differs: the merged row keeps another's verdict.
     fake.plan(R101={"cost_check": "differ"})
     (fake.out / "fix" / "rep3" / "par-x1.csv").unlink()
-    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+    for job in ("fix-ng8", "fix-ng24"):
         assert fake.run(job) == 0
     assert fake.run("report") == 1
     assert "par-x1 R101 ng8: cost_check=differ" in capsys.readouterr().out
@@ -309,7 +308,7 @@ def test_the_report_checks_every_solved_row(fake: Fake, capsys: pytest.CaptureFi
 def test_a_table_error_fails_the_report_and_spares_the_rest(
     fake: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+    for job in ("fix-ng8", "fix-ng24"):
         assert fake.run(job) == 0
 
     def unreadable(out: Path, study: str) -> str:
@@ -319,14 +318,14 @@ def test_a_table_error_fails_the_report_and_spares_the_rest(
     assert fake.run("report") == 1
     out = capsys.readouterr().out
     assert "fix: no tables: not a Solomon instance: X" in out
-    assert "elim: 64 solves left" in out
+    assert "elim: 48 solves left" in out
 
 
 def test_the_report_checks_exactness_and_rebuilds(
     fake: Fake, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake.plan(R101={"row": {"gap_exact": "0"}}, RC105={"row": {"resolve_rebuilt": "1"}})
-    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+    for job in ("fix-ng8", "fix-ng24"):
         assert fake.run(job) == 0
     assert fake.run("report") == 1
     out = capsys.readouterr().out
@@ -335,7 +334,7 @@ def test_the_report_checks_exactness_and_rebuilds(
 
 
 def test_the_report_takes_the_medians_of_the_step_times(fake: Fake) -> None:
-    for job in ("fix-ng8", "fix-ng24", "fix-ng16"):
+    for job in ("fix-ng8", "fix-ng24"):
         assert fake.run(job) == 0
     # The medians come from different repetitions, so no one run's row has both.
     for rep, fix_ms, resolve_ms in (("rep1", "1", "8"), ("rep2", "3", "7"), ("rep3", "2", "9")):

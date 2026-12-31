@@ -73,10 +73,13 @@ from compute_means import (
     pc_counts,
     pc_means,
     pc_memory,
+    pc_new_claim,
     pc_profile,
     pc_references,
     pc_report,
     pc_rows,
+    pc_symmetric,
+    pc_tables,
     pull_claim,
     quartiles,
     ratio_ci,
@@ -137,7 +140,7 @@ class TestJoinRcspp:
                 "A,ng8,8,mono_base,5,1,0.050,t",  # wrong mode → excluded
                 "B,ng8,8,para_bidir_vec,,,,t",  # empty cost/time → TL
                 "C,spprclib,8,para_bidir_vec,5,1,0.200,t",  # non-ng set → excluded
-                "D,ng16,16,para_bidir_vec,5,1,2.000,t",
+                "D,ng24,24,para_bidir_vec,5,1,2.000,t",
                 "E,ng8,8,para_bidir_vec,5,1,0.300,t",  # not in paper → excluded
                 "H,ng8,8,para_bidir_vec,5,1,0.400,t",
             ],
@@ -149,7 +152,7 @@ class TestJoinRcspp:
             [
                 "A,8,0,0,0,0,0.050",
                 "B,8,0,0,0,0,0.010",
-                "D,16,0,0,0,0,1.000",
+                "D,24,0,0,0,0,1.000",
                 "F,8,0,0,0,0,0.500",  # not in bg → excluded
                 "H,8,0,0,0,0,200",  # > timeout → TL
             ],
@@ -160,7 +163,7 @@ class TestJoinRcspp:
             ("A", "8"),
             ("B", "8"),
             ("H", "8"),
-            ("D", "16"),
+            ("D", "24"),
         ]
         by = {r["instance"]: r for r in rows}
         assert by["A"]["bgspprc_s"] == "0.100" and by["A"]["paper_all_s"] == "0.050"
@@ -177,7 +180,7 @@ class TestJoinRcspp:
             BG_HEADER,
             [
                 "A,ng8,8,para_bidir_vec,5,1,0.1,t",
-                "A,ng16,16,para_bidir_vec,5,1,0.2,t",
+                "A,ng24,24,para_bidir_vec,5,1,0.2,t",
             ],
         )
         paper = _write(
@@ -186,7 +189,7 @@ class TestJoinRcspp:
             PAPER_HEADER,
             [
                 "A,8,0,0,0,0,0.05",
-                "A,16,0,0,0,0,0.05",
+                "A,24,0,0,0,0,0.05",
             ],
         )
         rows = join_rcspp(bg, paper, ng_groups=(8,))
@@ -205,7 +208,7 @@ class TestJoinPathwyse:
                 "Q,roberti,8,para_bidir_vec,-20,1,1.000,t",
                 "R,ng8,8,para_bidir_vec,-1,1,0.100,t",  # rcspp set → excluded
                 "S,spprclib,8,para_bidir_vec,,,,t",  # empty cost/time
-                "T,spprclib,16,para_bidir_vec,-5,1,2.000,t",  # not in pw → excluded
+                "T,spprclib,24,para_bidir_vec,-5,1,2.000,t",  # not in pw → excluded
                 "U,spprclib,8,para_bidir_vec,-5,1,0.300,t",
                 "V,spprclib,8,para_bidir_vec,0,1,0.200,t",
             ],
@@ -1049,13 +1052,13 @@ class TestFailedBgspprcRunsExcluded:
                 "D,spprclib,8,mono_base,,,,t,ERROR(134)",
                 "A,spprclib,8,mono_vec,-1,1,0.500,t,OK",
                 "D,spprclib,8,mono_vec,-1,1,90.000,t,OK",
-                "D,spprclib,16,mono_vec,-1,1,90.000,t,OK",  # other ng: kept
+                "D,spprclib,24,mono_vec,-1,1,90.000,t,OK",  # other ng: kept
             ],
         )
         out = modes_table(bg)
         assert _solved(out, "spprclib", "8", "mono_base") == "1/1"
         assert _solved(out, "spprclib", "8", "mono_vec") == "1/1"
-        assert _solved(out, "spprclib", "16", "mono_vec") == "1/1"
+        assert _solved(out, "spprclib", "24", "mono_vec") == "1/1"
         err = capsys.readouterr().err
         assert "excluded (no result): D spprclib ng8 mono_base (all modes)" in err
 
@@ -1246,21 +1249,21 @@ class TestUnboundedInstance:
         assert _solved(table, "roberti", "8", "mono_vec") == "0/1"
 
     def test_modes_table(self, tmp_path: Path) -> None:
-        # At ng 8 no mode solved it; at ng 16 one did, so it counts for both.
+        # At ng 8 no mode solved it; at ng 24 one did, so it counts for both.
         rows = [
             f"{i},spprclib,{ng},{mode},{cells}"
             for i, ng, mode, cells in (
                 ("A", 8, "mono_vec", "-1,1,1.000,t,OK"),
                 (self.NAME, 8, "mono_vec", ",,,t,TIMEOUT"),
-                (self.NAME, 16, "mono_vec", "-1,1,1.000,t,OK"),
-                (self.NAME, 16, "bidir_vec", ",,,t,TIMEOUT"),
+                (self.NAME, 24, "mono_vec", "-1,1,1.000,t,OK"),
+                (self.NAME, 24, "bidir_vec", ",,,t,TIMEOUT"),
             )
         ]
         out = modes_table(_write(tmp_path, "bgspprc.csv", BG_STATUS_HEADER, rows))
         table, note = out.split("\n\n")
         assert _solved(table, "spprclib", "8", "mono_vec") == "1/1"
-        assert _solved(table, "spprclib", "16", "mono_vec") == "1/1"
-        assert _solved(table, "spprclib", "16", "bidir_vec") == "0/1"
+        assert _solved(table, "spprclib", "24", "mono_vec") == "1/1"
+        assert _solved(table, "spprclib", "24", "bidir_vec") == "0/1"
         assert note.startswith(f"{self.NAME} is left out at ng 8: ")
 
     def test_superseded_pathwyse_tables(self, tmp_path: Path) -> None:
@@ -1386,9 +1389,9 @@ class TestSummaryTable:
             tmp_path,
             "bgspprc.csv",
             BG_STATUS_HEADER,
-            ["A,roberti,16,para_bidir_vec,-1,1,2.000,t,OK"],
+            ["A,roberti,24,para_bidir_vec,-1,1,2.000,t,OK"],
         )
-        pw = _write(tmp_path, "pathwyse.csv", PW_HEADER, ["A,roberti,16,-1,2.000,1000000,t"])
+        pw = _write(tmp_path, "pathwyse.csv", PW_HEADER, ["A,roberti,24,-1,2.000,1000000,t"])
         (row,) = summary_table(bg, pw).splitlines()[2:]
         cells = [c.strip() for c in row.split("|")[1:-1]]
         assert cells[2:4] == ["**2.000**", "**2.000**"]
@@ -1449,7 +1452,7 @@ class TestBestCells:
             [
                 "A,spprclib,8,mono_base,-1,1,3.000,t,OK",
                 "A,spprclib,8,mono_vec,-1,1,1.000,t,OK",
-                "A,spprclib,16,mono_base,-1,1,5.000,t,OK",
+                "A,spprclib,24,mono_base,-1,1,5.000,t,OK",
             ],
         )
         rows = _cells(modes_table(bg))
@@ -1457,7 +1460,7 @@ class TestBestCells:
             ["spprclib", "8", "mono_base", "3.000", "3.000", "**1/1**"],
             ["spprclib", "8", "mono_vec", "**1.000**", "**1.000**", "**1/1**"],
             # alone in its set and ng, so best in every column
-            ["spprclib", "16", "mono_base", "**5.000**", "**5.000**", "**1/1**"],
+            ["spprclib", "24", "mono_base", "**5.000**", "**5.000**", "**1/1**"],
         ]
 
 
@@ -1582,12 +1585,12 @@ class TestClaims:
             tmp_path,
             "bgspprc.csv",
             BG_STATUS_HEADER,
-            ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK", "A,ng16,16,para_bidir_vec,-1,1,0.000,t,OK"],
+            ["A,ng8,8,para_bidir_vec,-1,1,3.000,t,OK", "A,ng24,24,para_bidir_vec,-1,1,0.000,t,OK"],
         )
         paper = _write(
-            tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "A,16,0,0,0,0,1.000"]
+            tmp_path, "paper.csv", PAPER_HEADER, ["A,8,0,0,0,0,1.000", "A,24,0,0,0,0,1.000"]
         )
-        # bgspprc's lead: ng 8, 1.01 / 3.01; ng 16, 1.01 / 0.01.
+        # bgspprc's lead: ng 8, 1.01 / 3.01; ng 24, 1.01 / 0.01.
         assert (
             pull_claim(bg, paper)
             == "faster than parallel pull labelling at 1 of 2 ng and slower at 1"
@@ -1800,7 +1803,7 @@ class TestGapStudy:
             "fix",
             {
                 "par-x1": [
-                    _gap_row("R101", "par-x1", ng="16", check="ne"),
+                    _gap_row("R101", "par-x1", ng="24", check="ne"),
                     _gap_row("R101", "par-x1", shares=("0.1", "5", "10")),
                     _gap_row("R102", "par-x1", shares=("0.3", "15", "30"), kib="4096"),
                     _gap_row("R103", "par-x1", status="TIMEOUT", kib="8192"),
@@ -1811,12 +1814,12 @@ class TestGapStudy:
         )
         rows = gap_rows(results, "fix")
         lines = _table_lines(gap_table(rows, "fix", gap_differences(tmp_path, "fix", rows)))
-        # ng 8 before 16 (not as strings), gap 1, 1/2, then the rows of gap 0.
+        # ng 8 before 24 (not as strings), gap 1, 1/2, then the rows of gap 0.
         assert [line[:3] for line in lines] == [
             ["8", "1", "par"],
             ["8", "1/2", "par"],
             ["8", "0", "par"],
-            ["16", "1", "par"],
+            ["24", "1", "par"],
         ]
         # A timeout counts as unsolved; the times and the memory are over the
         # solved rows: 0.9 s, then 0.4 s and 0.4 s; 1 and 4 MiB.
@@ -1974,19 +1977,20 @@ class TestGapStudy:
             " 1.00–2.25 without, and T_elim + T1 is 0.89–1.44 and 0.89–1.44 times T0;"
             " T_elim + T1 is below T0 on 4 of 6 rows (instance, ng, gap, arm)"
         )
-        # Shifted by 0.1 s, T0 is √(1 · 0.2) − 0.1 and T1 √(1 · 0.15) − 0.1;
+        # Shifted by 0.01 s, T0 is √(0.91 · 0.11) − 0.01 and T1 √(0.91 · 0.06) − 0.01;
         # unshifted, √(0.9 · 0.1) and √(0.9 · 0.05).
         assert gap_pay(rows, "elim", zero=True) == (
-            "T0/T1 is 1.21–1.21 over the table's lines with the means' shift and"
-            " 1.41–1.41 without, and T_elim + T1 is 1.42–1.42 and 1.47–1.47 times T0;"
+            "T0/T1 is 1.37–1.37 over the table's lines with the means' shift and"
+            " 1.41–1.41 without, and T_elim + T1 is 1.46–1.46 and 1.47–1.47 times T0;"
             " T_elim + T1 is below T0 on 0 of 2 rows (instance, ng, gap, arm)"
         )
         # The two lines of `cheap` rows.
         assert gap_verdict(rows, "elim") == (
-            "elimination pays for itself on 2 of the table's 4 lines, by either mean"
+            "elimination pays for itself on 2 of 4 combinations of ng, gap and arm, by either mean"
         )
         assert gap_verdict([r for r in rows if r["gap_group"] == "0"], "elim") == (
-            "elimination pays for itself on none of the table's 1 lines, by either mean"
+            "elimination pays for itself on none of 1 combinations of ng, gap and arm,"
+            " by either mean"
         )
         assert gap_elim_shares(rows) == (
             "bound-based elimination removes a median of 10.0–30.0 % of the bucket"
@@ -2097,11 +2101,11 @@ class TestGapStudy:
             },
         )
         assert gap_verdict(gap_rows(results, "fix"), "fix") == (
-            "fixing pays for itself on 1 of the table's 2 lines, by either mean"
+            "fixing pays for itself on 1 of 2 combinations of ng, gap and arm, by either mean"
         )
         monkeypatch.setattr(compute_means, "GAP_DIR", results)
         assert gap_fix_page()["gap-fix-verdict-claim"]() == (
-            "fixing pays for itself on none of the table's 1 lines, by either mean"
+            "fixing pays for itself on none of 1 combinations of ng, gap and arm, by either mean"
         )
 
     def test_elim_verdicts_keep_root_gap_0_apart(
@@ -2119,10 +2123,11 @@ class TestGapStudy:
         monkeypatch.setattr(compute_means, "GAP_DIR", results)
         page = gap_elim_page()
         assert page["gap-elim-verdict-claim"]() == (
-            "elimination pays for itself on none of the table's 1 lines, by either mean"
+            "elimination pays for itself on none of 1 combinations of ng, gap and arm,"
+            " by either mean"
         )
         assert page["gap-elim-zero-verdict-claim"]() == (
-            "elimination pays for itself on 1 of the table's 1 lines, by either mean"
+            "elimination pays for itself on 1 of 1 combinations of ng, gap and arm, by either mean"
         )
 
     @pytest.mark.parametrize(
@@ -2265,13 +2270,36 @@ class TestPrizeCollecting:
         assert lines[0][3:] == ["1", "2", "0", "0", "", ""]
         assert lines[1][3:] == ["1", "1", "1", "1", "0.900", "1.900"]
 
+    def test_new_claim(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        rows = [f"{PC_EASY},-10,", f"{PC_OPEN},-20,61.0"]
+        path = _write(tmp_path, "optima.csv", "instance,objective,pathwyse_s", rows)
+        monkeypatch.setattr(compute_means, "PC_OPTIMA", path)
+        assert pc_new_claim() == (
+            "bgspprc proves 2 optima that the published results leave open."
+            " PathWyse 1.1.0 confirms 1 of the 2 at the same cost, in up to 2 minutes"
+        )
+
+    def test_symmetric(self, tmp_path: Path) -> None:
+        results = _pc_dir(tmp_path)
+        path = results / "main" / "sym-t1.csv"
+        _write(path.parent, path.name, PC_HEADER, [_pc_row(PC_OPEN, "2.9")])
+        # Beside t2, which proves OPEN, and PWBucket, which does not.
+        lines = _table_lines(pc_symmetric(pc_rows(results, "main")))
+        assert lines[0] == ["all", "", "1", "1", "1", "0", "0", "", "", ""]
+        assert [line[:2] for line in lines[1:]] == [
+            ["node limit", "8"],
+            ["capacity", "40"],
+            ["size", "100"],
+        ]
+        assert "symmetric mode on one thread" in pc_tables(results)
+        for arm in PC_ARMS:
+            (results / "main" / f"{arm}.csv").unlink()
+        assert "2.900" in pc_tables(results)
+
     def test_claim(self, tmp_path: Path) -> None:
         results = _pc_dir(tmp_path)
         counts = "bgspprc proves 2 of the 3 optima in 120 s and PathWyse 1"
-        means = (
-            "On the 1 that both prove in 120 s, the mean times (geometric, shifted by 0.1 s)"
-            " are 0.900 s and 1.900 s"
-        )
+        means = "On the 1 that both prove in 120 s, the mean times are 0.900 s and 1.900 s"
         assert pc_claim(results) == f"{counts}; with 600 s, 2 and 2. {means}"
         for arm in ("t2", "PWBucket"):
             (results / "long" / f"{arm}.csv").unlink()
@@ -2284,7 +2312,8 @@ class TestPrizeCollecting:
         with pytest.raises(ValueError, match="lack rows of the same instances"):
             pc_claim(results)
 
-    def test_class_claim(self, tmp_path: Path) -> None:
+    def test_class_claim(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(compute_means, "PC_SHIFT", 0.1)  # for the tie below
         results = _pc_dir(tmp_path)
         path = results / "main" / "PWBucket.csv"
         path.write_text(

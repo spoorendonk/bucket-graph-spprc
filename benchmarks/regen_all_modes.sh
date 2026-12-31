@@ -13,7 +13,7 @@ SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 export BGSPPRC_CSV="${BGSPPRC_CSV:-$SCRIPTDIR/bgspprc.csv}"
 
 MODES=(mono_base mono_vec bidir_base bidir_vec para_bidir_base para_bidir_vec)
-NGS=(8 16 24)
+NGS=(8 24)
 
 TIMEOUT="${TIMEOUT:-120}"
 

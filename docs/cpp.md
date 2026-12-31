@@ -90,10 +90,10 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   (`Options::max_scc_labels`, or the memory cap below) and was not stopped by
   its interrupt; when false, a path below `theta` may have been missed.
   `label_cap_hit()` reports the caps alone, `interrupted()` a stop.
-- **Interrupt** (opt-in, #325): `set_interrupt()` takes a stop request that
+- **Interrupt** (opt-in): `set_interrupt()` takes a stop request that
   long searches poll, for a time limit or a cancel button
   ([Stopping a solve](#stopping-a-solve)).
-- **Memory cap** (opt-in, #230): `Options::max_label_bytes` stops labelling
+- **Memory cap** (opt-in): `Options::max_label_bytes` stops labelling
   once the label pools' blocks hold that many bytes, rather than leaving the
   kernel to kill the process. The solve then returns the paths it has, and
   `memory_cap_hit()` and `label_cap_hit()` are true, `exact_complete()` false.
@@ -101,11 +101,10 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   its share by what extending that many opens. It counts the pools only, by the blocks they open (`label_pool_bytes()`):
   with `grow_label_blocks` (on by default) a pool also holds the unused rest
   of its current slab, under 256 KB. The grid, the bucket label vectors and
-  the join come on top: on the large DIMACS graphs of #230 the pools were
+  the join come on top: on large DIMACS graphs the pools were
   45–66% of the peak with blocks of 64 labels (`grow_label_blocks` off), and
-  are a smaller share with growing blocks, which took them to 0.36× on
-  #229's rows (#235).
-- **Every path within the gap, or none** (opt-in, #381):
+  are a smaller share with growing blocks.
+- **Every path within the gap, or none** (opt-in):
   `Options::max_enum_paths`, or `set_max_enum_paths()` before an
   `enumerate(gap)`, caps the paths of an enumeration alone; the solves of the
   other stages do not read it. A gap that holds more paths than that ends the
@@ -117,7 +116,7 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   With `max_paths` set too the smaller is the cap. In symmetric mode it counts
   tours. With two main resources a path may be found more than once, and each
   time counts, so there fewer paths than the cap may end the enumeration.
-- **A bound on the joins held** (on by default, #383):
+- **A bound on the joins held** (on by default):
   `Options::max_join_candidates`, 16,777,216 by default and 0 for none, bounds
   the memory of a bidirectional pricing join that keeps every path below
   `theta`: one with neither `max_paths` nor `max_built_paths`, or with
@@ -140,14 +139,14 @@ cheapest path whatever its cost). It is proof only of an exact solve:
   about 4 GB just below the default bound. Set `max_built_paths`, or a lower
   bound, where that is too much. Enumeration does not read it (`max_enum_paths`
   above does that).
-- **Pool reuse**: `Options::release_dominated` (on by default, #242) gives a
+- **Pool reuse**: `Options::release_dominated` (on by default) gives a
   label dominated before it was extended back to the pool, and
-  `release_parents` (#240, on by default since #248) also one that was
+  `release_parents` (on by default) also one that was
   extended, once no child of it is left in a bucket. Neither changes paths,
   costs or label counts, unless `max_label_bytes` cuts the solve, which may
   then get further;
   `label_slots()` and `labels_released()` show what they saved.
-  `grow_label_blocks` (#235, on by default since #250) gives a bucket blocks
+  `grow_label_blocks` (on by default) gives a bucket blocks
   of 8, 16, 32, then 64 labels, so a bucket with few labels takes less room;
   it changes no label count either, and `label_pool_bytes()` shows the bytes.
 - **Eliminated arcs and fixed buckets** are outside the proof. They stay out
@@ -166,13 +165,13 @@ cheapest path whatever its cost). It is proof only of an exact solve:
 
 In symmetric mode a tour and its reverse are one path: it is returned once,
 in the orientation whose vertex sequence is lexicographically smaller, and
-counts once toward `max_paths` and enumeration (#268). The reverse takes
+counts once toward `max_paths` and enumeration. The reverse takes
 for each arc an arc back alike in resource use and original cost, with a
 reduced cost within 1e-9 relative (rounding apart); for a tour over an arc
 without one, symmetric data is not what the solver was given, and both
 orientations may come back.
 
-`Options::cross_join` (#333, #357, on by default since #347) makes an exact
+`Options::cross_join` (on by default) makes an exact
 bidirectional or symmetric solve create fewer labels, by joining across the arc
 that crosses the midpoint. The best cost is the same, but with `max_paths` other
 than 1 the other paths returned may differ, and in symmetric mode are usually
@@ -261,12 +260,12 @@ solver.set_interrupt({});  // before `late` goes out of scope
   refuses a NaN with `std::invalid_argument` (`Options::theta` and the gaps
   are not checked).
 - When one direction of an exact bidirectional solve makes most of the labels
-  (`non_dominated_labels(Direction)`), `Options::balance_midpoint` (#328, off
+  (`non_dominated_labels(Direction)`), `Options::balance_midpoint` (off
   by default) lets the solve choose the midpoint while it labels, with the
   same best cost; `labelled_midpoint()` tells which it took. It
   replays warm paths only up to the first fifth of the resource's range.
   With `mid_frac` 0 it does not move the midpoint of the other stages.
-- With a cutoff close to the optimum, `Options::completion_prune` (#318, on by
+- With a cutoff close to the optimum, `Options::completion_prune` (on by
   default) can save a solve many labels: it drops each label that cannot
   reach a path below `theta`, in every mode and stage. An exact solve returns
   the same best cost (with a
@@ -275,7 +274,7 @@ solver.set_interrupt({});  // before `late` goes out of scope
   leave). Elimination and fixing at a gap above `theta` then need labels at
   the gap: `Solver` makes them first, `BucketGraph` does nothing until
   `label_bounds()`.
-- `Options::early_completion_prune` (#374, on by default) tests that bound
+- `Options::early_completion_prune` (on by default) tests that bound
   before a label is built as well, from its parent's cost and the arc's. It
   saves building labels that would be dropped at once, over the bucket arcs a
   filter leaves as over whole arcs. An exact solve returns the same paths (with
@@ -283,7 +282,7 @@ solver.set_interrupt({});  // before `late` goes out of scope
   with `mid_frac` 0, it may take another midpoint, and a `Solver` may refine its
   grid at another solve, and so return other paths beside the best); a heuristic
   stage may return others. `labels_created()` counts the labels built, so it falls.
-- `Options::completion_from_backward` (#376, on by default) tightens that bound
+- `Options::completion_from_backward` (on by default) tightens that bound
   for the forward labels of a bidirectional solve that labels backward first
   (one thread, no `balance_midpoint`): it takes it from the backward labels,
   which respect ng sets, cuts and dominance, not from the arcs alone. An exact
@@ -292,7 +291,7 @@ solver.set_interrupt({});  // before `late` goes out of scope
   `completion_bounds()`, elimination and fixing keep the bounds from the arcs,
   but with fewer forward labels the last two may remove more buckets and arcs,
   none of them on a path below the gap.
-- `Options::scan_index_from` (#369, 64 by default, 0 turns it off): from that
+- `Options::scan_index_from` (64 by default, 0 turns it off): from that
   many labels on, a bucket keeps its label columns a second time, by the size of
   the ng set, and an exact solve finds sooner whether a new label is dominated.
   It acts while no rank-1 cut is active. The labels and paths are the same, with
@@ -312,7 +311,7 @@ solver.set_interrupt({});  // before `late` goes out of scope
 ## Path bounds
 
 A caller that fixes variables itself can read lower bounds on path costs, per
-vertex and per arc (#302). Two calls return a `PathBounds`:
+vertex and per arc. Two calls return a `PathBounds`:
 
 - `solver.path_bounds()` labels nothing. It gives the bounds elimination and
   fixing work with, as the last exact solve left them. They are not least
@@ -532,7 +531,7 @@ on stderr, for an instance of more than `64·W` vertices. Such a build's
 `--ng K` keeps up to `K` entries a set, as many as the instance has vertices;
 on the local remap `K` is cut to 31.
 
-With either, `Options::ng_reachability` (#338, off by default) lets dominance
+With either, `Options::ng_reachability` (off by default) lets dominance
 in an exact solve count a customer that a label can no longer reach, within the
 main resources' windows, as visited by it. It creates fewer labels where the
 windows bind and returns the same best cost, though another path of that cost
@@ -544,8 +543,8 @@ otherwise.
 
 An ng-path optimum may visit a vertex twice, and is then only a lower bound
 on the elementary optimum. `solve_dynamic_ng` (`dynamic_ng.h`, opt-in) grows
-the sets until it is not, the dynamic ng-path relaxation of Roberti and
-Mingozzi (2014): after a solve whose best path has a cycle `v … v`, it adds
+the sets until it is not, the dynamic ng-path relaxation of
+[Roberti and Mingozzi (2014)](https://doi.org/10.1287/trsc.2013.0474): after a solve whose best path has a cycle `v … v`, it adds
 `v` to the ng set of every vertex strictly inside it, and solves again. The
 grid is kept between rounds; the new sets go into the pack's ng resource, and
 `resources_changed()` drops the last solve as proof.

@@ -11,6 +11,9 @@ cmake -B build && cmake --build build
 
 # Solve a file, with ng sets of size 8
 ./build/bgspprc-solve --ng 8 tests/fixtures/spprclib/B-n45-k6-54.sppcc
+# The same, labelling in one direction: for CVRP pricing (.sppcc, .vrp) with
+# symmetric distances
+./build/bgspprc-solve --ng 8 --symmetric tests/fixtures/spprclib/B-n45-k6-54.sppcc
 # Solve a directory's own instance files, not its subdirectories
 ./build/bgspprc-solve DIR
 # CSV output: a header, then one row per instance
@@ -25,8 +28,8 @@ cmake -B build && cmake --build build
 # The version and the build's git hash
 ./build/bgspprc-solve --version
 
-# The README's results table, from the committed CSVs
-python3 benchmarks/compute_means.py pathwyse11-summary
+# Check the tables on the README and the Results page against the committed CSVs
+python3 benchmarks/compute_means.py --check README.md docs/results.md
 ```
 
 - **Output** on stdout, per instance: name, type, vertices, arcs, θ, best

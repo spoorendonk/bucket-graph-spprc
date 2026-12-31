@@ -12,7 +12,7 @@ fetch_instances.sh downloads, and new values go to the dataset through the hub,
 not into a copy here:
 
   spprclib  spprclib/optimal-ng<k>.csv
-  rcspp     rcspp/ng<k>/optimal-ng<k>.csv (bgspprc.csv's sets ng8, ng16, ng24)
+  rcspp     rcspp/ng<k>/optimal-ng<k>.csv (bgspprc.csv's sets ng8, ng24)
   roberti   roberti/optimal-ng<k>.csv
 
 The dataset lists a value only when two different searches agree on it, so an
@@ -47,7 +47,7 @@ SETS = ["spprclib", "rcspp", "roberti"]
 # roberti only on request until bgspprc.csv's roberti rows are on rounded
 # distances (#303).
 DEFAULT_SETS = ["spprclib", "rcspp"]
-NGS = ["8", "16", "24"]
+NGS = ["8", "24"]
 # cost is written to 3 decimals in bgspprc.csv; agree on that quantum.
 QUANT = 3
 # bgspprc.csv names an rcspp row's set by its directory, rcspp/ng<k>.

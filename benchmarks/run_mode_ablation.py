@@ -12,7 +12,7 @@ CSVs are run_comparison.py's: a job that exits 3 is given again.
   build     bgspprc-solve and bgspprc-solve-nosimd, under DIR/builds
   checks    the instances against a fresh fetch, the memory measured, every arm
             on a few rows, the threads that work
-  SET-ngK   the timed runs, on spprclib, roberti and rcspp at ng 8, 16 and 24
+  SET-ngK   the timed runs, on spprclib, roberti and rcspp at ng 8 and 24
   smoke     a few short rows, not part of the run
 
 Six arms: `mono`, `bidir` (--no-parallel-bidir), both with --threads 1 on the
@@ -44,7 +44,7 @@ import run_comparison as rc
 from compute_means import TIMEOUT, Row, shifted_geomean
 from merge_repetitions import COST_TOLERANCE, KILLED, MergeError, read_runs
 
-NGS = ("8", "16", "24")
+NGS = ("8", "24")
 FAMILIES = ("spprclib", "roberti", "rcspp")
 SHIFTS = (0.01, 1.0)  # seconds: the results page's, and the paper's
 STOP_HOURS = 13.0  # the timed jobs stop here until the hub says go on
@@ -65,13 +65,13 @@ NAMES = [a.name for group in ARMS for a in group]
 
 CHECK_ROWS = {
     ("spprclib", "8"): "P-n55-k15-88 B-n50-k8-40",
-    ("roberti", "16"): "E-n76-k14_b",
+    ("roberti", "24"): "E-n76-k14_b",
     ("rcspp", "24"): "R101",
 }
 SMOKE_ROWS = {
     ("spprclib", "24"): "P-n55-k15-88",
     ("roberti", "8"): "P-n76-k4_b",
-    ("rcspp", "16"): "R101 C201",
+    ("rcspp", "24"): "R101 C201",
 }
 
 RowKey = tuple[str, str, str]

@@ -1,9 +1,9 @@
-instance,objective,tour,commit,command
-Loggi-n601-k42.vrp-n100-c40-nl8-tw0,-51052,0 48 90 81 16 60 99 100,aceacf8,pathwyse_to_sppg.py convert --main nodelim; bgspprc-solve-ng2 --ng 8 --dynamic-ng
-Loggi-n401-k23.vrp-n50-c40-nl18-tw0,-66754,0 36 24 28 30 1 16 17 2 12 32 50,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n601-k19.vrp-n50-c40-nl18-tw0,-56591,0 36 42 5 11 18 17 32 6 48 13 50,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n501-k24.vrp-n100-c25-nl18-tw0,-61405,0 23 22 60 8 20 12 68 32 36 34 19 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n601-k19.vrp-n100-c40-nl18-tw0,-82997,0 75 84 85 2 83 13 48 6 32 51 5 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n901-k42.vrp-n100-c40-nl18-tw0,-66179,0 29 23 25 38 5 67 10 62 8 53 41 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n1001-k31.vrp-n50-c40-nl18-tw0,-68346,0 9 1 37 46 12 35 42 38 49 40 34 50,7acaf7d,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
-Loggi-n601-k42.vrp-n50-c40-nl18-tw0,-71123,0 16 33 45 20 19 6 28 29 43 36 2 48 50,7acaf7d,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2
+instance,objective,tour,commit,command,pathwyse_s
+Loggi-n601-k42.vrp-n100-c40-nl8-tw0,-51052,0 48 90 81 16 60 99 100,aceacf8,pathwyse_to_sppg.py convert --main nodelim; bgspprc-solve-ng2 --ng 8 --dynamic-ng,20.4
+Loggi-n401-k23.vrp-n50-c40-nl18-tw0,-66754,0 36 24 28 30 1 16 17 2 12 32 50,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,99.2
+Loggi-n601-k19.vrp-n50-c40-nl18-tw0,-56591,0 36 42 5 11 18 17 32 6 48 13 50,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,117.7
+Loggi-n501-k24.vrp-n100-c25-nl18-tw0,-61405,0 23 22 60 8 20 12 68 32 36 34 19 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,527.1
+Loggi-n601-k19.vrp-n100-c40-nl18-tw0,-82997,0 75 84 85 2 83 13 48 6 32 51 5 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,2298.8
+Loggi-n901-k42.vrp-n100-c40-nl18-tw0,-66179,0 29 23 25 38 5 67 10 62 8 53 41 100,422a013,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,572.9
+Loggi-n1001-k31.vrp-n50-c40-nl18-tw0,-68346,0 9 1 37 46 12 35 42 38 49 40 34 50,7acaf7d,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,1955.5
+Loggi-n601-k42.vrp-n50-c40-nl18-tw0,-71123,0 16 33 45 20 19 6 28 29 43 36 2 48 50,7acaf7d,pathwyse_to_sppg.py convert --main binding; bgspprc-solve-ng2 --ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2,

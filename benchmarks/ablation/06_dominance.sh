@@ -18,7 +18,7 @@ source "$SCRIPTDIR/common.sh"
 
 TIMEOUT="${DEFAULT_TIMEOUT}"
 PATHS=()
-NG_SIZES=(0 4 8 16)
+NG_SIZES=(0 4 8 24)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

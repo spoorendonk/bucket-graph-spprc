@@ -84,7 +84,7 @@ class Fake:
         real = Path(rc.__file__).parent
         for name in ("compute_means.py", "bgspprc.csv"):
             (self.bench / name).symlink_to(real / name)
-        tables = (rc.BUILD_ROWS, rc.SMOKE_ROWS, rc.CAPACITY_ROWS, {("rcspp", "16"): "R101"})
+        tables = (rc.BUILD_ROWS, rc.SMOKE_ROWS, rc.CAPACITY_ROWS)
         for (family, ng), names in ((c, n) for t in tables for c, n in t.items()):
             where, suffix = {
                 "spprclib": ("spprclib", ".sppcc"),
@@ -205,7 +205,6 @@ def test_jobs_in_the_order_to_run_them(fake: Fake, capsys: pytest.CaptureFixture
         "rcspp-ng24-1",
         "rcspp-ng24-2",
         "rcspp-ng24-3",
-        "rcspp-ng16",
         "rcspp-capacity",
         "rcspp-theta",
         "rcspp-ng4",

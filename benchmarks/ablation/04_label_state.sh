@@ -3,7 +3,7 @@
 #
 # Compares ng-path with different neighborhood sizes to measure the impact
 # of compressed bitvector label state. Tests ng=0 (no ng-path), 4, 8, 12,
-# 16, 24 to show how label state size affects performance.
+# 24 to show how label state size affects performance.
 #
 # Usage:
 #   ./benchmarks/ablation/04_label_state.sh [--timeout S] [PATH...]
@@ -18,7 +18,7 @@ source "$SCRIPTDIR/common.sh"
 
 TIMEOUT="${DEFAULT_TIMEOUT}"
 PATHS=()
-NG_SIZES=(0 4 8 12 16 24)
+NG_SIZES=(0 4 8 12 24)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

@@ -343,12 +343,11 @@ scripts and how to reproduce each table. Beside what it says:
 - Every table and every number from runs in the README and `docs/results.md`
   comes from `benchmarks/compute_means.py`: `--check` (the `results_tables`
   test) fails where a page differs, `--write` rewrites the marked tables and
-  claims. The one exception is the tables on VRPSolver's pricing problems and the
-  text beside them: the rows per file are private, so nothing checks them, and
-  after a rerun of `run_pricing_comparison.py` both pages are edited by hand.
+  claims. VRPSolver's rows per file are private, so its table is made from
+  `vrpsolver/groups.csv`, which `group_pricing.py` writes after a rerun of
+  `run_pricing_comparison.py`: commit the groups, never the rows.
   Never commit a materialized join CSV.
-  `python3 benchmarks/compute_means.py pathwyse11-summary` prints the README's
-  results table (Python 3.10 or later; on macOS `.venv/bin/python`), and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
+  It needs Python 3.10 or later (on macOS `.venv/bin/python`), and `ctest --test-dir build -R 'benchmark_smoke|results_tables'`
   runs the benchmark smoke and the table check.
 - A table's footnote comes from the script too, inside the table's marks:
   `UNBOUNDED_NG`, the instance whose ng relaxation has no finite optimum with
@@ -369,10 +368,9 @@ The benchmark tables in the README and on the results page come solely from
 `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, committed since #156, so `--check`
 needs them) and joins them in memory; there are no committed
 `comparison_*.csv` files. The arc elimination and bucket fixing
-tables come from `gap-study/`, `run_gap_study.py`'s merged rows, shifted by
-`GAP_SHIFT` = 0.1 s (#298). The other tables show the committed runs at
-`SHIFT` = 0.01 s (#254), with the geometric mean without a shift beside each
-shifted one; the superseded tables (`summary`, `pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
+claims come from `gap-study/`, `run_gap_study.py`'s merged rows. Every mean and
+every ratio of times on the pages is shifted by `SHIFT` = 0.01 s (#254, #392),
+since many solves take a few hundredths of a second; the superseded tables (`summary`, `pathwyse`, `modes`) keep 1 s. TL → 120 s in every table. Where the PathWyse 1.1.0 CSVs have `peak_kib`, its
 tables show peak memory too;
 `--rows` dumps the per-row joins for spot-checking, and `--check` fails where
 a page's marked table or claim differs from what it generates now; `--write`
@@ -383,7 +381,7 @@ worded by the script so that it stays true whatever the rows say, between
 inline marks on one line; the coverage lines under the pull labelling table
 are a block mark like a table's, empty when every run has a result. Put no other number from runs in prose: point at the table. A materialized join CSV would go stale against `bgspprc.csv`.
 
-`bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng16, ng24}` (one per ng
+`bgspprc.csv` encodes rcspp as `set ∈ {ng8, ng24}` (one per ng
 directory). Canonicalize to a single `rcspp` bucket before grouping by set
 (`compute_means.py` does this via `SET_DISPLAY`). The PathWyse 1.1.0 tables
 take rcspp rows, each directory at its own ng (`pathwyse11_set`), since
@@ -392,5 +390,4 @@ take rcspp rows, each directory at its own ng (`pathwyse11_set`), since
 the committed `bgspprc.csv`, had capacity first. The superseded PathWyse 0.2.0 tables exclude
 rcspp (`INCLUDED_SETS = {spprclib, roberti}`), because 0.2.0 builds its own sets,
 which are not a `.graph` file's. rcspp is also compared against the paper
-(`pull_algo_runtimes.csv`), from `pathwyse-1.1.0/bgspprc.csv`, whose ng 16 rows
-are for that table alone.
+(`pull_algo_runtimes.csv`), from `pathwyse-1.1.0/bgspprc.csv`.

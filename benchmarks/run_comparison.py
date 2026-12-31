@@ -21,7 +21,6 @@ once its jobs have taken 8 h (DIR/hours.csv), and goes on only with --over-8h.
   builds-N   48 fixed rows on the benchmark builds and on plain ones
   SET-ngK-N  the timed comparison: bgspprc on every thread (`par`) and on two
              (`t2`), PWDefault and PWBucket on two
-  rcspp-ng16 bgspprc on every thread, for the pull labelling table
   rcspp-capacity
              24 fixed rcspp rows with capacity as the first resource instead of
              time, to set against the timed comparison's
@@ -245,7 +244,6 @@ def all_jobs() -> list[Job]:
     at_4 = tuple((f, "4") for f in files("rcspp", "24"))
     return [
         *jobs,
-        Job("rcspp-ng16", "pull", ((PAR,),), tuple(every(("rcspp", "16")))),
         Job("rcspp-capacity", "capacity", CAPACITY, tuple(rows_of(CAPACITY_ROWS))),
         Job(
             "rcspp-theta",
@@ -807,9 +805,6 @@ def report(run: Run, jobs: list[Job]) -> bool:
         )
         print(f"\nCapacity first on rcspp, not part of the tables above\n\n{table}")
         ok = ok and costs_ok
-    if not left["pull"]:
-        merged(run, (PAR,), "pull")
-        print(f"\npull: {run.out / 'results' / 'pull' / 'bgspprc.csv'}")
     if not (left["main"] or left["theta"] or left["ng4"]):
         table, costs_ok = rcspp_costs_table(
             [run.csv(e, REPS[0], THETA) for e in ("theta", "ng4")],

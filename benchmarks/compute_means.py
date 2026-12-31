@@ -14,10 +14,10 @@ intermediate `comparison_*.csv` files. The joins reproduce the ones that
              sgm shift = 1 s. Also prints
              a bgspprc-vs-Pathwyse cost-agreement summary to stderr.
   rcspp      pathwyse-1.1.0/bgspprc.csv (mode=para_bidir_vec,
-             set∈{ng8,ng16,ng24}) ⋈ pull_algo_runtimes.csv (`all_s`) on
-             (instance, ng). Its ng 16 rows are for this table alone.
+             set∈{ng8,ng24}) ⋈ pull_algo_runtimes.csv (`all_s`) on
+             (instance, ng).
   pathwyse11 pathwyse-1.1.0/bgspprc.csv ⋈ pathwyse-1.1.0/pathwyse.csv on
-             (instance, set, ng), set∈{spprclib,roberti,ng8,ng16,ng24}:
+             (instance, set, ng), set∈{spprclib,roberti,ng8,ng24}:
              bgspprc vs PathWyse 1.1.0 PWDefault and PWBucket
              per thread line (bidir_vec vs parallel=0, para_bidir_vec vs
              parallel=1, para_bidir_vec-t2 vs parallel=1), with each
@@ -132,7 +132,7 @@ ROOT = Path(__file__).resolve().parent
 Row = dict[str, str]
 
 SET_ORDER = ["spprclib", "roberti", "rcspp"]
-NG_ORDER = ["8", "16", "24"]
+NG_ORDER = ["8", "24"]
 MODE_ORDER = [
     "mono_base",
     "mono_vec",
@@ -161,7 +161,7 @@ INCLUDED_SETS = {"spprclib", "roberti"}
 # and the relaxation with sets ranked by distance, have an optimum: a row that a
 # solver solved stays in (`split_unbounded`).
 UNBOUNDED_NG = ("spprclib", "G-n262-k25-316")
-RCSPP_NG_GROUPS = (8, 16, 24)
+RCSPP_NG_GROUPS = (8, 24)
 # The rcspp join's time columns: bgspprc's, then the paper's `all_s`.
 RCSPP_COLUMNS = ("bgspprc_s", "paper_all_s")
 TIMEOUT = 120.0
@@ -1599,7 +1599,7 @@ def coverage_lines(csv_path: Path) -> str:
 # The committed rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv as in DIR/results.
 GAP_DIR = ROOT / "gap-study"
 # The shift of the gap tables' geometric means, in seconds (#298).
-GAP_SHIFT = 0.1
+GAP_SHIFT = SHIFT
 # The CLI prints its times in ms to one decimal: 0.1 ms, in seconds.
 GAP_RESOLUTION = 1e-4
 # The arms' gaps, as run_gap_study.py names them, in table order, then the
@@ -1971,8 +1971,8 @@ def gap_verdict(rows: list[Row], study: str) -> str:
     lines = [gap_means(rs, study) for _, rs in gap_groups(solved)]
     paid = sum(1 for m in lines if any(a < t for a, t in zip(m.after, m.t0, strict=True)))
     return (
-        f"{GAP_WORDS[study][0]} pays for itself on {paid or 'none'} of the table's"
-        f" {len(lines)} lines, by either mean"
+        f"{GAP_WORDS[study][0]} pays for itself on {paid or 'none'} of"
+        f" {len(lines)} combinations of ng, gap and arm, by either mean"
     )
 
 
@@ -2189,7 +2189,7 @@ PC_SYMMETRIC = "sym-t1"  # an arm of the instances without time windows alone (#
 PC_OPTIMA = ROOT / "prize_collecting_optima.csv"
 PC_RECORD = ROOT / "instances" / "prize_collecting" / "PC_results.csv"
 PC_DIR = ROOT / "prize-collecting"  # the committed run's {main,long}/ARM.csv
-PC_SHIFT = 0.1  # seconds
+PC_SHIFT = SHIFT
 PC_TOLERANCE = 1e-3 + 1e-9  # the costs are whole numbers, printed to 0.001
 PC_PROFILE = (1, 2, 5, 10, 100)
 PC_NAME = re.compile(r"-n(?P<size>\d+)-c(?P<capacity>\d+)-nl(?P<limit>\d+)-tw(?P<tw>\d)$")
@@ -2423,10 +2423,24 @@ def pc_claim(results: Path) -> str:
             shifted_geomean([float(main[a][n]["time_s"]) for n in both], PC_SHIFT) for a in pair
         )
         text += (
-            f". On the {len(both)} that both prove in {limit} s, the mean times (geometric,"
-            f" shifted by {PC_SHIFT:g} s) are {ours:.3f} s and {theirs:.3f} s"
+            f". On the {len(both)} that both prove in {limit} s, the mean times are"
+            f" {ours:.3f} s and {theirs:.3f} s"
         )
     return text
+
+
+def pc_new_claim() -> str:
+    """The optima the record leaves open and bgspprc proved, and how many of
+    them PathWyse 1.1.0 proves too, given longer (the CSV's pathwyse_s)."""
+    rows = read_csv(PC_OPTIMA)
+    times = [float(r["pathwyse_s"]) for r in rows if r["pathwyse_s"]]
+    claim = f"bgspprc proves {len(rows)} optima that the published results leave open"
+    if not times:
+        return claim
+    return (
+        f"{claim}. PathWyse 1.1.0 confirms {len(times)} of the {len(rows)} at the same cost,"
+        f" in up to {math.ceil(max(times) / 60)} minutes"
+    )
 
 
 def pc_class_claim(results: Path) -> str:
@@ -2935,6 +2949,7 @@ def main() -> int:
                 "prize-collecting-symmetric": lambda: pc_symmetric(pc_rows(PC_DIR, "main")),
                 "prize-collecting": lambda: pc_tables(PC_DIR),
                 "prize-collecting-claim": lambda: pc_claim(PC_DIR),
+                "prize-collecting-new-claim": pc_new_claim,
                 "prize-collecting-class-claim": lambda: pc_class_claim(PC_DIR),
             },
             write=bool(args.write),

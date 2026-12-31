@@ -45,6 +45,9 @@ benchmarks/
 ├── run_prize_collecting.py  the timed run on the prize-collecting family (#341), PathWyse 1.1.0 beside it
 ├── run_mode_ablation.py   the ablation of labelling direction and SIMD (#378)
 ├── mode-ablation/         its merged rows, bgspprc.csv (run of 2026-12-30, #378)
+├── symmetric/             medians.csv, symmetric mode against two directions (#388, below)
+├── vrpsolver/             groups.csv, the results page's groups of VRPSolver's files
+├── group_pricing.py       writes it from run_pricing_comparison.py's private rows
 ├── run_gap_study.py       the fixing and elimination studies at the root gap (#265, #279)
 ├── gap-study/             its merged rows, STUDY/ARM.csv and STUDY/gap0/ARM.csv, STUDY elim (#265) or fix (#279) (run of 2026-12-29, #378)
 ├── convert_to_pathwyse.py convert .sppcc/.vrp/.graph to Pathwyse format
@@ -71,8 +74,7 @@ A reference value is the cost of the cheapest path that visits at least one
 customer, whatever its sign. bgspprc at its default theta returns only paths
 below 0 and reports cost 0 with no path, which the checks (`check_optimal.sh`,
 `gen_optimal_ng.py`, `run_comparison.py`) take as agreeing with a value of 0 or
-more: most rcspp values are 0.000, and roberti's F-n72-k4_a is 0.005 at ng 16
-and 24.
+more: most rcspp values are 0.000, and roberti's F-n72-k4_a is 0.005 at ng 24.
 
 | Set | Format | Content |
 |-----|--------|---------|
@@ -218,12 +220,12 @@ and says on stderr when it is not the benchmark build.
 | `check_optimal.sh` | Verify costs against reference optima | `bgspprc.csv`, `optimal*.csv` | Pass/fail table |
 | `check_consistency.py` | Cross-mode sanity check: all 6 modes (bidir × SIMD) must agree on cost within tolerance | `bgspprc.csv`, `--eps EPS` | Summary + exit 1 on mismatch |
 | `run_pathwyse.sh` | Run Pathwyse 1.1.0 (default) or 0.2.0, write rows to its CSV | Instance files/dirs, `--pathwyse V`, `--algo A`, `--parallel P`, `--ng K`, `--elementary`, `--first-resource R`, `--timeout S`, `--build patched\|flags\|released` (1.1.0) | `pathwyse-1.1.0/pathwyse.csv` (`pathwyse-elementary.csv` with `--elementary`) or `pathwyse.csv` |
-| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; `mode-ablation`, labelling direction and SIMD; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' stays 0.1 s, and the ablation's 0.01 s) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/`, `mode-ablation/bgspprc.csv` | markdown tables (stdout) |
+| `compute_means.py` | Print the results tables (`pathwyse11-summary`, the README's; `pathwyse11`; `pathwyse11-profile`; `rcspp`; `rcspp-costs`, the untimed cost check; the prize-collecting run's `prize-collecting --pc DIR/results`; the elimination and fixing studies' `gap-elim` and `gap-fix`; `mode-ablation`, labelling direction and SIMD; and the superseded `summary`, `pathwyse`, `modes`), or `--check` or `--write` the pages that show them and their claims; joins the CSVs in-memory (no intermediate CSV). `--rows` dumps the per-row joins; `--shift S` sets the shift (default 0.01 s, as on the pages; the elimination and fixing tables' and the ablation's stay at that) | `bgspprc.csv`, `pathwyse.csv`, `pull_algo_runtimes.csv`, `pathwyse-1.1.0/{bgspprc,pathwyse}.csv`, `gap-study/`, `mode-ablation/bgspprc.csv` | markdown tables (stdout) |
 | `merge_repetitions.py` | Merge one solver's repetitions, a CSV each, into one: the median of each time, a row solved if most of its repetitions are | `--warmup CSV`, `--out CSV`, the repetitions' CSVs | a CSV with the same columns |
 | `run_comparison.py` | The comparison with PathWyse 1.1.0 that replaces the committed one, its checks and side runs ([below](#the-repeated-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `run_pricing_comparison.py` | The timed run on VRPSolver's pricing files (#278): checks, validation of every route, 20 blocks of five arms ([below](#the-pricing-run)) | `--data PKG`, `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR`, files named by id |
 | `run_prize_collecting.py` | The timed run on the prize-collecting family (#341), both solvers to a proven elementary optimum ([below](#the-prize-collecting-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
-| `run_mode_ablation.py` | The ablation of labelling direction and SIMD (#378), six arms at ng 8, 16 and 24 ([below](#the-direction-and-simd-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
+| `run_mode_ablation.py` | The ablation of labelling direction and SIMD (#378), six arms at ng 8 and 24 ([below](#the-direction-and-simd-run)) | `--out DIR`, a job, `status` or `report` | CSVs, builds and logs under `DIR` |
 | `convert_to_pathwyse.py` | Convert instances to Pathwyse format (`--wide-costs` for 1.1.0's int64 costs, `--first-resource R` for `.graph`); `--write-ng DIR --ng K` writes a `.graph` file's ng sets for 1.1.0 instead | `.sppcc`/`.vrp`/`.graph` files | `instances/pathwyse/` or `instances/pathwyse-1.1.0/` |
 | `compare_mono_bidir.sh` | Side-by-side mono vs bidir comparison | Instance files/dirs | Terminal table |
 | `root_bounds.py` | The rcspp instances' root gaps for the fixing and elimination study: UB from `solomon_optima.csv`, LB recovered from each instance's duals | `instances/rcspp/ng{8,16,24}`, `solomon_optima.csv` | `root_bounds.csv`, a gap summary (stderr) |
@@ -233,7 +235,7 @@ and says on stderr when it is not the benchmark build.
 ### Full benchmark run
 
 ```bash
-# spprclib + roberti + rcspp at ng=8,16,24 across all 6 modes.
+# spprclib + roberti + rcspp at ng=8,24 across all 6 modes.
 # regen_all_modes.sh wraps the nested loop below and is the recommended entry point.
 # Both refuse to add rcspp rows to the committed bgspprc.csv, which has them with
 # capacity first (below): give them a CSV of their own.
@@ -242,7 +244,7 @@ export BGSPPRC_CSV=$PWD/rerun.csv
 
 # Expanded form, for reference:
 for mode in mono_base mono_vec bidir_base bidir_vec para_bidir_base para_bidir_vec; do
-  for ng in 8 16 24; do
+  for ng in 8 24; do
     ./benchmarks/run_benchmarks.sh --mode $mode --ng $ng --timeout 120 benchmarks/instances/spprclib
     ./benchmarks/run_benchmarks.sh --mode $mode --ng $ng --timeout 120 benchmarks/instances/roberti
     ./benchmarks/run_benchmarks.sh --mode $mode --ng $ng --timeout 120 benchmarks/instances/rcspp/ng$ng
@@ -315,8 +317,8 @@ python3 benchmarks/compute_means.py rcspp
 table (plus a bgspprc-vs-Pathwyse cost-agreement tally to stderr).
 
 ```bash
-# Step 1: run Pathwyse on spprclib + roberti at ng 8/16/24
-for ng in 8 16 24; do
+# Step 1: run Pathwyse on spprclib + roberti at ng 8/24
+for ng in 8 24; do
   ./benchmarks/run_pathwyse.sh --pathwyse 0.2.0 --ng $ng --timeout 120 --append --skip-build \
     benchmarks/instances/spprclib benchmarks/instances/roberti
 done
@@ -394,19 +396,19 @@ searches concurrent (`--parallel 1`); results go to `pathwyse-1.1.0/`.
 
 ```bash
 # bgspprc, one thread line each: bidir_vec ↔ parallel 0, para_bidir_vec ↔ parallel 1
-for mode in bidir_vec para_bidir_vec; do for ng in 8 16 24; do
+for mode in bidir_vec para_bidir_vec; do for ng in 8 24; do
   BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
     --mode $mode --ng $ng benchmarks/instances/spprclib benchmarks/instances/roberti \
     benchmarks/instances/rcspp/ng$ng
 done; done
 # the equal-threads line (t2): para_bidir_vec on two threads ↔ parallel 1
-for ng in 8 16 24; do
+for ng in 8 24; do
   BGSPPRC_CSV=benchmarks/pathwyse-1.1.0/bgspprc.csv benchmarks/run_benchmarks.sh \
     --mode para_bidir_vec --threads 2 --ng $ng \
     benchmarks/instances/spprclib benchmarks/instances/roberti benchmarks/instances/rcspp/ng$ng
 done
 # PathWyse 1.1.0: both algorithms, both parallel settings
-for algo in PWDefault PWBucket; do for par in 0 1; do for ng in 8 16 24; do
+for algo in PWDefault PWBucket; do for par in 0 1; do for ng in 8 24; do
   benchmarks/run_pathwyse.sh --algo $algo --parallel $par --ng $ng --skip-build \
     benchmarks/instances/spprclib benchmarks/instances/roberti benchmarks/instances/rcspp/ng$ng
 done; done; done
@@ -420,7 +422,7 @@ comparison (#307). Its rows go to `pathwyse-1.1.0/pathwyse-elementary.csv`,
 with the columns of `pathwyse.csv`; `ng` there is the relaxation DSSR starts
 from, and `compute_means.py` reads none of them. The committed file is the
 run of 2026-12-16 and 17 behind rcspp-dataset's elementary tables of the 168 rcspp
-files (#307): `PWBucket`, `--parallel 1`, each file under a 4 GB memory cap,
+files (#307), its ng 8 and 24 rows: `PWBucket`, `--parallel 1`, each file under a 4 GB memory cap,
 at 60 s, then at 600 s on the files that ran out of time, and at 5400 s on the
 two 600 s did not prove, R204 and R208 at ng 24 (#311), so every row is `OK`.
 
@@ -469,8 +471,7 @@ not run again; `bgspprc.csv` is of 2026-12-29 on 7.0.0-56, at 7acaf7d
 ([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)). Both: spprclib, roberti and rcspp at ng 8 and 24, the `par` and
 `t2` lines (PathWyse `--parallel 1` only), 120 s, medians of three repetitions,
 GCC 15.2 with the benchmark flags for both solvers, on the AMD Ryzen 9 3950X.
-`bgspprc.csv` there also has `par` on rcspp at ng 16, for the pull labelling
-table alone. The 0.2.0 comparison stays reproducible with `pathwyse.csv` and
+The 0.2.0 comparison stays reproducible with `pathwyse.csv` and
 `compute_means.py summary`.
 
 #### The repeated run
@@ -526,8 +527,10 @@ with its own mirror, so `t1-sym-grid` is the arm to set against them
 cost is checked against the reference; a difference from `t1-grid` is only
 reported, since the two are different relaxations when the file's step does not
 divide the capacity (`dev/formats.md`). Its group table is on
-[the results page](../docs/results.md#vrpsolvers-pricing-problems), entered by
-hand: the rows per file stay private.
+[the results page](../docs/results.md#vrpsolvers-pricing-problems), from
+`vrpsolver/groups.csv` (`t1-sym-grid` of 2026-12-31 at 48fc4c4), which
+`group_pricing.py` writes: the rows per file stay
+private.
 
 `t1-arcs` is not in the blocks. It has VRPSolver's arcs at our own bucket width,
 so that `t1` over it is what fewer arcs save, without the change of grid that
@@ -537,6 +540,24 @@ need `build` and `checks` but none of the validations above: `validate-t1-arcs`
 (its best cost is the reference), `arcs-01` to `arcs-03`, which stop at 1.5 h,
 and `report-arcs`. They time `t1` again on every 10th file, so that a run whose
 `t1` rows are from another day shows the drift between the two.
+
+#### The symmetric run
+
+`symmetric/medians.csv` has symmetric mode on one thread (`sym-t1`) and two
+directions on one and two threads (`bidir-t1`, `bidir-t2`) on spprclib and
+roberti at ng 8 and 24: seconds, peak MiB and labels created, medians of three
+repetitions after a warm-up, arms back to back, 120 s a solve. The run is of
+2026-12-31 at 48fc4c4
+([#390](https://github.com/spoorendonk/bucket-graph-spprc/issues/390)), on the
+AMD Ryzen 9 3950X with the benchmark build. `--symmetric` puts a file in
+symmetric form before the timer starts; the best costs are the same on all 147
+solves of the table. The labels are of untimed solves. An arm is
+
+```bash
+bgspprc-solve --ng K --mode bidir_vec --threads 1 --symmetric FILE   # sym-t1
+bgspprc-solve --ng K --mode bidir_vec --threads 1 FILE               # bidir-t1
+bgspprc-solve --ng K --mode para_bidir_vec --threads 2 FILE          # bidir-t2
+```
 
 #### The prize-collecting run
 
@@ -552,6 +573,7 @@ and tables are its own.
 | `t2` | bgspprc on two-word ng sets, `--ng 8 --dynamic-ng --dynamic-ng-cutoff --threads 2` | two, pinned |
 | `par` | the same without `--threads` | all |
 | `PWBucket` | PathWyse 1.1.0 on the record's files as published, DSSR, both directions at once | two, pinned |
+| `sym-t1` | bgspprc as `t2`, with `--symmetric --threads 1`, on the 48 instances without time windows | one, pinned |
 
 `PWBucket` takes the record's own `pathwyse.set` with four lines changed: no
 time limit of its own (`timeout` decides, for both solvers), no data
@@ -569,6 +591,9 @@ xk lock -- python3 benchmarks/run_prize_collecting.py --out DIR warmup   # then 
 python3 benchmarks/run_prize_collecting.py --out DIR report
 ```
 
+`sym-t1` is a run of its own, without `long`: give every job `--symmetric` and another `DIR`. An
+instance with time windows is not solved, as its routes cannot be reversed.
+
 `warmup` solves all 96 once at 120 s. `main` then runs three repetitions of
 the rows it proved, for their median, and one more run of the others, which is
 their result. `long` gives `t2` and `PWBucket` 600 s, once, on what each did
@@ -583,7 +608,10 @@ optimum's path does not have its cost or repetitions disagree, and lists the
 optima that neither file has. Its rows are described
 [below](#prize-collecting-rows).
 
-The committed `prize-collecting/` is `DIR/results/` of two runs: bgspprc's rows
+The committed `prize-collecting/` is `DIR/results/` of three runs. `sym-t1` is of
+2026-12-31 at 48fc4c4
+([#393](https://github.com/spoorendonk/bucket-graph-spprc/issues/393)), pinned to
+one core on 7.0.0-56. The other rows are older: bgspprc's
 are of 2026-12-29 at 7acaf7d
 ([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)) on
 two-word ng sets, PathWyse 1.1.0's, with the timer patch, of 2026-12-26/27 and
@@ -598,7 +626,7 @@ results page shows, and checks its costs.
 
 `run_mode_ablation.py` runs the same machinery on six arms, three labelling
 directions each with SIMD (`_vec`, `bgspprc-solve`) and without (`_base`,
-`bgspprc-solve-nosimd`), on spprclib, roberti and rcspp at ng 8, 16 and 24
+`bgspprc-solve-nosimd`), on spprclib, roberti and rcspp at ng 8 and 24
 ([#378](https://github.com/spoorendonk/bucket-graph-spprc/issues/378)):
 
 | Arm | Threads | Options |
@@ -610,7 +638,7 @@ directions each with SIMD (`_vec`, `bgspprc-solve`) and without (`_base`,
 `--no-parallel-bidir` alone labels the two directions in turn but keeps the
 thread pool for the rest, so rows of `run_benchmarks.sh` without `--threads 1`
 are another configuration. The jobs are `build`, `checks` and one per set and
-ng, such as `roberti-ng16`; they stop at 13 h (`--over` goes on). A solve killed
+ng, such as `roberti-ng24`; they stop at 13 h (`--over` goes on). A solve killed
 at the memory limit or stopped at the label cap counts as unsolved. After each job every cost is compared
 with the other arms' and the reference tables', and `report --against DIR2`
 sets `para_bidir_vec` against the `par` rows of a `run_comparison.py` run.
@@ -646,7 +674,6 @@ python3 benchmarks/root_bounds.py
 | ng | instances | min | median | max | zero gap |
 |---|---:|---:|---:|---:|---:|
 | 8 | 56 | 0.00 | 1.36 | 7.46 | 16 |
-| 16 | 56 | 0.00 | 1.28 | 6.19 | 16 |
 | 24 | 52 | 0.00 | 1.11 | 4.15 | 17 |
 
 (gap as % of UB; at ng 24, C204, R204 and RC204 were captured before
@@ -710,7 +737,7 @@ checks every run: an exact first solve, `cost_check=ok`, no rebuilt grid.
 It then prints each study's tables, which `compute_means.py gap-fix --gap DIR`
 and `gap-elim --gap DIR` print too (#298): per ng, gap, threads and arm, the
 first solve's, the step's and the second solve's times (geometric mean,
-shifted by 0.1 s and not) and their ratios, the shares of buckets fixed and
+shifted by 0.01 s and not) and their ratios, the shares of buckets fixed and
 closed or of arcs eliminated and jump arcs added (median and range, overall
 and per Solomon class), peak memory, and the rows whose second solve's cost
 differs.
@@ -746,17 +773,16 @@ The tables, their setup and the metric are on the docs site's
 each from the committed CSVs, and `compute_means.py --check README.md
 docs/results.md`, which ctest runs as `results_tables`, fails where a page
 shows a table or claim other than the one it generates. The claims are the
-ranges against PathWyse (time and peak memory) and pull labelling, 30 threads
-against two, and the results page's cost agreement, each between inline
+ranges against PathWyse (time and peak memory), pull labelling and two
+directions, and 30 threads against two, each between inline
 `<!-- compute_means: NAME -->` … `<!-- compute_means: end -->` marks on one
-line; the coverage lines under the pull labelling table are a block mark,
-like a table.
+line.
 After a run that changes a CSV, `compute_means.py --write README.md
 docs/results.md` rewrites every marked table and claim.
 
 G-n262-k25-316 (spprclib) has no finite optimum in the ng relaxation when
 `--ng K` ranks neighbours by reduced cost, the default and what these runs use
-([why](https://spoorendonk.dk/bucket-graph-spprc/results.html#pathwyse)).
+(#345: two customers of zero demand form a cycle of negative cost).
 The tables leave it out at every ng where no solver solved it, with a footnote
 that the script prints under the table; the CSVs and `--rows` keep it.
 
@@ -767,7 +793,7 @@ that the script prints under the table; the CSVs and `--rows` keep it.
 | Column | Description |
 |--------|-------------|
 | `instance` | Instance name (filename without extension) |
-| `set` | Instance set (`spprclib`, `roberti`, `ng8`, `ng16`, `ng24`) |
+| `set` | Instance set (`spprclib`, `roberti`, `ng8`, `ng24`) |
 | `ng` | ng-neighborhood size used |
 | `mode` | Solver mode (`mono_base`, `mono_vec`, `bidir_base`, `bidir_vec`, `para_bidir_base`, `para_bidir_vec`) |
 | `cost` | Optimal cost found (empty unless `status` is `OK`) |
@@ -793,7 +819,7 @@ picks the last-seen row). Empty `cost`/`time_s` means Pathwyse timed out.
 | Column | Description |
 |--------|-------------|
 | `instance` | Instance name (filename without extension) |
-| `set` | Source directory: `spprclib`, `roberti`, `ng8`, `ng16`, `ng24` |
+| `set` | Source directory: `spprclib`, `roberti`, `ng8`, `ng24` |
 | `ng` | ng-neighborhood size used |
 | `cost` | Pathwyse objective, rescaled from int32 via sidecar `cost_scale` |
 | `time_s` | Pathwyse wall-clock time in seconds |

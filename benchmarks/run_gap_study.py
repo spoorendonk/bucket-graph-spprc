@@ -33,7 +33,7 @@ The jobs, in the order to run them:
                `t2` at 1× only
   smoke        every arm on a few rows, once, untimed; not part of the run
 
-K is 8, 24 and 16, in that order. A timed job has a warm-up and three
+K is 8 and 24, in that order. A timed job has a warm-up and three
 repetitions; a row that does not finish in the warm-up is not repeated. The
 arms run back to back on up to 5 rows, and their order shifts by one each
 repetition. A solve is the CLI run once (both solves and the step) under a
@@ -72,7 +72,7 @@ from merge_repetitions import MergeError, read_runs, write_rows
 
 SCALES = (1.0, 0.5, 0.25)  # G as a share of the root gap
 THETA = "1e-3"  # above the optimum 0, so both solves return a path
-NGS = ("8", "24", "16")
+NGS = ("8", "24")
 # Hours a study's jobs may take before they stop: about 1.5 times the size
 # plan's estimate (fix 2.2 h, elim 9.7 h), OK'd by the hub (#265, #279).
 STOP_HOURS = {"fix": 4.0, "elim": 15.0}

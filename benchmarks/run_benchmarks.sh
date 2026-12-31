@@ -80,7 +80,7 @@
 #
 # The "set" column is inferred from the parent directory name.
 # The "ng" column uses --ng K if given, else inferred from grandparent
-# directory name matching ng[0-9]+ (e.g. rcspp/ng16/ → ng=16).
+# directory name matching ng[0-9]+ (e.g. rcspp/ng24/ → ng=24).
 #
 # Prerequisites:
 #   bgspprc-solve must be built:

@@ -1,12 +1,18 @@
 # Method
 
-The bucket graph labeling algorithm of Sadykov, Uchoa and Pessoa [1], the
-pricing engine of VRPSolver [4], with the resource interface of the bucket
-graph meta-solver [2], for the problem the README states. The paper [8]
-describes this implementation. BALDES [7] is another implementation of
-bucket graph labeling, and [Results](results.md) compares this one with
-PathWyse [6] and parallel pull labelling [5]. The algorithms show each method's core and leave out guards,
-tolerances, caps and bookkeeping, which are in the source.
+The bucket graph labeling algorithm of
+[Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), the pricing engine of
+VRPSolver ([Pessoa et al. (2020)](https://doi.org/10.1007/s10107-020-01523-z)), with the
+resource interface of the bucket graph meta-solver of
+[Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2), for the problem the README
+states. [Spoorendonk (2026)](https://arxiv.org/abs/2606.30847) describes this implementation.
+BALDES ([Seman et al. (2024)](https://github.com/lseman/baldes)) is another implementation of
+bucket graph labeling, and [Results](results.md) compares this one with PathWyse
+([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)), VRPSolver and
+parallel pull labelling
+([Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397)). The algorithms show
+each method's core and leave out guards, tolerances, caps and bookkeeping, which
+are in the source.
 
 ## Labels and their extension
 
@@ -88,7 +94,7 @@ A resource is a type with the meta-solver's seven functions (`symmetric`,
 ### Defaults by mode
 
 Five of these, left unset, go by the mode in force and the number of main
-resources (#347). A value set always wins, and `mode_options()` tells what is in
+resources. A value set always wins, and `mode_options()` tells what is in
 force.
 
 | Option | Bidirectional, one main resource | Bidirectional, two | Symmetric | Mono |
@@ -120,7 +126,8 @@ that take 0.1 s or more without them, timed on a laptop with ng sets of 8 and
 The main resources' window at each vertex is cut into buckets of width
 $\Delta_r$; a label lands in bucket $b(L) = (v, \lfloor (q_r - l^r_v) /
 \Delta_r \rfloor_r)$. A step left at 0 is the range over $\xi^{1/n}$, with
-$n$ the number of main resources, rounded to 0.1 [1, §6.3]; $\xi = 100$ by
+$n$ the number of main resources, rounded to 0.1
+([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), §6.3); $\xi = 100$ by
 default (25 up to v0.2.0), so about 10 × 10 buckets per vertex on a 2D grid.
 
 - A *bucket arc* joins bucket $b$ of $v$ to the buckets of $w$ that a label of
@@ -191,13 +198,13 @@ $c_{\text{best}}(b)$, the cheapest label of the buckets $b'' \preceq b$, lets do
 
 A label dropped before it was extended goes back to the label pool, whose
 next label of that bucket reuses the slot: no label has it as a parent
-(`release_dominated`, on by default since #242). The parents of warm-started
+(`release_dominated`, on by default). The parents of warm-started
 labels and labels dropped during warm injection stay, and one dropped from
 the bucket being walked goes back at the next compaction. An extended one
 may be a parent, so it goes back only through `release_parents`, below;
 with `release_dominated` off, every dropped label stays.
 
-With `release_parents` as well (#240, on by default since #248), each label
+With `release_parents` as well (on by default), each label
 counts its children in buckets, and a dropped label goes back once that
 count is zero, extended or not; freeing it takes one from its parent's
 count, which frees the parent in turn when it is dropped too. A compaction
@@ -208,12 +215,12 @@ Warm parents, labels dropped during warm injection, and enumeration keep
 their labels as above.
 
 Compaction gives back a bucket's label columns' room where a column holds
-less than half of it, from 8 entries up (`shrink_label_columns`, #234, on by
-default since #249); with `release_parents`, once the dropped labels at each
+less than half of it, from 8 entries up (`shrink_label_columns`, on by
+default); with `release_parents`, once the dropped labels at each
 bucket's end are freed. With `shrink_label_columns` off it keeps that room,
 for the next solve to reuse.
 
-**Scan index** (`scan_index_from`, #369). A bucket's columns are in cost order,
+**Scan index** (`scan_index_from`). A bucket's columns are in cost order,
 and most of a long solve is the scan of them for a label that dominates a new
 one. A dominator's ng set is a subset of the new label's, so it is no larger. In
 an exact solve a bucket of 64 labels or more therefore keeps its columns a
@@ -227,8 +234,8 @@ cut is active: the scan then tries more labels whose cut states refuse, and the
 solve gets slower.
 
 The label pool gives a bucket a first block of 8 labels and each next one
-twice as large, up to 64 (`grow_label_blocks`, #235, on by default since
-#250), so a bucket that holds a few labels takes a small block. These blocks
+twice as large, up to 64 (`grow_label_blocks`, on by
+default), so a bucket that holds a few labels takes a small block. These blocks
 are carved from slabs the pool allocates, the first of 16 KB and each next
 one twice as large, up to 256 KB (at 64 B a label), so the pool makes fewer
 allocations, not more. With `grow_label_blocks` off every block holds 64
@@ -255,7 +262,7 @@ labels, and a bucket with a few leaves most of its block empty.
   skipped, and labels past the midpoint, which are never extended, reach the
   join filtered. Left unset, the option follows the
   grid: off with one main resource, and with two the `kEagerDominanceOn2d`
-  default, on since #294, after a timing on the Solomon RCSPP graphs found it
+  default, on after a timing on the Solomon RCSPP graphs found it
   0.78× the time there; a value set always wins.
 - **Join dominance** (opt-in): without eager dominance, a label past the
   midpoint is compared at insertion with its own bucket only. This runs the
@@ -264,14 +271,14 @@ labels, and a bucket with a few leaves most of its block empty.
   $b'' \preceq b(L)$ dominates. The labeling and the best cost are the same;
   fewer joins are tried, another path of the best cost may be returned, and
   other paths may drop out.
-- **c_best over the SCC** (`scc_c_best`, on by default, #339): once an SCC is
+- **c_best over the SCC** (`scc_c_best`, on by default): once an SCC is
   labelled, $c_{\text{best}}$ of its buckets is set from their labels and from
   the neighbouring lower buckets (backward: higher). That step visits the SCC's
   own buckets only. Without the option it walks every bucket of the SCC's
   vertices, and as on a fine grid nearly every bucket is its own SCC, the walks
   cost the square of the buckets per vertex. The bounds, labels and paths are
   the same.
-- **Skipped batch sorts** (`skip_batch_sorts`, on by default, #352): an exact solve
+- **Skipped batch sorts** (`skip_batch_sorts`, on by default): an exact solve
   collects the labels one label's extensions make, sorts them by bucket, and
   inserts those of one bucket together, sorted by cost. The option skips the
   first sort when they are in bucket order already or each is at another
@@ -287,7 +294,7 @@ $\mu$ is fixed at a fraction of the resource's range, the middle (0.5) by
 default; with the fraction 0 it starts in the middle and, outside symmetric
 mode, moves between exact solves to shorten the direction that held more
 labels. Symmetric mode, whose join needs the middle, always takes it.
-With `balance_midpoint` (opt-in, #328) an exact solve chooses $\mu$ while it
+With `balance_midpoint` (opt-in) an exact solve chooses $\mu$ while it
 labels, since any fixed one can leave one direction a label explosion the
 other would not have: the range is cut into 20 steps, each direction labels
 its 4 outer ones, and then the one whose last step made less work (labels
@@ -297,21 +304,21 @@ of 2, or once a label or memory cap has cut the solve. The choice reads
 counts, not times, so it is the same on any number of threads.
 A forward label's resource at $v$ counts the arc into $v$ and a backward
 label's does not, so at one $\mu$ the backward search would extend suffixes
-one arc further. So the two stop alike (#220; the only rule since #224): a
+one arc further. So the two stop alike: a
 backward label at $v$ is past $\mu$ when its resource, less
 $\min_{(u,v)} d_{uv}$, is below $\mu$. Every path is still joined once, so
 the search stays exact. This needs the first main resource never to fall
 along a path: after a fall, the backward label the join needs may lie below
 $\mu$ and never be made. So if a labelled arc consumes a negative amount of
 it, even one of rounding size, the solve labels forward only, in symmetric
-mode too (#271); `bidirectional()` tells which mode is in force. A negative
+mode too; `bidirectional()` tells which mode is in force. A negative
 consumption of the second main resource changes nothing.
 
 A backward label past $\mu$ is stored but not extended. One whose resource is
 itself below $\mu$ by more than the join's tolerance (1e-9, for the rounding of
 the two directions) is not joined either: a forward label left to join is past
 $\mu$, and needs a backward one at or above its own resource less that
-tolerance. With `drop_below_midpoint` (#350, on by default with two main
+tolerance. With `drop_below_midpoint` (on by default with two main
 resources) an exact solve drops such
 a label when it is made, before any dominance check. The other backward labels
 and the best cost are the same. Some forward labels past $\mu$ may go too: one
@@ -325,12 +332,13 @@ join also takes the forward labels left unextended below $\mu$. The option has
 no effect in mono and symmetric mode, in the other stages, with the fraction 0
 or with `balance_midpoint`.
 
-Concatenation is across an arc [2]: a forward label $L_f$ at $v$ not
+Concatenation is across an arc
+([Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)): a forward label $L_f$ at $v$ not
 extended further is taken along $a = (v, w)$ and joined with each backward
 label $L_b$ at $w$, so every path is joined exactly once.
 
 A forward label past $\mu$ is made only for that join. With `cross_join`
-(#333, #357, on by default) an exact solve or an enumeration does not make it: when
+(on by default) an exact solve or an enumeration does not make it: when
 $\max(q_0(L_f) + d_a, l_w)$ is past $\mu$, labeling leaves arc $a$ out and the
 join takes $L_f$ across it, extended or not, to its partner at $w$. The first
 main resource never falls, so a path crosses $\mu$ once and is still joined
@@ -350,12 +358,12 @@ their own cutoff are the partners and stay, it was 13% and 16 to 19%.
   orientation, which gives it two chances that both its halves survive dominance.
 - $c_{\text{best}}$ has no label past $\mu$ after such a solve. Elimination
   and, in symmetric mode, fixing bound the prefix there by the completion bound
-  in any case (#355, #358).
-- A complete enumeration, which has no dominance, returns the same paths (#356).
+  in any case.
+- A complete enumeration, which has no dominance, returns the same paths.
   One that `max_paths` or a label cap cuts while labeling may return fewer: a
   label left unextended may have had its partner past $\mu$. With fewer labels,
   a label cap may not cut it at all.
-- Warm labels are extended again only up to the arc that crosses $\mu$ (#356).
+- Warm labels are extended again only up to the arc that crosses $\mu$.
 - `join_dominance` and, in bidirectional mode, `balance_midpoint` are refused with it,
   `join_skip_extended` has no effect, and `arrival_prune` next to none, as it
   drops labels this option does not make. So the default is off with one of them
@@ -391,7 +399,7 @@ some arc $a = (v, w)$,
 $c(L_f) + \bar c_a + c_{\text{best}} + m < \theta$, with $c_{\text{best}}$ the cost
 of the cheapest backward label at $w$. With the arrival prune on,
 $c_{\text{best}}$ is taken only over the buckets of $w$ that can hold a label
-with $q'_f \le q_b$, as BG2021's test at the arrival bucket does, and an arc
+with $q'_f \le q_b$, as the test of [Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985) at the arrival bucket does, and an arc
 that arrives past $w$'s window does not count. That keeps fewer labels, and
 drops none the join would have used. It is off by default.
 
@@ -407,7 +415,7 @@ chunks prune by the least of those bounds over all chunks as well. The paths
 and their order are the same, but how many joins are kept may vary from run to
 run. It is off by default.
 
-An enumeration with `max_enum_paths` set to $K$ (#381) keeps every join, and the
+An enumeration with `max_enum_paths` set to $K$ keeps every join, and the
 chunks count them together, 256 at a time: once there are more than $K$ ($2K$ in
 symmetric mode, where a tour is joined once an orientation), the forward labels
 at the sink included, each chunk stops, and no path is returned. What the join
@@ -417,7 +425,7 @@ result is the same at any number of threads. An enumeration whose labeling was
 cut is not joined.
 
 Outside enumeration a join that prunes to no $K$ keeps every path below $\theta$,
-up to `max_join_candidates` of them (#383). The chunks count them together in the
+up to `max_join_candidates` of them. The chunks count them together in the
 same way, and once there are more each turns what it holds into a heap of the $M$
 cheapest and prunes by it from there on, as with `max_paths` $= M$. With $K$ paths
 to build, $M$ is $K$ ($2K$ in symmetric mode). With no such limit $M$ is the
@@ -436,7 +444,7 @@ symmetric mode), and skips the bucket for a forward label that even that state
 refuses. It only skips joins that would be refused, so the paths and their
 order are the same. It pays where a limit left out of the grid refuses most
 joins, and costs a pass over the buckets read otherwise. It is on by default in
-bidirectional mode (#347); symmetric mode was not timed with it, and there it
+bidirectional mode; symmetric mode was not timed with it, and there it
 is off.
 
 The join bounds $L_b$'s cost from below before it reads any label: by the
@@ -452,7 +460,7 @@ same. It is on by default.
 
 For each arc out of $v$ the join walks $v$'s buckets in full, though unless a
 cap cut the labeling every label at or below $\mu$ was extended and is passed
-over. With `join_skip_extended` (opt-in, #349) a chunk notes how many labels at
+over. With `join_skip_extended` (opt-in) a chunk notes how many labels at
 the head of each bucket are extended, or dropped by join dominance, and starts
 after them at the next arc. A label a cap left is still joined, and the paths
 and their order are the same. It has no effect in an exact or enumerating solve
@@ -476,7 +484,50 @@ joins kept and the forward labels at the sink, which are sorted.
 
 The sort is not polled for an interrupt. A solve stopped before it sorts only the
 cheapest of the joins it has found and builds from those: `max_built_paths` or
-4096 of them, whichever is smaller, and twice that in symmetric mode (#383).
+4096 of them, whichever is smaller, and twice that in symmetric mode.
+
+## Symmetric mode
+
+Where a path and its reverse cost and consume the same, one direction of
+labels is enough: a backward label is a forward label read in reverse. The
+mode (`Options::symmetric`, `--symmetric`) labels forward only, up to the
+middle of the main resource's range, and joins the forward labels with each
+other. It is off by default.
+
+**What it needs.** The source and the sink are one vertex, the depot; every arc
+$(i, j)$ has an arc back with the same reduced cost and the same consumption;
+and the side resources are symmetric too, as ng-paths and rank-1 cuts with a
+symmetric memory are. In a pricing problem the arc into $j$ usually carries all
+of $j$'s dual $\pi_j$ and demand $d_j$, which no arc back matches. If the
+travel costs are symmetric, $c_{ij} = c_{ji}$, both can be halved instead:
+
+$$
+\bar c_{ij} = c_{ij} - \tfrac12(\pi_i + \pi_j), \qquad
+q_{ij} = \tfrac12(d_i + d_j), \qquad d_0 = 0.
+$$
+
+A route enters and leaves each customer once per visit, so it keeps its cost and
+its load. `bgspprc-solve --symmetric` does this for a `.sppcc`, `.vrp` or
+`.sppg` file, and refuses one where a route and its reverse can differ.
+
+**Join.** For forward labels $L_1$ at $v$ and $L_2$ at $w$ and an arc $(v, w)$,
+$L_2$ is read backwards, with the resource $Q - q_2$ left before it:
+
+$$
+q_1 + q_{vw} \le Q - q_2, \qquad
+c = c_1 + \bar c_{vw} + c_2 + \textstyle\sum_R \mathrm{concat}_R(s_1, s_2) < \theta.
+$$
+
+Each route is found in both orientations and returned in one.
+
+**Bounds.** The backward completion bound is the forward one mirrored. A label
+that returns to the depot is a finished route, so an arc into the depot ends the
+completion bound there. Without that the bound goes on into further routes and
+prunes little. In a graph with a loop at the depot the bound does go on, since a
+path may take the loop first.
+
+**What it saves.** The backward labels: time and memory on one thread, and a core
+where two directions would run at once ([results](results.md#symmetric-labelling)).
 
 ## Completion bounds, fixing and elimination
 
@@ -485,21 +536,22 @@ it to $t$ over the bucket graph, ignoring every resource but the main ones;
 $\mathrm{bw}(b)$ is the same back to $s$. In symmetric mode $s$ and $t$ are one
 vertex, the depot, and a path ends when it comes back there: an arc into the
 depot counts its own cost and nothing after it, so no bound runs over a second
-tour (#388; not in a graph with a loop at the depot, which a path may take
+tour (not in a graph with a loop at the depot, which a path may take
 before it leaves). With $g$ the gap given to
 `fix_buckets` and `eliminate_arcs` (UB − LB in column generation [1, eq.
 (16)]), a bucket arc is eliminated when lower bounds show that no path through
-it costs $g$ or less [1, §4]. Fixing asks the same of a whole bucket; that is
-this library's own and not in [1]. In bidirectional mode
+it costs $g$ or less
+([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), §4). Fixing asks the same of a whole bucket; that is
+this library's own and not in that paper. In bidirectional mode
 $c_{\text{best}}(b)$ bounds the cost from $s$ to $b$ only if $b$ lies at or
 below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
 only if it lies at or above. Symmetric mode has no backward labels, only the
 mirror of $c_{\text{best}}$, so there fixing takes
 $\min\lbrace c_{\text{best}}(b), \mathrm{bw}(b) \rbrace$ for
-$c_{\text{best}}(b)$ past $\mu$, as elimination does (#358). A symmetric solve
+$c_{\text{best}}(b)$ past $\mu$, as elimination does. A symmetric solve
 reads no backward bucket arc, so it lays none and computes $\mathrm{fw}$ alone;
 the first elimination, fixing or path bounds after it lay the backward arcs and
-compute $\mathrm{bw}$ (#372).
+compute $\mathrm{bw}$.
 
 ```{pcode}
 \begin{algorithm}
@@ -535,8 +587,8 @@ compute $\mathrm{bw}$ (#372).
 - **Label-based elimination** (`eliminate_arcs_label_based`, bidirectional):
   an arc $(b, a, b')$ crossing $\mu$ stays only if a label of a bucket
   $\preceq b$, taken along $a$, joins below $g$ an opposite label of a bucket
-  $\succeq b'$ [1, §4.2]; other arcs go by the bounds above.
-- **Completion prune** (`completion_prune`, on by default, #318, #371). A solve
+  $\succeq b'$ ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), §4.2); other arcs go by the bounds above.
+- **Completion prune** (`completion_prune`, on by default). A solve
   drops a label $L$ of bucket $b$ when $c(L) + \mathrm{fw}(b) \ge \theta$ for a
   finite $\mathrm{fw}(b)$ (backward: $\mathrm{bw}(b)$), in every mode and stage.
   The bounds are the ones elimination uses: a solve takes them once, before
@@ -549,7 +601,7 @@ compute $\mathrm{bw}$ (#372).
   bind. $c_{\text{best}}$ then covers only paths below $\theta$, so
   elimination or fixing at a larger gap needs labels at that gap first
   (`Solver` makes them; on `BucketGraph`, call `label_bounds()`).
-- **Early completion prune** (`early_completion_prune`, on by default, #374).
+- **Early completion prune** (`early_completion_prune`, on by default).
   Before $L$ is extended along a bucket arc $(b, a, b')$, it skips the arc when
   $c(L) + \bar c_a + \mathrm{fw}(b') \ge \theta$ for a finite $\mathrm{fw}(b')$
   (backward: $\mathrm{bw}(b')$). The new label lands in $b'$ or
@@ -558,7 +610,7 @@ compute $\mathrm{bw}$ (#372).
   is a dead end (an infinite bound), which the prune leaves. A jump arc takes
   the $b'$ its jump bucket's corner leads to.
 - **Completion from backward labels** (`completion_from_backward`, on by
-  default, #376). Where a bidirectional solve labels backward first, the two
+  default). Where a bidirectional solve labels backward first, the two
   prunes above hold a forward label against $T(b)$, the least it still adds
   before it is a finished path or joined with a backward label that exists.
   One more pass computes it as $\mathrm{fw}$, over the bucket and jump arcs
@@ -571,7 +623,7 @@ compute $\mathrm{bw}$ (#372).
   returns. $T$ holds only for this solve's labels, so elimination and fixing
   read $\mathrm{fw}$; the forward $c_{\text{best}}$ they also read may rise, so
   they may remove more.
-- **Path bounds** (#302). `path_bounds()` returns the values above: per vertex
+- **Path bounds**. `path_bounds()` returns the values above: per vertex
   $p$ and, towards the sink, its counterpart from the backward side, as steps
   over the buckets; per arc the least $p + \bar c_a + \mathrm{fw}(b')$ over its
   bucket arcs, bidirectionally the larger of the two directions' least. So an
@@ -613,7 +665,8 @@ and from Heuristic2 to Exact after an empty solve or 11 more.
 
 ## ng-paths
 
-Each vertex $v$ has an ng-set $N(v) \ni v$ [3]. The state is the set $M$ of
+Each vertex $v$ has an ng-set $N(v) \ni v$
+([Baldacci et al. (2011)](https://doi.org/10.1287/opre.1110.0975)). The state is the set $M$ of
 vertices the path may not return to:
 
 $$
@@ -622,10 +675,11 @@ M' = (M \cap N(w)) \cup \lbrace w \rbrace, \quad \text{infeasible if } w \in M,
 $$
 
 $M$ is stored in 32 bits, one per member of the current vertex's $N(v)$,
-remapped at each extension, and one for the destination mark [2, §4.2.2], so
+remapped at each extension, and one for the destination mark
+([Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2), §4.2.2), so
 $|N(v)| \le 31$.
 
-With `ng_reachability` (opt-in, #338) dominance in an exact solve also counts
+With `ng_reachability` (opt-in) dominance in an exact solve also counts
 as visited what a label can no longer reach: $L_1$ passes the ng test at $v$ if
 $M_1 \subseteq M_2 \cup U(L_2)$, where
 
@@ -642,13 +696,13 @@ change: extension and the join read the visited vertices only. The bounds
 $u^r_w - d_r(v, w)$ are computed once per grid and ng sets, one shortest path
 search per vertex and main resource that stops once $N(v)$ is settled. A main
 resource that some arc consumes a negative amount of rules out nobody. The
-option stays off by default (#347): it saves time where time windows bind and
+option stays off by default: it saves time where time windows bind and
 costs some where a capacity is all there is, and a solve that returns several
 paths may return fewer besides the best one with it.
 
 ## Rank-1 cuts
 
-A limited-memory rank-1 cut $c$ [9] has numerators $k_v$ over a denominator
+A limited-memory rank-1 cut $c$ ([Pecin et al. (2017)](https://doi.org/10.1007/s12532-016-0108-8)) has numerators $k_v$ over a denominator
 $d \in [2, 8]$, a memory (arcs, or vertices) and a dual $\sigma_c \le 0$,
 charged as $\beta_c = -\sigma_c \ge 0$. Its state is the running sum
 $s \in \lbrace 0, \dots, d - 1 \rbrace$; an arc out of the memory resets it to
@@ -664,34 +718,37 @@ The state's bit fields, the two cut forms and the two layouts are on the
 
 ## References
 
-1. Sadykov, Uchoa, Pessoa (2021). *A bucket graph-based labeling algorithm
-   with application to vehicle routing*. Transportation Science 55(1):4–28.
-   [doi:10.1287/trsc.2020.0985](https://doi.org/10.1287/trsc.2020.0985)
-2. Sadykov, Froger, Uchoa, Pessoa, Bulhões, de Araujo (2026). *Bucket graph
-   meta-solver for the resource constrained shortest path problem*.
-   [hal-05486295](https://inria.hal.science/hal-05486295v2)
-3. Baldacci, Mingozzi, Roberti (2011). *New route relaxation and pricing
-   strategies for the vehicle routing problem*. Operations Research
-   59(5):1269–1283.
-   [doi:10.1287/opre.1110.0975](https://doi.org/10.1287/opre.1110.0975)
-4. Pessoa, Sadykov, Uchoa, Vanderbeck (2020). *A generic exact solver for
-   vehicle routing and related problems*. Mathematical Programming
-   183:483–523.
-   [doi:10.1007/s10107-020-01523-z](https://doi.org/10.1007/s10107-020-01523-z)
-5. Petersen, Spoorendonk (2025). *A parallel pull labelling algorithm for the
-   resource constrained shortest path problem*.
-   [arXiv:2511.01397](https://arxiv.org/abs/2511.01397)
-6. Salani, Basso, Giuffrida (2024). *PathWyse: a flexible, open-source library
-   for the resource constrained shortest path problem*. Optimization Methods
-   and Software, 1–23.
-   [doi:10.1080/10556788.2023.2296978](https://doi.org/10.1080/10556788.2023.2296978)
-7. Seman, Munari, Bulhões, Camponogara (2024). *BALDES: a branch-cut-and-price
-   bucket graph labeling algorithm for vehicle routing*.
-   [github.com/lseman/baldes](https://github.com/lseman/baldes)
-8. Spoorendonk (2026). *bucket-graph-spprc: an extensible C++ library for the
-   shortest path problem with resource constraints*.
-   [arXiv:2606.30847](https://arxiv.org/abs/2606.30847)
-9. Pecin, Pessoa, Poggi, Uchoa (2017). *Improved branch-cut-and-price for
-   capacitated vehicle routing*. Mathematical Programming Computation
-   9:61–100.
-   [doi:10.1007/s12532-016-0108-8](https://doi.org/10.1007/s12532-016-0108-8)
+- Baldacci, Mingozzi, Roberti (2011). *New route relaxation and pricing
+  strategies for the vehicle routing problem*. Operations Research
+  59(5):1269–1283.
+  [doi:10.1287/opre.1110.0975](https://doi.org/10.1287/opre.1110.0975)
+- Pecin, Pessoa, Poggi, Uchoa (2017). *Improved branch-cut-and-price for
+  capacitated vehicle routing*. Mathematical Programming Computation
+  9:61–100.
+  [doi:10.1007/s12532-016-0108-8](https://doi.org/10.1007/s12532-016-0108-8)
+- Pessoa, Sadykov, Uchoa, Vanderbeck (2020). *A generic exact solver for
+  vehicle routing and related problems*. Mathematical Programming
+  183:483–523.
+  [doi:10.1007/s10107-020-01523-z](https://doi.org/10.1007/s10107-020-01523-z)
+- Petersen, Spoorendonk (2025). *A parallel pull labelling algorithm for the
+  resource constrained shortest path problem*.
+  [arXiv:2511.01397](https://arxiv.org/abs/2511.01397)
+- Roberti, Mingozzi (2014). *Dynamic ng-path relaxation for the delivery man
+  problem*. Transportation Science 48(3):413–424.
+  [doi:10.1287/trsc.2013.0474](https://doi.org/10.1287/trsc.2013.0474)
+- Sadykov, Froger, Uchoa, Pessoa, Bulhões, de Araujo (2026). *Bucket graph
+  meta-solver for the resource constrained shortest path problem*.
+  [hal-05486295](https://inria.hal.science/hal-05486295v2)
+- Sadykov, Uchoa, Pessoa (2021). *A bucket graph-based labeling algorithm
+  with application to vehicle routing*. Transportation Science 55(1):4–28.
+  [doi:10.1287/trsc.2020.0985](https://doi.org/10.1287/trsc.2020.0985)
+- Salani, Basso, Giuffrida (2024). *PathWyse: a flexible, open-source library
+  for the resource constrained shortest path problem*. Optimization Methods
+  and Software, 1–23.
+  [doi:10.1080/10556788.2023.2296978](https://doi.org/10.1080/10556788.2023.2296978)
+- Seman, Munari, Bulhões, Camponogara (2024). *BALDES: a branch-cut-and-price
+  bucket graph labeling algorithm for vehicle routing*.
+  [github.com/lseman/baldes](https://github.com/lseman/baldes)
+- Spoorendonk (2026). *bucket-graph-spprc: an extensible C++ library for the
+  shortest path problem with resource constraints*.
+  [arXiv:2606.30847](https://arxiv.org/abs/2606.30847)

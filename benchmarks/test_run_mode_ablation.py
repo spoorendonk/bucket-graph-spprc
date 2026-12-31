@@ -67,7 +67,7 @@ class Fake:
         script = self.bench / "run_benchmarks.sh"
         script.write_text(FAKE_SCRIPT.format(python=sys.executable, columns=COLUMNS))
         script.chmod(0o755)
-        cells = {**ma.SMOKE_ROWS, ("rcspp", "8"): "R101", ("rcspp", "24"): "R101"}
+        cells = {**ma.SMOKE_ROWS, ("rcspp", "8"): "R101"}
         for (family, ng), names in cells.items():
             where, suffix = {
                 "spprclib": ("spprclib", ".sppcc"),
@@ -128,7 +128,7 @@ def test_the_tables_read_the_modes_the_arms_write() -> None:
 
 
 def test_one_thread_arms_are_pinned_to_one_cpu(fake: Fake) -> None:
-    assert fake.run("rcspp-ng16", "--cpus", "4,5") == 0
+    assert fake.run("rcspp-ng24", "--cpus", "4,5") == 0
     calls = fake.calls()
     assert len(calls) == 6 * 4
     nosimd = str(fake.out / "builds" / "bench" / "bgspprc-solve-nosimd")
@@ -148,7 +148,7 @@ def test_a_job_runs_once(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None
     assert fake.calls() == []
     assert fake.run("smoke") == 0
     assert "costs: 96 solved rows of smoke" in capsys.readouterr().out
-    assert len(fake.calls()) == 3 * 6 * 4  # 3 cells, 6 arms, 4 runs
+    assert len(fake.calls()) == 2 * 6 * 4  # 2 ng sizes, 6 arms, 4 runs
     assert fake.run("smoke") == 0
     assert fake.calls() == []
 
@@ -157,30 +157,30 @@ def test_a_cost_off_the_reference_fails(fake: Fake, capsys: pytest.CaptureFixtur
     fake.plan(**{"rep2/bidir_base/C201": -2.5})
     assert fake.run("smoke") == 1
     err = capsys.readouterr().err
-    assert "bidir_base C201 ng16 16: -2.5, the reference is -1.5" in err
-    assert "C201 ng16 16: bidir_base -2.5, others" in err
+    assert "bidir_base C201 ng24 24: -2.5, the reference is -1.5" in err
+    assert "C201 ng24 24: bidir_base -2.5, others" in err
 
 
 def test_arms_that_differ_fail_without_a_reference(
     fake: Fake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (fake.bench / "instances" / "rcspp" / "ng16" / "optimal-ng16.csv").write_text(
+    (fake.bench / "instances" / "rcspp" / "ng24" / "optimal-ng24.csv").write_text(
         "instance,optimal\nC201,\n"
     )
     fake.plan(**{"rep1/mono_vec/C201": -2.5})
     assert fake.run("smoke") == 1
     err = capsys.readouterr().err
     assert "the reference is" not in err
-    assert "C201 ng16 16: mono_vec -2.5, others" in err
+    assert "C201 ng24 24: mono_vec -2.5, others" in err
 
 
 def test_the_ablation_stops_at_its_hours(fake: Fake, capsys: pytest.CaptureFixture[str]) -> None:
     (fake.out / "hours.csv").write_text(f"job,ended,hours\nroberti-ng8,t,{ma.STOP_HOURS}\n")
-    assert fake.run("rcspp-ng16") == 1
+    assert fake.run("rcspp-ng24") == 1
     assert "ask first, then give --over" in capsys.readouterr().err
     assert fake.calls() == []
     assert fake.run("smoke") == 0  # not part of it
-    assert fake.run("rcspp-ng16", "--over") == 0
+    assert fake.run("rcspp-ng24", "--over") == 0
 
 
 def test_refuses_another_commit_than_the_built(
@@ -203,8 +203,8 @@ def test_a_killed_solve_is_a_row_the_report_lists(
     capsys.readouterr()
     assert fake.run("report") == 0
     out = capsys.readouterr().out
-    assert "Memory limit (none): 1 rows\n  mono_base C201 ng16 16" in out
-    assert "| rcspp | 16 | 2 | 1 | 2 | 2 | 2 | 2 | 2 |" in out  # solved
+    assert "Memory limit (none): 1 rows\n  mono_base C201 ng24 24" in out
+    assert "| rcspp | 24 | 2 | 1 | 2 | 2 | 2 | 2 | 2 |" in out  # solved
     with open(fake.out / "results" / "smoke" / "bgspprc.csv") as f:
         assert len(list(csv.DictReader(f))) == 4 * 6
 
@@ -213,8 +213,8 @@ def row(name: str, seconds: float | None, cost: str = "-1.5") -> Row:
     solved = seconds is not None
     return {
         "instance": name,
-        "set": "ng16",
-        "ng": "16",
+        "set": "ng24",
+        "ng": "24",
         "cost": cost if solved else "",
         "time_s": str(seconds) if solved else "",
         "peak_kib": "2048",
@@ -228,9 +228,9 @@ def test_tables_compare_what_both_arms_solve() -> None:
     rows["mono_base"] = [row("a", 4.0), row("b", None)]
     out = ma.tables(rows)
     # mono_base / mono_vec on `a` alone; every other pair on both, at 1.
-    assert "| rcspp | 16 | 2 | 4.00 (4.00-4.00; 1) | 1.00 (1.00-1.00; 2) |" in out
+    assert "| rcspp | 24 | 2 | 4.00 (4.00-4.00; 1) | 1.00 (1.00-1.00; 2) |" in out
     # `b` counts as 120 s for mono_base: 120.01 / 2.01.
-    assert "| rcspp | 16 | 2 | 59.7 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 |" in out
+    assert "| rcspp | 24 | 2 | 59.7 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 |" in out
 
 
 def test_drift_is_over_the_comparisons_par_rows(tmp_path: Path) -> None:
@@ -247,7 +247,7 @@ def test_drift_is_over_the_comparisons_par_rows(tmp_path: Path) -> None:
     other = {**row("a", 9.0), "mode": "para_bidir_vec_pull"}
     before(row("a", 1.0), other, row("b", 0.001), row("c", None))
     now = [row("a", 1.5), row("b", 0.002), row("c", 1.0)]
-    assert "| rcspp | 16 | 1 | 1.500 | 1.50-1.50 |" in ma.drift(now, tmp_path)
+    assert "| rcspp | 24 | 1 | 1.500 | 1.50-1.50 |" in ma.drift(now, tmp_path)
     before(row("a", 1.0, cost="-9"))
-    with pytest.raises(rc.JobError, match=r"a ng16 16: -9 there, -1\.5 here"):
+    with pytest.raises(rc.JobError, match=r"a ng24 24: -9 there, -1\.5 here"):
         ma.drift(now, tmp_path)
