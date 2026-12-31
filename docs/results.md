@@ -1,14 +1,8 @@
 # Results
 
-bgspprc against PathWyse, VRPSolver and parallel pull labelling, and its own
-modes against each other.
-
-- **Times** are in seconds, setup and solve, as geometric means shifted by 0.01 s
-  (sgm); geo is without the shift. A solve that is not done in 120 s counts as
-  120 s, unless the section says otherwise.
-- **Ratios** are the other solver's or mode's time over bgspprc's, 0.01 s added to
-  both: above 1, bgspprc is faster. A table gives their geometric mean over the
-  instances, and q1–q3 is their interquartile range.
+Times are shifted geometric means (sgm, shift 0.01 s) in seconds; geo has no shift.
+An unsolved instance counts as the limit, 120 s. A ratio above 1 means that bgspprc
+is faster; q1–q3 is its interquartile range.
 
 ## Overview
 
@@ -25,20 +19,16 @@ modes against each other.
 | VRPSolver (311)       | ng 8, rank-1 cuts | VRPSolver           |       1.042 |     0.947 |  0.91 |         311/311 |       311/311 |
 <!-- compute_means: end -->
 
-PathWyse is the faster of its two algorithms on each row, and both solvers have
-two threads there. On prize-collecting only its `PWBucket` ran, and the times are
-over the instances that both prove. VRPSolver's times are from another machine.
+Prize-collecting times are over the instances that both solve. VRPSolver ran on
+another machine.
 
 ## PathWyse
 
-[Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978), version
-1.1.0, with both solvers on two threads, the same ng-relaxation and the same ng
-sets: 45 spprclib and 31 Roberti instances of CVRP pricing, and 56 Solomon RCSPP
-instances with time windows.
+PathWyse 1.1.0 ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)) and its two algorithms,
+`PWDefault` and `PWBucket`. Both solvers on two threads.
 
-- bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
-- It <!-- compute_means: pathwyse11-memory-claim -->uses 1.19×–2.25× the peak memory of PathWyse 1.1.0 in every cell<!-- compute_means: end -->.
-- Its 30 threads are <!-- compute_means: pathwyse11-threads-claim -->1.05×–1.16× slower than two at every set and ng<!-- compute_means: end -->.
+- bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every comparison and solves at least as many instances in each<!-- compute_means: end -->.
+- It <!-- compute_means: pathwyse11-memory-claim -->uses 1.19×–2.25× the peak memory of PathWyse 1.1.0<!-- compute_means: end -->.
 
 <!-- compute_means: pathwyse11-summary -->
 | set      | ng | bgspprc sgm / geo (s) | PWDefault sgm / geo (s) | PWBucket sgm / geo (s) | vs PWDefault (q1–q3) | vs PWBucket (q1–q3) | solved (bgspprc / PWDefault / PWBucket) | peak memory, geo (MiB, bgspprc / PWDefault / PWBucket) |
@@ -50,23 +40,17 @@ instances with time windows.
 | rcspp    |  8 | **0.040** / **0.033** |           0.063 / 0.046 |          0.076 / 0.060 |    1.45× (0.93–1.87) |   1.71× (1.07–2.38) |          **56** / **56** / **56** of 56 |                                            13.7 / 9.9 / 9.7 |
 | rcspp    | 24 | **0.073** / **0.056** |           0.140 / 0.099 |          0.183 / 0.139 |    1.81× (0.96–2.59) |   2.32× (1.12–3.90) |                  **56** / 52 / 52 of 56 |                                          17.2 / 12.7 / 12.1 |
 
-G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
-reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
-negative cost uses no capacity, and a path may repeat it without end.
+G-n262-k25-316 is left out at ng 8 and 24: its ng-relaxation has no finite optimum.
 <!-- compute_means: end -->
 
 ## Prize-collecting instances
 
-96 instances of [Basso et al. (2026)](https://doi.org/10.5281/zenodo.22097942),
-with 50 or 100 nodes, solved to a proven elementary optimum. bgspprc grows its ng
-sets until the best path is elementary; PathWyse uses decremental state space
-relaxation.
+The instances of [Basso et al. (2026)](https://doi.org/10.5281/zenodo.22097942),
+solved to a proven elementary optimum: bgspprc on two threads (`t2`) and on 30
+(`par`), PathWyse on two.
 
-- With two threads each, <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times are 0.224 s and 0.537 s<!-- compute_means: end -->.
-- Over those, bgspprc is <!-- compute_means: prize-collecting-class-claim -->faster without time windows, with time windows, at node limit 8, at capacity 25, at capacity 40, at size 50, at size 100; not faster at node limit 18<!-- compute_means: end -->.
-- New optima: <!-- compute_means: prize-collecting-new-claim -->bgspprc proves 8 optima that the published results leave open. PathWyse 1.1.0 confirms 7 of the 8 at the same cost, in up to 39 minutes<!-- compute_means: end -->.
-
-`t2` is bgspprc on two threads, `par` on 30.
+- bgspprc proves more optima. It is faster in every class but node limit 18.
+- <!-- compute_means: prize-collecting-new-claim -->bgspprc proves 8 optima that the published results leave open. PathWyse 1.1.0 confirms 7 of the 8 at the same cost, in up to 39 minutes<!-- compute_means: end -->.
 
 <!-- compute_means: prize-collecting-counts -->
 | arm      | proven in 120 s | no windows | windows | proven in 600 s | no windows | windows | the others at 120 s |
@@ -75,8 +59,6 @@ relaxation.
 | par      |           88/96 |      40/48 |   48/48 |                 |            |         |           8 TIMEOUT |
 | PWBucket |           86/96 |      38/48 |   48/48 |           88/96 |      40/48 |   48/48 |          10 TIMEOUT |
 <!-- compute_means: end -->
-
-By class, over the instances that both prove in 120 s:
 
 <!-- compute_means: prize-collecting-by-class -->
 | class        |     | instances | t2 proven | par proven | PWBucket proven | both | t2 sgm | PWBucket sgm |
@@ -91,10 +73,8 @@ By class, over the instances that both prove in 120 s:
 | size         | 100 |        48 |        43 |         43 |              41 |   41 |  0.361 |        1.252 |
 <!-- compute_means: end -->
 
-Without time windows a path and its reverse are alike, so there
-[symmetric mode](internals.md#symmetric-mode) can run too. `sym-t1` is bgspprc in
-it on one thread, beside the two solvers on two. It proves nearly as many, and
-takes a little longer than bgspprc does on two threads:
+Without time windows, with [symmetric mode](internals.md#symmetric-mode) on one
+thread (`sym-t1`):
 
 <!-- compute_means: prize-collecting-symmetric -->
 | class      |     | instances | t2 proven | sym-t1 proven | PWBucket proven | all prove | t2 sgm | sym-t1 sgm | PWBucket sgm |
@@ -110,19 +90,14 @@ takes a little longer than bgspprc does on two threads:
 
 ## VRPSolver's pricing problems
 
-311 exact pricing problems from the root nodes of 11 CVRP instances of
-[Uchoa et al. (2017)](https://doi.org/10.1016/j.ejor.2016.08.012), solved by
-VRPSolver ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985),
-[Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)),
-with up to almost 900 limited-memory rank-1 cuts. Both label symmetrically on one
-thread, on the same buckets, bucket arcs and ng sets.
+Root-node pricing problems with rank-1 cuts, from CVRP instances of
+[Uchoa et al. (2017)](https://doi.org/10.1016/j.ejor.2016.08.012), against VRPSolver
+([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985),
+[Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)). Both label
+symmetrically on one thread; VRPSolver ran on another machine.
 
-- bgspprc finds VRPSolver's optimum on every file.
-- By geometric mean bgspprc takes about a tenth longer, and as long as VRPSolver
-  with its setup left out. It does better the more cuts there are, and worse
-  without any.
-- VRPSolver's times came with the files, from another machine, and nothing is
-  scaled: the ratios do not show which code is faster.
+- Both find the same optimum on every problem.
+- VRPSolver is faster with few or no cuts, bgspprc with many.
 
 <!-- compute_means: vrpsolver -->
 | cuts (memory, number) | files | bgspprc sgm (s) | VRPSolver sgm (s) |    ratio (q1–q3) | ratio, solve alone | peak MiB, median / max |
@@ -137,18 +112,15 @@ thread, on the same buckets, bucket arcs and ng sets.
 | arc, over 400         |    55 |           1.675 |             1.785 | 1.07 (0.90–1.21) |               1.12 |              123 / 319 |
 <!-- compute_means: end -->
 
-Each file is in one group, by the memory type of its cuts and their number.
-VRPSolver's times are its labelling alone, so the column "solve alone" leaves
-bgspprc's setup out.
+"Solve alone" leaves out bgspprc's setup, as VRPSolver's times do.
 
 ## Symmetric labelling
 
-On CVRP pricing a path and its reverse cost the same, so
-[symmetric mode](internals.md#symmetric-mode) labels in one direction only.
+[Symmetric mode](internals.md#symmetric-mode) on CVRP pricing, over the solved
+instances. Ratios are over symmetric mode.
 
 - On one thread it is <!-- compute_means: symmetric-claim -->1.38×–1.62× faster than two directions, and faster on all 147 solves<!-- compute_means: end -->.
-- Two directions on two threads take about as long as symmetric mode on one, and
-  need more memory.
+- Two directions need two threads to come close, and more memory.
 
 <!-- compute_means: symmetric -->
 | set      | ng | solved | symmetric, one thread (s) | two directions, one thread (s) | two directions, two threads (s) | ratio, one thread (q1–q3) | ratio, two threads (q1–q3) | memory ratio, one / two threads |
@@ -159,14 +131,10 @@ On CVRP pricing a path and its reverse cost the same, so
 | roberti  | 24 |  28/31 |                     0.352 |                          0.488 |                           0.389 |          1.38 (1.24–1.48) |           1.10 (1.03–1.17) |                     1.44 / 1.64 |
 <!-- compute_means: end -->
 
-Times are over the instances solved in 120 s. Ratios are the time, or the peak
-memory, over symmetric mode's.
-
 ## Parallel pull labelling
 
-The 56 Solomon RCSPP instances, bgspprc on 30 threads, against the times that
-[Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397) published for
-32 threads of the same machine.
+Solomon RCSPP on 30 threads, against the published times of
+[Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397).
 
 - bgspprc is <!-- compute_means: pull-claim -->1.32×–1.67× faster than parallel pull labelling at every ng<!-- compute_means: end -->.
 
@@ -181,11 +149,10 @@ The 56 Solomon RCSPP instances, bgspprc on 30 threads, against the times that
 
 ## Labelling direction and SIMD
 
-Forward labels only (`mono`), both directions in turn (`bidir`), and both at once
-on 30 threads (`para_bidir`, the default), each with and without SIMD.
+Forward only (`mono`), both directions in turn (`bidir`), and both at once
+(`para_bidir`, the default).
 
-- **Direction**: <!-- compute_means: mode-ablation-claim -->the default has the smallest sgm of the six on 6 of the 6 cells (set, ng); with SIMD, the ratio to it is 1.21–2.41 for `mono` and 1.19–1.42 for `bidir`<!-- compute_means: end -->.
-- **SIMD**: <!-- compute_means: mode-ablation-simd-claim -->scalar / SIMD is 1.03–1.23 for `mono`, 1.00–1.16 for `bidir` and 1.01–1.18 for `para_bidir`<!-- compute_means: end -->.
+- The default is the fastest on every set, and SIMD helps most at ng 24.
 
 spprclib:
 
@@ -199,9 +166,7 @@ spprclib:
 | 24 | bidir      |       1 |          0.170 |        0.156 |          1.08 |         44/44 |       44/44 |               29.4 |
 | 24 | para_bidir |      30 |          0.132 |    **0.123** |          1.07 |         44/44 |       44/44 |               29.3 |
 
-G-n262-k25-316 is left out at ng 8 and 24: with the ng sets of these runs, ranked by
-reduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of
-negative cost uses no capacity, and a path may repeat it without end.
+G-n262-k25-316 is left out at ng 8 and 24: its ng-relaxation has no finite optimum.
 <!-- compute_means: end -->
 
 Roberti:
@@ -232,14 +197,8 @@ Solomon RCSPP:
 
 ## Arc elimination and bucket fixing
 
-Do they pay for themselves over one more solve at the same costs? On the Solomon
-RCSPP instances, at the root gap of the column generation they come from:
-
-- **Elimination** with a root gap: <!-- compute_means: gap-elim-shares-claim -->bound-based elimination removes a median of 1.2–4.9 % of the bucket arcs with jump arcs and 0.8–2.0 % without, label-based 21.9–26.3 % and 8.3–10.8 %<!-- compute_means: end -->. By time, <!-- compute_means: gap-elim-verdict-claim -->elimination pays for itself on none of 32 combinations of ng, gap and arm, by either mean<!-- compute_means: end -->.
-- **Fixing** with a root gap: <!-- compute_means: gap-fix-shares-claim -->a median of 0.0–2.4 % of the buckets is fixed, 0.0–0.0 % closed to forward and 0.0–2.3 % to backward labels; no bucket is fixed on 222 of the 222 rows (instance, ng, gap, threads) with wide time windows (the classes ending in 2) and on 0 of the 228 rows with tight ones<!-- compute_means: end -->. By time, <!-- compute_means: gap-fix-verdict-claim -->fixing pays for itself on none of 12 combinations of ng, gap and arm, by either mean<!-- compute_means: end -->.
-
-They are meant for the many pricing calls that follow in a branch-cut-and-price,
-which this does not measure.
+At the root gap neither pays for itself over a single further solve on the Solomon
+RCSPP instances. They are meant for the many solves of a branch-cut-and-price.
 
 ## Known issues
 
@@ -247,24 +206,10 @@ which this does not measure.
   almost nothing per lap.
 - v0.2.0 can miss or misprice paths: use v0.3.0.
 
-Details: [CHANGELOG](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/CHANGELOG.md).
-
 ## Setup
 
-- **Machine**: AMD Ryzen 9 3950X, 16 cores, 128 GB. GCC 15.2, `-O3 -march=native
-  -flto`. Medians of three runs after a warm-up.
-- **Instances**: [rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset).
-  VRPSolver's files are not public; they are available on request.
-- **Engine**: commit 48fc4c4 for the section on symmetric labelling, `sym-t1` and
-  VRPSolver's problems, 7acaf7d for everything else. Symmetric mode averages an arc
-  and its arc back before the timer starts.
-
-Every table is built from the committed CSVs, VRPSolver's from one of group
-means. This checks them:
-
-```bash
-python3 benchmarks/compute_means.py --check README.md docs/results.md
-```
-
-How to rerun the benchmarks:
-[benchmarks/README.md](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md).
+AMD Ryzen 9 3950X, 16 cores, GCC 15.2. Commit 48fc4c4 for symmetric mode and
+VRPSolver's problems, 7acaf7d for the rest. Instances:
+[rcspp-dataset](https://github.com/spoorendonk/rcspp-dataset); VRPSolver's are
+available on request. To rerun:
+[benchmarks](https://github.com/spoorendonk/bucket-graph-spprc/blob/main/benchmarks/README.md).

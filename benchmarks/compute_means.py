@@ -222,11 +222,7 @@ def split_unbounded(rows: list[Row], solved: Callable[[Row], bool]) -> tuple[lis
         return rows, ""
     ngs = sorted(out, key=int)
     at = ngs[0] if len(ngs) == 1 else f"{', '.join(ngs[:-1])} and {ngs[-1]}"
-    note = (
-        f"\n\n{UNBOUNDED_NG[1]} is left out at ng {at}: with the ng sets of these runs, ranked by"
-        "\nreduced cost, its ng-relaxation has no finite optimum for any solver to find. A cycle of"
-        "\nnegative cost uses no capacity, and a path may repeat it without end."
-    )
+    note = f"\n\n{UNBOUNDED_NG[1]} is left out at ng {at}: its ng-relaxation has no finite optimum."
     return [r for r in rows if not (own(r) and r["ng"] in out)], note
 
 
@@ -967,7 +963,7 @@ def pathwyse11_claim(bg_path: Path, pw_path: Path, shift: float = SHIFT) -> str:
     if not cells:
         raise ValueError("no PathWyse 1.1.0 cells")
     leads = [c.ratio[a][0] for c in cells for a in PW11_ALGOS]
-    speed = speed_claim(leads, "PathWyse 1.1.0", "in", "cell", "cells")
+    speed = speed_claim(leads, "PathWyse 1.1.0", "in", "comparison", "comparisons")
     # A claim that is not the same everywhere names no ratio: give their range.
     if "every" not in speed:
         lost = [
@@ -995,9 +991,9 @@ def pathwyse11_memory_claim(bg_path: Path, pw_path: Path) -> str:
     ratios = [c.memory["bgspprc"][0] / c.memory[a][0] for c in cells for a in PW11_ALGOS]
     more = sum(1 for x in ratios if round(x, 2) > 1)
     if more == len(ratios):
-        return f"uses {ratio_range(ratios)} the peak memory of PathWyse 1.1.0 in every cell"
+        return f"uses {ratio_range(ratios)} the peak memory of PathWyse 1.1.0"
     return (
-        f"uses more peak memory than PathWyse 1.1.0 in {more} of {len(ratios)} cells"
+        f"uses more peak memory than PathWyse 1.1.0 in {more} of {len(ratios)} comparisons"
         f" (ratios {ratio_range(ratios)})"
     )
 

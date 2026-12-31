@@ -896,7 +896,7 @@ class TestPathwyse11Summary:
     def test_claim_faster_everywhere(self, tmp_path: Path) -> None:
         claim = pathwyse11_claim(*_pw11_t2_fixture(tmp_path))
         assert claim == (
-            f"2.98×–{math.sqrt(120.01 / 1.01):.2f}× faster than PathWyse 1.1.0 in every cell"
+            f"2.98×–{math.sqrt(120.01 / 1.01):.2f}× faster than PathWyse 1.1.0 in every comparison"
             " and solves at least as many instances in each"
         )
 
@@ -906,7 +906,7 @@ class TestPathwyse11Summary:
         # PWDefault: ratios 3.01/1.01 and 3.01/120.01, lead 0.27, slower;
         # PWBucket: 1 and 1 (both time out on Q), a tie.
         assert claim == (
-            "slower than PathWyse 1.1.0 in 1 of 2 cells and tied in 1"
+            "slower than PathWyse 1.1.0 in 1 of 2 comparisons and tied in 1"
             " (ratios 0.27×–1.00×; PWDefault is faster on spprclib at ng 24),"
             " and solves fewer instances in 1 of 2"
         )
@@ -919,7 +919,7 @@ class TestPathwyse11Summary:
         _with_memory(bg, ["1024", "1024", "8192", "8192"])
         _with_memory(pw, ["1024", "1024", "4096", "4096"])
         assert pathwyse11_memory_claim(bg, pw) == (
-            "uses 2.00×–8.00× the peak memory of PathWyse 1.1.0 in every cell"
+            "uses 2.00×–8.00× the peak memory of PathWyse 1.1.0"
         )
 
     def test_no_memory_claim_where_a_cell_has_none(self, tmp_path: Path) -> None:
@@ -939,7 +939,7 @@ class TestPathwyse11Summary:
         _with_memory(bg, ["1024", "1024", "2048", "2048"])
         _with_memory(pw, ["1024", "1024", "4096", "4096"])
         assert pathwyse11_memory_claim(bg, pw) == (
-            "uses more peak memory than PathWyse 1.1.0 in 1 of 2 cells (ratios 0.50×–2.00×)"
+            "uses more peak memory than PathWyse 1.1.0 in 1 of 2 comparisons (ratios 0.50×–2.00×)"
         )
 
     def test_threads_claim(self, tmp_path: Path) -> None:
