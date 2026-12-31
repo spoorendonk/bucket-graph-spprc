@@ -869,6 +869,66 @@ TEST_CASE("Symmetric: laps bound the way back to the depot by its own arc (#388)
     }
 }
 
+TEST_CASE("Symmetric: a cheap arc of the depot does not price the customers' laps (#390)") {
+    // The graph above and a customer 3 that only the depot reaches, at -10 an
+    // arc. The labelling's component holds them all, but no lap of 1-2-1 takes
+    // the depot's arcs: priced over all of them, the bound at 1 and 2 was -95.
+    using BG = BucketGraph<NgPack>;
+    Graph g(4, 1, 10.0);
+    for (const auto& [i, j, c] :
+         {std::tuple{0, 1, 5.0}, {0, 2, 5.0}, {1, 2, -1.0}, {0, 3, -10.0}}) {
+        g.add(i, j, c, 1.0);
+        g.add(j, i, c, 1.0);
+    }
+    g.finish(0);
+    BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))),
+          exact_options<BG>(Mode::Symmetric, 1, 10.0));
+    bg.build();
+    CHECK(best_cost(bg.solve()) == approx(-20.0));
+    bg.eliminate_arcs(1e5);  // lays the backward side
+    REQUIRE(bg.n_buckets() == 4);
+    const std::array least = {-20.0, -5.0, -5.0, -10.0};
+    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+        const auto bounds = bg.completion_bounds(dir);
+        REQUIRE(bounds.size() == 4);
+        for (int bi = 0; bi < 4; ++bi) {
+            CAPTURE(static_cast<int>(dir), bg.bucket(bi).vertex);
+            CHECK(bounds[static_cast<std::size_t>(bi)] ==
+                  approx(least[static_cast<std::size_t>(bg.bucket(bi).vertex)]));
+        }
+    }
+}
+
+TEST_CASE("Symmetric: an arc into the depot is held against the finished tour alone (#390)") {
+    // Every tour through 2 costs 8 or more, but 0-1-0 costs -20: against the
+    // depot's own bound its arcs back seemed worth keeping.
+    using BG = BucketGraph<NgPack>;
+    Graph g(3, 1, 10.0);
+    for (const auto& [i, j, c] : {std::tuple{0, 1, -10.0}, {0, 2, 4.0}, {1, 2, 15.0}}) {
+        g.add(i, j, c, 1.0);
+        g.add(j, i, c, 1.0);
+    }
+    g.finish(0);
+    BG bg(g.pv, NgPack(g.ng<NgPathResource>(make_sets(g.n, 0))),
+          exact_options<BG>(Mode::Symmetric, 1, 1.0));
+    bg.build();
+    CHECK(best_cost(bg.solve()) == approx(-20.0));
+    bg.eliminate_arcs(-1.0);
+    for (const Direction dir : {Direction::Forward, Direction::Backward}) {
+        const auto left = arcs_left(bg, g.pv.n_arcs, dir);
+        for (int a = 0; a < g.pv.n_arcs; ++a) {
+            const auto [tail, head] = dir == Direction::Forward
+                                          ? std::pair{g.pv.arc_from[a], g.pv.arc_to[a]}
+                                          : std::pair{g.pv.arc_to[a], g.pv.arc_from[a]};
+            if (head == 0) {
+                CAPTURE(static_cast<int>(dir), tail);
+                CHECK((left[static_cast<std::size_t>(a)] > 0) == (tail == 1));
+            }
+        }
+    }
+    CHECK(best_cost(bg.solve()) == approx(-20.0));
+}
+
 TEST_CASE("Symmetric: a loop at the depot does not end the completion bound (#388)") {
     // A label that took 0-0 has not left the depot yet and goes on (never_left),
     // so the best route takes the loop as often as the load allows and then the

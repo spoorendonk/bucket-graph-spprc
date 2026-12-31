@@ -227,7 +227,11 @@ change or call. Check a change to `bucket_graph.h` against both.
   arc into the depot in symmetric mode ends the path (`kPathEnd`), as nothing
   extends a label that is back there (#123, #388). Not in a graph with a loop at
   the depot: a label that took only loops has not left yet and goes on, and
-  mirrored in the join it has them after the way back.
+  mirrored in the join it has them after the way back. Read the bound past an
+  arc through `rest_after`, never at the depot's bucket: that one is over the
+  tours a label yet to leave can make. The labelling's SCCs keep the arcs into
+  the depot, for its order; `split_at_path_ends` takes them out before the lap
+  bound prices a component (#390).
   They count no resource's cost, so none may be negative on extension (the
   `Resource` concept, #374).
   `completion_bounds()` holds nothing that labelling makes: a solve computes

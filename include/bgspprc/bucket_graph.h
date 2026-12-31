@@ -6217,7 +6217,7 @@ private:
                         // A jump bucket's own bound would not do for the sum: it has
                         // the arc in it.
                         auto over_bound = [&](const auto& arc) {
-                            const double rest = completion[arc.to_bucket];
+                            const double rest = rest_after(completion, arc.to_bucket);
                             return rest < INF && label->cost + arc.cost + rest >= opts_.theta;
                         };
 
@@ -6238,9 +6238,8 @@ private:
                                  !has_compatible_opposite(new_label, opts_.theta))) {
                                 keep = false;
                             } else if (use_completion_prune) {
-                                int nbi = new_label->bucket;
-                                if (completion[nbi] < INF &&
-                                    new_label->cost + completion[nbi] >= opts_.theta) {
+                                const double rest = rest_after(completion, new_label->bucket);
+                                if (rest < INF && new_label->cost + rest >= opts_.theta) {
                                     keep = false;
                                 }
                             }
@@ -6579,13 +6578,23 @@ private:
         return a >= INF || b >= INF || a + b > theta + EPS;
     }
 
+    /// The least a path pays past an arc that leads to bucket `to`: that
+    /// bucket's completion bound, or nothing where the arc ends the path
+    /// (kPathEnd). The depot's own bound is over the tours a label yet to
+    /// leave can make, so it may be far below 0 (#390).
+    [[nodiscard]] double rest_after(const std::vector<double>& completion, int to) const {
+        const bool ends = tours_end_at_depot_ && buckets_[to].vertex == shared_depot_;
+        return ends ? 0.0 : completion[to];
+    }
+
     /// True when no path of cost within theta uses bucket arc ba out of bi.
     bool arc_bound_exceeds(int bi, const BucketArc& ba, Direction dir, double theta) const {
         if (dir == Direction::Forward) {
-            return bound_exceeds(fw_prefix_bound(bi), ba.cost + fw_completion_[ba.to_bucket],
-                                 theta);
+            return bound_exceeds(fw_prefix_bound(bi),
+                                 ba.cost + rest_after(fw_completion_, ba.to_bucket), theta);
         }
-        return bound_exceeds(bw_suffix_bound(bi), ba.cost + bw_completion_[ba.to_bucket], theta);
+        return bound_exceeds(bw_suffix_bound(bi),
+                             ba.cost + rest_after(bw_completion_, ba.to_bucket), theta);
     }
 
     /// Per arc, the least value arc_bound_exceeds compares with theta over the
@@ -6601,7 +6610,7 @@ private:
                 continue;
             }
             for_each_live_arc(bi, dir, [&](const BucketArc& ba, const detail::VertexArc&) {
-                const double rest = ba.cost + completion[ba.to_bucket];
+                const double rest = ba.cost + rest_after(completion, ba.to_bucket);
                 if (rest < INF) {
                     least[ba.arc_id] = std::min(least[ba.arc_id], here + rest);
                 }
@@ -6662,8 +6671,10 @@ private:
     /// that took only such loops has not left yet (never_left) and goes on, and
     /// as the join's partner, mirrored, it adds them after the arc into the
     /// depot. There that arc leads to the depot's bucket, whose bound covers
-    /// both. compute_sccs keeps the arcs that end the path, which again only
-    /// makes an SCC coarser. It goes by opts_.symmetric, not by the mode in
+    /// both. compute_sccs keeps the arcs that end the path, as the labelling's
+    /// order needs them; that again only makes an SCC coarser, and
+    /// completion_bounds_pass splits one that would get the lap bound
+    /// (split_at_path_ends). It goes by opts_.symmetric, not by the mode in
     /// force: a symmetric graph labelled forward only (#277) has the depot's
     /// arcs and single tours all the same.
     template <typename F>
@@ -6926,10 +6937,9 @@ private:
     /// resources each one gives a valid bound; take the one whose worst
     /// lap term λ (max span + d_max) is smallest in magnitude.
     template <typename Edges>
-    bool lap_bounded_completion(int scc, const std::vector<int>& scc_bs, Direction dir,
+    bool lap_bounded_completion(int scc, const std::vector<int>& scc_bs,
+                                const std::vector<int>& bucket_scc, Direction dir,
                                 const Edges& edges, std::vector<double>& completion) {
-        const auto& bucket_scc =
-            (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
         const bool fw = (dir == Direction::Forward);
 
         int best_r = -1;
@@ -6980,7 +6990,8 @@ private:
             return false;
         }
 
-        lap_shortest_paths(scc, scc_bs, dir, edges, best_r, best_lambda, best_dmax, completion);
+        lap_shortest_paths(scc, scc_bs, bucket_scc, dir, edges, best_r, best_lambda, best_dmax,
+                           completion);
         for (int bi : scc_bs) {
             if (completion[bi] < INF) {
                 const double span =
@@ -7021,11 +7032,9 @@ private:
     /// clamped at 0, so a rounding-level negative c' cannot reopen a settled
     /// bucket; the bound moves by that rounding only.
     template <typename Edges>
-    void lap_shortest_paths(int scc, const std::vector<int>& scc_bs, Direction dir,
-                            const Edges& edges, int r, double lambda, double dmax,
-                            std::vector<double>& completion) {
-        const auto& bucket_scc =
-            (dir == Direction::Forward) ? fw_bucket_scc_id_ : bw_bucket_scc_id_;
+    void lap_shortest_paths(int scc, const std::vector<int>& scc_bs,
+                            const std::vector<int>& bucket_scc, Direction dir, const Edges& edges,
+                            int r, double lambda, double dmax, std::vector<double>& completion) {
         const int n = static_cast<int>(scc_bs.size());
         auto& s = completion_scratch(dir);
         if (s.lap_local.size() != buckets_.size()) {
@@ -7202,6 +7211,53 @@ private:
         }
     }
 
+    /// Whether one of an SCC's buckets is the depot's and an arc into it ends
+    /// the path.
+    [[nodiscard]] bool holds_path_end(const std::vector<int>& scc_bs) const {
+        return tours_end_at_depot_ && std::ranges::any_of(scc_bs, [this](int bi) {
+                   return buckets_[bi].vertex == shared_depot_;
+               });
+    }
+
+    /// The parts of an SCC, sinks first, each with its buckets, and the part
+    /// of every bucket, -1 outside the SCC.
+    struct SccParts {
+        std::vector<std::vector<int>> buckets;
+        std::vector<int> part_of;
+    };
+
+    /// The SCCs of scc_bs over `inside`, its edges that end no path, those of
+    /// one bucket together and the buckets in scc_bs' order.
+    template <typename Edge>
+    [[nodiscard]] SccParts split_at_path_ends(const std::vector<int>& scc_bs,
+                                              const std::vector<Edge>& inside) const {
+        const int n = static_cast<int>(scc_bs.size());
+        SccParts parts;
+        parts.part_of.assign(buckets_.size(), -1);
+        for (int i = 0; i < n; ++i) {
+            parts.part_of[scc_bs[i]] = i;  // its place, until the parts are known
+        }
+        std::vector<int> first(static_cast<std::size_t>(n) + 1, 0);
+        for (const Edge& e : inside) {
+            ++first[parts.part_of[e.bucket] + 1];
+        }
+        std::partial_sum(first.begin(), first.end(), first.begin());
+        std::vector<int> part;
+        const int n_parts = detail::tarjan_scc(
+            n,
+            [&](int i, int k) {
+                const int at = first[i] + k;
+                return at < first[i + 1] ? parts.part_of[inside[at].to] : -1;
+            },
+            part);
+        parts.buckets.resize(n_parts);
+        for (int i = 0; i < n; ++i) {
+            parts.buckets[part[i]].push_back(scc_bs[i]);
+            parts.part_of[scc_bs[i]] = part[i];
+        }
+        return parts;
+    }
+
     /// compute_completion_bounds without the refresh of the self-loop
     /// refusals, which it reads as they are. Outside a solve nothing drops
     /// what a stop leaves half done: pass may_stop false.
@@ -7262,10 +7318,14 @@ private:
         // real path laps it only as often as its main resource allows: lap_bounded_completion
         // bounds that (#121). Where it cannot, the SCC gets NEG_INF, which the SCCs before it
         // inherit and which prunes, eliminates and fixes nothing.
-        for (int i = static_cast<int>(scc_topo.size()) - 1; i >= 0; --i) {
-            int scc = scc_topo[i];
-            auto& scc_bs = scc_buckets[scc];
-
+        // settle() does so for one SCC, `scc` in scc_of. One that holds the
+        // depot in symmetric mode is an SCC over arcs that end the path too,
+        // which no lap uses: before it takes the lap bound, whose λ is the
+        // worst over all inside arcs, it is split along the others, and each
+        // part is settled as an SCC of its own (#390).
+        enum class Settled : std::uint8_t { Done, Stopped, SplitFirst };
+        auto settle = [&](int scc, const std::vector<int>& scc_bs, const std::vector<int>& scc_of,
+                          bool may_split) -> Settled {
             // Cyclic only when inside edges remain, which the first pass
             // finds: SCCs are built in build(), and elimination may since
             // have cut every edge inside one of several buckets. A lone
@@ -7327,7 +7387,7 @@ private:
                     pace.left = 1;
                 }
                 if (may_stop && stop_asked(pace)) {
-                    return;
+                    return Settled::Stopped;
                 }
                 relaxed += iter == 0 ? degree * static_cast<int64_t>(scc_bs.size())
                                      : static_cast<int64_t>(flat.size());
@@ -7335,7 +7395,7 @@ private:
                 if (iter == 0) {
                     for (int bi : scc_bs) {
                         edges.for_each_edge(bi, [&](int to, double cost, const double*) {
-                            if (multi ? to != kPathEnd && bucket_scc[to] == scc : to == bi) {
+                            if (multi ? to != kPathEnd && scc_of[to] == scc : to == bi) {
                                 flat.push_back({bi, to, cost});
                             }
                             relax(bi, to, cost);
@@ -7354,13 +7414,33 @@ private:
                 // the predecessor graph has a cycle of negative cost; without
                 // the check, every SCC holding one ran all |scc| + 1 passes
                 // to show it (#121).
-                if (iter == max_iters - 1 || parent_cycle(s, scc, scc_bs, bucket_scc)) {
-                    if (!lap_bounded_completion(scc, scc_bs, dir, edges, completion)) {
+                if (iter == max_iters - 1 || parent_cycle(s, scc, scc_bs, scc_of)) {
+                    if (may_split && holds_path_end(scc_bs)) {
+                        return Settled::SplitFirst;
+                    }
+                    if (!lap_bounded_completion(scc, scc_bs, scc_of, dir, edges, completion)) {
                         for (int bi : scc_bs) {
                             completion[bi] = NEG_INF;
                         }
                     }
                     break;
+                }
+            }
+            return Settled::Done;
+        };
+        for (int i = static_cast<int>(scc_topo.size()) - 1; i >= 0; --i) {
+            const int scc = scc_topo[i];
+            const Settled whole = settle(scc, scc_buckets[scc], bucket_scc, true);
+            if (whole == Settled::Stopped) {
+                return;
+            }
+            if (whole == Settled::SplitFirst) {
+                const SccParts parts = split_at_path_ends(scc_buckets[scc], flat);
+                for (int part = 0; part < static_cast<int>(parts.buckets.size()); ++part) {
+                    if (settle(part, parts.buckets[part], parts.part_of, false) ==
+                        Settled::Stopped) {
+                        return;
+                    }
                 }
             }
         }
