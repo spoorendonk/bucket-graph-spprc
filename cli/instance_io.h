@@ -814,7 +814,8 @@ inline void to_symmetric_form(Instance& inst) {
 /// Sets x[a], the cost or a consumption of arc a, and x[back_of[a]] to their
 /// mean. Throws unless the two differ by node potentials p, x(i, j) - x(j, i) =
 /// p_j - p_i up to rounding: then every closed route keeps its sum, and its
-/// reverse has the same. what names x in the error.
+/// reverse has the same. what names x in the error, which gives an arc into
+/// the depot the file's sink, n_vertices, as its head.
 inline void average_arc_pairs(const Instance& inst, const std::vector<std::size_t>& back_of,
                               std::vector<double>& x, const std::string& what) {
     const auto n = static_cast<std::size_t>(inst.n_vertices);
@@ -846,9 +847,10 @@ inline void average_arc_pairs(const Instance& inst, const std::vector<std::size_
                 const double scale = std::max(
                     {1.0, std::abs(there), std::abs(back), std::abs(p[i]), std::abs(p[j])});
                 if (std::abs((there - back) - (p[j] - p[i])) > 1e-9 * scale) {
-                    throw std::runtime_error(
-                        std::format("not symmetric: the {} from {} to {} is {}, and back {}", what,
-                                    i, j, there, back));
+                    throw std::runtime_error(std::format(
+                        "not symmetric: the {} from {} to {} is {}, and back {}", what, i,
+                        inst.arc_to[a] == inst.source ? inst.n_vertices : inst.arc_to[a], there,
+                        back));
                 }
             }
         }
@@ -904,6 +906,11 @@ inline void general_to_symmetric_form(Instance& inst) {
         if (inst.arc_to[a] == inst.source || inst.arc_from[a] == inst.sink) {
             throw std::runtime_error("--symmetric needs no arc into the source or out of the sink");
         }
+        if (inst.arc_from[a] == inst.source && inst.arc_to[a] == inst.sink) {
+            // It would become a loop at the depot, which a route may take again
+            // and again before it leaves (#388).
+            throw std::runtime_error("--symmetric needs no arc from the source to the sink");
+        }
         if (inst.arc_to[a] == inst.sink) {
             inst.arc_to[a] = inst.source;
         }
@@ -921,8 +928,10 @@ inline void general_to_symmetric_form(Instance& inst) {
     for (std::size_t a = 0; a < inst.arc_from.size(); ++a) {
         const auto back = arc_of.find({inst.arc_to[a], inst.arc_from[a]});
         if (back == arc_of.end()) {
-            throw std::runtime_error(std::format("not symmetric: no arc from {} back to {}",
-                                                 inst.arc_to[a], inst.arc_from[a]));
+            // In the file's ids: an arc back to the depot enters its sink.
+            const int head = inst.arc_from[a] == inst.source ? inst.n_vertices : inst.arc_from[a];
+            throw std::runtime_error(
+                std::format("not symmetric: no arc from {} back to {}", inst.arc_to[a], head));
         }
         back_of.push_back(back->second);
     }

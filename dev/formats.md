@@ -68,8 +68,9 @@ per `l` line.
 
 `--symmetric` (#393, off by default) takes an `.sppg` whose routes cost and
 consume the same as their reverses, and refuses any other with the reason. The
-sink is the last vertex and not the source, no arc enters the source or leaves
-the sink, and there is at most one arc from a vertex to another. Every resource
+sink is the last vertex and not the source, no arc enters the source, leaves
+the sink or joins the two, and there is at most one arc from a vertex to
+another. Every resource
 is disposable, with no negative consumption and one upper bound at all vertices,
 and no lower bound above what the source starts with. Each arc has an arc back,
 and the two may differ, in cost and in each consumption, by a difference of

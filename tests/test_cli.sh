@@ -442,6 +442,13 @@ run_test "--symmetric: an .sppg resource that is not disposable → exit 1 (#393
 # shellcheck disable=SC2016 # awk's fields
 run_test "--symmetric: an .sppg arc into the source → exit 1 (#393)" \
   refused_sppg "no arc into the source" '$1 == "a" && $2 == 3 && $3 == 7 { $3 = 0 }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: an .sppg arc from the source to the sink → exit 1 (#393)" \
+  refused_sppg "no arc from the source to the sink" \
+  '$1 == "a" && $2 == 0 && $3 == 7 { $3 = 45 }'
+# shellcheck disable=SC2016 # awk's fields
+run_test "--symmetric: a missing .sppg arc into the sink, by its own ids → exit 1 (#393)" \
+  refused_sppg "no arc from 7 back to 45" '$1 == "a" && $2 == 7 && $3 == 45 { $3 = 7 }'
 
 run_test "--symmetric --mono → exit 1" \
   expect_exit_and_output 1 "drop --mono" "$SOLVER" --symmetric --mono "$FIXTURES/tiny.sppcc"
