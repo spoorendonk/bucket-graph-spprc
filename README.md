@@ -83,8 +83,8 @@ header-only implementation whose resources compose at compile time.
 | VRPSolver (311)       | ng 8, rank-1 cuts | VRPSolver           |       1.042 |     0.947 |  0.91 |         311/311 |       311/311 |
 <!-- compute_means: end -->
 
-Geometric means of the times in seconds, shifted by 0.01 s. A ratio is the other solver's mean
-over bgspprc's, with the shift still in both: above 1, bgspprc is faster. PathWyse 1.1.0 ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)) is the faster of its two algorithms on each row, and its `PWBucket` on
+Geometric means of the times in seconds, shifted by 0.01 s. A ratio is the geometric
+mean of the other solver's time over bgspprc's, 0.01 s added to both: above 1, bgspprc is faster. PathWyse 1.1.0 ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)) is the faster of its two algorithms on each row, and its `PWBucket` on
 prize-collecting; both solvers have two threads. VRPSolver ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985),
 [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)) ran on another machine.
 

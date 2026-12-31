@@ -538,7 +538,8 @@ vertex, the depot, and a path ends when it comes back there: an arc into the
 depot counts its own cost and nothing after it, so no bound runs over a second
 tour (not in a graph with a loop at the depot, which a path may take
 before it leaves). With $g$ the gap given to
-`fix_buckets` and `eliminate_arcs` (UB − LB in column generation, eq. (16) of
+`fix_buckets` and `eliminate_arcs` (in column generation UB − LB + min(0, z)
+with z the best reduced cost, eq. (16) of
 [Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985)), a bucket arc
 is eliminated when lower bounds show that no path through it costs $g$ or less
 (§4 there). Fixing asks the same of a whole bucket; that is
