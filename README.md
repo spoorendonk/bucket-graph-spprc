@@ -83,10 +83,12 @@ header-only implementation whose resources compose at compile time.
 | VRPSolver (311)       | ng 8, rank-1 cuts | VRPSolver           |       1.042 |     0.947 |  0.91 |         311/311 |       311/311 |
 <!-- compute_means: end -->
 
-Shifted geometric means (0.01 s) of the times; a ratio above 1 means that bgspprc is faster.
+Shifted geometric means of the times, 0.01 s added to each, in the ratios too; a ratio above 1
+means that bgspprc is faster. PathWyse is the faster of its two algorithms, `PWDefault` and
+`PWBucket`; prize-collecting ran `PWBucket` only, and its times are over the instances both solve.
 
 - **PathWyse** ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)): bgspprc is faster on every set, most of all at ng 24, and solves at least as many instances.
-- **VRPSolver** ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2); run on another machine): faster with few or no rank-1 cuts, bgspprc with many.
+- **VRPSolver** ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)): the same optima, and bgspprc does better the more rank-1 cuts there are. VRPSolver ran on another machine, so this is no speed comparison.
 - **Symmetric labelling** on CVRP pricing, one thread: <!-- compute_means: symmetric-claim -->1.38×–1.62× faster than two directions, and faster on all 147 solves<!-- compute_means: end -->.
 - **Parallel pull labelling** ([Petersen and Spoorendonk (2025)](https://arxiv.org/abs/2511.01397)): bgspprc is <!-- compute_means: pull-claim -->1.32×–1.67× faster than parallel pull labelling at every ng<!-- compute_means: end -->.
 

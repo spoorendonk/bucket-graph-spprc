@@ -1,8 +1,8 @@
 # Results
 
-Times are shifted geometric means (sgm, shift 0.01 s) in seconds; geo has no shift.
-An unsolved instance counts as the limit, 120 s. A ratio above 1 means that bgspprc
-is faster; q1–q3 is its interquartile range.
+Times are shifted geometric means (sgm) in seconds, 0.01 s added to each, in the
+ratios too; geo has no shift. An unsolved instance counts as the limit, 120 s. A
+ratio above 1 means that bgspprc is faster; q1–q3 is its interquartile range.
 
 ## Overview
 
@@ -19,8 +19,8 @@ is faster; q1–q3 is its interquartile range.
 | VRPSolver (311)       | ng 8, rank-1 cuts | VRPSolver           |       1.042 |     0.947 |  0.91 |         311/311 |       311/311 |
 <!-- compute_means: end -->
 
-Prize-collecting times are over the instances that both solve. VRPSolver ran on
-another machine.
+PathWyse is the faster of its two algorithms; prize-collecting ran `PWBucket` only,
+and its times are over the instances that both solve.
 
 ## PathWyse
 
@@ -94,10 +94,11 @@ Root-node pricing problems with rank-1 cuts, from CVRP instances of
 [Uchoa et al. (2017)](https://doi.org/10.1016/j.ejor.2016.08.012), against VRPSolver
 ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985),
 [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)). Both label
-symmetrically on one thread; VRPSolver ran on another machine.
+symmetrically on one thread. VRPSolver ran on another machine, so this is no speed
+comparison.
 
 - Both find the same optimum on every problem.
-- VRPSolver is faster with few or no cuts, bgspprc with many.
+- bgspprc does better the more cuts there are.
 
 <!-- compute_means: vrpsolver -->
 | cuts (memory, number) | files | bgspprc sgm (s) | VRPSolver sgm (s) |    ratio (q1–q3) | ratio, solve alone | peak MiB, median / max |
