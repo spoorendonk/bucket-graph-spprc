@@ -83,12 +83,12 @@ header-only implementation whose resources compose at compile time.
 | VRPSolver (311)       | ng 8, rank-1 cuts | VRPSolver           |       1.042 |     0.947 |  0.91 |         311/311 |       311/311 |
 <!-- compute_means: end -->
 
-Geometric means of the times in seconds, shifted by 0.01 s; a ratio above 1 means that bgspprc is
-faster. PathWyse 1.1.0 ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)) is the faster of its two algorithms on each row, and its `PWBucket` on
+Geometric means of the times in seconds, shifted by 0.01 s. A ratio is the other solver's mean
+over bgspprc's, with the shift still in both: above 1, bgspprc is faster. PathWyse 1.1.0 ([Salani et al. (2024)](https://doi.org/10.1080/10556788.2023.2296978)) is the faster of its two algorithms on each row, and its `PWBucket` on
 prize-collecting; both solvers have two threads. VRPSolver ([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985),
 [Sadykov et al. (2026)](https://inria.hal.science/hal-05486295v2)) ran on another machine.
 
-- **PathWyse**: bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
+- **PathWyse**, against [each of its two algorithms](docs/results.md#pathwyse): bgspprc is <!-- compute_means: pathwyse11-claim -->1.09×–27.67× faster than PathWyse 1.1.0 in every cell and solves at least as many instances in each<!-- compute_means: end -->.
 - **Prize-collecting**, to a proven elementary optimum: <!-- compute_means: prize-collecting-claim -->bgspprc proves 88 of the 96 optima in 120 s and PathWyse 86; with 600 s, 91 and 88. On the 86 that both prove in 120 s, the mean times are 0.224 s and 0.537 s<!-- compute_means: end -->.
 - **VRPSolver**, on its root-node pricing problems with rank-1 cuts: the same optimum on every file, and about the same time once bgspprc's setup, which VRPSolver's times leave out, is set aside. bgspprc does better the more cuts there are.
 - **Symmetric labelling** on CVRP pricing, on one thread: <!-- compute_means: symmetric-claim -->1.38×–1.62× faster than two directions, and faster on all 147 solves<!-- compute_means: end -->.

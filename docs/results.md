@@ -6,8 +6,8 @@ modes against each other.
 - **Times** are in seconds, setup and solve, as geometric means shifted by 0.01 s
   (sgm); geo is without the shift. A solve that is not done in 120 s counts as
   120 s, unless the section says otherwise.
-- **Ratios** are the other solver's or mode's time over bgspprc's: above 1,
-  bgspprc is faster. q1–q3 is the interquartile range over the instances.
+- **Ratios** are the other solver's or mode's mean time over bgspprc's, with the
+  0.01 s still in both: above 1, bgspprc is faster. q1–q3 is the interquartile range over the instances.
 
 ## Overview
 

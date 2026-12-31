@@ -538,9 +538,10 @@ vertex, the depot, and a path ends when it comes back there: an arc into the
 depot counts its own cost and nothing after it, so no bound runs over a second
 tour (not in a graph with a loop at the depot, which a path may take
 before it leaves). With $g$ the gap given to
-`fix_buckets` and `eliminate_arcs` (UB − LB in column generation), a bucket arc
+`fix_buckets` and `eliminate_arcs` (UB − LB in column generation, eq. (16) of
+[Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985)), a bucket arc
 is eliminated when lower bounds show that no path through it costs $g$ or less
-([Sadykov et al. (2021)](https://doi.org/10.1287/trsc.2020.0985), §4 and eq. (16)). Fixing asks the same of a whole bucket; that is
+(§4 there). Fixing asks the same of a whole bucket; that is
 this library's own and not in that paper. In bidirectional mode
 $c_{\text{best}}(b)$ bounds the cost from $s$ to $b$ only if $b$ lies at or
 below $\mu$, and $c^{\text{bw}}_{\text{best}}(b)$ the cost from $b$ to $t$
